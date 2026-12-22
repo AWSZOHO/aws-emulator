@@ -1036,3 +1036,196 @@ async fn one_client_token_creates_one_sse_connect() {
         "unexpected error in {refused}"
     );
 }
+
+/// The sentence this surface states for a value outside the `@pattern` of an SSE connect id:
+/// the member as the wire spells it, and the form `SseConnectId` admits (`^sse-connect-[0-9a-f]{8,17}$`,
+/// `smithy_query shape=SseConnectId`), with the submitted value withheld.
+const INVALID_SSE_CONNECT_ID: &str = "Invalid value for 'sseConnectId': must match sse-connect-<17hex>";
+
+/// See [`INVALID_SSE_CONNECT_ID`], for the OTHER id this surface mints
+/// (`^sse-connect-tgw-attach-[0-9a-f]{17}$`, `smithy_query
+/// shape=SseConnectTransitGatewayAttachmentId`).
+const INVALID_SSE_ATTACHMENT_ID: &str =
+    "Invalid value for 'sseConnectTransitGatewayAttachmentId': must match sse-connect-tgw-attach-<17hex>";
+
+/// The sentence this surface states for a Region list below its `@length` minimum, which is the
+/// model's own (`SseRegionNameList`, length 2 to 30: `smithy_query shape=SseRegionNameList`).
+const TOO_FEW_SSE_REGIONS: &str = "sseRegions must contain at least 2 regions.";
+
+/// The clause envelope the REST of this service answers a constraint refusal in, which the SSE
+/// connect sentences above do not displace: the one the attachment surface's own recordings show
+/// (`AttachmentId` carries `^attachment-([0-9a-f]{8,17})$`, `smithy_query shape=AttachmentId`).
+const ATTACHMENT_ENVELOPE: &str = "1 validation error detected: Value at 'attachmentId' failed to \
+     satisfy constraint: Member must satisfy regular expression pattern: \
+     ^attachment-([0-9a-f]{8,17})$";
+
+/// One row of the constraint table: the call that breaks a modelled constraint of the SSE
+/// connect surface, and the whole sentence the refusal must carry.
+struct SurfaceRefusalCase {
+    name: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    expected: &'static str,
+}
+
+/// A request the SSE connect surface refuses against the model's own constraints is refused in
+/// that surface's own sentence — the member as the wire spells it with the form its id pattern
+/// admits, or the minimum its Region list must reach — and never echoes the value it refused.
+///
+/// The rows span what the rule generalises over: both id shapes of the surface, three ways a
+/// value can miss a pattern (too few digits, an alphabet the pattern excludes, the id of another
+/// kind), all three places an id travels (a path label, a query parameter, a body member), both
+/// ways the Region list can be short (one Region, none at all), and seven operations. The last
+/// row is the CONTROL: a member outside this surface keeps the clause envelope the rest of the
+/// service answers, so the sentence is scoped rather than service-wide.
+#[tokio::test]
+async fn the_sse_connect_surface_states_its_own_constraint_refusals() {
+    let emulator = Emulator::new();
+    let rows = vec![
+        SurfaceRefusalCase {
+            name: "GetSseConnect, a connect id one digit short",
+            method: "GET",
+            uri: "/sse-connects/sse-connect-b18bd4a".to_string(),
+            body: None,
+            expected: INVALID_SSE_CONNECT_ID,
+        },
+        SurfaceRefusalCase {
+            name: "DeleteSseConnect, a connect id outside the hex alphabet",
+            method: "DELETE",
+            uri: "/sse-connects/sse-connect-zzzzzzzzz".to_string(),
+            body: None,
+            expected: INVALID_SSE_CONNECT_ID,
+        },
+        SurfaceRefusalCase {
+            name: "UpdateSseConnect, addressed with an attachment id",
+            method: "PATCH",
+            uri: "/sse-connects/sse-connect-tgw-attach-0123456789abcdef0".to_string(),
+            body: Some(json!({ "Description": "never read" })),
+            expected: INVALID_SSE_CONNECT_ID,
+        },
+        SurfaceRefusalCase {
+            name: "ListSseConnectTransitGatewayAttachments, a connect id in a query parameter",
+            method: "GET",
+            uri: "/sse-connect-tgw-attachments?sseConnectId=sse-connect-nope".to_string(),
+            body: None,
+            expected: INVALID_SSE_CONNECT_ID,
+        },
+        SurfaceRefusalCase {
+            name: "CreateSseConnectTransitGatewayAttachment, a connect id in a body member",
+            method: "POST",
+            uri: "/sse-connect-tgw-attachments".to_string(),
+            body: Some(json!({
+                "SseConnectId": "sse-connect-xyz",
+                "TransitGatewayArn":
+                    "arn:aws:ec2:us-west-2:123456789012:transit-gateway/tgw-0123456789abcdef0",
+            })),
+            expected: INVALID_SSE_CONNECT_ID,
+        },
+        SurfaceRefusalCase {
+            name: "GetSseConnectTransitGatewayAttachment, an attachment id one digit short",
+            method: "GET",
+            uri: "/sse-connect-tgw-attachments/sse-connect-tgw-attach-0123456789abcde".to_string(),
+            body: None,
+            expected: INVALID_SSE_ATTACHMENT_ID,
+        },
+        SurfaceRefusalCase {
+            name: "DeleteSseConnectTransitGatewayAttachment, an attachment id outside the hex \
+                   alphabet",
+            method: "DELETE",
+            uri: "/sse-connect-tgw-attachments/sse-connect-tgw-attach-0123456789abcdefg"
+                .to_string(),
+            body: None,
+            expected: INVALID_SSE_ATTACHMENT_ID,
+        },
+        SurfaceRefusalCase {
+            name: "CreateSseConnect naming one Region",
+            method: "POST",
+            uri: "/sse-connects".to_string(),
+            body: Some(json!({ "SseVendor": "short-list", "SseRegions": ["us-west-2"] })),
+            expected: TOO_FEW_SSE_REGIONS,
+        },
+        SurfaceRefusalCase {
+            name: "CreateSseConnect naming no Region at all",
+            method: "POST",
+            uri: "/sse-connects".to_string(),
+            body: Some(json!({ "SseVendor": "empty-list", "SseRegions": [] })),
+            expected: TOO_FEW_SSE_REGIONS,
+        },
+        SurfaceRefusalCase {
+            name: "UpdateSseConnect naming one Region",
+            method: "PATCH",
+            uri: "/sse-connects/sse-connect-00000000000000999".to_string(),
+            body: Some(json!({ "SseRegions": ["us-west-2"] })),
+            expected: TOO_FEW_SSE_REGIONS,
+        },
+        SurfaceRefusalCase {
+            name: "GetSiteToSiteVpnAttachment, a member outside this surface",
+            method: "GET",
+            uri: "/site-to-site-vpn-attachments/attachment-b18bd4a".to_string(),
+            body: None,
+            expected: ATTACHMENT_ENVELOPE,
+        },
+    ];
+
+    for row in &rows {
+        let SurfaceRefusalCase {
+            name,
+            method,
+            uri,
+            body,
+            expected,
+        } = row;
+        let (status, refused) = emulator.call(method, uri, body.clone()).await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected HTTP 400, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {name:?}: expected ValidationException, got {refused}"
+        );
+        // A refusal the framework answered before any handler ran carries the member the
+        // protocol spells it with, so the message is read the way every other refusal suite of
+        // this crate reads it.
+        let message = refused["message"]
+            .as_str()
+            .or_else(|| refused["Message"].as_str())
+            .unwrap_or_default();
+        assert_eq!(
+            message, *expected,
+            "case {name:?}: expected the message {expected:?}, got {refused}"
+        );
+    }
+
+    // The controls: a request that satisfies those same constraints is NOT refused here — a
+    // well-formed id the store does not hold reaches the operation and is answered as missing,
+    // and a Region list that reaches the minimum is stored.
+    let (status, missing) = get(&emulator, "sse-connect-00000000000000999").await;
+    assert_eq!(
+        status, 404,
+        "a well-formed unknown id must reach the operation, got {status} with {missing}"
+    );
+    assert_eq!(
+        error_code(&missing),
+        "ResourceNotFoundException",
+        "unexpected error in {missing}"
+    );
+    let (status, created) = create(
+        &emulator,
+        json!({ "SseVendor": "long-enough", "SseRegions": ["us-west-2", "eu-west-1"] }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "CreateSseConnect expected 200, got {status} with {created}"
+    );
+    let id = id_of("two regions", &created);
+    assert_eq!(
+        region_names("two regions", &connect_of("two regions", &created)),
+        vec!["us-west-2".to_string(), "eu-west-1".to_string()],
+        "the created connect must hold the Regions it was given, got {created}"
+    );
+    await_available(&emulator, "two regions", &id).await;
+}

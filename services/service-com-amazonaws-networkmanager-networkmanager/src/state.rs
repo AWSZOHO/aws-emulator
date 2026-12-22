@@ -133,6 +133,7 @@ mod records;
 mod registered_gateways;
 mod routes;
 mod sse;
+mod sse_refusal;
 mod store;
 mod route_analysis;
 pub use route_analysis::*;
@@ -150,6 +151,7 @@ pub use records::*;
 pub use registered_gateways::*;
 pub use routes::*;
 pub use sse::*;
+pub use sse_refusal::*;
 
 /// Members of `GlobalNetworkState` / `SiteState` / `LinkState` this slice uses. All three
 /// enums carry the same four values (`smithy_query shape=GlobalNetworkState,SiteState,LinkState`:

@@ -164,6 +164,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure.
+        //
+        // The SSE CONNECT surface is the one exception, and is asked FIRST: its recorded
+        // refusals are a sentence of its own rather than this envelope
+        // (`crate::state::sse_surface_refusal`), which claims only a refusal every violation
+        // of which it states. Everything it leaves falls through to the envelope below.
+        if let Some(stated) = crate::state::sse_surface_refusal(refusal) {
+            return Some(stated);
+        }
         aws_validation_refusal_withholding_violations_with(
             refusal,
             |pattern: &str| pattern.to_string(),
