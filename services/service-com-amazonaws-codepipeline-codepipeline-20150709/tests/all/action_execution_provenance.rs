@@ -349,7 +349,10 @@ fn fractional_digits(number: &Value) -> String {
 /// Assert that every timestamp member anywhere in `body` is serialized at millisecond
 /// resolution, and answer how many were found, so a response carrying none cannot pass the
 /// assertion vacuously.
-fn assert_millisecond_timestamps(case: &str, operation: &str, body: &Value) -> usize {
+///
+/// `pub(crate)` because the declaration suite beside this one makes the same claim about the
+/// control plane's own reads, and a second copy of this walk could drift from it.
+pub(crate) fn assert_millisecond_timestamps(case: &str, operation: &str, body: &Value) -> usize {
     match body {
         Value::Object(members) => members
             .iter()

@@ -727,17 +727,11 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
         });
         // The published template is a template: the console it opens in, the Region that
         // console is read in and the action's configuration are all placeholders a read
-        // resolves. A link this emulator hands a caller opens on the endpoint it answers
-        // the read on, so what is compared below is the published page's own text on that
-        // endpoint.
+        // resolves. The link an action's state reports is that same published page — the
+        // console base and the Region included — with the action's own references filled in.
         let resolved = crate::reported_action_links::resolved(
             &template,
             &json!({"RepositoryName": repository, "BranchName": branch}),
-            "us-east-1",
-            &crate::reported_action_links::announced_link_base(
-                None,
-                Some("codepipeline.us-east-1.amazonaws.com"),
-            ),
         );
         assert!(
             !resolved.contains("{Config:") && !resolved.contains("{Region}"),

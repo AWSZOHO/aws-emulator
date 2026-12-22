@@ -143,10 +143,9 @@ use super::*;
 ///
 /// A console link is a link into ONE console, which the table writes with this placeholder
 /// rather than with a host, because which console base a READ publishes it on is the read's:
-/// a listing of the action types publishes the template on the AWS console base of that
-/// Region's partition ([`super::action_urls::console_base`]), and the link an action's state
-/// resolves from it is published on the address this emulator answers that read on
-/// ([`super::action_urls::reported_link_base`]). So no entry carries a console of its own.
+/// both a listing of the action types and the link an action's state resolves from the same
+/// entry name the AWS management console base of that Region's partition
+/// ([`super::action_urls::console_base`]). So no entry carries a console of its own.
 pub const CATALOG_CONSOLE_PLACEHOLDER: &str = "{Console}";
 
 /// What a STORED template in this table writes the Region as, resolved by the read to the

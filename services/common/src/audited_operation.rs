@@ -1296,26 +1296,34 @@ where
 /// while this one always is. So the record is written exactly once per served call, after
 /// the response has been rendered by every layer that renders it, which is the only moment
 /// the id the caller is answered under is known.
-pub struct RecordedCall<W, S> {
-    /// What serves the call: the audited operation, or a wrapper around it.
-    inner: W,
+pub struct RecordedCall<S> {
+    /// What serves the call: the audited operation, or a wrapper around it, reached as the
+    /// one trait this layer asks of it. Boxed rather than held by type, so neither this
+    /// struct's size nor the code of its `run` depends on WHICH wrapper serves the call:
+    /// one copy of both serves every operation of a service instead of one copy per
+    /// operation, which is what keeps the binary that links every service of this
+    /// workspace inside its link budget.
+    inner: Box<dyn ErasedOperation>,
     /// The service that records it.
     service: Arc<S>,
 }
 
-impl<W, S> RecordedCall<W, S> {
+impl<S> RecordedCall<S> {
     /// Serve `inner` with the management event its handler HELD
     /// ([`hold_management_event`]) recorded and delivered through `service`.
     ///
     /// What a service whose handlers build their own records wires its operations behind,
     /// outermost: [`AuditedTable`] files every row behind this same layer, so one and the
     /// same code writes the record and makes the deliveries either way.
-    pub fn new(inner: W, service: Arc<S>) -> Self {
-        Self { inner, service }
+    pub fn new(inner: impl ErasedOperation + 'static, service: Arc<S>) -> Self {
+        Self {
+            inner: Box::new(inner),
+            service,
+        }
     }
 }
 
-impl<W: ErasedOperation, S: AuditedService> ErasedOperation for RecordedCall<W, S> {
+impl<S: AuditedService> ErasedOperation for RecordedCall<S> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -1325,7 +1333,7 @@ impl<W: ErasedOperation, S: AuditedService> ErasedOperation for RecordedCall<W, 
         // What serves the call is reached as [`ErasedOperation`], which is the one thing
         // this layer asks of it, so the body below names no wrapper type and is compiled
         // once per SERVICE rather than once per operation served through it.
-        recorded_run(&*self.service, &self.inner, svc, req, ctx)
+        recorded_run(&*self.service, &*self.inner, svc, req, ctx)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
@@ -1460,7 +1468,17 @@ impl<S: AuditedService> AuditedTable<S> {
     /// File what serves one operation under `name`, behind the layer that WRITES the record
     /// its handler held ([`RecordedCall`]) — so every row of this table records its call,
     /// whether or not the operation is served behind a wrapper of its own.
+    ///
+    /// This body names the wrapper's TYPE and so is compiled once per operation; everything
+    /// it does beyond boxing that wrapper is [`Self::file_served`], which names no wrapper
+    /// type and is compiled once per service.
     fn file<W: ErasedOperation + 'static>(&mut self, name: &'static str, inner: W) {
+        self.file_served(name, Box::new(inner));
+    }
+
+    /// [`Self::file`] over an ALREADY BOXED operation: the half of the filing that names no
+    /// wrapper type, so one copy of it serves every row of this table.
+    fn file_served(&mut self, name: &'static str, inner: Box<dyn ErasedOperation>) {
         self.table.add_operation(
             name,
             Box::new(RecordedCall {
