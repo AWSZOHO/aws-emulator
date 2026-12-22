@@ -274,21 +274,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "A list of system fields to emit as additional dimensions in the generated
-        // metrics. Valid values are @aws.account and @aws.region" — the modelled
-        // `SystemField` is a plain string, so the boundary validator does not hold the list
-        // to that catalogue. The refusal lists the documented set rather than only saying
-        // the value was wrong. An EMPTY list names no system field, so it is the same
-        // request as one that omits the member: the filter emits none, and a reader reports
-        // none.
+        // metrics" — the modelled `SystemField` is a plain string, so the boundary validator
+        // does not hold the list to the set a filter may emit
+        // ([`crate::state::FILTER_SYSTEM_FIELDS`]), which is the same set through either
+        // member that takes system fields. The refusal lists that set rather than only saying
+        // the value was wrong ([`crate::state::invalid_system_fields_message`]). An EMPTY list
+        // names no system field, so it is the same request as one that omits the member: the
+        // filter emits none, and a reader reports none.
         let emitted_system_fields = input.emit_system_field_dimensions.as_deref().unwrap_or(&[]);
         if emitted_system_fields
             .iter()
-            .any(|field| !crate::state::METRIC_FILTER_SYSTEM_FIELDS.contains(&field.as_str()))
+            .any(|field| !crate::state::FILTER_SYSTEM_FIELDS.contains(&field.as_str()))
         {
-            return Err(invalid(crate::state::invalid_value_message(
-                "emitSystemFieldDimensions",
-                crate::state::METRIC_FILTER_SYSTEM_FIELDS,
-            )));
+            return Err(invalid(crate::state::invalid_system_fields_message()));
         }
 
         // Every transformation this put names is held to the rules documented for one —

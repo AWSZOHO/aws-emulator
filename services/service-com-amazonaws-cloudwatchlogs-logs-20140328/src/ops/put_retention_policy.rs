@@ -215,6 +215,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The retention of a group in the class reserved for the logs AWS itself delivers is a
+        // property of that CLASS rather than something a caller sets: such a group is created
+        // with the period the class keeps what it takes in for
+        // ([`crate::state::VENDED_DELIVERY_RETENTION_IN_DAYS`]), so a put asking for another
+        // one is refused for the class and the group's retention stays as the class made it.
+        // The refusal is this service's sentence for a call that class does not support
+        // ([`crate::state::DELIVERY_LOG_CLASS_UNSUPPORTED_MESSAGE`]), answered through the
+        // validation channel this operation's own error set declares nothing for
+        // ([`crate::scaffolded::Scaffolded::validation`]).
+        if group.takes_only_vended_delivery() {
+            return Err(PutRetentionPolicyError::validation(
+                crate::state::DELIVERY_LOG_CLASS_UNSUPPORTED_MESSAGE,
+            ));
+        }
+
         // The retention is a property of the group, so a put replaces whatever retention
         // it was at and changes nothing else about it.
         group.retention_in_days = Some(input.retention_in_days);

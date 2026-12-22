@@ -272,7 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a refusal rather than an empty page. A request that names none lists the
         // account's filters across every log group.
         if let Some(name) = input.log_group_name.as_deref() {
-            let Some(group) = store.log_groups.get(name) else {
+            if !store.log_groups.contains_key(name) {
                 return Err(
                     DescribeMetricFiltersErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
@@ -281,20 +281,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into(),
                 );
-            };
+            }
             // A log group's CLASS decides which features it supports, and metric extraction
             // from ingested events is outside the subset the classes other than Standard
-            // support ("Log classes", `CreateLogGroup$logGroupClass`): such a group has no
-            // metric filters to list and none can be put on it, so a request scoped to one is
-            // refused with this service's one sentence for a feature the class does not
-            // support rather than answered with an empty page
-            // ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]). A request that
-            // names NO log group is not scoped to a class at all.
-            if group.log_group_class != crate::state::METRIC_FILTER_LOG_GROUP_CLASS {
-                return Err(DescribeMetricFiltersError::validation(
-                    crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
-                ));
-            }
+            // support ("Log classes", `CreateLogGroup$logGroupClass`) — but this operation
+            // REPORTS the filters a group holds rather than configuring one, so a group of a
+            // class that cannot carry a metric filter holds none and the read is answered with
+            // the empty page that states exactly that. What the class refuses is the PUT
+            // ([`crate::ops::put_metric_filter`]), the same way the subscription filter's read
+            // and put divide ([`crate::ops::describe_subscription_filters`]).
         }
 
         let cursor = match input.next_token.as_deref() {

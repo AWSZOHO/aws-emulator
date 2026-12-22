@@ -145,7 +145,8 @@ fn rows() -> Vec<Row> {
             class: INVALID_REQUEST,
         },
         Row {
-            case: "a subscription filter whose destination is no destination of that service",
+            case: "a subscription filter whose destination names a vendor that service \
+                   delivers to nothing in",
             stack: "logs-reason-bad-destination",
             template: json!({"Resources": {
                 "Group": {
@@ -164,7 +165,9 @@ fn rows() -> Vec<Row> {
             }})
             .to_string(),
             logical_id: "Filter",
-            sentence: "destinationArn must be the ARN of",
+            // The owning service refuses a destination ARN by its VENDOR first, naming the
+            // operation that cannot work with it and the vendor the ARN carries.
+            sentence: "cannot work with destinationArn for vendor sns",
             reported: Reported::PluginException("AWS::Logs::SubscriptionFilter"),
             class: INVALID_REQUEST,
         },

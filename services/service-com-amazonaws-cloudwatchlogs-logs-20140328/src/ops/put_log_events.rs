@@ -560,20 +560,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
         // log event can be no larger than 1 MB". (The maximum of 10,000 events per batch
         // is the modelled `len 1..10000`, already refused at the boundary.)
         //
-        // The two bounds are applied to the two sizes the documentation states them over: the
-        // per-event one to the event's MESSAGE ("each log event can be no larger than 1 MB"),
-        // and the batch one to the COUNTED size, the sum of the messages plus the per-event
-        // overhead that accounting rule charges ([`crate::state::EVENT_OVERHEAD_BYTES`]). Each
-        // refusal reports the size the service counts for what it refused — for one event its
-        // message plus that overhead — so the number a caller reads is the one AWS charges it
-        // for. A message between the limit less the overhead and the limit itself therefore
-        // passes the per-event bound and is refused by the batch bound, which is the only one
-        // its counted size breaks.
+        // The two bounds are applied to the size the service COUNTS, which is what each refusal
+        // reports: "this size is calculated as the sum of all event messages in UTF-8, plus 26
+        // bytes for each log event" ([`crate::state::EVENT_OVERHEAD_BYTES`]). The per-event bound
+        // is that accounting for ONE event — its message plus the overhead charged for it — and
+        // the batch bound is the same accounting summed over the batch, so the number a caller
+        // reads is the one AWS charges it for, and WHICH limit the refusal names is the limit the
+        // request actually broke: one event counted past the per-event limit is refused as that
+        // event, whatever the rest of the batch holds, and only a batch whose events are each
+        // inside it can break the batch bound.
         let mut batch_bytes: i64 = 0;
         for event in input.log_events.iter() {
             let message_bytes = i64::try_from(event.message.len()).unwrap_or(i64::MAX);
             let event_bytes = message_bytes.saturating_add(crate::state::EVENT_OVERHEAD_BYTES);
-            if message_bytes > MAX_EVENT_BYTES {
+            if event_bytes > MAX_EVENT_BYTES {
                 return Err(invalid(format!(
                     "Log event too large: {event_bytes} bytes exceeds limit of {MAX_EVENT_BYTES}"
                 )));

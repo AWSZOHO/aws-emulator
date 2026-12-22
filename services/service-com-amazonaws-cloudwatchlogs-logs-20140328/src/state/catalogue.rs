@@ -436,6 +436,12 @@ pub const ANOMALY_DETECTOR_LOG_GROUP_CLASS: &str = "STANDARD";
 /// outside the subset the Infrequent Access class supports.
 pub const LIVE_TAIL_LOG_GROUP_CLASS: &str = "STANDARD";
 
+/// The one log group class a DATA PROTECTION POLICY can be put on; see
+/// [`METRIC_FILTER_LOG_GROUP_CLASS`] for where the rule comes from — masking and auditing the
+/// sensitive data of ingested events is likewise outside the subset the other classes support,
+/// and the recorded refusal of a put on a Delivery-class group carries that same sentence.
+pub const DATA_PROTECTION_LOG_GROUP_CLASS: &str = "STANDARD";
+
 /// The one log group class whose stored events `GetLogEvents` and `FilterLogEvents` read
 /// back; see [`METRIC_FILTER_LOG_GROUP_CLASS`] for where the rule comes from — a log group of
 /// a class that supports only a subset of the features takes events in and is queried through
@@ -458,6 +464,33 @@ pub const LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE: &str =
 /// ([`METRIC_FILTER_LOG_GROUP_CLASS`]) because this one states who may write into the group
 /// rather than which feature it carries.
 pub const VENDED_DELIVERY_LOG_GROUP_CLASS: &str = "DELIVERY";
+
+/// How CloudWatch Logs refuses a call asking for something the class reserved for the logs AWS
+/// delivers ([`VENDED_DELIVERY_LOG_GROUP_CLASS`]) does not support at all: that class keeps what
+/// it takes in for a period of its own ([`VENDED_DELIVERY_RETENTION_IN_DAYS`]) and carries none
+/// of the configuration a caller puts on a group, so a call that would set or clear one of those
+/// is refused for the CLASS rather than for the parameter it carried.
+///
+/// Fixed text for the class: it names neither the operation, nor the log group, nor anything else
+/// the request carried, so one sentence answers every such call. Named apart from the sentence
+/// for a feature only the Standard class supports
+/// ([`LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]) because this one states which class refused,
+/// which is what the recorded refusal of such a call says.
+pub const DELIVERY_LOG_CLASS_UNSUPPORTED_MESSAGE: &str =
+    "This operation is not supported for Delivery log class";
+
+/// How CloudWatch Logs refuses a SUBSCRIPTION configured on a log group of the class reserved
+/// for the logs AWS delivers ([`VENDED_DELIVERY_LOG_GROUP_CLASS`]): such a group takes the
+/// records a delivery vends into it and forwards them to nothing, so no destination vendor is
+/// one a subscription on it could write to, and the refusal states that for the class.
+///
+/// Fixed text for the class: it names neither the destination the request carried nor its
+/// vendor, so one sentence answers every such put. Told apart from
+/// [`DELIVERY_LOG_CLASS_UNSUPPORTED_MESSAGE`] because this one refuses the DELIVERY a
+/// subscription would make rather than the operation as a whole, which is what the recorded
+/// refusal of such a put says.
+pub const DELIVERY_LOG_CLASS_VENDOR_UNSUPPORTED_MESSAGE: &str =
+    "Vendor not supported for Delivery log class";
 
 /// How CloudWatch Logs refuses a CUSTOMER's write into a log group of the class reserved for
 /// the logs AWS delivers ([`VENDED_DELIVERY_LOG_GROUP_CLASS`]): such a group takes the records
@@ -852,12 +885,29 @@ pub const MAX_METRIC_FILTERS_PER_GROUP: usize = 100;
 /// the two are counted together against this.
 pub const MAX_METRIC_FILTER_DIMENSIONS: usize = 3;
 
-/// The system fields a metric filter can emit as additional dimensions, from
-/// `PutMetricFilter$emitSystemFieldDimensions`: "Valid values are @aws.account and
-/// @aws.region." A SHORTER catalogue than a subscription filter's
-/// ([`SUBSCRIPTION_SYSTEM_FIELDS`]), which also admits `@source.log`: the two members
-/// document two different sets, so they are two constants.
-pub const METRIC_FILTER_SYSTEM_FIELDS: [&str; 2] = ["@aws.account", "@aws.region"];
+/// The system fields a filter may emit beside the log event's own, from
+/// `PutSubscriptionFilter$emitSystemFields`: "Valid values are @aws.account, @aws.region, and
+/// @source.log". ONE set for both members that take them — the subscription filter's
+/// `emitSystemFields` and the metric filter's `emitSystemFieldDimensions` — because they name
+/// the same fields of a record's source ([`RECORD_SOURCE_FIELDS`]): recorded behaviour admits
+/// `@source.log` through both, and the refusal AWS answers an unknown field with names this one
+/// set whichever member carried it ([`invalid_system_fields_message`]).
+///
+/// Spelled in the order that refusal lists them, so the sentence is rendered from the set
+/// rather than typed into a message.
+pub const FILTER_SYSTEM_FIELDS: [&str; 3] = ["@aws.region", "@aws.account", "@source.log"];
+
+/// How CloudWatch Logs refuses a list naming a system field outside the set a filter may emit
+/// ([`FILTER_SYSTEM_FIELDS`]): the fixed text states that the fields given are invalid and then
+/// lists the supported set, so a caller reads the admissible fields out of the refusal. Its one
+/// variable part is that set, which is the same whichever member carried the list, so neither
+/// member names itself in the sentence.
+pub fn invalid_system_fields_message() -> String {
+    format!(
+        "The provided system fields are invalid. The supported system fields are - [{}]",
+        FILTER_SYSTEM_FIELDS.join(", ")
+    )
+}
 
 /// The regular expression patterns one `filterPattern` may carry, from
 /// `PutMetricFilter`: "there is a quota of two regular expression patterns within a single
@@ -885,11 +935,6 @@ pub const MAX_REGEX_PATTERNS_PER_LOG_GROUP: usize = 5;
 /// with `$.path` and a space-delimited field with `$name`. See
 /// [`is_log_event_field_reference`].
 pub const FIELD_REFERENCE_PREFIX: char = '$';
-
-/// The system fields a subscription filter can emit, from
-/// `PutSubscriptionFilter$emitSystemFields`: "Valid values are @aws.account,
-/// @aws.region, and @source.log".
-pub const SUBSCRIPTION_SYSTEM_FIELDS: [&str; 3] = ["@aws.account", "@aws.region", "@source.log"];
 
 /// The fields CloudWatch Logs stamps on every record it stores to say WHERE that record
 /// came from: the account and the Region it was ingested in, the format it arrived in, and

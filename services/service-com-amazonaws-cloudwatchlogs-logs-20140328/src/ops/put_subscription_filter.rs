@@ -559,12 +559,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
                         vendor,
                     )));
                 }
+            } else if let Some(vendor) =
+                // The mirror of the same rule: a destination this service writes to DIRECTLY
+                // makes its delivery under no role at all, so a `roleArn` named for one
+                // authorises nothing and the pair is refused — the way the pair the other way
+                // round is ([`crate::state::subscription_role_refused_vendor`]).
+                crate::state::subscription_role_refused_vendor(destination_arn)
+            {
+                return Err(invalid(crate::state::destination_role_refused_message(
+                    vendor,
+                )));
             }
 
             // The destination has to be one of the kinds this operation documents as
-            // supported; the `logs` one is a logical destination created with
-            // `PutDestination`, not a log group. The ARN parses, so this is a refusal of the
-            // resource it names, not of its form.
+            // supported, asked of the ARN's VENDOR first: a service a subscription delivers to
+            // nothing in is refused for that vendor, naming the operation that cannot work with
+            // it ([`crate::state::unsupported_destination_vendor`]).
+            if let Some(vendor) = crate::state::unsupported_destination_vendor(destination_arn) {
+                return Err(invalid(
+                    crate::state::unsupported_destination_vendor_message(
+                        <Self as smithy_server_runtime::Operation>::NAME,
+                        vendor,
+                    ),
+                ));
+            }
+
+            // An ARN of a SUPPORTED vendor still has to name the kind of resource that vendor's
+            // entry gives; the `logs` one is a logical destination created with
+            // `PutDestination`, not a log group. The ARN parses and its vendor is one this
+            // operation delivers to, so this is a refusal of the resource it names, not of its
+            // form or its service.
             if !crate::state::is_subscription_destination_arn(destination_arn) {
                 return Err(invalid(format!(
                     "destinationArn must be the ARN of a {} resource",
@@ -649,29 +673,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
         // supports all CloudWatch Logs features", while the Infrequent Access and Delivery
         // classes support a subset ("Log classes", `CreateLogGroup$logGroupClass`) that
         // real-time delivery of ingested events is outside. A group in such a class cannot
-        // carry a subscription filter at all: the request names a log group this operation
-        // cannot be performed on, answered through the same validation channel the metric
-        // filter put answers that class refusal with ([`crate::scaffolded`]), which is the
-        // channel the recorded refusal of such a put carries.
+        // carry a subscription filter at all.
+        //
+        // The class reserved for the logs AWS itself delivers takes the records a delivery
+        // vends into it and forwards them nowhere, so there is no destination VENDOR a
+        // subscription on it could write to: that is refused as the invalid parameter it is,
+        // with the service's sentence for that class
+        // ([`crate::state::DELIVERY_LOG_CLASS_VENDOR_UNSUPPORTED_MESSAGE`]). Any other class
+        // outside the one that supports the feature is answered through the same validation
+        // channel the metric filter put answers that class refusal with
+        // ([`crate::scaffolded`]), which is the channel the recorded refusal of such a put
+        // carries.
+        if group.takes_only_vended_delivery() {
+            return Err(invalid(
+                crate::state::DELIVERY_LOG_CLASS_VENDOR_UNSUPPORTED_MESSAGE.to_string(),
+            ));
+        }
         if group.log_group_class != crate::state::SUBSCRIPTION_FILTER_LOG_GROUP_CLASS {
             return Err(PutSubscriptionFilterError::validation(
                 crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
             ));
         }
 
-        // "Valid values are @aws.account, @aws.region, and @source.log" — the modelled
-        // `SystemField` is a plain string, so the boundary validator does not hold the
-        // list to that catalogue. Same rule as `retentionInDays`: the refusal lists the
-        // documented set rather than only saying the value was wrong.
+        // "A list of system fields to include in the log events sent to the subscription
+        // destination" — the modelled `SystemField` is a plain string, so the boundary
+        // validator does not hold the list to the set a filter may emit
+        // ([`crate::state::FILTER_SYSTEM_FIELDS`]). The refusal lists that supported set
+        // rather than only saying the value was wrong, in the one sentence this service
+        // answers an invalid system field with, whichever member carried it
+        // ([`crate::state::invalid_system_fields_message`]).
         if let Some(fields) = input.emit_system_fields.as_deref() {
             if fields
                 .iter()
-                .any(|field| !crate::state::SUBSCRIPTION_SYSTEM_FIELDS.contains(&field.as_str()))
+                .any(|field| !crate::state::FILTER_SYSTEM_FIELDS.contains(&field.as_str()))
             {
-                return Err(invalid(crate::state::invalid_value_message(
-                    "emitSystemFields",
-                    crate::state::SUBSCRIPTION_SYSTEM_FIELDS,
-                )));
+                return Err(invalid(crate::state::invalid_system_fields_message()));
             }
         }
 

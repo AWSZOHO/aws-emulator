@@ -223,16 +223,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A log group's CLASS decides which features it supports, and real-time delivery of
         // ingested events is outside the subset the classes other than Standard support ("Log
-        // classes", `CreateLogGroup$logGroupClass`): such a group has no subscription filters
-        // to list and none can be put on it, so a request scoped to one is refused with this
-        // service's one sentence for a feature the class does not support rather than
-        // answered with an empty page
-        // ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]).
-        if group.log_group_class != crate::state::SUBSCRIPTION_FILTER_LOG_GROUP_CLASS {
-            return Err(DescribeSubscriptionFiltersError::validation(
-                crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
-            ));
-        }
+        // classes", `CreateLogGroup$logGroupClass`) — but this operation REPORTS the filters a
+        // group holds rather than configuring one: a group of a class that cannot carry a
+        // subscription filter holds none, so the read is answered with the empty page that
+        // states exactly that. What the class refuses is the PUT
+        // ([`crate::ops::put_subscription_filter`]); recorded behaviour shows the read of such a
+        // group served.
 
         let cursor = match input.next_token.as_deref() {
             Some(token) => {

@@ -166,6 +166,62 @@ fn identifier_name(entry: &str) -> &str {
         .unwrap_or(entry)
 }
 
+/// Whether `entry` names a MANAGED data identifier the way a policy document has to name one:
+/// the published ARN form, `arn:aws:dataprotection::aws:data-identifier/<name>`, with a name
+/// behind the prefix.
+///
+/// The ARN is what a `DataIdentifier` array carries for a managed identifier — "the
+/// `DataIdentifer` array lists the types of sensitive data that you want to mask", each listed
+/// by its ARN — so an entry written as the bare name of a managed identifier, however well
+/// published that name is, names no data identifier. A CUSTOM data identifier is the other way
+/// round: the document DECLARES it, under a name of the caller's own, and the array then
+/// references that name, so a document's own declarations are what tell the two apart
+/// ([`custom_data_identifier_names`], [`super::check_data_protection_policy_document`]).
+///
+/// Which managed identifiers EXIST is still not this service's to judge: only the form of the
+/// name is.
+pub fn is_data_identifier_arn(entry: &str) -> bool {
+    entry
+        .strip_prefix(MANAGED_DATA_IDENTIFIER_PREFIX)
+        .is_some_and(|name| !name.is_empty())
+}
+
+/// The names a policy document DECLARES custom data identifiers under, which its
+/// `DataIdentifier` arrays may then reference instead of an ARN: the `Name` of each entry of
+/// the document's `Configuration.CustomDataIdentifier` array.
+///
+/// A declaration the document does not carry declares nothing, so a document with no
+/// configuration block names no custom identifier and every entry of its arrays has to be the
+/// ARN of a managed one.
+pub fn custom_data_identifier_names(document: &serde_json::Value) -> Vec<String> {
+    document
+        .get("Configuration")
+        .and_then(|configuration| configuration.get("CustomDataIdentifier"))
+        .and_then(serde_json::Value::as_array)
+        .map(|declared| {
+            declared
+                .iter()
+                .filter_map(|identifier| {
+                    identifier
+                        .get("Name")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The refusal for a `DataIdentifier` entry that names neither the ARN of a managed data
+/// identifier ([`is_data_identifier_arn`]) nor a custom one the document declares
+/// ([`custom_data_identifier_names`]): the sentence this surface states each of a policy
+/// document's own rules with, naming the member and the entry the document wrote, so a caller
+/// reads which of its identifiers it has to spell as an ARN.
+pub fn invalid_data_identifier_message(entry: &str) -> String {
+    format!("the DataIdentifier '{entry}' in policyDocument must be the ARN of a data identifier")
+}
+
 /// What a match of one selected identifier is judged by: the identifier itself, the
 /// expression it matched, and whatever else the identifier requires of a match
 /// ([`DetectedIdentifier::check`]).

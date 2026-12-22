@@ -37,7 +37,8 @@ use crate::delivery_identity_authorization::statement;
 use crate::delivery_role_trust_spellings::trust;
 use crate::harness::{base_ms, error_code};
 use crate::log_group_class_features::{
-    CLASS_REFUSAL_CODE, CLASS_REFUSAL_MESSAGE, FULL_FEATURE_CLASS, LOG_GROUP_CLASSES,
+    CLASS_REFUSAL_CODE, CLASS_REFUSAL_MESSAGE, DELIVERY_CLASS_VENDOR_REFUSAL_CODE,
+    DELIVERY_CLASS_VENDOR_REFUSAL_MESSAGE, FULL_FEATURE_CLASS, LOG_GROUP_CLASSES,
     VENDED_DELIVERY_CLASS,
 };
 use crate::subscription_fan_out::{
@@ -293,14 +294,24 @@ async fn only_a_standard_class_group_subscribes_and_delivers() {
                 status, 400,
                 "case {case}: a put on the {held} class is refused, got {status} {answered}"
             );
+            // The class reserved for vended delivery forwards the records it takes in to
+            // nothing, so a put on it is refused for the DESTINATION rather than for the
+            // operation the class does not support.
+            let (expected_code, expected_message) = if held == VENDED_DELIVERY_CLASS {
+                (
+                    DELIVERY_CLASS_VENDOR_REFUSAL_CODE,
+                    DELIVERY_CLASS_VENDOR_REFUSAL_MESSAGE,
+                )
+            } else {
+                (CLASS_REFUSAL_CODE, CLASS_REFUSAL_MESSAGE)
+            };
             assert_eq!(
                 (
                     error_code(&answered).as_str(),
                     answered["message"].as_str()
                 ),
-                (CLASS_REFUSAL_CODE, Some(CLASS_REFUSAL_MESSAGE)),
-                "case {case}: expected {CLASS_REFUSAL_CODE} {CLASS_REFUSAL_MESSAGE:?}, got \
-                 {answered}"
+                (expected_code, Some(expected_message)),
+                "case {case}: expected {expected_code} {expected_message:?}, got {answered}"
             );
         }
 

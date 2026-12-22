@@ -28,14 +28,12 @@ const MAX_FILTERS_PER_GROUP: usize = 100;
 const MAX_DIMENSIONS: usize = 3;
 
 /// The system fields a metric filter may emit as additional dimensions. Source:
-/// `PutMetricFilter$emitSystemFieldDimensions` — "Valid values are @aws.account and
-/// @aws.region".
-const SYSTEM_FIELD_DIMENSIONS: [&str; 2] = ["@aws.account", "@aws.region"];
-
-/// A system field a SUBSCRIPTION filter may emit but a metric filter may not. Source:
-/// `PutSubscriptionFilter$emitSystemFields` admits `@source.log`;
-/// `PutMetricFilter$emitSystemFieldDimensions` does not list it.
-const SUBSCRIPTION_ONLY_SYSTEM_FIELD: &str = "@source.log";
+/// `PutSubscriptionFilter$emitSystemFields` — "Valid values are @aws.account, @aws.region, and
+/// @source.log" — the one set both members that take system fields are held to, as recorded
+/// behaviour admits `@source.log` through either and AWS's refusal of an unknown field lists
+/// all three. (`PutMetricFilter$emitSystemFieldDimensions`'s own prose names only the first
+/// two; the behaviour is the wider set.)
+const SYSTEM_FIELD_DIMENSIONS: [&str; 3] = ["@aws.region", "@aws.account", "@source.log"];
 
 /// The regular expression patterns one filter pattern may carry. Source:
 /// `PutMetricFilter` — "there is a quota of two regular expression patterns within a
@@ -589,7 +587,7 @@ fn dimension_cases() -> Vec<DimensionCase> {
             accepted: false,
         },
         DimensionCase {
-            case: "two dimensions and both emitted system fields, one past the budget",
+            case: "two dimensions and every emitted system field, past the budget",
             dimensions: vec![("A", selector(0)), ("B", selector(1))],
             default_value: None,
             system_fields: SYSTEM_FIELD_DIMENSIONS.to_vec(),
@@ -696,9 +694,8 @@ async fn dimension_rules_are_enforced() {
     }
 }
 
-/// `emitSystemFieldDimensions` is held to the catalogue its own documentation enumerates —
-/// including refusing the one system field a SUBSCRIPTION filter may emit and a metric
-/// filter may not.
+/// `emitSystemFieldDimensions` is held to the catalogue of system fields a filter may emit —
+/// every field of that set is accepted and echoed, and anything outside it is refused.
 #[tokio::test]
 async fn emit_system_field_dimensions_follow_the_catalogue() {
     let logs = Logs::new();
@@ -708,6 +705,7 @@ async fn emit_system_field_dimensions_follow_the_catalogue() {
     for (index, fields) in [
         vec![SYSTEM_FIELD_DIMENSIONS[0]],
         vec![SYSTEM_FIELD_DIMENSIONS[1]],
+        vec![SYSTEM_FIELD_DIMENSIONS[2]],
         SYSTEM_FIELD_DIMENSIONS.to_vec(),
     ]
     .iter()
@@ -726,8 +724,8 @@ async fn emit_system_field_dimensions_follow_the_catalogue() {
     }
 
     for fields in [
-        vec![SUBSCRIPTION_ONLY_SYSTEM_FIELD],
-        vec![SYSTEM_FIELD_DIMENSIONS[0], SUBSCRIPTION_ONLY_SYSTEM_FIELD],
+        vec!["@source.host"],
+        vec![SYSTEM_FIELD_DIMENSIONS[0], "@aws.principal"],
         vec!["@aws.Account"],
         vec!["accountId"],
     ] {

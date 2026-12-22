@@ -13,12 +13,13 @@
 //! report the size the service COUNTS, which is each event's UTF-8 message plus the
 //! documented 26 bytes of per-event overhead, against the documented limit:
 //!
-//! * one event whose message exceeds the per-event limit is `Log event too large: <size>
-//!   bytes exceeds limit of 1048576`, where `<size>` is that event's counted size;
-//! * a batch whose counted size exceeds the limit is `Upload too large: <size> bytes exceeds
-//!   limit of 1048576`, where `<size>` is the counted size of the whole batch — so a message
-//!   between the limit less the overhead and the limit itself, whose MESSAGE is inside the
-//!   per-event bound but whose COUNTED size is not, is refused as the batch;
+//! * one event whose COUNTED size exceeds the per-event limit is `Log event too large: <size>
+//!   bytes exceeds limit of 1048576`, where `<size>` is that event's counted size — so a
+//!   message between the limit less the overhead and the limit itself, which the accounting
+//!   counts past the limit, is refused as that EVENT;
+//! * a batch of events each inside the per-event limit whose counted size exceeds the limit is
+//!   `Upload too large: <size> bytes exceeds limit of 1048576`, where `<size>` is the counted
+//!   size of the whole batch;
 //! * a batch whose events INSIDE the ingestion window span more than 24 hours is refused —
 //!   "for valid events (within 14 days in the past to 2 hours in future), the time span in a
 //!   single batch cannot exceed 24 hours. Otherwise, the operation fails" — while events the
@@ -75,13 +76,20 @@ async fn stored(logs: &Logs, group: &str, stream: &str) -> Vec<String> {
     messages(&page)
 }
 
-/// One event whose message is over the per-event limit is refused with the size the service
-/// counts for it — the message plus the per-event overhead — whatever else the batch carries,
-/// and nothing of the batch is stored.
+/// One event whose COUNTED size — its message plus the per-event overhead — is over the
+/// per-event limit is refused with that counted size, whatever else the batch carries, and
+/// nothing of the batch is stored.
 #[tokio::test]
 async fn an_event_over_the_per_event_limit_is_refused_with_its_counted_size() {
-    // (case, message length in bytes)
-    let cases: [(&str, usize); 4] = [
+    // (case, message length in bytes). The rows span how far the counted size reaches past the
+    // limit, from the first message the accounting counts past it — the limit less the overhead,
+    // plus one — upwards.
+    let cases: [(&str, usize); 6] = [
+        (
+            "one byte over the counted limit",
+            MAX_BYTES - EVENT_OVERHEAD + 1,
+        ),
+        ("a message exactly at the limit", MAX_BYTES),
         ("one byte over the limit", MAX_BYTES + 1),
         ("a kilobyte over the limit", MAX_BYTES + 1_000),
         ("the overhead over the limit", MAX_BYTES + EVENT_OVERHEAD),
@@ -129,20 +137,17 @@ async fn an_event_over_the_per_event_limit_is_refused_with_its_counted_size() {
 /// accepted.
 #[tokio::test]
 async fn a_batch_over_the_counted_limit_is_refused_with_its_counted_size() {
-    // (case, [message length per event]) — each event inside the per-event limit, so what
-    // the batch breaks is the batch bound.
-    let over: [(&str, Vec<usize>); 5] = [
-        // One event counted at exactly one byte over: the message is the limit less the
-        // per-event overhead, plus one.
+    // (case, [message length per event]) — each event's counted size inside the per-event
+    // limit, so what the batch breaks is the batch bound.
+    let over: [(&str, Vec<usize>); 4] = [
+        // Two events each counted well inside the per-event limit, one byte of counted size
+        // over the batch limit between them.
         (
-            "one event, one byte over the counted limit",
-            vec![MAX_BYTES - EVENT_OVERHEAD + 1],
-        ),
-        // The message exactly at the per-event limit: inside that bound, so what it breaks
-        // is the batch bound its counted size exceeds.
-        (
-            "one event whose message is exactly the per-event limit",
-            vec![MAX_BYTES],
+            "two events, one byte over the counted limit between them",
+            vec![
+                MAX_BYTES / 2,
+                MAX_BYTES - MAX_BYTES / 2 - 2 * EVENT_OVERHEAD + 1,
+            ],
         ),
         ("two half-limit events", vec![MAX_BYTES / 2; 2]),
         ("three events", vec![400_000; 3]),

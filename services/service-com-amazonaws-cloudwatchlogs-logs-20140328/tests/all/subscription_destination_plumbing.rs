@@ -254,9 +254,10 @@ async fn the_documented_cross_account_flow_is_accepted() {
 }
 
 /// `roleArn` is required for exactly the destination classes CloudWatch Logs delivers to by
-/// assuming it. The table spans every destination class the operation documents, in this
-/// account and in another, and every class is also put WITH a role to show the member stays
-/// optional where it is not required.
+/// assuming it, and REFUSED for the one class it writes to directly. The table spans every
+/// destination class the operation documents, in this account and in another, and every class
+/// that takes a role is also put WITH one to show the member stays optional where it is not
+/// required.
 #[tokio::test]
 async fn a_role_is_required_only_where_the_delivery_assumes_one() {
     let logs = Logs::new();
@@ -292,51 +293,62 @@ async fn a_role_is_required_only_where_the_delivery_assumes_one() {
     )
     .await;
 
-    // (case, destinationArn, whether a put without roleArn is refused).
-    let rows: Vec<(&str, String, bool)> = vec![
+    // (case, destinationArn, whether a put without roleArn is refused, whether a put WITH one
+    // is accepted). A Lambda function is invoked by this service itself, so its delivery is
+    // made under no role and naming one is refused; a logical destination carries the role
+    // `PutDestination` gave it, so a role is optional there rather than refused.
+    let rows: Vec<(&str, String, bool, bool)> = vec![
         (
             "a Kinesis stream in another account",
             other_account_arn("kinesis", "stream/log-events"),
+            true,
             true,
         ),
         (
             "a Kinesis stream in this account",
             own_account_arn("kinesis", "stream/log-events"),
             true,
+            true,
         ),
         (
             "a Firehose delivery stream in another account",
             other_account_arn("firehose", "deliverystream/log-events"),
+            true,
             true,
         ),
         (
             "a Firehose delivery stream in this account",
             own_account_arn("firehose", "deliverystream/log-events"),
             true,
+            true,
         ),
         (
             "a Lambda function in this account",
             own_account_arn("lambda", "function:log-consumer"),
+            false,
             false,
         ),
         (
             "a logical destination in this account",
             own_account_arn("logs", &format!("destination:{same_account_destination}")),
             false,
+            true,
         ),
         (
             "a logical destination in another account",
             other_account_arn("logs", "destination:cross-account-destination"),
             false,
+            true,
         ),
         (
             "a logical destination whose name carries separators",
             other_account_arn("logs", "destination:team/one.dest-2_final"),
             false,
+            true,
         ),
     ];
 
-    for (case, destination, needs_role) in &rows {
+    for (case, destination, needs_role, takes_role) in &rows {
         let body = put_filter_body(group, name, destination, None);
         if *needs_role {
             let (code, message) = logs.refusal(PUT_FILTER, &body).await;
@@ -373,13 +385,29 @@ async fn a_role_is_required_only_where_the_delivery_assumes_one() {
             .await;
         }
 
-        // Whether or not the class requires one, a put that DOES pass a role is accepted
-        // and reports it back.
-        logs.ok(
-            PUT_FILTER,
-            &put_filter_body(group, name, destination, Some(&role)),
-        )
-        .await;
+        // A class that takes a role is accepted with one and reports it back; the class whose
+        // delivery is made under none refuses the pair instead, naming the vendor it would
+        // have written to, and stores nothing.
+        let with_role = put_filter_body(group, name, destination, Some(&role));
+        if !takes_role {
+            let (code, message) = logs.refusal(PUT_FILTER, &with_role).await;
+            assert_eq!(
+                code, INVALID_PARAMETER,
+                "case {case:?}: a delivery made under no role refuses one, got {code} {message}"
+            );
+            assert_eq!(
+                message, "destinationArn for vendor lambda cannot be used with roleArn",
+                "case {case:?}: the refusal names the vendor and the member, got {message:?}"
+            );
+            let stored = filter_names(&logs, group).await;
+            assert_eq!(
+                stored,
+                Vec::<String>::new(),
+                "case {case:?}: a refused put stores nothing, got {stored:?}"
+            );
+            continue;
+        }
+        logs.ok(PUT_FILTER, &with_role).await;
         let found = filter_of(&logs, group, name).await;
         assert_eq!(
             found.get("roleArn").and_then(Value::as_str),

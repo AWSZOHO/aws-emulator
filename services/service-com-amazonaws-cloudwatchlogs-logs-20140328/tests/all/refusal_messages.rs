@@ -9,7 +9,8 @@
 //! * a refusal of a value outside the set a member's own documentation enumerates
 //!   declares the value invalid and then LISTS THAT SET, so the refusal tells a caller
 //!   which values it may use (`PutRetentionPolicy$retentionInDays`,
-//!   `PutSubscriptionFilter$emitSystemFields`).
+//!   `PutSubscriptionFilter$emitSystemFields`, whose refusal lists the supported system
+//!   fields).
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a
@@ -33,10 +34,10 @@ const RETENTIONS: [i64; 22] = [
     3288, 3653,
 ];
 
-/// The system fields a subscription filter may emit. Source:
-/// `PutSubscriptionFilter$emitSystemFields` — "Valid values are @aws.account,
-/// @aws.region, and @source.log".
-const SYSTEM_FIELDS: [&str; 3] = ["@aws.account", "@aws.region", "@source.log"];
+/// The system fields a filter may emit. Source: `PutSubscriptionFilter$emitSystemFields` —
+/// "Valid values are @aws.account, @aws.region, and @source.log" — spelled in the order the
+/// refusal of an unknown one lists them.
+const SYSTEM_FIELDS: [&str; 3] = ["@aws.region", "@aws.account", "@source.log"];
 
 /// Policy name forms spanning the class `PolicyName` admits: the model gives the shape
 /// no pattern and no length bound, so the class is "any string" — a single character, a
@@ -323,7 +324,7 @@ async fn invalid_system_field_refusals_list_the_documented_values() {
     let role = "arn:aws:iam::123456789012:role/CWLtoKinesisRole";
 
     let expected = format!(
-        "Invalid emitSystemFields value. Valid values are: [{}]",
+        "The provided system fields are invalid. The supported system fields are - [{}]",
         SYSTEM_FIELDS.join(", ")
     );
 

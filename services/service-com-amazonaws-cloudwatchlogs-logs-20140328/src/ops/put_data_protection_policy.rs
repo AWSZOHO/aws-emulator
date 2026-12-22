@@ -251,6 +251,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A log group's CLASS decides which features it supports: "the Standard log class
+        // supports all CloudWatch Logs features", while the other classes support a subset
+        // ("Log classes", `CreateLogGroup$logGroupClass`) that masking and auditing the
+        // sensitive data of ingested events is outside. A group in such a class cannot carry a
+        // data protection policy at all: the request names a log group this operation cannot be
+        // performed on, answered with this service's one sentence for a feature only the
+        // Standard class supports ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]),
+        // through the validation channel this operation's own error set declares nothing for
+        // ([`crate::scaffolded::Scaffolded::validation`]) — the channel the recorded refusal of
+        // such a put carries.
+        if group.log_group_class != crate::state::DATA_PROTECTION_LOG_GROUP_CLASS {
+            return Err(PutDataProtectionPolicyError::validation(
+                crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,
+            ));
+        }
+
         // The put replaces whatever policy that group holds, and the document is stored
         // exactly as it arrived: AWS reports it back unchanged.
         let now = crate::state::now_ms();

@@ -11,7 +11,8 @@
 //! in Amazon S3 or Amazon Data Firehose" (`CreateLogGroup$logGroupClass`), so a log group of
 //! that class takes the records a vended-log delivery puts there and NO write a customer makes
 //! — neither a log stream created in it nor a batch ingested into one — and the class keeps
-//! what it takes in for a retention of its own, which every read of the group echoes.
+//! what it takes in for a retention of its own, which every read of the group echoes and which
+//! no retention call of a caller's replaces.
 //!
 //! The tables span what the rule generalises over: which class the group is in (each value of
 //! the model's `LogGroupClass`, and the default a create naming none gets), which write is
@@ -239,33 +240,66 @@ async fn the_class_decides_the_retention_a_group_is_created_with() {
     }
 }
 
+/// The code and sentence a retention call on a group of the class reserved for vended delivery
+/// is refused with: that class keeps what it takes in for its own period, so neither setting
+/// nor clearing a retention on such a group is supported. Stated here independently of the
+/// crate under test.
+const RETENTION_REFUSAL_CODE: &str = "ValidationException";
+const RETENTION_REFUSAL_MESSAGE: &str = "This operation is not supported for Delivery log class";
+
 /// RULE: a retention a caller PUTS on a log group replaces the one its class was created with,
-/// and the group echoes what it now holds — the class decides only what a create leaves there.
+/// and the group echoes what it now holds — except on the class reserved for vended delivery,
+/// whose retention is the class's own: both the put and the delete are refused there and the
+/// retention the class gave the group stays on it.
 #[tokio::test]
 async fn a_put_retention_replaces_the_one_the_class_was_created_with() {
     let logs = Logs::new();
-    // Every retention here is one the documented catalogue admits (`Days`: 1, 3, 5, 7, 14,
-    // 30, …, 3653), spanning its two ends and a value inside it.
-    for (class, days) in [
-        (VENDED_DELIVERY_CLASS, 1),
-        (VENDED_DELIVERY_CLASS, 3653),
-        ("STANDARD", 30),
+    // (class, the retention asked for, whether the class takes a caller's retention). Every
+    // retention here is one the documented catalogue admits (`Days`: 1, 3, 5, 7, 14, 30, …,
+    // 3653), spanning its two ends and a value inside it.
+    for (class, days, takes_a_retention) in [
+        (VENDED_DELIVERY_CLASS, 1, false),
+        (VENDED_DELIVERY_CLASS, 3653, false),
+        ("STANDARD", 30, true),
+        ("INFREQUENT_ACCESS", 7, true),
     ] {
         let group = format!("/put-retention/{}-{days}", class.to_lowercase());
         create_group(&logs, &group, Some(class)).await;
-        logs.ok(
-            "PutRetentionPolicy",
-            &json!({"logGroupName": group, "retentionInDays": days}),
-        )
-        .await;
+        let put = json!({"logGroupName": group, "retentionInDays": days});
+        let expected = if takes_a_retention {
+            logs.ok("PutRetentionPolicy", &put).await;
+            Some(days)
+        } else {
+            // Both calls that would change the retention are refused, with the one sentence
+            // the class answers an unsupported call with.
+            for operation in ["PutRetentionPolicy", "DeleteRetentionPolicy"] {
+                let body = if operation == "PutRetentionPolicy" {
+                    put.clone()
+                } else {
+                    json!({"logGroupName": group})
+                };
+                let (code, message) = logs.refusal(operation, &body).await;
+                assert_eq!(
+                    code, RETENTION_REFUSAL_CODE,
+                    "case {class}/{days} ({operation}): expected {RETENTION_REFUSAL_CODE}, got \
+                     {code} ({message})"
+                );
+                assert_eq!(
+                    message, RETENTION_REFUSAL_MESSAGE,
+                    "case {class}/{days} ({operation}): expected \
+                     {RETENTION_REFUSAL_MESSAGE:?}, got {message:?}"
+                );
+            }
+            Some(VENDED_DELIVERY_RETENTION_IN_DAYS)
+        };
         let reported = logs
             .describe_group(&group)
             .await
             .unwrap_or_else(|| panic!("case {class}/{days}: the group is there"));
         assert_eq!(
             reported.get("retentionInDays").and_then(Value::as_i64),
-            Some(days),
-            "case {class}/{days}: the put retention is the one echoed, got {reported}"
+            expected,
+            "case {class}/{days}: expected the retention {expected:?}, got {reported}"
         );
     }
 }

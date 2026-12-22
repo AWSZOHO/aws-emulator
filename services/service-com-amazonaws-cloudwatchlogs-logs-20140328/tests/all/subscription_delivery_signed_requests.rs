@@ -43,7 +43,8 @@ use crate::delivery_identity_authorization::{form_encode, statement};
 use crate::delivery_role_trust_spellings::trust;
 use crate::harness::{base_ms, error_code, REGION};
 use crate::log_group_class_features::{
-    CLASS_REFUSAL_CODE, CLASS_REFUSAL_MESSAGE, FULL_FEATURE_CLASS, LOG_GROUP_CLASSES,
+    CLASS_REFUSAL_CODE, CLASS_REFUSAL_MESSAGE, DELIVERY_CLASS_VENDOR_REFUSAL_CODE,
+    DELIVERY_CLASS_VENDOR_REFUSAL_MESSAGE, FULL_FEATURE_CLASS, LOG_GROUP_CLASSES,
     VENDED_DELIVERY_CLASS,
 };
 use crate::subscription_fan_out::{CONTROL_MESSAGE, DATA_MESSAGE};
@@ -531,14 +532,24 @@ async fn only_a_standard_class_group_subscribes_and_delivers_when_signed() {
                 "case {case}: a signed put on the {held} class is served, got {status} {answered}"
             );
         } else {
+            // The class reserved for vended delivery forwards nothing, so its put is refused
+            // for the DESTINATION the request named rather than for the operation.
+            let (expected_code, expected_message) = if held == VENDED_DELIVERY_CLASS {
+                (
+                    DELIVERY_CLASS_VENDOR_REFUSAL_CODE,
+                    DELIVERY_CLASS_VENDOR_REFUSAL_MESSAGE,
+                )
+            } else {
+                (CLASS_REFUSAL_CODE, CLASS_REFUSAL_MESSAGE)
+            };
             assert_eq!(
                 (
                     status,
                     error_code(&answered).as_str(),
                     answered["message"].as_str()
                 ),
-                (400, CLASS_REFUSAL_CODE, Some(CLASS_REFUSAL_MESSAGE)),
-                "case {case}: expected 400 {CLASS_REFUSAL_CODE} {CLASS_REFUSAL_MESSAGE:?}, got \
+                (400, expected_code, Some(expected_message)),
+                "case {case}: expected 400 {expected_code} {expected_message:?}, got \
                  {status} {answered}"
             );
         }
@@ -716,9 +727,9 @@ async fn a_signed_flow_configures_a_filter_and_delivers_its_events() {
         (CLASS_REFUSAL_CODE, Some(CLASS_REFUSAL_MESSAGE)),
         "case {case}: expected {CLASS_REFUSAL_CODE} {CLASS_REFUSAL_MESSAGE:?}, got {answered}"
     );
-    // What that group holds is not readable through the filter enumeration either — the same
-    // class gate answers it ([`crate::log_group_class_features`]) — so the absence of a stored
-    // filter is read where a consumer reads it: off the destination, below.
+    // The refused put stored nothing, which the filter enumeration of that group states: the
+    // read reports what the group holds, so it answers an empty list rather than refusing for
+    // the class ([`crate::log_group_class_features`]).
     let (status, enumerated) = aws
         .call(
             "logs",
@@ -730,12 +741,11 @@ async fn a_signed_flow_configures_a_filter_and_delivers_its_events() {
     assert_eq!(
         (
             status,
-            error_code(&enumerated).as_str(),
-            enumerated["message"].as_str()
+            enumerated["subscriptionFilters"].as_array().map(Vec::len)
         ),
-        (400, CLASS_REFUSAL_CODE, Some(CLASS_REFUSAL_MESSAGE)),
-        "case {case}: the enumeration of that group's filters carries the same class refusal, \
-         got {status} {enumerated}"
+        (200, Some(0)),
+        "case {case}: the enumeration of that group's filters reports none, got {status} \
+         {enumerated}"
     );
 
     // The refused group's batch is ingested FIRST, the served group's after it, so the served

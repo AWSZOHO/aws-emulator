@@ -182,6 +182,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A group in the class reserved for the logs AWS itself delivers keeps what it takes in
+        // for the period that CLASS states, not for one a caller chose, so there is no
+        // caller-set retention on it to clear: the call is refused for the class, with the same
+        // sentence a put of a retention on such a group is refused with
+        // ([`crate::state::DELIVERY_LOG_CLASS_UNSUPPORTED_MESSAGE`]), and the retention the
+        // class gave the group stays on it.
+        if group.takes_only_vended_delivery() {
+            return Err(DeleteRetentionPolicyError::validation(
+                crate::state::DELIVERY_LOG_CLASS_UNSUPPORTED_MESSAGE,
+            ));
+        }
+
         // "Log events do not expire if they belong to log groups without a retention
         // policy": clearing the retention puts the group back in the state a brand-new
         // group is in, and touches nothing else about it. A group that already holds no

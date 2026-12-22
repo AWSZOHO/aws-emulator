@@ -10,12 +10,15 @@
 //! while the other classes support a subset of them
 //! (`CreateLogGroup$logGroupClass`), so a call asking for a feature the group's class does
 //! not support is REFUSED as invalid on that resource and stores nothing — while the same
-//! call on a Standard class group is served and the resource it created reads back.
+//! call on a Standard class group is served and the resource it created reads back. The READ
+//! of such a feature is not the call the class refuses: a group of a class that carries none
+//! of the feature's resources is reported with an empty page.
 //!
 //! The table spans what the rule generalises over: which class the group was created in
 //! (each value of the model's `LogGroupClass`, including the default a create that names
 //! none gets), and which feature the call asks for — one feature per operation that
-//! configures it.
+//! configures it — with the class reserved for vended delivery answering its own sentence
+//! where the feature it refuses is the delivery a subscription would make.
 
 use serde_json::{json, Value};
 
@@ -51,6 +54,17 @@ pub(crate) const CLASS_REFUSAL_CODE: &str = "ValidationException";
 pub(crate) const CLASS_REFUSAL_MESSAGE: &str =
     "This operation is only supported on the Standard log class.";
 
+/// The code a SUBSCRIPTION filter put on a group of the class reserved for the logs AWS itself
+/// delivers is refused with: that class forwards the records it takes in to nothing, so the
+/// destination the put names is a parameter the class cannot work with rather than an operation
+/// the class does not support.
+pub(crate) const DELIVERY_CLASS_VENDOR_REFUSAL_CODE: &str = "InvalidParameterException";
+
+/// The whole sentence that refusal carries: fixed text for the class, carrying nothing of the
+/// request. Stated here independently of the crate under test.
+pub(crate) const DELIVERY_CLASS_VENDOR_REFUSAL_MESSAGE: &str =
+    "Vendor not supported for Delivery log class";
+
 /// One feature a log group carries, and the calls that configure and read it.
 struct Feature {
     /// The feature, named in every assertion.
@@ -62,6 +76,10 @@ struct Feature {
     /// The reader that reports it, and the member of its response the configured resource is
     /// listed under.
     read: (&'static str, &'static str),
+    /// The code and sentence the configuring call is refused with on a group of the class
+    /// reserved for vended delivery, where that class answers its own refusal rather than the
+    /// one every other unsupported class answers.
+    vended_delivery_refusal: Option<(&'static str, &'static str)>,
 }
 
 /// The features under test: the two whose configuration this class gate decides.
@@ -82,6 +100,7 @@ fn features() -> Vec<Feature> {
                 })
             },
             read: ("DescribeMetricFilters", "metricFilters"),
+            vended_delivery_refusal: None,
         },
         Feature {
             case: "a subscription filter",
@@ -99,6 +118,13 @@ fn features() -> Vec<Feature> {
                 })
             },
             read: ("DescribeSubscriptionFilters", "subscriptionFilters"),
+            // A subscription on a group of the vended-delivery class is refused for the
+            // DESTINATION it names: that class forwards nothing, so no vendor is one it could
+            // write to.
+            vended_delivery_refusal: Some((
+                DELIVERY_CLASS_VENDOR_REFUSAL_CODE,
+                DELIVERY_CLASS_VENDOR_REFUSAL_MESSAGE,
+            )),
         },
     ]
 }
@@ -113,21 +139,17 @@ async fn configured_count(logs: &Logs, group: &str, feature: &Feature) -> usize 
         .map_or(0, Vec::len)
 }
 
-/// Assert the feature's reader refuses `group` as well: a class that does not support the
-/// feature has none of its resources to report, so the read is refused rather than answered
-/// with an empty page.
-async fn reader_is_refused(logs: &Logs, group: &str, feature: &Feature, case: &str) {
-    let (operation, _) = feature.read;
-    let (code, message) = logs
-        .refusal(operation, &json!({"logGroupName": group}))
-        .await;
+/// Assert the feature's reader answers `group` with an EMPTY page: a class that does not
+/// support the feature carries none of its resources, and the read reports what the group holds
+/// rather than refusing for the class — what the class refuses is the call that CONFIGURES one.
+async fn reader_reports_nothing(logs: &Logs, group: &str, feature: &Feature, case: &str) {
+    let held = configured_count(logs, group, feature).await;
     assert_eq!(
-        code, CLASS_REFUSAL_CODE,
-        "case {case:?} ({operation}): expected {CLASS_REFUSAL_CODE}, got {code} ({message})"
-    );
-    assert_eq!(
-        message, CLASS_REFUSAL_MESSAGE,
-        "case {case:?} ({operation}): expected {CLASS_REFUSAL_MESSAGE:?}, got {message:?}"
+        held,
+        0,
+        "case {case:?} ({}): the read reports no resource of a class that carries none, got \
+         {held} of them",
+        feature.read.0
     );
 }
 
@@ -310,17 +332,22 @@ async fn a_feature_is_configured_only_on_a_class_that_supports_it() {
             }
 
             let (code, message) = logs.refusal(feature.configure, &body).await;
+            let (expected_code, expected_message) = match feature.vended_delivery_refusal {
+                Some(refusal) if held == VENDED_DELIVERY_CLASS => refusal,
+                _ => (CLASS_REFUSAL_CODE, CLASS_REFUSAL_MESSAGE),
+            };
             assert_eq!(
-                code, CLASS_REFUSAL_CODE,
-                "case {case:?}: expected {CLASS_REFUSAL_CODE}, got {code} ({message})"
+                code, expected_code,
+                "case {case:?}: expected {expected_code}, got {code} ({message})"
             );
             assert_eq!(
-                message, CLASS_REFUSAL_MESSAGE,
-                "case {case:?}: expected {CLASS_REFUSAL_MESSAGE:?}, got {message:?}"
+                message, expected_message,
+                "case {case:?}: expected {expected_message:?}, got {message:?}"
             );
-            // The whole feature is unavailable on the class, so its reader is refused the
-            // same way rather than reporting an empty page.
-            reader_is_refused(&logs, &group, &feature, &case).await;
+            // The whole feature is unavailable on the class, so its reader reports none of its
+            // resources — an empty page rather than a refusal, since a read states what the
+            // group holds.
+            reader_reports_nothing(&logs, &group, &feature, &case).await;
             // And nothing of it was stored: the group's own projection reports no filter.
             let reported = logs
                 .describe_group(&group)

@@ -1243,12 +1243,17 @@ pub struct DataProtectionPolicyShape {
 /// * "Specify the data protection policy, in JSON" — and "This policy must include two
 ///   JSON blocks", so the document is a JSON object carrying a `Statement` array;
 /// * "The first block must include both a `DataIdentifer` array and an `Operation`
-///   property with an `Audit` action", and "This `Audit` action must contain a
-///   `FindingsDestination` object";
+///   property with an `Audit` action", whose `FindingsDestination` object lists where the
+///   findings go and which a document may leave out ("you can OPTIONALLY use that
+///   `FindingsDestination` object to list one or more destinations to send audit findings to");
 /// * "The second block must include both a `DataIdentifer` array and an `Operation`
 ///   property with an `Deidentify` action", which "must contain the `"MaskConfig": {}`
 ///   object. The `"MaskConfig": {}` object must be empty";
-/// * "The contents of the two `DataIdentifer` arrays must match exactly";
+/// * "The contents of the two `DataIdentifer` arrays must match exactly", and every entry of
+///   them names a data identifier the document can resolve: the ARN of a managed one, or the
+///   name of a custom one the document itself declares
+///   ([`super::data_protection::is_data_identifier_arn`],
+///   [`super::data_protection::custom_data_identifier_names`]);
 /// * "The JSON specified in `policyDocument` can be up to 30,720 characters."
 ///
 /// The documentation spells the member `DataIdentifer` while the API's own policy
@@ -1304,15 +1309,15 @@ pub fn check_data_protection_policy_document(
             .to_string()
     })?;
 
+    // "You can optionally use that FindingsDestination object to list one or more destinations
+    // to send audit findings to" — the object itself is optional too, so an Audit action that
+    // names none is a document the service accepts: the policy then audits for the data
+    // identifiers it lists and sends the findings nowhere.
     let findings_destination = audit
         .get("Operation")
         .and_then(|operation| operation.get("Audit"))
         .and_then(|action| action.get("FindingsDestination"))
-        .filter(|destination| destination.is_object())
-        .ok_or_else(|| {
-            "the Audit action in policyDocument must contain a FindingsDestination object"
-                .to_string()
-        })?;
+        .filter(|destination| destination.is_object());
     let mask_config = deidentify
         .get("Operation")
         .and_then(|operation| operation.get("Deidentify"))
@@ -1346,6 +1351,24 @@ pub fn check_data_protection_policy_document(
         "the Deidentify block in policyDocument must include a DataIdentifier array of data identifiers"
             .to_string()
     })?;
+    // Every entry names a data identifier the document can resolve: the ARN of a managed one
+    // ([`super::data_protection::is_data_identifier_arn`]), or the name of a CUSTOM one this
+    // document declares ([`super::data_protection::custom_data_identifier_names`]). An entry
+    // that is neither names no identifier, so the document is refused rather than stored and
+    // read back as a policy that selects nothing.
+    let declared = super::data_protection::custom_data_identifier_names(&parsed);
+    if let Some(entry) = audit_identifiers
+        .iter()
+        .chain(deidentify_identifiers.iter())
+        .find(|entry| {
+            !super::data_protection::is_data_identifier_arn(entry)
+                && !declared.iter().any(|name| name == *entry)
+        })
+    {
+        return Err(super::data_protection::invalid_data_identifier_message(
+            entry,
+        ));
+    }
     // "must match exactly" is about the CONTENTS of the two arrays, so the order they are
     // listed in is not part of the match.
     let sorted = |mut identifiers: Vec<String>| {
@@ -1362,7 +1385,7 @@ pub fn check_data_protection_policy_document(
     Ok(DataProtectionPolicyShape {
         data_identifiers: audit_identifiers,
         findings_destination_log_groups: findings_destination
-            .get("CloudWatchLogs")
+            .and_then(|destination| destination.get("CloudWatchLogs"))
             .and_then(|destination| destination.get("LogGroup"))
             .and_then(serde_json::Value::as_str)
             .map(|log_group| vec![log_group.to_string()])

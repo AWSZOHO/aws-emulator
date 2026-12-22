@@ -14,13 +14,14 @@
 //!
 //! ## What a put is judged by
 //!
-//! A match pattern may name at most [`MAX_PATTERNS`] patterns in all, and each of the
+//! A match pattern may name at most [`MAX_PATTERNS`] patterns in all, each of the
 //! high-cardinality patterns — the ones whose definition matches a run of arbitrary text, and so
-//! cost the most to match — at most [`HIGH_CARDINALITY_PATTERN_USES`] times
-//! ([`HIGH_CARDINALITY_PATTERNS`]). A name the library does not define, and a name used past the
-//! maximum that applies to it, are both a parameter specified incorrectly, so the put that would
-//! store such a transformer is refused and whatever transformer was already stored stays as it
-//! was.
+//! cost the most to match — at most the uses that pattern allows
+//! ([`pattern_uses_allowed`]), and at most [`POOLED_PATTERN_USES`] patterns drawn from the
+//! POOLED set, whose members share one budget between them ([`POOLED_PATTERNS`]). A name the
+//! library does not define, and a name used past a maximum that applies to it, are both a
+//! parameter specified incorrectly, so the put that would store such a transformer is refused and
+//! whatever transformer was already stored stays as it was.
 //!
 //! ## What a match produces
 //!
@@ -70,6 +71,41 @@ pub const MAX_MATCH_PATTERN_CHARS: usize = 512;
 /// ([`HIGH_CARDINALITY_PATTERNS`]), which is fewer than the total it may name.
 pub const HIGH_CARDINALITY_PATTERN_USES: usize = 5;
 
+/// How many patterns of the POOLED set ([`POOLED_PATTERNS`]) one match pattern may name between
+/// them: those patterns share ONE budget, so what is counted against this is every use of any of
+/// them rather than the uses of one name.
+pub const POOLED_PATTERN_USES: usize = 5;
+
+/// How many times one match pattern may use the MULTI-LINE arbitrary-text pattern
+/// ([`MULTILINE_DATA_PATTERN`]): its definition matches a run of arbitrary text ACROSS line
+/// breaks, so one use of it can span a whole event and the published limit for it is the
+/// smallest one a pattern carries.
+pub const MULTILINE_PATTERN_USES: usize = 1;
+
+/// The pattern whose definition matches arbitrary text across line breaks, which carries a use
+/// limit of its own ([`MULTILINE_PATTERN_USES`]) on top of the pooled budget it also draws on.
+pub const MULTILINE_DATA_PATTERN: &str = "GREEDYDATA_MULTILINE";
+
+/// The patterns that share ONE budget of [`POOLED_PATTERN_USES`] uses between them: the
+/// published set of the costliest patterns — the runs of arbitrary text and the URI forms built
+/// from them — which a match pattern may name that many of IN TOTAL, however they are spread
+/// over the set. Counting them together is what tells this limit apart from a single pattern's
+/// own ([`pattern_uses_allowed`]): four uses of one of them beside two of another is six uses of
+/// the set.
+///
+/// Written out here, in the order the refusal names them ([`pooled_patterns_message`]), because
+/// which patterns share the budget is a published property of the processor rather than anything
+/// derivable from a pattern's definition.
+pub const POOLED_PATTERNS: &[&str] = &[
+    "URI",
+    "URIPARAM",
+    "URIPATHPARAM",
+    "SPACE",
+    "DATA",
+    "GREEDYDATA",
+    MULTILINE_DATA_PATTERN,
+];
+
 /// The patterns one match pattern may use only [`HIGH_CARDINALITY_PATTERN_USES`] times rather
 /// than as many as [`MAX_PATTERNS`]: the ones defined to match a run of arbitrary text, or an
 /// alternation of such runs, which is what makes each additional use of one multiply the work
@@ -80,11 +116,12 @@ pub const HIGH_CARDINALITY_PATTERN_USES: usize = 5;
 /// Written out here, as the library spells each name, because which patterns carry the lower
 /// limit is a published property of the processor rather than anything derivable from a
 /// pattern's definition: the published set is what a match pattern is held to, and a pattern
-/// outside it is bounded only by [`MAX_PATTERNS`].
+/// outside it is bounded only by [`MAX_PATTERNS`]. A pattern that is also a member of the
+/// POOLED set ([`POOLED_PATTERNS`]) is held to BOTH limits, its own first — which is what
+/// decides which of the two refusals a match pattern over both is answered with.
 pub const HIGH_CARDINALITY_PATTERNS: &[&str] = &[
     "DATA",
     "GREEDYDATA",
-    "GREEDYDATA_MULTILINE",
     "HOST",
     "HOSTPORT",
     "IPORHOST",
@@ -92,7 +129,10 @@ pub const HIGH_CARDINALITY_PATTERNS: &[&str] = &[
     "PATH",
     "SPACE",
     "SYSLOGHOST",
+    "URI",
+    "URIHOST",
     "URIPARAM",
+    "URIPATHPARAM",
     "WINPATH",
 ];
 
@@ -170,6 +210,9 @@ const CONVERSION_BOOLEAN: [&str; 2] = ["bool", "boolean"];
 /// How many times one match pattern may use the pattern `name`, where that pattern carries a
 /// limit of its own on top of [`MAX_PATTERNS`].
 pub fn pattern_uses_allowed(name: &str) -> Option<usize> {
+    if name == MULTILINE_DATA_PATTERN {
+        return Some(MULTILINE_PATTERN_USES);
+    }
     HIGH_CARDINALITY_PATTERNS
         .contains(&name)
         .then_some(HIGH_CARDINALITY_PATTERN_USES)
@@ -267,6 +310,21 @@ pub fn max_patterns_message() -> String {
     format!("Grok parser supports a maximum of {MAX_PATTERNS} patterns")
 }
 
+/// The refusal for a match pattern naming more patterns of the POOLED set than that set's one
+/// budget allows. Its variable parts are the budget ([`POOLED_PATTERN_USES`]) and the set the
+/// uses are counted over ([`POOLED_PATTERNS`]), named at the member a `grok` processor carries
+/// the pattern at ([`GROK_MATCH_FIELD`]).
+pub fn pooled_patterns_message() -> String {
+    format!(
+        "Field '{GROK_MATCH_FIELD}' cannot exceed {POOLED_PATTERN_USES} patterns from the set {{{}}}",
+        POOLED_PATTERNS.join(", ")
+    )
+}
+
+/// The member of a `grok` processor that carries the match pattern, as the refusal of its pooled
+/// budget names the field.
+const GROK_MATCH_FIELD: &str = "match";
+
 /// The member a match pattern is carried at, as a refusal of it names the position: both
 /// operations that take a transformer carry the pipeline at `transformerConfig`.
 const GROK_MATCH_MEMBER: &str = "transformerConfig";
@@ -303,6 +361,7 @@ pub fn check(match_pattern: &str) -> Result<(), String> {
         return Err(max_patterns_message());
     }
     let mut used: Vec<(&str, usize)> = Vec::new();
+    let mut pooled: usize = 0;
     for reference in &references {
         let counted = match used
             .iter_mut()
@@ -322,6 +381,15 @@ pub fn check(match_pattern: &str) -> Result<(), String> {
         let over = pattern_uses_allowed(&reference.name).filter(|allowed| counted > *allowed);
         if let Some(allowed) = over {
             return Err(pattern_uses_message(&reference.name, allowed));
+        }
+        // The pooled budget is spent by every use of any member of the set, so it is counted
+        // across the names rather than per name, and is answered only once a reference the
+        // pattern's own limit admitted takes the set past its total.
+        if POOLED_PATTERNS.contains(&reference.name.as_str()) {
+            pooled = pooled.saturating_add(1);
+            if pooled > POOLED_PATTERN_USES {
+                return Err(pooled_patterns_message());
+            }
         }
     }
     // The names, each asked about once, in the order the match pattern first writes them.
@@ -685,6 +753,62 @@ mod tests {
                 "one use of it past that",
                 "%{DATA:d}".repeat(HIGH_CARDINALITY_PATTERN_USES + 1),
                 Some("Pattern 'DATA' is used more than the allowed limit of 5 times".to_string()),
+            ),
+            (
+                "as many patterns of the pooled set as it allows, spread over the set",
+                format!(
+                    "{}{}",
+                    "%{DATA:d}".repeat(POOLED_PATTERN_USES - 1),
+                    "%{GREEDYDATA:g}"
+                ),
+                None,
+            ),
+            (
+                "one pattern of the pooled set past the budget the set shares",
+                format!(
+                    "{}{}",
+                    "%{DATA:d}".repeat(POOLED_PATTERN_USES - 1),
+                    "%{GREEDYDATA:g}".repeat(2)
+                ),
+                Some(
+                    "Field 'match' cannot exceed 5 patterns from the set \
+                     {URI, URIPARAM, URIPATHPARAM, SPACE, DATA, GREEDYDATA, GREEDYDATA_MULTILINE}"
+                        .to_string(),
+                ),
+            ),
+            (
+                "that budget spread over three of the set's members",
+                format!(
+                    "{}{}{}",
+                    "%{URI:u}".repeat(2),
+                    "%{SPACE:s}".repeat(2),
+                    "%{URIPATHPARAM:p}".repeat(2)
+                ),
+                Some(
+                    "Field 'match' cannot exceed 5 patterns from the set \
+                     {URI, URIPARAM, URIPATHPARAM, SPACE, DATA, GREEDYDATA, GREEDYDATA_MULTILINE}"
+                        .to_string(),
+                ),
+            ),
+            (
+                "the one use the multi-line pattern allows",
+                "%{GREEDYDATA_MULTILINE:m}".repeat(MULTILINE_PATTERN_USES),
+                None,
+            ),
+            (
+                "a second use of the multi-line pattern",
+                "%{GREEDYDATA_MULTILINE:m}".repeat(MULTILINE_PATTERN_USES + 1),
+                Some(
+                    "Pattern 'GREEDYDATA_MULTILINE' is used more than the allowed limit of 1 times"
+                        .to_string(),
+                ),
+            ),
+            (
+                "one use past the limit of a high-cardinality pattern outside the pooled set",
+                "%{URIHOST:h}".repeat(HIGH_CARDINALITY_PATTERN_USES + 1),
+                Some(
+                    "Pattern 'URIHOST' is used more than the allowed limit of 5 times".to_string(),
+                ),
             ),
             (
                 "five uses of one high-cardinality pattern and five of another",

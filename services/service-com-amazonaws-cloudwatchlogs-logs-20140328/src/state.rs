@@ -3654,6 +3654,58 @@ pub fn destination_role_required_message(vendor: &str) -> String {
     format!("destinationArn for vendor {vendor} cannot be used without roleArn")
 }
 
+/// The vendor whose destination CloudWatch Logs writes to DIRECTLY rather than under a role it
+/// assumes: a Lambda function is invoked by this service itself, which is why the operation
+/// documents the `iam:PassRole` requirement for "any destination except a Lambda function".
+/// There is no delivery made under a role for such a destination, so a `roleArn` has nothing to
+/// authorise and the pairing rule runs the other way than it does for
+/// [`ROLE_ASSUMED_DESTINATION_VENDORS`].
+pub const DIRECTLY_INVOKED_DESTINATION_VENDOR: &str = "lambda";
+
+/// The vendor of a `destinationArn` whose delivery takes NO `roleArn`
+/// ([`DIRECTLY_INVOKED_DESTINATION_VENDOR`]), or `None` where the destination's delivery is one
+/// a role can be named for.
+///
+/// Asked of the ARN's VENDOR, like [`subscription_role_required_vendor`]: what decides is the
+/// service the record would be written to, so a well-formed ARN of that vendor takes no role
+/// whichever resource of it the ARN names.
+pub fn subscription_role_refused_vendor(arn: &str) -> Option<&str> {
+    let (_partition, vendor, _region, _account, _resource) = arn_parts(arn)?;
+    (vendor == DIRECTLY_INVOKED_DESTINATION_VENDOR).then_some(vendor)
+}
+
+/// AWS's refusal for a subscription configured with a `roleArn` for a destination whose
+/// delivery is made under none ([`subscription_role_refused_vendor`]): the mirror of
+/// [`destination_role_required_message`] — the same fixed text naming the same two members,
+/// stating that the role cannot be used rather than that it is missing — with the vendor read
+/// off the `destinationArn` as its one variable part.
+pub fn destination_role_refused_message(vendor: &str) -> String {
+    format!("destinationArn for vendor {vendor} cannot be used with roleArn")
+}
+
+/// The vendor of a `destinationArn` naming a service this operation delivers to NOTHING in, or
+/// `None` when the ARN's vendor is one of the supported destination services
+/// ([`SUBSCRIPTION_DESTINATIONS`]).
+///
+/// The vendor is asked first and the RESOURCE second: a service the subscription cannot write to
+/// at all is refused for the vendor ([`unsupported_destination_vendor_message`]), while an ARN of
+/// a supported service naming the wrong kind of resource is refused for the resource.
+pub fn unsupported_destination_vendor(arn: &str) -> Option<&str> {
+    let (_partition, vendor, _region, _account, _resource) = arn_parts(arn)?;
+    (!SUBSCRIPTION_DESTINATIONS
+        .iter()
+        .any(|(service, _prefix)| vendor == *service))
+    .then_some(vendor)
+}
+
+/// AWS's refusal for a `destinationArn` of a service a subscription delivers to nothing in: the
+/// fixed text states that the operation cannot work with such a destination, and its variable
+/// parts are the operation that was asked and the vendor read off the ARN, so a caller reads
+/// which service it named out of the refusal.
+pub fn unsupported_destination_vendor_message(operation: &str, vendor: &str) -> String {
+    format!("{operation} operation cannot work with destinationArn for vendor {vendor}")
+}
+
 /// Whether an ARN names a CloudWatch Logs log group — the only resource type a resource
 /// policy can be attached to (`PutResourcePolicy$resourceArn`: "Currently only supports
 /// LogGroup ARN").
@@ -4879,9 +4931,8 @@ pub fn policy_not_found_message(policy_name: &str) -> String {
 /// tells a caller which values it may use.
 ///
 /// `subject` names what was invalid (the "retention" of `retentionInDays`, say) and
-/// `valid` is the catalogue the model states — [`RETENTION_IN_DAYS_VALUES`] or
-/// [`SUBSCRIPTION_SYSTEM_FIELDS`] — rendered in the documented order, never a list typed
-/// into a message.
+/// `valid` is the catalogue the model states — [`RETENTION_IN_DAYS_VALUES`], say — rendered in
+/// the documented order, never a list typed into a message.
 pub fn invalid_value_message<T: std::fmt::Display>(
     subject: &str,
     valid: impl IntoIterator<Item = T>,

@@ -11,7 +11,8 @@
 //!
 //! The tables below span the classes the rules generalise over (how many data
 //! identifiers a policy lists, which kind of findings destination its Audit action
-//! names, which order the two blocks are written in, which form of log-group identifier
+//! names — including the two ways a document names none at all, the empty object and no
+//! object — which order the two blocks are written in, which form of log-group identifier
 //! the request uses, how long the document is, and which documented rule a refused
 //! document breaks); any single policy document an issue happens to mention is one row.
 
@@ -58,33 +59,40 @@ fn data_identifier(name: &str) -> String {
 /// `PutDataProtectionPolicy$policyDocument` — "You can optionally use that
 /// FindingsDestination object to list one or more destinations to send audit findings
 /// to. If you specify destinations such as log groups, Firehose streams, and S3 buckets,
-/// they must already exist." The empty object is the "optionally" case.
-fn findings_destinations(findings_log_group: &str) -> Vec<(&'static str, Value)> {
+/// they must already exist." The empty object and the ABSENT object are the two
+/// "optionally" cases: a document may carry the object empty, or leave it out of the Audit
+/// action altogether.
+fn findings_destinations(findings_log_group: &str) -> Vec<(&'static str, Option<Value>)> {
     vec![
-        ("no-destination", json!({})),
+        ("no-findings-destination-object", None),
+        ("no-destination", Some(json!({}))),
         (
             "log-group-destination",
-            json!({"CloudWatchLogs": {"LogGroup": findings_log_group}}),
+            Some(json!({"CloudWatchLogs": {"LogGroup": findings_log_group}})),
         ),
         (
             "firehose-destination",
-            json!({"Firehose": {"DeliveryStream": "audit-findings-stream"}}),
+            Some(json!({"Firehose": {"DeliveryStream": "audit-findings-stream"}})),
         ),
         (
             "s3-destination",
-            json!({"S3": {"Bucket": "audit-findings-bucket"}}),
+            Some(json!({"S3": {"Bucket": "audit-findings-bucket"}})),
         ),
     ]
 }
 
 /// One Audit block: a `DataIdentifier` array plus an `Operation` with an `Audit` action
-/// carrying a `FindingsDestination`, as `PutDataProtectionPolicy$policyDocument`
-/// documents the first block.
-fn audit_block(identifiers: &[String], findings_destination: &Value) -> Value {
+/// carrying the `FindingsDestination` it was given, and none where it was given none, as
+/// `PutDataProtectionPolicy$policyDocument` documents the first block.
+fn audit_block(identifiers: &[String], findings_destination: Option<&Value>) -> Value {
+    let mut audit = json!({});
+    if let Some(destination) = findings_destination {
+        audit["FindingsDestination"] = destination.clone();
+    }
     json!({
         "Sid": "audit-sensitive-data",
         "DataIdentifier": identifiers,
-        "Operation": {"Audit": {"FindingsDestination": findings_destination}},
+        "Operation": {"Audit": audit},
     })
 }
 
@@ -104,7 +112,7 @@ fn deidentify_block(identifiers: &[String]) -> Value {
 /// order; the reverse order is the same policy written differently.
 fn policy_document(
     identifier_names: &[&str],
-    findings_destination: &Value,
+    findings_destination: Option<&Value>,
     audit_first: bool,
     description: &str,
 ) -> String {
@@ -127,7 +135,7 @@ fn policy_document(
 
 /// The simplest well-formed document, for a case whose subject is not the document.
 fn simple_document() -> String {
-    policy_document(&["EmailAddress"], &json!({}), true, "one identifier")
+    policy_document(&["EmailAddress"], Some(&json!({})), true, "one identifier")
 }
 
 /// One string member of a response body.
@@ -214,7 +222,8 @@ async fn policy_round_trips_through_put_get_and_delete() {
                     } else {
                         log_group_arn
                     };
-                    let document = policy_document(identifiers, &destination, audit_first, row);
+                    let document =
+                        policy_document(identifiers, destination.as_ref(), audit_first, row);
 
                     let before = now_ms();
                     let put = logs
@@ -294,6 +303,73 @@ async fn policy_round_trips_through_put_get_and_delete() {
     }
 }
 
+/// RULE: a `DataIdentifier` entry names a data identifier the document can resolve — the ARN
+/// of a managed identifier, or the name of a CUSTOM identifier the document itself declares
+/// under `Configuration.CustomDataIdentifier` — so a document declaring its own identifier and
+/// referencing it by name is accepted and reads back verbatim.
+#[tokio::test]
+async fn a_custom_identifier_the_document_declares_is_referenced_by_its_name() {
+    let logs = Logs::new();
+    let group = "custom-identifier-group";
+    logs.ok("CreateLogGroup", &json!({"logGroupName": group}))
+        .await;
+
+    // (case, the DataIdentifier array both blocks carry) — a custom identifier alone, and one
+    // beside a managed identifier named by its ARN.
+    let rows: Vec<(&str, Vec<String>)> = vec![
+        ("the declared name alone", vec!["InternalTicketId".to_string()]),
+        (
+            "the declared name beside a managed identifier's ARN",
+            vec![
+                "InternalTicketId".to_string(),
+                data_identifier("EmailAddress"),
+            ],
+        ),
+    ];
+
+    for (case, identifiers) in rows {
+        let document = json!({
+            "Name": "custom-identifier-policy",
+            "Version": "2021-06-01",
+            "Configuration": {
+                "CustomDataIdentifier": [
+                    {"Name": "InternalTicketId", "Regex": "TCK-[0-9]{6}"},
+                ],
+            },
+            "Statement": [
+                {
+                    "Sid": "audit-sensitive-data",
+                    "DataIdentifier": identifiers,
+                    "Operation": {"Audit": {"FindingsDestination": {}}},
+                },
+                {
+                    "Sid": "mask-sensitive-data",
+                    "DataIdentifier": identifiers,
+                    "Operation": {"Deidentify": {"MaskConfig": {}}},
+                },
+            ],
+        })
+        .to_string();
+
+        logs.ok(
+            "PutDataProtectionPolicy",
+            &json!({"logGroupIdentifier": group, "policyDocument": document}),
+        )
+        .await;
+        let got = logs
+            .ok(
+                "GetDataProtectionPolicy",
+                &json!({"logGroupIdentifier": group}),
+            )
+            .await;
+        assert_eq!(
+            member(&got, "policyDocument"),
+            document,
+            "case {case:?}: the stored document reads back verbatim, got {got}"
+        );
+    }
+}
+
 /// A put on a group that already holds a policy replaces it: the group holds exactly
 /// one, and the get reports the latest.
 #[tokio::test]
@@ -304,7 +380,7 @@ async fn a_put_replaces_the_policy_the_group_holds() {
 
     let mut previous_time = 0;
     for (row, identifiers) in POLICY_ROWS {
-        let document = policy_document(identifiers, &json!({}), true, row);
+        let document = policy_document(identifiers, Some(&json!({})), true, row);
         let put = logs
             .ok(
                 "PutDataProtectionPolicy",
@@ -384,13 +460,13 @@ async fn documents_are_preserved_up_to_the_documented_character_cap() {
     // A document of exactly `chars` characters: the padding goes in the `Description`
     // field the member documents as optional.
     let document_of_length = |chars: usize| -> String {
-        let empty = policy_document(&["EmailAddress"], &json!({}), true, "");
+        let empty = policy_document(&["EmailAddress"], Some(&json!({})), true, "");
         let padding = chars
             .checked_sub(empty.chars().count())
             .unwrap_or_else(|| panic!("case {chars}: the padded document must reach {chars} characters"));
         policy_document(
             &["EmailAddress"],
-            &json!({}),
+            Some(&json!({})),
             true,
             &"d".repeat(padding),
         )
@@ -446,9 +522,13 @@ async fn a_malformed_document_is_refused() {
     let email = vec![data_identifier("EmailAddress")];
     let name = vec![data_identifier("Name")];
     let none: Vec<String> = Vec::new();
+    let empty_destination = json!({});
+    let destination = Some(&empty_destination);
     // One row per sentence of the member's documentation: the document is JSON, it holds
-    // the two blocks, the Audit action carries a FindingsDestination, the Deidentify
-    // action carries an EMPTY MaskConfig, and the two DataIdentifier arrays match.
+    // the two blocks, the Deidentify action carries an EMPTY MaskConfig, the two
+    // DataIdentifier arrays match, and every entry of them names an identifier by its ARN.
+    // (The Audit action's FindingsDestination is optional, so a document that names none is
+    // accepted and round-trips above.)
     let rows: Vec<(&str, String)> = vec![
         ("not-json", "this is not a policy".to_string()),
         ("json-but-not-an-object", json!([1, 2, 3]).to_string()),
@@ -459,24 +539,16 @@ async fn a_malformed_document_is_refused() {
         ),
         (
             "audit-block-only",
-            json!({"Statement": [audit_block(&email, &json!({}))]}).to_string(),
+            json!({"Statement": [audit_block(&email, destination)]}).to_string(),
         ),
         (
             "deidentify-block-only",
             json!({"Statement": [deidentify_block(&email)]}).to_string(),
         ),
         (
-            "audit-without-findings-destination",
-            json!({"Statement": [
-                {"DataIdentifier": email, "Operation": {"Audit": {}}},
-                deidentify_block(&email),
-            ]})
-            .to_string(),
-        ),
-        (
             "non-empty-mask-config",
             json!({"Statement": [
-                audit_block(&email, &json!({})),
+                audit_block(&email, destination),
                 {
                     "DataIdentifier": email,
                     "Operation": {"Deidentify": {"MaskConfig": {"MaskWith": "#"}}},
@@ -487,7 +559,7 @@ async fn a_malformed_document_is_refused() {
         (
             "mismatched-data-identifiers",
             json!({"Statement": [
-                audit_block(&email, &json!({})),
+                audit_block(&email, destination),
                 deidentify_block(&name),
             ]})
             .to_string(),
@@ -495,7 +567,7 @@ async fn a_malformed_document_is_refused() {
         (
             "data-identifiers-only-in-one-block",
             json!({"Statement": [
-                audit_block(&email, &json!({})),
+                audit_block(&email, destination),
                 {"Operation": {"Deidentify": {"MaskConfig": {}}}},
             ]})
             .to_string(),
@@ -503,8 +575,36 @@ async fn a_malformed_document_is_refused() {
         (
             "empty-data-identifier-array",
             json!({"Statement": [
-                audit_block(&none, &json!({})),
+                audit_block(&none, destination),
                 deidentify_block(&none),
+            ]})
+            .to_string(),
+        ),
+        // A `DataIdentifier` entry names a managed identifier by its ARN, so an entry written
+        // as the bare NAME of one — however well published that name is — names no data
+        // identifier, in either block.
+        (
+            "an identifier written as a bare name in both blocks",
+            json!({"Statement": [
+                {"DataIdentifier": ["EmailAddress"], "Operation": {"Audit": {}}},
+                {
+                    "DataIdentifier": ["EmailAddress"],
+                    "Operation": {"Deidentify": {"MaskConfig": {}}},
+                },
+            ]})
+            .to_string(),
+        ),
+        (
+            "an identifier written as a bare name beside one written as an ARN",
+            json!({"Statement": [
+                {
+                    "DataIdentifier": [data_identifier("EmailAddress"), "Name"],
+                    "Operation": {"Audit": {}},
+                },
+                {
+                    "DataIdentifier": [data_identifier("EmailAddress"), "Name"],
+                    "Operation": {"Deidentify": {"MaskConfig": {}}},
+                },
             ]})
             .to_string(),
         ),
@@ -534,7 +634,7 @@ async fn a_malformed_document_is_refused() {
     // they must already exist."
     let document = policy_document(
         &["EmailAddress"],
-        &json!({"CloudWatchLogs": {"LogGroup": "not-created-yet"}}),
+        Some(&json!({"CloudWatchLogs": {"LogGroup": "not-created-yet"}})),
         true,
         "missing destination",
     );
@@ -547,6 +647,63 @@ async fn a_malformed_document_is_refused() {
         "InvalidParameterException",
         "case missing-findings-destination: a findings destination log group that does not exist is refused"
     );
+}
+
+/// RULE: masking and auditing the sensitive data of ingested events is outside the subset of
+/// features the classes other than Standard support, so a policy put on a log group of any
+/// other class is refused with the service's sentence for that and the group holds no policy —
+/// while the same put on a Standard class group is served.
+#[tokio::test]
+async fn a_policy_is_put_only_on_a_class_that_supports_it() {
+    use crate::log_group_class_features::{
+        CLASS_REFUSAL_CODE, CLASS_REFUSAL_MESSAGE, FULL_FEATURE_CLASS, LOG_GROUP_CLASSES,
+    };
+
+    // The default (a create naming no class) beside every value of the model's enum.
+    let classes: Vec<Option<&str>> = std::iter::once(None)
+        .chain(LOG_GROUP_CLASSES.iter().map(|class| Some(*class)))
+        .collect();
+
+    for class in classes {
+        let logs = Logs::new();
+        let group = format!("/dpp/class-{}", class.unwrap_or("default").to_lowercase());
+        let mut create = json!({"logGroupName": group});
+        if let Some(class) = class {
+            create["logGroupClass"] = json!(class);
+        }
+        logs.ok("CreateLogGroup", &create).await;
+        let case = format!("a policy on a {} class group", class.unwrap_or("default"));
+        let body = json!({
+            "logGroupIdentifier": group,
+            "policyDocument": simple_document(),
+        });
+
+        if class.is_none_or(|class| class == FULL_FEATURE_CLASS) {
+            logs.ok("PutDataProtectionPolicy", &body).await;
+            assert_eq!(
+                data_protection_status(&logs, &group).await.as_deref(),
+                Some("ACTIVATED"),
+                "case {case:?}: the group that took the policy reports it"
+            );
+            continue;
+        }
+
+        let (code, message) = logs.refusal("PutDataProtectionPolicy", &body).await;
+        assert_eq!(
+            code, CLASS_REFUSAL_CODE,
+            "case {case:?}: expected {CLASS_REFUSAL_CODE}, got {code} ({message})"
+        );
+        assert_eq!(
+            message, CLASS_REFUSAL_MESSAGE,
+            "case {case:?}: expected {CLASS_REFUSAL_MESSAGE:?}, got {message:?}"
+        );
+        assert_reports_no_policy(&logs, &case, &group).await;
+        assert_eq!(
+            data_protection_status(&logs, &group).await,
+            None,
+            "case {case:?}: a refused put leaves the group's dataProtectionStatus unreported"
+        );
+    }
 }
 
 /// Every one of the three operations answers `ResourceNotFoundException` for a log group
