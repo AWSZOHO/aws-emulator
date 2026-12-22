@@ -217,6 +217,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(refusal);
         }
+        // The replica ARN is read for its FORM first, exactly as the association reads
+        // it: `SecretARNType` bounds the member's length alone, so a value inside those
+        // bounds that is not a secret's ARN names no secret at all and is refused for
+        // what it is, before anything is resolved
+        // ([`crate::state::names_a_secret_arn`]).
+        if !crate::state::names_a_secret_arn(&input.cross_account_replica_arn) {
+            return Err(invalid_parameter(
+                crate::state::INVALID_REPLICA_SECRET_ARN_MESSAGE,
+            ));
+        }
         // IAM authorizes every call to this service against the policies in force —
         // the caller's identity-based ones and the secret's own resource-based policy —
         // BEFORE the operation reads or writes anything, so a caller no policy allows

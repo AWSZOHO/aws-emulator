@@ -525,6 +525,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // itself belongs to another account, so nothing about it is read here —
         // and each is answered before anything is stored.
         if let Some(primary_arn) = input.cross_account_primary_arn.as_deref() {
+            // The member is read for its FORM before it is compared with this
+            // secret's own ARN: `SecretARNType` bounds its length alone, so a value
+            // inside those bounds that is not a secret's ARN names no primary in any
+            // Region or partition to agree with
+            // ([`crate::state::names_a_secret_arn`]).
+            if !crate::state::names_a_secret_arn(primary_arn) {
+                return Err(invalid_parameter(
+                    crate::state::INVALID_PRIMARY_SECRET_ARN_MESSAGE,
+                ));
+            }
             if !crate::state::same_region_and_partition(&arn, primary_arn) {
                 return Err(invalid_parameter(
                     crate::state::CROSS_ACCOUNT_REGION_MISMATCH_MESSAGE,

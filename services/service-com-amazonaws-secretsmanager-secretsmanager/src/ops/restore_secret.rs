@@ -195,6 +195,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found());
         };
 
+        // A REPLICA accepts no write or lifecycle call in its own Region: its
+        // deletion is scheduled on the primary and reaches the replica from
+        // there, so there is nothing here for this call to cancel. The refusal
+        // is the one every operation that would change a replica in its own
+        // Region answers with ([`crate::state::NOT_PERMITTED_ON_REPLICA_MESSAGE`]),
+        // and it is taken before any state changes.
+        if secret.is_replica() {
+            return Err(RestoreSecretErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::NOT_PERMITTED_ON_REPLICA_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // The deletion of a secret another service manages is that service's, so
         // taking one back out of it is refused the same way the delete is, stating
         // whose secret it is ([`crate::state::service_owned`]).

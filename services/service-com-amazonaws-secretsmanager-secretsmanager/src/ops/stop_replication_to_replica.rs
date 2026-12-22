@@ -212,8 +212,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state_unavailable());
         };
 
+        // This operation is the REPLICA side of replication — it "removes the link
+        // between the replica secret and the primary secret and promotes the
+        // replica to a primary secret in the replica Region"
+        // (`StopReplicationToReplica`, this service's Smithy model) — so a secret
+        // that is no replica in the Region the call was made in is a secret the
+        // operation does not apply to AT ALL. That is decided before anything about
+        // the secret's lifecycle state: a caller told to restore a secret it cannot
+        // promote in the first place would still be refused after restoring it.
+        // Which sentence the class carries is read off its replication state: a
+        // primary that still has a replica somewhere is told where the call
+        // belongs, and one that has none is told that this class of secret has no
+        // promotion to perform.
+        if !secret.is_replica() && !secret.is_cross_account_replica() {
+            return Err(
+                StopReplicationToReplicaErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(crate::state::not_a_replica_message(secret).to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "A parameter value is not valid for the current state of the resource.
-        // Possible causes: The secret is scheduled for deletion."
+        // Possible causes: The secret is scheduled for deletion." A replica on its
+        // way out is promoted by nobody.
         if secret.scheduled_for_deletion() {
             return Err(
                 StopReplicationToReplicaErrorModeled::InvalidRequestException(
@@ -237,23 +261,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .detach_cross_account_replica(&key, now)
                 .ok_or_else(state_unavailable)?;
             return Ok(StopReplicationToReplicaOutput { arn: Some(arn) });
-        }
-
-        // The secret this Region holds under that id is the PRIMARY (or a
-        // standalone secret, which is a primary with no replicas), not a
-        // replica, so there is no link to a primary to remove here. Which of the
-        // two it is decides the sentence: a primary that still has a replica
-        // somewhere is told where the call belongs, and one that has none is told
-        // that this class of secret has no promotion to perform.
-        if !secret.is_replica() {
-            return Err(
-                StopReplicationToReplicaErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(crate::state::not_a_replica_message(secret).to_string()),
-                    },
-                )
-                .into(),
-            );
         }
 
         // "The ARN of the promoted secret. The ARN is the same as the original

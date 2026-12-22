@@ -49,6 +49,43 @@ pub const CROSS_ACCOUNT_STATUS_PENDING: &str = "Pending";
 /// (`StatusType`, this service's Smithy model).
 pub const CROSS_ACCOUNT_STATUS_DETACHED: &str = "Detached";
 
+/// The `InvalidParameterException` message for a `CrossAccountReplicaARN` whose
+/// value is not a secret's ARN at all.
+///
+/// "The ARN of the replica secret in the other Amazon Web Services account"
+/// (`AssociateCrossAccountReplicaRequest$CrossAccountReplicaARN`, this service's
+/// Smithy model) is the whole of what that member may carry, and `SecretARNType`
+/// bounds only its LENGTH (@length 20..2048), so endless values inside those
+/// bounds name no secret in any Region or account. Such a value is refused for
+/// its form, which is a fault in the parameter itself rather than anything about
+/// the two secrets the request relates.
+///
+/// ONE fixed text: the offending value is not interpolated into it.
+pub const INVALID_REPLICA_SECRET_ARN_MESSAGE: &str = "Invalid replica secret ARN";
+
+/// The same refusal for the member that names the OTHER side of the link,
+/// `CreateSecretRequest$CrossAccountPrimaryARN` — "the ARN of the primary secret"
+/// (this service's Smithy model), bounded by the same `SecretARNType`.
+///
+/// The mirror of [`INVALID_REPLICA_SECRET_ARN_MESSAGE`]: one fixed text naming
+/// the side of the link whose ARN the value was to be, interpolating nothing.
+pub const INVALID_PRIMARY_SECRET_ARN_MESSAGE: &str = "Invalid primary secret ARN";
+
+/// Whether `value` is a well-formed Secrets Manager secret ARN, which is what a
+/// member documented as the ARN of a secret may carry.
+///
+/// Read through the tree's ONE reading of that ARN form
+/// ([`::service_common::arn::SECRETS_MANAGER_SECRET`]), the same one a `SecretId`
+/// in ARN form is read against, so this service cannot disagree with itself about
+/// what a secret's ARN is: the partition, the Region and the account vary per
+/// secret, the vendor and the `secret` resource type do not. Both the full and the
+/// partial form are admitted — they differ only in the resource name's trailing
+/// characters.
+#[must_use]
+pub fn names_a_secret_arn(value: &str) -> bool {
+    ::service_common::arn::SECRETS_MANAGER_SECRET.admits(value)
+}
+
 /// The `InvalidParameterException` message for a `CrossAccountReplicaARN` that
 /// names a secret outside the primary's Region or partition: "The primary and
 /// replica secrets must be in the same Amazon Web Services Region and partition"
