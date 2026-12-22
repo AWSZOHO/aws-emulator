@@ -61,10 +61,9 @@ const TARGET_SERVICES: [&str; 12] = [
     super::kinesis_stream::KINESIS_ARN_NAMESPACE,
     super::ecs_run_task::ECS_ARN_NAMESPACE,
     super::sagemaker_pipeline::SAGEMAKER_ARN_NAMESPACE,
-    // The four this emulator publishes no invocation for, which have no constant of their
-    // own anywhere in this crate: AWS CodeBuild, AWS CodePipeline, Firehose and Amazon
-    // Inspector.
-    "codebuild",
+    super::codebuild_project::CODEBUILD_ARN_NAMESPACE,
+    // The three this emulator publishes no invocation for, which have no constant of their
+    // own anywhere in this crate: AWS CodePipeline, Firehose and Amazon Inspector.
     "codepipeline",
     "firehose",
     "inspector",

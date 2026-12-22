@@ -175,6 +175,12 @@ service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 # reports for the configuration the call acts on — and a call its execution role withholds
 # is asserted on the schedule's dead-letter queue.
 service-com-amazonaws-mq-mq = { workspace = true }
+# AWS CodeBuild, mounted beside this one on that same engine: a schedule whose target names
+# that service's build start — the templated target, whose ARN is a build project's own, and
+# the universal target naming the same call — is asserted where that service holds the effect,
+# in the builds its own reader reports for the project, and a call its execution role
+# withholds is asserted on the schedule's dead-letter queue.
+service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 
 [lints]
 workspace = true

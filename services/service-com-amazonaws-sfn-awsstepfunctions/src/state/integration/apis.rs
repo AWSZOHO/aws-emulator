@@ -564,10 +564,14 @@ pub(super) fn names_no_error_shape(namespace: &str, code: &str) -> bool {
 /// service it publishes none for is named by the family's own token and by nothing else:
 /// `arn:aws:states:::<its namespace>:<action>` names no `Task` state's work, so its entry
 /// is kept out of [`APIS`] — the table the optimized family is looked up in — and carried
-/// here. Each entry's wire facts are stated beside the operations it is called for, in a
-/// file of that service's own, for the reason [`APIS`] is one list: those facts are the
-/// invoked model's, which this crate cannot read.
+/// here. A service whose optimized integration AWS publishes but this emulator makes no call
+/// for is in the same position and is carried here too ([`codebuild`]), since a `Resource`
+/// naming that integration is work nothing was run for either way. Each entry's wire facts
+/// are stated beside the operations it is called for, in a file of that service's own, for
+/// the reason [`APIS`] is one list: those facts are the invoked model's, which this crate
+/// cannot read.
 pub(super) static AWS_SDK_APIS: &[&Api] = &[
+    &codebuild::CODEBUILD_API,
     &cloudfront::CLOUDFRONT_API,
     &cloudwatch::CLOUDWATCH_API,
     &account::ACCOUNT_API,

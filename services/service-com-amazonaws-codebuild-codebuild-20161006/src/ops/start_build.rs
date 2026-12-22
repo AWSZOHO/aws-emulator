@@ -289,25 +289,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::project_arn(&region, &input.project_name),
+            &crate::state::project_identifier_arn(&input.project_name, &region),
         ) {
             return Err(crate::state::wire_refusals::WireRefusal::not_authorized(message).into());
         }
 
-        // The project's NAME has to be one a project could have been created under at all:
-        // `projectName` is a plain `NonEmptyString`, so the floor the model gives a project
-        // name is the service's to apply, and it is applied before anything is resolved —
-        // a value shorter than it is bad input rather than a project that merely is not
-        // there. The rule is the one every project-addressing operation applies
-        // (`crate::state::project_name_violation`).
-        if let Some(message) = crate::state::project_name_violation(&input.project_name) {
-            return Err(StartBuildErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
+        // WHICH project this request names: `projectName` targets `NonEmptyString`, so the
+        // value may be the project's ARN as well as its name, and an ARN is PARSED before
+        // anything is looked up by the one reading of a project identifier this service has
+        // (`crate::state::ProjectReference`, the reading every project-addressing operation
+        // takes) — its project name has to be one a project could have been created under
+        // at all, an ARN of another Region names no project this regional endpoint can
+        // answer about, and an ARN of another account asks about a project only that
+        // account's own resource-based policy could grant. None of those is a project this
+        // account does not hold, which is the condition the not-found refusal below states.
+        let named = match crate::state::ProjectReference::parse(&input.project_name, &region) {
+            Ok(reference) => reference,
+            Err(crate::state::ProjectArnRefusal::Malformed(message)) => {
+                return Err(StartBuildErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
+            Err(crate::state::ProjectArnRefusal::ForeignRegion) => {
+                return Err(StartBuildErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::INVALID_PROJECT_ARN_REGION_MESSAGE.to_string()),
+                    },
+                )
+                .into())
+            }
+            Err(crate::state::ProjectArnRefusal::ForeignAccount(arn)) => {
+                return Err(
+                    crate::state::wire_refusals::WireRefusal::access_denied(Self::NAME, arn).into(),
+                )
+            }
+        };
+        // The project NAME the store and every per-project index are keyed by, and the ARN a
+        // refusal quotes the project by — the one the request supplied where it used an ARN,
+        // so an identifier that is already an ARN is never spliced into an ARN template.
+        let project_name = named.name().to_string();
+        let project_quoted = named.arn(&region);
 
         // Refused BEFORE the state lock is taken, because the model puts no `@length`
         // on `EnvironmentVariables`: the count is the caller's alone, and it is the
@@ -432,20 +456,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let token_key = input
             .idempotency_token
             .clone()
-            .map(|token| (input.project_name.clone(), token));
+            .map(|token| (project_name.clone(), token));
         let project = {
             let mut guard = state.lock();
             let Some(project) = guard
                 .projects
-                .get(&input.project_name)
+                .get(&project_name)
                 .map(|stored| stored.project.clone())
             else {
                 return Err(StartBuildErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(format!(
-                            "Project cannot be found: {}",
-                            crate::state::project_arn(&region, &input.project_name)
-                        )),
+                        message: Some(format!("Project cannot be found: {project_quoted}")),
                     },
                 )
                 .into());
@@ -513,7 +534,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The commit the source version resolved to. Nothing clones a repository
             // here, so there is no resolved revision to report.
             resolved_source_version: None,
-            project_name: Some(input.project_name.clone()),
+            project_name: Some(project_name.clone()),
             phases: Some(crate::state::in_progress_phases(now)),
             source: Some(source),
             secondary_sources: Some(
@@ -605,15 +626,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which reaches another service.
         {
             let mut guard = state.lock();
-            if !guard.projects.contains_key(&input.project_name) {
+            if !guard.projects.contains_key(&project_name) {
                 // The project was deleted while this request was resolving: no build is
                 // persisted for a project that no longer exists.
                 return Err(StartBuildErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(format!(
-                            "Project cannot be found: {}",
-                            crate::state::project_arn(&region, &input.project_name)
-                        )),
+                        message: Some(format!("Project cannot be found: {project_quoted}")),
                     },
                 )
                 .into());
@@ -638,7 +656,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // token — a replay mints no build and so needs no slot — and before the build
             // number is allocated, so a refused request spends neither a number nor an id on
             // a build that was never created.
-            if let Some(limit) = guard.concurrent_build_limit_reached(&input.project_name) {
+            if let Some(limit) = guard.concurrent_build_limit_reached(&project_name) {
                 return Err(StartBuildErrorModeled::AccountLimitExceededException(
                     AccountLimitExceededException {
                         message: Some(crate::state::concurrent_build_limit_message(limit)),
@@ -646,11 +664,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            let build_number = guard.allocate_build_number(&input.project_name);
+            let build_number = guard.allocate_build_number(&project_name);
             let id = format!(
-                "{}:{}",
-                input.project_name,
-                crate::state::build_uuid(&input.project_name, build_number, now)
+                "{project_name}:{}",
+                crate::state::build_uuid(&project_name, build_number, now)
             );
             build.build_number = Some(build_number);
             build.id = Some(id.clone());
@@ -659,7 +676,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // configuration it runs with (`crate::state::build_logs_location`).
             build.logs = Some(crate::state::build_logs_location(
                 &region,
-                &input.project_name,
+                &project_name,
                 &id,
                 logs_config.as_ref(),
             ));

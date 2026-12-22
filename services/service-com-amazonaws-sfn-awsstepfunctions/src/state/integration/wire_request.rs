@@ -139,7 +139,19 @@ fn names_members_throughout(call: &Call) -> bool {
 /// `ContainerOverrides`, `Environment`, `Name` and `Value` — reaches the operation under
 /// the members it declares, rather than having everything below the first level dropped
 /// as members no shape of it carries.
-const MEMBERS_THROUGHOUT: &[&str] = &["ecs:RunTask"];
+///
+/// AWS CodeBuild's `StartBuild` is another: its input nests the source, artifacts, cache,
+/// logs, registry-credential, fleet and build-status overrides and the environment
+/// variables it starts the build with, and every shape in its closure is a structure, a
+/// list, an enum or a scalar — there is no map keyed by a caller's own keys anywhere in
+/// it, the environment variables being a list of three-member structures
+/// (`smithy_query(query="closure",operation="StartBuild",model_path="services/
+/// service-com-amazonaws-codebuild-codebuild-20161006/smithy-model/
+/// com-amazonaws-codebuild-codebuild-20161006.json")`). So a request document that writes
+/// that call the way an AWS SDK request document keys its members —
+/// `EnvironmentVariablesOverride`, and `Name`, `Value` and `Type` inside each of its
+/// entries — reaches the operation under the members it declares.
+const MEMBERS_THROUGHOUT: &[&str] = &["ecs:RunTask", "codebuild:StartBuild"];
 
 /// `value` with every member name in it, at every level, spelled as `api`'s model spells
 /// its own members ([`model_member`]).

@@ -129,6 +129,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{FlexibleTimeWindow, Target};
 
+use super::codebuild_project::{
+    names_project, start_build, start_build_request, CODEBUILD_ARN_NAMESPACE, START_BUILD_ACTION,
+};
 use super::dead_letter::{
     dead_letter_attributes, failure_of, failure_of_entry, withheld, Attempt, Attribute, Exhaustion,
     Failure, Report, RetryBounds, ACCESS_DENIED_CODE, AUTHORIZATION_ERROR_CODE,
@@ -1224,6 +1227,7 @@ fn invoking_action(target: &::service_common::arn::Arn<'_>) -> Option<&'static s
         EVENTS_ARN_NAMESPACE if names_event_bus(target) => Some(PUT_EVENTS_ACTION),
         KINESIS_ARN_NAMESPACE if names_stream(target) => Some(PUT_RECORD_ACTION),
         ECS_ARN_NAMESPACE if names_cluster(target) => Some(RUN_TASK_ACTION),
+        CODEBUILD_ARN_NAMESPACE if names_project(target) => Some(START_BUILD_ACTION),
         SAGEMAKER_ARN_NAMESPACE if names_pipeline(target) => Some(START_PIPELINE_EXECUTION_ACTION),
         _ => None,
     }
@@ -1578,6 +1582,12 @@ async fn failed_event(
             // ([`super::sagemaker_pipeline::start_pipeline_execution_request`]).
             return start_pipeline_execution_request(target, execution_id).to_string();
         }
+        CODEBUILD_ARN_NAMESPACE if names_project(&parsed) => {
+            // The same for a project target: the failed event is the `StartBuild` the
+            // attempt carried, written once for both
+            // ([`super::codebuild_project::start_build_request`]).
+            return start_build_request(target, payload).to_string();
+        }
         // A kind this emulator does not invoke, no call of which ever fails: nothing
         // is attempted for it, so nothing of it is dead-lettered either.
         _ => return payload.to_string(),
@@ -1914,6 +1924,9 @@ async fn deliver(
         }
         ECS_ARN_NAMESPACE if names_cluster(parsed) => {
             run_task(callback, region, target, body).await
+        }
+        CODEBUILD_ARN_NAMESPACE if names_project(parsed) => {
+            start_build(callback, region, target, body).await
         }
         SAGEMAKER_ARN_NAMESPACE if names_pipeline(parsed) => {
             start_pipeline_execution(callback, region, target, execution_id).await

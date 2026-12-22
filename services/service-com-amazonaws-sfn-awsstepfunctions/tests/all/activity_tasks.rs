@@ -715,7 +715,10 @@ async fn a_task_state_that_is_not_an_activity_schedules_nothing() {
         ),
         (
             "an integration of the AWS SDK family, whose call is not made here",
-            activity_definition("arn:aws:states:::aws-sdk:codebuild:startBuild", json!({})),
+            activity_definition(
+                "arn:aws:states:::aws-sdk:codepipeline:startPipelineExecution",
+                json!({}),
+            ),
             RUNTIME_ERROR,
         ),
         (

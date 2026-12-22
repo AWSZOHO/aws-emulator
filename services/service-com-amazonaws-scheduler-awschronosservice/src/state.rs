@@ -73,6 +73,7 @@
 //! principal both stand on is [`caller_identity`].
 
 mod client_token;
+mod codebuild_project;
 mod dead_letter;
 mod default_event;
 mod ecs_run_task;

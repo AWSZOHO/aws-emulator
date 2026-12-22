@@ -150,10 +150,24 @@ impl<'a> ProjectReference<'a> {
     /// ALREADY an ARN — of a project or of anything else — is never interpolated into an
     /// ARN template, which would state an ARN naming no resource at all.
     pub fn arn(&self, region: &str) -> String {
-        match self.arn {
-            Some(arn) => arn.to_string(),
-            None => project_arn(region, self.name),
-        }
+        project_identifier_arn(self.identifier(), region)
+    }
+}
+
+/// The ARN a project identifier ADDRESSES, read without judging the value: the ARN itself
+/// when the identifier is one, and the ARN its name resolves to in the Region the call is
+/// signed for otherwise.
+///
+/// The same reading [`ProjectReference::arn`] answers with — it delegates here — for the one
+/// caller that needs it BEFORE the value is judged: an operation whose authorization
+/// decision is taken on the resource the request addresses, which AWS takes before it reads
+/// anything the request names, cannot wait for the fields of an ARN to be read. It is the
+/// same guard either way: an identifier that is already an ARN is never interpolated into an
+/// ARN template.
+pub fn project_identifier_arn(identifier: &str, caller_region: &str) -> String {
+    match is_arn(identifier) {
+        true => identifier.to_string(),
+        false => project_arn(caller_region, identifier),
     }
 }
 
