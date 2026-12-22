@@ -67,6 +67,51 @@ pub fn project_not_found_message() -> String {
     PROJECT_NOT_FOUND.to_string()
 }
 
+/// Whether `identifier` names the account's DEFAULT project — the project every account
+/// holds without any call having created it ([`DEFAULT_PROJECT_ID`]) — in either spelling a
+/// `ProjectIdentifier` admits.
+///
+/// Stated once here because several operations document that the default project cannot be
+/// named at all (`ListTrustedAccessPrograms`, `GetTrustedAccessProgram`, the project-scoped
+/// retention storage operations), and because [`Self::project_scope_exists`] reads the same
+/// predicate from the other side — a scope the default project satisfies.
+#[must_use]
+pub fn names_the_default_project(identifier: &str, region: &str) -> bool {
+    identifier == DEFAULT_PROJECT_ID || identifier == project_arn(region, DEFAULT_PROJECT_ID)
+}
+
+/// Whether `identifier` is a well-formed ARN of this service's own namespace naming a PROJECT
+/// of an account, Region or partition this endpoint does not serve.
+///
+/// A `ProjectIdentifier` admits a project's ARN beside its bare id, and an endpoint serves one
+/// account-region of one partition, so such an ARN names a project no request to this endpoint
+/// can address — which is a different answer to a caller from a project of THIS endpoint that
+/// does not exist: the first reports a request to fix, the second a resource that may appear or
+/// may have gone. `ListTrustedAccessPrograms` and `GetTrustedAccessProgram` document exactly
+/// that split for their `projectIdentifier` ("An ARN from another account, Region, or partition
+/// returns ValidationException. A project that does not exist in the calling account returns
+/// ResourceNotFoundException",
+/// `smithy_query(query="operation",operation="ListTrustedAccessPrograms")`), so the two halves
+/// are told apart here rather than in one operation's file.
+///
+/// The parse is `service_common::arn`'s one parse, so no two services disagree about what an
+/// ARN is or which one is theirs, and the partition and account are compared against the ones
+/// an ARN this emulator mints carries rather than against a spelling written out here.
+#[must_use]
+pub fn project_arn_names_another_endpoint(identifier: &str, region: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse_of(identifier, ARN_NAMESPACE) else {
+        return false;
+    };
+    if arn.resource_type() != PROJECT_RESOURCE_TYPE {
+        return false;
+    }
+    let minted = project_arn(region, DEFAULT_PROJECT_ID);
+    let Some(served) = ::service_common::arn::parse(&minted) else {
+        return false;
+    };
+    arn.partition != served.partition || arn.region != served.region || arn.account != served.account
+}
+
 /// One stored project: the identity `CreateProject` minted, the display name and the
 /// data-retention mode that request named, and the lifecycle a later archive moves.
 ///
@@ -208,8 +253,6 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// the `project/<id>` ARN, which names the project of the region it carries.
     #[must_use]
     pub fn project_scope_exists(&self, identifier: &str, region: &str) -> bool {
-        identifier == DEFAULT_PROJECT_ID
-            || identifier == project_arn(region, DEFAULT_PROJECT_ID)
-            || self.project(identifier, region).is_some()
+        names_the_default_project(identifier, region) || self.project(identifier, region).is_some()
     }
 }

@@ -26,7 +26,11 @@ pub struct ListTrustedAccessProgramsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrock#TrustedAccessProgramSummary")]
+/// `TrustedAccessProgramSummary`. Its schema and codec come from
+/// [`bedrock_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]` because
+/// `updatedAt` targets a shape the model marks `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="TrustedAccessProgramSummary")`), which the derive
+/// does not put on a member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone, Default)]
 pub struct TrustedAccessProgramSummary {
     pub program_id: String,
@@ -43,4 +47,39 @@ pub struct TrustedAccessProgramSummary {
     pub opt_in: String,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+bedrock_schema_and_codec!(
+    TrustedAccessProgramSummary,
+    TRUSTED_ACCESS_PROGRAM_SUMMARY_SCHEMA,
+    "com.amazonaws.bedrock#TrustedAccessProgramSummary",
+    "com.amazonaws.bedrock",
+    "TrustedAccessProgramSummary",
+    (M_PROGRAM_ID, program_id, "programId", 0, req, string),
+    (M_NAME, name, "name", 1, req, string),
+    (M_DESCRIPTION, description, "description", 2, req, string),
+    (M_PROVIDER_NAME, provider_name, "providerName", 3, req, string),
+    (M_DETAILS_URL, details_url, "detailsUrl", 4, req, string),
+    (M_ENROLLMENT_URL, enrollment_url, "enrollmentUrl", 5, opt, string),
+    (M_STATUS, status, "status", 6, req, string),
+    (M_STATUS_REASON, status_reason, "statusReason", 7, opt, string),
+    (M_SOURCE, source, "source", 8, req, string),
+    (
+        M_ELIGIBILITY_SCOPE,
+        eligibility_scope,
+        "eligibilityScope",
+        9,
+        opt,
+        string
+    ),
+    (
+        M_RESOLVED_FOR,
+        resolved_for,
+        "resolvedFor",
+        10,
+        req,
+        struct_of(TrustedAccessResolutionContext)
+    ),
+    (M_OPT_IN, opt_in, "optIn", 11, req, string),
+    (M_UPDATED_AT, updated_at, "updatedAt", 12, opt, date_time),
+);
 

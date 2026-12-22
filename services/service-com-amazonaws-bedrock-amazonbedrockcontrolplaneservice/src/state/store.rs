@@ -151,6 +151,12 @@ use super::*;
 ///   accepted, and a second acceptance of one model is a `ConflictException` rather than a
 ///   second entry.
 ///
+/// * `trusted_access_enrollments` holds at most one entry per (writable scope, PUBLISHED
+///   program) pair: the programs are the fixed catalog [`TRUSTED_ACCESS_PROGRAMS`], and the
+///   writable scopes are the organization, the account and the account's projects — which
+///   `projects` already caps — so a further enrollment write replaces the entry it addresses
+///   rather than adding one.
+///
 /// * `account_data_retention` is a single optional setting, which a put replaces rather
 ///   than appends to, and whose one member is a value out of a fixed enum.
 ///
@@ -510,6 +516,17 @@ pub struct ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     pub projects: HashMap<String, ProjectRecord>,
     /// How many project ids this store has minted; the uniqueness half of a minted id.
     pub minted_projects: u64,
+    /// Every enrollment preference stored for a trusted access program, keyed by the
+    /// `(scope, programId)` pair it was stored at — the scopes
+    /// `TrustedAccessProgramScope` names as writable ([`TrustedAccessEnrollmentScope`]) and
+    /// the published program it is a preference for.
+    ///
+    /// The programs themselves are not in here: they are published rather than created
+    /// ([`TRUSTED_ACCESS_PROGRAMS`]), so what a request can change is only the preference a
+    /// scope stores for one — which is what every read of a program resolves its
+    /// participation over ([`Self::trusted_access_participation`]).
+    pub trusted_access_enrollments:
+        BTreeMap<(TrustedAccessEnrollmentScope, String), TrustedAccessEnrollment>,
     /// The account's data retention setting, as `PutAccountDataRetention` last stored it,
     /// or `None` while no put has set one — in which case the mode in force is
     /// [`DATA_RETENTION_MODE_DEFAULT`].

@@ -12,7 +12,9 @@
 //! one sentence the rest of this service's listings state.
 //!
 //! The refusal is a reading of the request alone: it writes nothing, so a token a page really
-//! did hand back is still usable after one.
+//! did hand back is still usable after one. A listing whose `nextToken` is RESERVED — one
+//! whose response carries the complete list and so issues no token at all — refuses every
+//! token a request can carry, since none of them can be one it issued.
 
 /// The sentence a listing of this service refuses an unissued `nextToken` with, where its own
 /// API states no other.
@@ -37,6 +39,7 @@ const PER_API_INVALID_PAGINATION_TOKENS: &[(&str, &str)] = &[
         "ListPromptRouters",
         "The request contains an invalid next token",
     ),
+    ("ListTrustedAccessPrograms", "Invalid nextToken."),
 ];
 
 /// The sentence the listing `operation` refuses an unissued `nextToken` with: the one its own

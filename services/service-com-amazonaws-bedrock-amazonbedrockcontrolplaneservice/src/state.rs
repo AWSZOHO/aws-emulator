@@ -142,6 +142,14 @@
 //! with — each with the display name and the data-retention mode the request that named it
 //! carried, so a project created by one request is the project every later request sees.
 //!
+//! And it holds the enrollment preference each scope of this account has stored for a
+//! TRUSTED ACCESS PROGRAM ([`trusted_access_programs`]) — the organization's, the account's
+//! and a named project's — beside the programs Amazon Bedrock publishes itself, which are
+//! constants rather than part of the store because no operation of this service creates one.
+//! `ops/list_trusted_access_programs.rs` reports every published program with the
+//! participation resolved over those stored preferences, so the preference one request stores
+//! is the participation every later read reports.
+//!
 //! And it holds the application inference profiles `ops/create_inference_profile.rs`
 //! mints, `ops/get_inference_profile.rs` reads back,
 //! `ops/list_inference_profiles.rs` reports and `ops/delete_inference_profile.rs`
@@ -261,7 +269,7 @@ use crate::ops::types::{
     OutputDataConfig,
     PricingTerm, ProjectDataRetention, PromptRouterSummary, PromptRouterTargetModel,
     ProvisionedModelSummary, RoutingCriteria, SelectiveContentGuarding, SupportTerm, Tag,
-    TermDetails, TrainingDataConfig,
+    TermDetails, TrainingDataConfig, TrustedAccessProgramSummary, TrustedAccessResolutionContext,
     ValidationDataConfig, VpcConfig,
 };
 
@@ -403,6 +411,12 @@ pub use records::*;
 /// one projection every project-returning operation reports it through.
 mod projects;
 pub use projects::*;
+
+/// The trusted access program family: the programs this emulator publishes, the enrollment
+/// preference each scope of the account can store for one, and the participation a read
+/// resolves out of the two.
+mod trusted_access_programs;
+pub use trusted_access_programs::*;
 
 /// The account-level configuration this service enforces on an inference request, and the
 /// pass-role denials a create answers.

@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The TRUSTED ACCESS PROGRAM family: the programs this emulator's Amazon Bedrock
+//! publishes, the enrollment preference each scope of an account can store for one, and the
+//! participation a read resolves out of the two.
+//!
+//! One file for the family because every operation that reports a program reports the SAME
+//! field set — the model says so: `GetTrustedAccessProgram` "returns the same flat summary
+//! as a ListTrustedAccessPrograms item"
+//! (`smithy_query(query="operation",operation="GetTrustedAccessProgram")`) — so the
+//! published row, the stored preference and the ONE projection of the two belong together
+//! rather than in one operation's file.
+//!
+//! The programs themselves are PUBLISHED data rather than a resource a request creates: no
+//! operation of this service adds one or takes one away, so [`TRUSTED_ACCESS_PROGRAMS`] is a
+//! constant, the way the published prompt routers and cross-region inference profiles of
+//! this service are. What a request CAN change is the enrollment preference stored at a
+//! scope — the account's, its organization's, or a named project's — which is why those
+//! records live in the store ([`super::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::trusted_access_enrollments`])
+//! and the participation a read reports is resolved over them
+//! ([`super::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::trusted_access_participation`]).
+
+use super::*;
+
+/// `TrustedAccessProgramOptIn` — "Defer to a broader scope without accepting or declining
+/// the program at this scope" (`smithy_query(query="shape",shape="TrustedAccessProgramOptIn")`),
+/// which is also the preference a scope that stored none holds.
+pub const TRUSTED_ACCESS_OPT_IN_INHERIT: &str = "inherit";
+
+/// `TrustedAccessProgramOptIn` — "Accept the program's terms and opt in at this scope".
+pub const TRUSTED_ACCESS_OPT_IN_ENABLED: &str = "enabled";
+
+/// `TrustedAccessProgramOptIn` — "Explicitly opt out at this scope".
+pub const TRUSTED_ACCESS_OPT_IN_DISABLED: &str = "disabled";
+
+/// `TrustedAccessProgramScope` — "The calling AWS account"
+/// (`smithy_query(query="shape",shape="TrustedAccessProgramScope")`).
+pub const TRUSTED_ACCESS_SCOPE_ACCOUNT: &str = "account";
+
+/// `TrustedAccessProgramScope` — "The calling account's current organization".
+pub const TRUSTED_ACCESS_SCOPE_ORGANIZATION: &str = "organization";
+
+/// `TrustedAccessProgramScope` — "The named project addressed by the request".
+pub const TRUSTED_ACCESS_SCOPE_PROJECT: &str = "project";
+
+/// `TrustedAccessProgramScope` — "Program fallback when no stored record decides the status.
+/// This is not a writable scope."
+pub const TRUSTED_ACCESS_SCOPE_PROGRAM_DEFAULT: &str = "program_default";
+
+/// `TrustedAccessProgramStatus` — "No applicable approval or revocation exists. The status
+/// reason explains how to request access."
+/// (`smithy_query(query="shape",shape="TrustedAccessProgramStatus")`).
+pub const TRUSTED_ACCESS_STATUS_REQUESTABLE: &str = "requestable";
+
+/// `TrustedAccessProgramStatus` — "Approved with no resolved enabled or disabled
+/// preference".
+pub const TRUSTED_ACCESS_STATUS_ELIGIBLE: &str = "eligible";
+
+/// `TrustedAccessProgramStatus` — "Approved and opted in for the evaluated context".
+pub const TRUSTED_ACCESS_STATUS_ENABLED: &str = "enabled";
+
+/// `TrustedAccessProgramStatus` — "Approved and explicitly opted out at the deciding
+/// enrollment scope".
+pub const TRUSTED_ACCESS_STATUS_DISABLED: &str = "disabled";
+
+/// One trusted access program Amazon Bedrock publishes, as every operation that reports a
+/// program reports it.
+///
+/// Every field is `&'static` for the reason [`FoundationModel`]'s are: the programs are
+/// published rather than brought into being by a request, so these rows are the same for
+/// every account and no handler writes one. What is resolved PER ACCOUNT — the status, the
+/// scope that decided it and the stored preference — is not here but in
+/// [`ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::trusted_access_participation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrustedAccessProgram {
+    /// `programId` (`TrustedAccessProgramId`, `^[a-z0-9]+-[a-z0-9-]+$`, len 3..64) — the id
+    /// every operation names the program by, and the resource half of
+    /// [`trusted_access_program_arn`].
+    pub program_id: &'static str,
+    /// `name` (`TrustedAccessProgramName`, len 1..128) — the program's display name.
+    pub name: &'static str,
+    /// `description` — what the program is and what it changes about model access or data
+    /// handling.
+    pub description: &'static str,
+    /// `providerName` (`BrandedName`, len 1..20) — the model provider offering the program.
+    pub provider_name: &'static str,
+    /// `detailsUrl` (`TrustedAccessProgramUrl`, `^https://[^\s]+$`) — where the program's
+    /// details, terms and instructions for obtaining access are published.
+    pub details_url: &'static str,
+    /// `enrollmentUrl` — the provider's application intake URL, `None` for a program with no
+    /// customer-facing intake, in which case the member is omitted (the model: "Omitted when
+    /// the program has no customer-facing intake URL").
+    pub enrollment_url: Option<&'static str>,
+    /// Whether EVERY account is approved for this program without applying for it — the
+    /// "automatic eligibility" the status enum names, which the program grants at the
+    /// `program_default` scope.
+    ///
+    /// A published per-program fact, not something derivable from the row beside it: a
+    /// program the provider admits accounts to one at a time publishes the same fields as one
+    /// open to every account, and only the program's own terms say which it is. A program
+    /// that grants no automatic eligibility is `requestable` until an approval applies to the
+    /// account.
+    pub automatic_eligibility: bool,
+}
+
+impl TrustedAccessProgram {
+    /// The sentence a `requestable` status reports as its `statusReason`: "Nonempty
+    /// explanation for requestable or revoked status"
+    /// (`smithy_query(query="shape",shape="TrustedAccessProgramSummary")`).
+    ///
+    /// Built from the program's own published fields — who grants access and where the terms
+    /// and instructions are published — so the explanation names the program the caller
+    /// asked about rather than repeating one sentence for every program.
+    #[must_use]
+    pub fn request_access_reason(&self) -> String {
+        match self.enrollment_url {
+            Some(enrollment_url) => format!(
+                "No approval applies to this context. Apply to {} at {enrollment_url} and see \
+                 {} for the program's terms.",
+                self.provider_name, self.details_url
+            ),
+            None => format!(
+                "No approval applies to this context. See {} for {}'s terms and instructions \
+                 for obtaining access.",
+                self.details_url, self.provider_name
+            ),
+        }
+    }
+}
+
+/// The trusted access programs this emulator's Amazon Bedrock publishes, in `programId`
+/// order — which is the order a listing reports them in ("Visible programs, ordered by
+/// program ID", `smithy_query(query="shape",shape="TrustedAccessProgramSummaries")`).
+///
+/// A PUBLISHED catalog, the way [`PUBLISHED_MARKETPLACE_MODELS`] is: a trusted access program
+/// is offered by a model provider and no request of this service creates one, so this is the
+/// set a `programIdentifier` can name — nothing a caller adds to or removes from. The rows
+/// are the providers whose models this emulator's catalog already publishes
+/// ([`FOUNDATION_MODELS`]), and the catalog is deliberately a SMALL one spanning the forms a
+/// program takes — granted to every account or granted by application, with a customer-facing
+/// intake URL or without one — because the rule, how participation resolves over a program
+/// and the account's stored preferences, and not the catalog's membership is what this
+/// emulator has to get right.
+pub const TRUSTED_ACCESS_PROGRAMS: &[TrustedAccessProgram] = &[
+    TrustedAccessProgram {
+        program_id: "amazon-model-improvement",
+        name: "Amazon model improvement program",
+        description: "Shares a sample of the prompts and completions your account sends to \
+                      Amazon's foundation models with Amazon, which uses them to improve \
+                      those models. Participation changes no model's availability.",
+        provider_name: "Amazon",
+        details_url: "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html",
+        enrollment_url: None,
+        automatic_eligibility: true,
+    },
+    TrustedAccessProgram {
+        program_id: "anthropic-expanded-model-access",
+        name: "Anthropic expanded model access",
+        description: "Grants access to Anthropic models and model capabilities that Anthropic \
+                      releases to approved accounts only. Anthropic reviews each application \
+                      before granting access.",
+        provider_name: "Anthropic",
+        details_url: "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html",
+        enrollment_url: Some(
+            "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs-apply.html",
+        ),
+        automatic_eligibility: false,
+    },
+    TrustedAccessProgram {
+        program_id: "meta-research-model-access",
+        name: "Meta research model access",
+        description: "Grants research-only access to Meta models that have not been released \
+                      for production use. Meta admits the accounts it approves and publishes \
+                      no intake form.",
+        provider_name: "Meta",
+        details_url: "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html",
+        enrollment_url: None,
+        automatic_eligibility: false,
+    },
+    TrustedAccessProgram {
+        program_id: "stability-ai-content-review",
+        name: "Stability AI content review",
+        description: "Shares the images your account generates with Stability AI models for \
+                      content review by Stability AI, and reports the review's findings back \
+                      to your account.",
+        provider_name: "Stability AI",
+        details_url: "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html",
+        enrollment_url: Some(
+            "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs-apply.html",
+        ),
+        automatic_eligibility: true,
+    },
+];
+
+/// The SCOPE an enrollment preference is stored at: the scopes
+/// `TrustedAccessProgramScope` names as writable — the calling account, its current
+/// organization and a named project — which are the scopes
+/// `Put…AccountEnrollment`, `Put…OrganizationEnrollment` and `Put…ProjectEnrollment` write.
+///
+/// `program_default` is NOT a variant: the model documents it as "Program fallback when no
+/// stored record decides the status. This is not a writable scope", so it is what a
+/// resolution reports when no enrollment decided, never a key something is stored under.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TrustedAccessEnrollmentScope {
+    /// The calling account's current organization — the broadest scope.
+    Organization,
+    /// The calling account.
+    Account,
+    /// One named project of the calling account, by its `ProjectArn` — the canonical
+    /// spelling, so both spellings of a `ProjectIdentifier` reach one record.
+    Project(String),
+}
+
+impl TrustedAccessEnrollmentScope {
+    /// The `TrustedAccessProgramScope` value this scope is reported as.
+    #[must_use]
+    pub fn reported_as(&self) -> &'static str {
+        match self {
+            Self::Organization => TRUSTED_ACCESS_SCOPE_ORGANIZATION,
+            Self::Account => TRUSTED_ACCESS_SCOPE_ACCOUNT,
+            Self::Project(_) => TRUSTED_ACCESS_SCOPE_PROJECT,
+        }
+    }
+}
+
+/// One stored enrollment preference: the `TrustedAccessProgramOptIn` a scope last stored for
+/// a program, and when that stored preference last CHANGED.
+///
+/// `updated_at` moves only when the preference does — the model: "Changing the preference
+/// records a new updatedAt. Repeating the same stored preference preserves updatedAt"
+/// (`smithy_query(query="operation",operation="PutTrustedAccessProgramAccountEnrollment")`)
+/// — so it is written by the enrollment write that changed the value and read by every
+/// resolution that resolves to it.
+#[derive(Debug, Clone)]
+pub struct TrustedAccessEnrollment {
+    /// `optIn` — the preference stored at this scope, one of
+    /// [`TRUSTED_ACCESS_OPT_IN_INHERIT`], [`TRUSTED_ACCESS_OPT_IN_ENABLED`] and
+    /// [`TRUSTED_ACCESS_OPT_IN_DISABLED`]. A `String` rather than a `&'static str` because a
+    /// request chooses it.
+    pub opt_in: String,
+    /// When the stored preference last changed.
+    pub updated_at: SystemTime,
+}
+
+impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
+    /// The enrollment preference stored at `scope` for `program_id`, or `None` while that
+    /// scope has stored none.
+    #[must_use]
+    pub fn trusted_access_enrollment(
+        &self,
+        scope: &TrustedAccessEnrollmentScope,
+        program_id: &str,
+    ) -> Option<&TrustedAccessEnrollment> {
+        self.trusted_access_enrollments
+            .get(&(scope.clone(), program_id.to_string()))
+    }
+
+    /// `program`'s participation resolved for this account and, when the request named one,
+    /// for `project_arn` — the one projection every operation that reports a program reports
+    /// it through, so a listed summary and a read of that one program cannot disagree about a
+    /// member.
+    ///
+    /// The resolution:
+    ///
+    /// * the resolved `optIn` is the preference of the MOST SPECIFIC scope that decided one —
+    ///   the named project, then the account, then its organization — and `inherit` when none
+    ///   did, since a scope storing `inherit` defers to a broader one, as does a scope holding
+    ///   a value outside `TrustedAccessProgramOptIn`; `updatedAt` is that enrollment's own
+    ///   instant, and is omitted for `inherit` because no stored preference supplied it;
+    /// * `eligibilityScope` is the scope supplying the applicable approval, which for a
+    ///   program open to every account is `program_default`, and is omitted for a program no
+    ///   approval applies to;
+    /// * the `status` follows from the two: a program with an applicable approval is `enabled`
+    ///   or `disabled` when a preference decided one and `eligible` while none did, and a
+    ///   program with no applicable approval is `requestable` with the explanation its own row
+    ///   publishes — whatever preference is stored, which the model preserves "independently
+    ///   of eligibility";
+    /// * `source` is the scope that DECIDED the status: the enrollment's scope where a stored
+    ///   preference decided it, and `program_default` where the program's own terms did.
+    #[must_use]
+    pub fn trusted_access_participation(
+        &self,
+        program: &TrustedAccessProgram,
+        project_arn: Option<&str>,
+    ) -> TrustedAccessProgramSummary {
+        // Most specific scope first: a project enrollment outranks the account's, which
+        // outranks the organization's.
+        let mut scopes = Vec::with_capacity(3);
+        if let Some(project_arn) = project_arn {
+            scopes.push(TrustedAccessEnrollmentScope::Project(
+                project_arn.to_string(),
+            ));
+        }
+        scopes.push(TrustedAccessEnrollmentScope::Account);
+        scopes.push(TrustedAccessEnrollmentScope::Organization);
+
+        // A scope DECIDES only by storing one of the two preferences that accept or decline
+        // the program: `inherit` defers to a broader scope by definition, and a value outside
+        // `TrustedAccessProgramOptIn` is no preference this service can resolve, so it defers
+        // too rather than deciding a status out of a value the enum does not publish.
+        let deciding = scopes.iter().find_map(|scope| {
+            let enrollment = self.trusted_access_enrollment(scope, program.program_id)?;
+            matches!(
+                enrollment.opt_in.as_str(),
+                TRUSTED_ACCESS_OPT_IN_ENABLED | TRUSTED_ACCESS_OPT_IN_DISABLED
+            )
+            .then_some((scope, enrollment))
+        });
+        let opt_in = deciding.map_or_else(
+            || TRUSTED_ACCESS_OPT_IN_INHERIT.to_string(),
+            |(_, enrollment)| enrollment.opt_in.clone(),
+        );
+        let updated_at = deciding.map(|(_, enrollment)| date_time(enrollment.updated_at));
+
+        let (status, source, eligibility_scope, status_reason) = if program.automatic_eligibility {
+            // Every value `opt_in` can hold here is one of the two deciding preferences or
+            // `inherit`, which is what the scope search above leaves.
+            let status = match opt_in.as_str() {
+                TRUSTED_ACCESS_OPT_IN_ENABLED => TRUSTED_ACCESS_STATUS_ENABLED,
+                TRUSTED_ACCESS_OPT_IN_DISABLED => TRUSTED_ACCESS_STATUS_DISABLED,
+                _ => TRUSTED_ACCESS_STATUS_ELIGIBLE,
+            };
+            (
+                status,
+                deciding.map_or(TRUSTED_ACCESS_SCOPE_PROGRAM_DEFAULT, |(scope, _)| {
+                    scope.reported_as()
+                }),
+                Some(TRUSTED_ACCESS_SCOPE_PROGRAM_DEFAULT.to_string()),
+                None,
+            )
+        } else {
+            (
+                TRUSTED_ACCESS_STATUS_REQUESTABLE,
+                TRUSTED_ACCESS_SCOPE_PROGRAM_DEFAULT,
+                None,
+                Some(program.request_access_reason()),
+            )
+        };
+
+        TrustedAccessProgramSummary {
+            program_id: program.program_id.to_string(),
+            name: program.name.to_string(),
+            description: program.description.to_string(),
+            provider_name: program.provider_name.to_string(),
+            details_url: program.details_url.to_string(),
+            enrollment_url: program.enrollment_url.map(ToString::to_string),
+            status: status.to_string(),
+            status_reason,
+            source: source.to_string(),
+            eligibility_scope,
+            resolved_for: TrustedAccessResolutionContext {
+                account_id: ::engine::emulator_account_id().to_string(),
+                project_arn: project_arn.map(ToString::to_string),
+            },
+            opt_in,
+            updated_at,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every published row satisfies the constraints the model declares for the members it
+    /// fills, so no catalog entry can be reported through a member it would break.
+    #[test]
+    fn every_published_program_fills_its_members_within_their_declared_form() {
+        for program in TRUSTED_ACCESS_PROGRAMS {
+            let id = program.program_id;
+            assert!(
+                (3..=64).contains(&id.len()),
+                "case {id:?}: TrustedAccessProgramId is @length(3..64), got {}",
+                id.len()
+            );
+            // `^[a-z0-9]+-[a-z0-9-]+$`: a lowercase alphanumeric run, then a hyphen, then a
+            // run that may itself carry hyphens.
+            let (head, tail) = id.split_once('-').unwrap_or((id, ""));
+            assert!(
+                !head.is_empty()
+                    && head
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()),
+                "case {id:?}: the id's first segment must be [a-z0-9]+, got {head:?}"
+            );
+            assert!(
+                !tail.is_empty()
+                    && tail
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
+                "case {id:?}: the id's remainder must be [a-z0-9-]+, got {tail:?}"
+            );
+            assert!(
+                (1..=128).contains(&program.name.len()),
+                "case {id:?}: TrustedAccessProgramName is @length(1..128), got {}",
+                program.name.len()
+            );
+            assert!(
+                (1..=20).contains(&program.provider_name.len()),
+                "case {id:?}: BrandedName is @length(1..20), got {}",
+                program.provider_name.len()
+            );
+            for (member, url) in [
+                ("detailsUrl", Some(program.details_url)),
+                ("enrollmentUrl", program.enrollment_url),
+            ] {
+                let Some(url) = url else { continue };
+                assert!(
+                    url.starts_with("https://") && !url.contains(char::is_whitespace),
+                    "case {id:?}: TrustedAccessProgramUrl is ^https://[^\\s]+$, got {member} \
+                     {url:?}"
+                );
+            }
+            assert!(
+                !program.description.is_empty(),
+                "case {id:?}: description is @required and nonempty"
+            );
+            assert!(
+                !program.request_access_reason().is_empty(),
+                "case {id:?}: a requestable statusReason is nonempty"
+            );
+        }
+    }
+
+    /// Every published program is published ONCE and the catalog is in the `programId` order
+    /// a listing reports it in, so the order a response carries is the catalog's own.
+    #[test]
+    fn the_catalog_is_in_program_id_order_with_no_id_published_twice() {
+        let ids: Vec<&str> = TRUSTED_ACCESS_PROGRAMS
+            .iter()
+            .map(|program| program.program_id)
+            .collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            ids, sorted,
+            "case the published catalog: expected programId order {sorted:?}, got {ids:?}"
+        );
+        let distinct: ::std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(
+            distinct.len(),
+            ids.len(),
+            "case the published catalog: every programId is published once, got {ids:?}"
+        );
+    }
+}

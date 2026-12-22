@@ -1,15 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTrustedAccessPrograms
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTrustedAccessPrograms`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists every trusted access program this emulator's Amazon Bedrock publishes, with the
+//! participation resolved for the calling account and, when the request names one, for that
+//! named project. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTrustedAccessPrograms::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this handler does
+//!
+//! Every published program ([`crate::state::TRUSTED_ACCESS_PROGRAMS`]) is reported, in
+//! `programId` order, through the one projection every operation that reports a program
+//! reports it through
+//! ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::trusted_access_participation`]),
+//! so a listed summary and a read of that one program cannot disagree about a member: the
+//! resolved `optIn` and `updatedAt` come from the most specific enrollment the store holds
+//! for the resolved context, and the `status`, `source` and `eligibilityScope` from that
+//! preference and the program's own approval.
+//!
+//! A `projectIdentifier` resolves the participation for that project as well. The member
+//! documents two refusals for it, and they say different things to a client: an ARN from
+//! another account, Region or partition names a project no request to this endpoint can
+//! address, which is the `ValidationException` it documents, while a project of this endpoint
+//! that does not exist is the `ResourceNotFoundException` it documents. The account's DEFAULT
+//! project is refused too, because the member documents that it cannot be specified.
+//!
+//! `maxResults` and `nextToken` are RESERVED on this API: the member docs say so ("Reserved
+//! for future pagination support. Currently ignored; the response includes all visible
+//! programs", "Reserved for future pagination support. Omit this field"), so every visible
+//! program is reported however small a page the request asked for, the response carries no
+//! `nextToken`, and a `nextToken` — which this listing never issues — is refused the way
+//! every listing of this service refuses a token it did not issue.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +187,118 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTrustedAccessPrograms` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTrustedAccessProgramsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTrustedAccessPrograms"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListTrustedAccessProgramsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "trusted access program state is not available on this engine".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+        let region = crate::state::request_region(ctx.parts());
+        let store = state.lock();
+
+        // `nextToken` is reserved on this API, so this listing issues none — which makes
+        // every token a request can carry one it never issued, refused the way every listing
+        // of this service refuses such a token. The refusal reads the request alone and
+        // writes nothing.
+        if input.next_token.is_some() {
+            return Err(ListTrustedAccessProgramsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(
+                        crate::state::invalid_pagination_token_message(Self::NAME).to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // The participation is resolved FOR a context, so the project the request named has
+        // to resolve before anything is reported. The member documents TWO refusals for it,
+        // and they say different things to a client: an ARN this endpoint does not serve is a
+        // request to fix, while a project of this endpoint that does not exist is a resource
+        // that may appear or may have gone.
+        let project_arn = match input.project_identifier.as_deref() {
+            None => None,
+            Some(identifier) => {
+                // "You cannot specify the default project. Omit this field to resolve its
+                // inherited participation"
+                // (`smithy_query(query="operation",operation="ListTrustedAccessPrograms")`),
+                // so the project every account holds without having created it is a request
+                // this service will not serve rather than a project to resolve against.
+                if crate::state::names_the_default_project(identifier, &region) {
+                    return Err(ListTrustedAccessProgramsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(DEFAULT_PROJECT_NOT_RESOLVED.to_string()),
+                        },
+                    )
+                    .into());
+                }
+                // "An ARN from another account, Region, or partition returns
+                // ValidationException": such an ARN names a project no request to this
+                // endpoint can address, which this service answers with the sentence it
+                // states for an ARN it read and could not resolve to a resource of this
+                // endpoint ([`crate::state::PROVIDED_ARN_INVALID`]).
+                if crate::state::project_arn_names_another_endpoint(identifier, &region) {
+                    return Err(ListTrustedAccessProgramsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(crate::state::PROVIDED_ARN_INVALID.to_string()),
+                        },
+                    )
+                    .into());
+                }
+                // A named project of this account in the region the request addresses, in
+                // either spelling the identifier admits — and "a project that does not exist
+                // in the calling account returns ResourceNotFoundException", so a miss here
+                // is reported as the resource being absent. An ARCHIVED project still
+                // resolves: the operation documents that "archived projects remain readable
+                // until they expire".
+                let Some(arn) = store.project_arn_of(identifier, &region) else {
+                    return Err(
+                        ListTrustedAccessProgramsErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::project_not_found_message()),
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                Some(arn)
+            }
+        };
+
+        // Ordered by `programId`, which the published catalog is already in
+        // (`TrustedAccessProgramSummaries`: "Visible programs, ordered by program ID"), and
+        // sorted here all the same so the order is the response's own rather than the
+        // catalog's declaration order.
+        let mut program_summaries: Vec<TrustedAccessProgramSummary> =
+            crate::state::TRUSTED_ACCESS_PROGRAMS
+                .iter()
+                .map(|program| store.trusted_access_participation(program, project_arn.as_deref()))
+                .collect();
+        program_summaries.sort_by(|left, right| left.program_id.cmp(&right.program_id));
+
+        Ok(ListTrustedAccessProgramsOutput {
+            // "Always present, including an empty array when no programs are visible", so
+            // the member is the list itself rather than an option.
+            program_summaries,
+            // "Currently omitted because the response contains the complete list"
+            // (`smithy_query(query="operation",operation="ListTrustedAccessPrograms")`), and
+            // `maxResults` is ignored for the same reason: the response carries every visible
+            // program, so there is no page for a token to continue.
+            next_token: None,
+        })
     }
 }
+
+/// What this service answers for a `projectIdentifier` naming the account's DEFAULT project
+/// on an operation whose member documents that the default project cannot be specified.
+///
+/// The model states the rule — "You cannot specify the default project. Omit this field to
+/// resolve its inherited participation"
+/// (`smithy_query(query="operation",operation="ListTrustedAccessPrograms")`) — and no
+/// recording of this service fixes the wording, so the refusal states the documented rule
+/// itself: a CONSTANT, carrying no part of the request.
+const DEFAULT_PROJECT_NOT_RESOLVED: &str = "You cannot specify the default project.";
