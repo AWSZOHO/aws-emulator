@@ -204,6 +204,14 @@ pub struct UserPool {
     /// configuration so that you can stage, stop, start, review, and delete
     /// them" (`ListUserImportJobs`).
     pub user_import_jobs: BTreeMap<String, UserImportJob>,
+    /// This pool's point-in-time recoveries keyed by their minted `RestoreId`,
+    /// ordered so a read of several is stable — the order
+    /// `ListPointInTimeRecoveries` serves them in and the one its pagination
+    /// token indexes into. One initiation stores one record
+    /// ([`Restoration`]), at most one of which is active at a time
+    /// ([`ONE_ACTIVE_RECOVERY_MESSAGE`]), and the published preview quotas
+    /// ([`MAX_RECOVERY_PREVIEWS_PER_MONTH`]) bound how fast the map grows.
+    pub restorations: BTreeMap<String, Restoration>,
     /// The key pairs this pool's tokens are signed with and whose public halves
     /// its key set publishes — one per token type — minted with the pool and kept
     /// for its lifetime, so every token the pool ever issued stays verifiable
@@ -3108,6 +3116,8 @@ pub fn new_user_pool(
         cimd_policies: BTreeMap::new(),
         ui_customizations: BTreeMap::new(),
         user_import_jobs: BTreeMap::new(),
+        // A pool nothing has initiated a recovery of holds none.
+        restorations: BTreeMap::new(),
         // A pool's token-signing keys exist from the moment the pool does, as on
         // AWS, so its key set is publishable before anything signs in: one key
         // pair per token type, minted by the caller before the pool is built and

@@ -1,0 +1,839 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! POINT-IN-TIME RECOVERY of a user pool over the wire, driven through the
+//! router exactly as an SDK drives it (`POST /` with
+//! `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
+//!
+//! The rule under test: every `InitiatePointInTimeRecovery` request is ANSWERED
+//! with exactly one response computed from the pool's stored state — 200
+//! carrying the `Restoration` record the call minted, or the modelled refusal
+//! for the cause the request ran into (an absent pool, a feature plan that does
+//! not include the feature, a recovery point outside the published window, or a
+//! recovery the pool already holds) — and the recovery the call mints is a real
+//! resource of the pool: a later describe, listing, cancel or start reads the
+//! stored record, and applying it changes the pool's own entities.
+//!
+//! The statuses a recovery moves through are ones the CLOCK owes
+//! (`PREVIEW_GENERATING` -> `PREVIEW_GENERATED`, `RESTORING` ->
+//! `RESTORE_COMPLETED`), so every wait here looks again for the CONDITION until
+//! a generous deadline rather than sleeping a span, and nothing asserts on
+//! elapsed time.
+//!
+//! This suite keeps the engine handle its router was built from: a recovery
+//! point is "at least 15 minutes in the past" and "can't be earlier than the
+//! creation time of the user pool", so rewinding the STORED creation instants of
+//! a pool and its users is the only way a test reaches an admissible recovery
+//! point at all.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
+use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state;
+
+/// A request's SigV4 credential scope is what routes it to this service, and its
+/// Region is the one a created pool is primary in. The signature is never
+/// checked here: the suite turns request authentication off.
+const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
+     Credential=AKIDEXAMPLE/20260101/us-east-1/cognito-idp/aws4_request, \
+     SignedHeaders=host;x-amz-date, Signature=0000";
+
+/// One hour, the unit the ages below are stated in.
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+/// One day.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long a status the clock owes is waited for before the wait is called a
+/// failure: generous, because what is waited for is the CONDITION and the spans
+/// themselves are sub-second.
+const POLL_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long the poll loop waits between two looks.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// The statuses a recovery whose preview is still standing may report: the
+/// generation is a span the clock owes, so a response served either side of it
+/// is correct and no row reads one of them off how fast the host ran.
+const PREVIEW_STATUSES: [&str; 2] = ["PREVIEW_GENERATING", "PREVIEW_GENERATED"];
+
+/// One emulator with just this service mounted, beside the engine its state
+/// lives in.
+fn router_and_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.register_service(cognito_idp::EmulatedService::new(Arc::clone(&engine)));
+    router.set_request_authentication(false);
+    (router, engine)
+}
+
+/// Call `operation` with `body` and return its status and JSON response body.
+async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", "cognito-idp.us-east-1.amazonaws.com")
+        .header("content-type", "application/x-amz-json-1.1")
+        .header(
+            "x-amz-target",
+            format!("AWSCognitoIdentityProviderService.{operation}"),
+        )
+        .header("authorization", AUTHORIZATION)
+        .body(Bytes::from(body.to_string()))
+        .expect("the request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or_else(|error| {
+            panic!(
+                "{operation} answered a body that is not JSON ({error}): {:?}",
+                String::from_utf8_lossy(response.body())
+            )
+        })
+    };
+    (status, payload)
+}
+
+/// Call `operation`, requiring success, and return its response body.
+async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+    let (status, payload) = call(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "{operation} must succeed, got {status} with {payload}"
+    );
+    payload
+}
+
+/// The wire error code of an error body: the `__type` member, without the
+/// namespace a protocol may prefix it with.
+fn error_code(payload: &Value) -> &str {
+    let rendered = payload
+        .get("__type")
+        .and_then(Value::as_str)
+        .unwrap_or("<no __type>");
+    rendered.rsplit('#').next().unwrap_or(rendered)
+}
+
+/// The `message` member of an error body.
+fn error_message(payload: &Value) -> &str {
+    payload
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("<no message>")
+}
+
+/// A pool on `tier` whose stored creation instant is `age` in the past, and its
+/// minted id.
+///
+/// The creation instant is REWOUND in the store because a recovery point "can't
+/// be earlier than the creation time of the user pool" and is "at least 15
+/// minutes in the past" (`InitiatePointInTimeRecovery`): a pool created by this
+/// very call admits no recovery point at all, so no test could reach one.
+async fn aged_pool(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    tier: &str,
+    age: Duration,
+) -> String {
+    let created = ok(
+        router,
+        "CreateUserPool",
+        &json!({ "PoolName": name, "UserPoolTier": tier }),
+    )
+    .await;
+    let user_pool_id = created["UserPool"]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a created pool carries its id: {created}"))
+        .to_string();
+    {
+        let store = state::service_state(&**engine).expect("this service's state");
+        let mut guard = store.lock();
+        let pool = guard.pool_mut(&user_pool_id).expect("the stored pool");
+        pool.creation_date = SystemTime::now() - age;
+    }
+    user_pool_id
+}
+
+/// Rewind the stored instants of `username` in `user_pool_id` by `age`, so the
+/// profile existed at a recovery point this suite can name.
+fn age_user(
+    engine: &Arc<engine::InMemoryEngine>,
+    user_pool_id: &str,
+    username: &str,
+    age: Duration,
+) {
+    let store = state::service_state(&**engine).expect("this service's state");
+    let mut guard = store.lock();
+    let user = guard
+        .pool_mut(user_pool_id)
+        .and_then(|pool| pool.user_mut(username))
+        .expect("the stored user");
+    let at = SystemTime::now() - age;
+    user.user_create_date = at;
+    user.user_last_modified_date = at;
+}
+
+/// The recovery `restore_id` of `user_pool_id` as a describe reports it.
+async fn describe(router: &MultiServiceRouter, user_pool_id: &str, restore_id: &str) -> Value {
+    let read = ok(
+        router,
+        "DescribePointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreId": restore_id }),
+    )
+    .await;
+    read["Restoration"].clone()
+}
+
+/// Read the stored recovery until it reports `wanted`, and return it as it read
+/// then.
+///
+/// The CONDITION is what this waits for, not a span of time: the clock owes the
+/// move, so the loop looks again until the recovery reports it or
+/// [`POLL_DEADLINE`] passes.
+async fn poll_until_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    user_pool_id: &str,
+    restore_id: &str,
+    wanted: &str,
+) -> Value {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let restoration = describe(router, user_pool_id, restore_id).await;
+        let reported = restoration
+            .get("RestoreStatus")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if reported == wanted {
+            return restoration;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the recovery to reach {wanted}, last read {restoration}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The `RestorePreview` row of `entity`, as the preview reports it.
+fn preview_row<'a>(preview: &'a Value, entity: &str) -> &'a Value {
+    preview
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("Entity").and_then(Value::as_str) == Some(entity))
+        })
+        .unwrap_or_else(|| panic!("the preview carries a {entity} row: {preview}"))
+}
+
+/// Whether `restore_id` has the shape a minted recovery id carries: the modelled
+/// `RestoreIdType` is a 36-character lowercase hexadecimal UUID
+/// (`smithy_query(query="shape",shape="RestoreIdType")`).
+fn is_restore_id_shaped(restore_id: &str) -> bool {
+    let groups: Vec<&str> = restore_id.split('-').collect();
+    groups.len() == 5
+        && [8, 4, 4, 4, 12]
+            .iter()
+            .zip(groups.iter())
+            .all(|(width, group)| {
+                group.len() == *width
+                    && group
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+}
+
+/// RULE: a recovery is a RESOURCE of the pool — one initiation mints it, a
+/// describe and a listing report the stored record with the status the clock
+/// owes it, a cancel discards it and changes nothing of the pool's data, and a
+/// start APPLIES it: the entities created after the recovery point, which the
+/// preview counted as deletes, are gone from the pool afterwards and the ones
+/// that existed at the recovery point remain.
+#[tokio::test]
+async fn a_recovery_is_minted_reported_discarded_and_applied() {
+    let case = "a recovery of a pool whose newest user and group postdate the recovery point";
+    let (router, engine) = router_and_engine();
+    // The pool predates the recovery point; the point itself is an hour in the
+    // past, inside the Essentials plan's one-day recovery period.
+    let user_pool_id = aged_pool(&router, &engine, "pitr-lifecycle", "ESSENTIALS", 2 * DAY).await;
+    let recovery_point = SystemTime::now() - HOUR;
+
+    // One user that existed at the recovery point and one created after it, plus
+    // a group created after it: what the recovery deletes is read off those
+    // stored instants.
+    for username in ["alice", "bob"] {
+        ok(
+            &router,
+            "AdminCreateUser",
+            &json!({ "UserPoolId": user_pool_id, "Username": username }),
+        )
+        .await;
+    }
+    age_user(&engine, &user_pool_id, "alice", 3 * HOUR);
+    ok(
+        &router,
+        "CreateGroup",
+        &json!({ "UserPoolId": user_pool_id, "GroupName": "newcomers" }),
+    )
+    .await;
+
+    let initiated = ok(
+        &router,
+        "InitiatePointInTimeRecovery",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "RestoreTimestamp": unix_seconds(recovery_point),
+        }),
+    )
+    .await;
+    let restoration = &initiated["Restoration"];
+    let restore_id = restoration["RestoreId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: an initiation answers a recovery id: {initiated}"))
+        .to_string();
+    assert!(
+        is_restore_id_shaped(&restore_id),
+        "case {case:?}: expected a UUID-shaped RestoreId, got {restore_id:?}"
+    );
+    let reported = restoration["RestoreStatus"].as_str().unwrap_or("<none>");
+    assert!(
+        PREVIEW_STATUSES.contains(&reported),
+        "case {case:?}: expected one of {PREVIEW_STATUSES:?}, got {reported} in {initiated}"
+    );
+    assert_eq!(
+        restoration["RestoreTimestamp"].as_i64(),
+        Some(unix_seconds(recovery_point)),
+        "case {case:?}: the recovery reports the point the request named, got {initiated}"
+    );
+    assert!(
+        restoration["TriggerTimestamp"].as_f64().is_some(),
+        "case {case:?}: the recovery reports when it was initiated, got {initiated}"
+    );
+
+    // The preview is due a moment after the initiation; what it counts is read
+    // off the pool's own entities.
+    let generated = poll_until_status(
+        &router,
+        case,
+        &user_pool_id,
+        &restore_id,
+        "PREVIEW_GENERATED",
+    )
+    .await;
+    let preview = &generated["RestorePreview"];
+    for (entity, deletes, updates) in [
+        ("Users", 1, 0),
+        ("Groups", 1, 0),
+        ("User MFAs", 0, 0),
+        ("Passkeys", 0, 0),
+    ] {
+        let row = preview_row(preview, entity);
+        assert_eq!(
+            row["DeleteCount"].as_i64(),
+            Some(deletes),
+            "case {case:?}: expected {deletes} {entity} to be deleted, got {row}"
+        );
+        assert_eq!(
+            row["UpdateCount"].as_i64(),
+            Some(updates),
+            "case {case:?}: expected {updates} {entity} to be updated, got {row}"
+        );
+        assert_eq!(
+            row["CreateCount"].as_i64(),
+            Some(0),
+            "case {case:?}: no {entity} is re-created, got {row}"
+        );
+    }
+
+    // The listing serves the same stored record as a summary.
+    let listed = ok(
+        &router,
+        "ListPointInTimeRecoveries",
+        &json!({ "UserPoolId": user_pool_id }),
+    )
+    .await;
+    let summaries = listed["Restorations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: a listing carries its collection: {listed}"));
+    assert_eq!(
+        summaries.len(),
+        1,
+        "case {case:?}: expected the pool's one recovery, got {listed}"
+    );
+    assert_eq!(
+        summaries[0]["RestoreId"].as_str(),
+        Some(restore_id.as_str()),
+        "case {case:?}: the listing names the stored recovery, got {listed}"
+    );
+    assert_eq!(
+        summaries[0]["RestoreStatus"].as_str(),
+        Some("PREVIEW_GENERATED"),
+        "case {case:?}: the listing reports the stored status, got {listed}"
+    );
+
+    // A discarded recovery changes nothing: the user created after the recovery
+    // point is still there afterwards.
+    let cancelled = ok(
+        &router,
+        "CancelPointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreId": restore_id }),
+    )
+    .await;
+    assert_eq!(
+        cancelled["Restoration"]["RestoreStatus"].as_str(),
+        Some("PREVIEW_CANCELLED"),
+        "case {case:?}: a discarded recovery reports it, got {cancelled}"
+    );
+    assert_eq!(
+        describe(&router, &user_pool_id, &restore_id).await["RestoreStatus"].as_str(),
+        Some("PREVIEW_CANCELLED"),
+        "case {case:?}: the stored recovery keeps the status the cancel wrote"
+    );
+    ok(
+        &router,
+        "AdminGetUser",
+        &json!({ "UserPoolId": user_pool_id, "Username": "bob" }),
+    )
+    .await;
+
+    // A second recovery is admitted, because the first is no longer active, and
+    // applying it removes exactly what its preview counted as deletes.
+    let second = ok(
+        &router,
+        "InitiatePointInTimeRecovery",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "RestoreTimestamp": unix_seconds(recovery_point),
+        }),
+    )
+    .await;
+    let second_id = second["Restoration"]["RestoreId"]
+        .as_str()
+        .expect("the second recovery carries an id")
+        .to_string();
+    assert_ne!(
+        second_id, restore_id,
+        "case {case:?}: each initiation mints a recovery of its own"
+    );
+    poll_until_status(
+        &router,
+        case,
+        &user_pool_id,
+        &second_id,
+        "PREVIEW_GENERATED",
+    )
+    .await;
+    let started = ok(
+        &router,
+        "StartPointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreId": second_id }),
+    )
+    .await;
+    let reported = started["Restoration"]["RestoreStatus"]
+        .as_str()
+        .unwrap_or("<none>");
+    assert!(
+        ["RESTORING", "RESTORE_COMPLETED"].contains(&reported),
+        "case {case:?}: an applied recovery reports its restore, got {started}"
+    );
+    poll_until_status(
+        &router,
+        case,
+        &user_pool_id,
+        &second_id,
+        "RESTORE_COMPLETED",
+    )
+    .await;
+
+    // The pool's own entities, after the recovery: what postdated the recovery
+    // point is gone and what existed at it remains.
+    ok(
+        &router,
+        "AdminGetUser",
+        &json!({ "UserPoolId": user_pool_id, "Username": "alice" }),
+    )
+    .await;
+    let (status, payload) = call(
+        &router,
+        "AdminGetUser",
+        &json!({ "UserPoolId": user_pool_id, "Username": "bob" }),
+    )
+    .await;
+    assert_ne!(
+        status, 200,
+        "case {case:?}: the profile created after the recovery point is gone, got {payload}"
+    );
+    assert_eq!(
+        error_code(&payload),
+        "UserNotFoundException",
+        "case {case:?}: expected UserNotFoundException, got {payload}"
+    );
+    let (status, payload) = call(
+        &router,
+        "GetGroup",
+        &json!({ "UserPoolId": user_pool_id, "GroupName": "newcomers" }),
+    )
+    .await;
+    assert_ne!(
+        status, 200,
+        "case {case:?}: the group created after the recovery point is gone, got {payload}"
+    );
+    assert_eq!(
+        error_code(&payload),
+        "ResourceNotFoundException",
+        "case {case:?}: expected ResourceNotFoundException, got {payload}"
+    );
+
+    // A recovery that has run is no longer one to discard.
+    let (status, payload) = call(
+        &router,
+        "CancelPointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreId": second_id }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: a completed recovery is not discarded, got {payload}"
+    );
+    assert_eq!(
+        error_code(&payload),
+        "InvalidParameterException",
+        "case {case:?}: expected InvalidParameterException, got {payload}"
+    );
+}
+
+/// `at` as whole seconds since the epoch, the form an AWS JSON timestamp travels
+/// in ("Amazon Cognito returns this timestamp in UNIX epoch time format").
+fn unix_seconds(at: SystemTime) -> i64 {
+    i64::try_from(
+        at.duration_since(SystemTime::UNIX_EPOCH)
+            .expect("an instant after the epoch")
+            .as_secs(),
+    )
+    .expect("an instant inside the epoch range")
+}
+
+/// One row of the recovery-point table.
+#[derive(Debug)]
+struct PointCase {
+    /// What this row asserts.
+    case: &'static str,
+    /// The feature plan the pool is on.
+    tier: &'static str,
+    /// How long ago the pool was created.
+    pool_age: Duration,
+    /// How long ago the recovery point the request names lies.
+    point_age: Duration,
+    /// The HTTP status the request earns.
+    status: u16,
+    /// The wire error code it earns, or `None` for a request that is served.
+    code: Option<&'static str>,
+}
+
+/// RULE: a recovery point is admitted only inside the window the published
+/// requirements bound — at least 15 minutes in the past, inside the recovery
+/// period of the pool's feature plan (up to 1 day on Essentials, up to 14 days
+/// on Plus) and not earlier than the pool itself — and a pool whose feature plan
+/// does not include point-in-time recovery is refused the operation outright.
+/// Every other request is served.
+///
+/// The rows differ along the plan, the pool's age and where the point falls
+/// relative to each bound, including each published bound and a point past it.
+#[tokio::test]
+async fn a_recovery_point_is_admitted_only_inside_the_published_window() {
+    let rows = [
+        PointCase {
+            case: "a point five minutes in the past, inside the 15-minute floor",
+            tier: "ESSENTIALS",
+            pool_age: 2 * DAY,
+            point_age: Duration::from_secs(5 * 60),
+            status: 400,
+            code: Some("InvalidParameterException"),
+        },
+        PointCase {
+            case: "a point just past the 15-minute floor",
+            tier: "ESSENTIALS",
+            pool_age: 2 * DAY,
+            point_age: Duration::from_secs(16 * 60),
+            status: 200,
+            code: None,
+        },
+        PointCase {
+            case: "a point inside the Essentials plan's one-day period",
+            tier: "ESSENTIALS",
+            pool_age: 10 * DAY,
+            point_age: 23 * HOUR,
+            status: 200,
+            code: None,
+        },
+        PointCase {
+            case: "a point two days back, past the Essentials plan's period",
+            tier: "ESSENTIALS",
+            pool_age: 10 * DAY,
+            point_age: 2 * DAY,
+            status: 400,
+            code: Some("InvalidParameterException"),
+        },
+        PointCase {
+            case: "the same two days back on the Plus plan, which serves 14",
+            tier: "PLUS",
+            pool_age: 10 * DAY,
+            point_age: 2 * DAY,
+            status: 200,
+            code: None,
+        },
+        PointCase {
+            case: "a point inside the Plus plan's 14-day period",
+            tier: "PLUS",
+            pool_age: 20 * DAY,
+            point_age: 13 * DAY,
+            status: 200,
+            code: None,
+        },
+        PointCase {
+            case: "a point 15 days back, past the Plus plan's period",
+            tier: "PLUS",
+            pool_age: 20 * DAY,
+            point_age: 15 * DAY,
+            status: 400,
+            code: Some("InvalidParameterException"),
+        },
+        PointCase {
+            case: "a point inside the plan's period but before the pool existed",
+            tier: "PLUS",
+            pool_age: DAY,
+            point_age: 2 * DAY,
+            status: 400,
+            code: Some("InvalidParameterException"),
+        },
+        PointCase {
+            case: "a pool on the Lite plan, which does not include the feature",
+            tier: "LITE",
+            pool_age: 10 * DAY,
+            point_age: HOUR,
+            // The model gives this class 403; this `awsJson1_1` endpoint carries
+            // every modelled client refusal as a 400 whose `__type` names the
+            // class, which is what the sibling suites of this crate assert too.
+            status: 400,
+            code: Some("FeatureUnavailableInTierException"),
+        },
+    ];
+
+    let (router, engine) = router_and_engine();
+    for (index, row) in rows.iter().enumerate() {
+        let PointCase {
+            case,
+            tier,
+            pool_age,
+            point_age,
+            status: expected_status,
+            code,
+        } = row;
+        let user_pool_id = aged_pool(
+            &router,
+            &engine,
+            &format!("pitr-window-{index}"),
+            tier,
+            *pool_age,
+        )
+        .await;
+        let (status, payload) = call(
+            &router,
+            "InitiatePointInTimeRecovery",
+            &json!({
+                "UserPoolId": user_pool_id,
+                "RestoreTimestamp": unix_seconds(SystemTime::now() - *point_age),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, *expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {payload}"
+        );
+        match code {
+            Some(expected) => {
+                assert_eq!(
+                    error_code(&payload),
+                    *expected,
+                    "case {case:?}: expected {expected}, got {payload}"
+                );
+                assert!(
+                    !error_message(&payload).is_empty(),
+                    "case {case:?}: the refusal states its cause, got {payload}"
+                );
+            }
+            None => {
+                let reported = payload["Restoration"]["RestoreStatus"]
+                    .as_str()
+                    .unwrap_or("<none>");
+                assert!(
+                    PREVIEW_STATUSES.contains(&reported),
+                    "case {case:?}: expected one of {PREVIEW_STATUSES:?}, got {payload}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE: a pool holds one ACTIVE recovery at a time — a further initiation is
+/// refused while a recovery's preview stands — and the pool admits another one
+/// as soon as that recovery is over.
+#[tokio::test]
+async fn a_pool_holds_one_active_recovery_at_a_time() {
+    let case = "a second initiation while the first recovery's preview stands";
+    let (router, engine) = router_and_engine();
+    let user_pool_id = aged_pool(&router, &engine, "pitr-active", "PLUS", 10 * DAY).await;
+    let point = json!(unix_seconds(SystemTime::now() - HOUR));
+
+    let first = ok(
+        &router,
+        "InitiatePointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreTimestamp": point }),
+    )
+    .await;
+    let restore_id = first["Restoration"]["RestoreId"]
+        .as_str()
+        .expect("the first recovery carries an id")
+        .to_string();
+
+    let (status, payload) = call(
+        &router,
+        "InitiatePointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreTimestamp": point }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the second initiation to be refused, got {payload}"
+    );
+    assert_eq!(
+        error_code(&payload),
+        "LimitExceededException",
+        "case {case:?}: expected LimitExceededException, got {payload}"
+    );
+
+    // Once the first recovery is discarded it holds the pool no longer.
+    ok(
+        &router,
+        "CancelPointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreId": restore_id }),
+    )
+    .await;
+    let third = ok(
+        &router,
+        "InitiatePointInTimeRecovery",
+        &json!({ "UserPoolId": user_pool_id, "RestoreTimestamp": point }),
+    )
+    .await;
+    assert!(
+        third["Restoration"]["RestoreId"].as_str().is_some(),
+        "case {case:?}: a pool with no active recovery admits another, got {third}"
+    );
+}
+
+/// RULE: every operation of the family answers a request addressing something
+/// the account does not hold as the MISSING RESOURCE it is —
+/// `ResourceNotFoundException`, naming the pool it could not find or the
+/// recovery the pool holds no record of.
+///
+/// The model gives that class 404; this `awsJson1_1` endpoint carries every
+/// modelled client refusal as a 400 whose `__type` names the class, which is
+/// what the sibling suites of this crate assert too.
+#[tokio::test]
+async fn an_absent_pool_or_recovery_is_refused_as_a_missing_resource() {
+    let (router, engine) = router_and_engine();
+    let user_pool_id = aged_pool(&router, &engine, "pitr-absent", "PLUS", 10 * DAY).await;
+    // A well-formed `RestoreId` of a recovery nothing initiated.
+    let unknown_id = "00000000-0000-4000-8000-000000000000";
+    let absent_pool = "us-east-1_aaaaaaaaa";
+    let recovery_point = json!(unix_seconds(SystemTime::now() - HOUR));
+
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "an initiation against a pool the account does not hold",
+            "InitiatePointInTimeRecovery",
+            json!({ "UserPoolId": absent_pool, "RestoreTimestamp": recovery_point }),
+            format!("User pool {absent_pool} does not exist."),
+        ),
+        (
+            "a describe against a pool the account does not hold",
+            "DescribePointInTimeRecovery",
+            json!({ "UserPoolId": absent_pool, "RestoreId": unknown_id }),
+            format!("User pool {absent_pool} does not exist."),
+        ),
+        (
+            "a listing against a pool the account does not hold",
+            "ListPointInTimeRecoveries",
+            json!({ "UserPoolId": absent_pool }),
+            format!("User pool {absent_pool} does not exist."),
+        ),
+        (
+            "a describe of a recovery the pool holds no record of",
+            "DescribePointInTimeRecovery",
+            json!({ "UserPoolId": user_pool_id, "RestoreId": unknown_id }),
+            format!("Restoration {unknown_id} does not exist."),
+        ),
+        (
+            "a cancel of a recovery the pool holds no record of",
+            "CancelPointInTimeRecovery",
+            json!({ "UserPoolId": user_pool_id, "RestoreId": unknown_id }),
+            format!("Restoration {unknown_id} does not exist."),
+        ),
+        (
+            "a start of a recovery the pool holds no record of",
+            "StartPointInTimeRecovery",
+            json!({ "UserPoolId": user_pool_id, "RestoreId": unknown_id }),
+            format!("Restoration {unknown_id} does not exist."),
+        ),
+    ];
+
+    for (case, operation, body, message) in rows {
+        let (status, payload) = call(&router, operation, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {payload}"
+        );
+        assert_eq!(
+            error_code(&payload),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {payload}"
+        );
+        assert_eq!(
+            error_message(&payload),
+            message,
+            "case {case:?}: expected the message {message:?}, got {payload}"
+        );
+    }
+}
+
+/// RULE: a pool nothing has initiated a recovery of reports an EMPTY collection
+/// of recoveries rather than an absent one, which is what a paginating client
+/// reads.
+#[tokio::test]
+async fn a_pool_with_no_recovery_lists_an_empty_collection() {
+    let case = "a listing of a pool nothing has initiated a recovery of";
+    let (router, engine) = router_and_engine();
+    let user_pool_id = aged_pool(&router, &engine, "pitr-empty", "ESSENTIALS", DAY).await;
+    let listed = ok(
+        &router,
+        "ListPointInTimeRecoveries",
+        &json!({ "UserPoolId": user_pool_id }),
+    )
+    .await;
+    assert_eq!(
+        listed["Restorations"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: expected an empty collection, got {listed}"
+    );
+    assert!(
+        listed["NextToken"].is_null(),
+        "case {case:?}: a single page resumes nothing, got {listed}"
+    );
+}

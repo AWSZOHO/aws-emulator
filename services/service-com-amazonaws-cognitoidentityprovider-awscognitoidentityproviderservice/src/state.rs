@@ -29,6 +29,9 @@ mod pool_resources;
 /// pool it names, and the refusal a Region that does not serve an operation
 /// answers.
 mod pool_region_role;
+/// The point-in-time recoveries of a pool: the record one initiation stores, the
+/// status the clock moves it through and the recovery point a request may name.
+mod point_in_time_recovery;
 /// The Client ID Metadata Document policies of a pool: the record a create
 /// stores, and what a pool holding one accepts as an app client id.
 mod cimd_policies;
@@ -219,6 +222,7 @@ pub use hosted_ui::*;
 pub use pool_encryption_key::*;
 pub use pool_preconditions::*;
 pub use pool_region_role::*;
+pub use point_in_time_recovery::*;
 pub use pool_resources::*;
 pub use refresh_token_jwe::*;
 pub use registered_redirect_uri::*;
@@ -260,6 +264,7 @@ use crate::ops::types::{
     MFAOptionType, NewDeviceMetadataType,
     NumberAttributeConstraintsType, PasswordPolicyType, ProviderUserIdentifierType,
     RecoveryOptionType,
+    RestorationDescriptionType, RestorationType, RestorePreviewType,
     RefreshTokenRotationType,
     ResourceServerScopeType, ResourceServerType, RiskConfigurationType,
     RiskExceptionConfigurationType, RoutingType,

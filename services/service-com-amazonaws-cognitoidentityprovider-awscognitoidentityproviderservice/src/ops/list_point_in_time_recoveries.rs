@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPointInTimeRecoveries
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPointInTimeRecoveries`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPointInTimeRecoveries::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves a page of the addressed pool's STORED recoveries as summaries
+//! (`RestorationDescriptionType`), in `RestoreId` order — the stable order this
+//! listing's pagination token indexes into — with the status each recovery's
+//! stored instants owe as of this call. A pure READ.
 //!
 //! ## Shape of an operation
 //!
@@ -181,18 +177,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPointInTimeRecoveries` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPointInTimeRecoveriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPointInTimeRecoveries"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+        let now = ::std::time::SystemTime::now();
+
+        // A read: this handler takes the lock to READ and writes nothing.
+        let guard = state.lock();
+        let pool = guard
+            .pool(&input.user_pool_id)
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+
+        // The pool's stored recoveries, keyed by `RestoreId` in ascending order —
+        // the stable order the pagination token indexes into. The model documents
+        // no order for this listing.
+        let restore_ids: Vec<String> = pool.restorations.keys().cloned().collect();
+
+        // The listing a pagination token belongs to: this operation over the
+        // recoveries of this pool, so a token one pool's listing issued names no
+        // page of another pool's listing or of another operation's.
+        let scope = format!("{}|{}", Self::NAME, pool.id);
+        let page = crate::state::page_of(
+            &scope,
+            &restore_ids,
+            input.max_results,
+            input.next_token.as_deref(),
+        )
+        .ok_or_else(invalid_pagination_token)?;
+
+        // Rendered from the STORED recoveries: this read changes nothing.
+        let restorations: Vec<RestorationDescriptionType> = page
+            .keys
+            .iter()
+            .filter_map(|restore_id| pool.restoration(restore_id))
+            .map(|restoration| restoration.to_restoration_description_type(now))
+            .collect();
+
+        // A listing's result member is PRESENT and empty when the pool holds no
+        // recovery, which is what a paginating client reads.
+        Ok(ListPointInTimeRecoveriesOutput {
+            restorations: Some(restorations),
+            next_token: page.next_token,
+        })
     }
+}
+
+/// This operation's `ResourceNotFoundException` for an absent user pool.
+fn user_pool_not_found(user_pool_id: &str) -> ListPointInTimeRecoveriesError {
+    ListPointInTimeRecoveriesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(format!("User pool {user_pool_id} does not exist.")),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a `NextToken` that names no
+/// page of this listing
+/// ([`crate::state::PAGINATION_TOKEN_INVALID_MESSAGE`]).
+fn invalid_pagination_token() -> ListPointInTimeRecoveriesError {
+    ListPointInTimeRecoveriesErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(crate::state::PAGINATION_TOKEN_INVALID_MESSAGE.to_string()),
+        // `ReasonCode` is an optional machine code AWS fills in for a few
+        // specific refusals only, so none is invented here.
+        reason_code: None,
+    })
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> ListPointInTimeRecoveriesError {
+    ListPointInTimeRecoveriesErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
 }

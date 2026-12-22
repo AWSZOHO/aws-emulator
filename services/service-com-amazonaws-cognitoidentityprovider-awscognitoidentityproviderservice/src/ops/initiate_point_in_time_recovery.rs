@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op InitiatePointInTimeRecovery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `InitiatePointInTimeRecovery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`InitiatePointInTimeRecovery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints one point-in-time recovery of the addressed user pool and answers the
+//! STORED record ([`crate::state::Restoration`]): the recovery comes up
+//! `PREVIEW_GENERATING` with the preview counted off the pool's own entities, and
+//! the clock makes the preview, its 24-hour expiry and any later restore due —
+//! this call never waits for any of them. A request the pool, its feature plan,
+//! its recovery period or an active recovery does not admit is answered with the
+//! modelled refusal for that cause.
 //!
 //! ## Shape of an operation
 //!
@@ -208,18 +207,214 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `InitiatePointInTimeRecovery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(InitiatePointInTimeRecoveryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("InitiatePointInTimeRecovery"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+        let now = ::std::time::SystemTime::now();
+        // The Region the request NAMES — `None` where it names none — which
+        // decides whether this write of the pool's own data is served there: "In
+        // a user pool with multi-Region replication, you can initiate a recovery
+        // only in the primary Amazon Web Services Region"
+        // (`InitiatePointInTimeRecovery`), and a Region that holds no replica of
+        // the pool at all answers the absent pool ahead of this operation
+        // ([`crate::service`]'s Region gate).
+        let region = crate::state::named_request_region(ctx.parts());
+
+        // The recovery point the request names, as the instant it names: every
+        // rule about it is asked of an instant.
+        let Some(recovery_point) = crate::state::instant_of(&input.restore_timestamp) else {
+            return Err(invalid_parameter(
+                crate::state::RECOVERY_POINT_OUTSIDE_PERIOD_MESSAGE.to_string(),
+            ));
+        };
+
+        // The preview is counted and the record stored under ONE hold of the
+        // state lock, so two initiations racing on one pool are serialized and
+        // the second sees the first's active recovery.
+        let mut guard = state.lock();
+        let pool = guard
+            .pool_mut(&input.user_pool_id)
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+
+        // A recovery pauses and rewrites the pool's own user data rather than one
+        // replica's configuration, so a Region holding a secondary replica does
+        // not serve this call — asked before the pool's configuration, because
+        // what a Region does not serve it does not evaluate.
+        if pool.region_withholds_pool_write(region.as_deref(), now) {
+            return Err(operation_not_enabled_in_region());
+        }
+
+        // "Your user pool must be on the Essentials or Plus feature plan"
+        // (`InitiatePointInTimeRecovery`): the plan-gated feature boundary every
+        // operation of this service asks
+        // ([`crate::state::feature_plan_refusal`]), so the refusal names the
+        // pool's stored plan and this feature.
+        if let Some(message) = crate::state::feature_plan_refusal(
+            &pool.user_pool_tier,
+            crate::state::ESSENTIALS_USER_POOL_TIER,
+            crate::state::POINT_IN_TIME_RECOVERY_FEATURE,
+        ) {
+            return Err(feature_unavailable_in_tier(message));
+        }
+
+        // The recovery point itself: at least 15 minutes in the past, inside the
+        // recovery period of the pool's plan and not earlier than the pool
+        // ([`crate::state::UserPool::recovery_point_refusal`]).
+        if let Some(message) = pool.recovery_point_refusal(recovery_point, now) {
+            return Err(invalid_parameter(message));
+        }
+
+        // "You can't initiate a recovery while a user import job is in progress
+        // in your user pool" (`InitiatePointInTimeRecovery`) — two writes of the
+        // pool's users at once, which is what the modelled concurrent
+        // modification is.
+        if pool.user_import_in_progress(now) {
+            return Err(concurrent_modification(
+                crate::state::RECOVERY_DURING_IMPORT_MESSAGE.to_string(),
+            ));
+        }
+
+        // "A user pool can have only one active recovery at a time"
+        // (`InitiatePointInTimeRecovery`): a recovery whose preview is standing
+        // or whose restore is running holds the pool, while a cancelled, expired
+        // or completed one does not
+        // ([`crate::state::Restoration::is_active`]).
+        if pool.active_restoration(now).is_some() {
+            return Err(limit_exceeded(
+                crate::state::ONE_ACTIVE_RECOVERY_MESSAGE.to_string(),
+            ));
+        }
+
+        // The published preview quotas of ONE pool, counted over the periods
+        // they are stated for.
+        if pool.restorations_initiated_within(crate::state::RECOVERY_PREVIEW_EXPIRY_SPAN, now)
+            >= crate::state::MAX_RECOVERY_PREVIEWS_PER_DAY
+        {
+            return Err(limit_exceeded(DAILY_PREVIEW_QUOTA_MESSAGE.to_string()));
+        }
+        if pool.restorations_initiated_within(crate::state::RECOVERY_PREVIEW_MONTH, now)
+            >= crate::state::MAX_RECOVERY_PREVIEWS_PER_MONTH
+        {
+            return Err(limit_exceeded(MONTHLY_PREVIEW_QUOTA_MESSAGE.to_string()));
+        }
+
+        // The preview is counted off the pool as it stands NOW, before the
+        // record is stored, so it describes the entities this recovery would
+        // change.
+        let preview = pool.restore_preview(recovery_point);
+        // A `RestoreId` is minted per recovery, so each initiation answers a
+        // recovery of its own rather than overwriting one the pool already holds.
+        // The mint is tried a bounded number of times, so a collision cannot make
+        // this request loop.
+        let Some(restore_id) = (0..MINT_ATTEMPTS)
+            .map(|_| crate::state::new_uuid())
+            .find(|candidate| !pool.restorations.contains_key(candidate))
+        else {
+            return Err(mint_failed());
+        };
+        let restoration =
+            crate::state::Restoration::new(restore_id.clone(), recovery_point, preview, now);
+        // Stored first, then rendered from the STORED record, so the response is
+        // exactly what a later `DescribePointInTimeRecovery` of this id reports.
+        let stored = pool
+            .restorations
+            .entry(restore_id)
+            .or_insert(restoration);
+        Ok(InitiatePointInTimeRecoveryOutput {
+            restoration: Some(stored.to_restoration_type(now)),
+        })
     }
+}
+
+/// How many `RestoreId` candidates one initiation tries before giving up, so a
+/// collision cannot make the mint loop.
+const MINT_ATTEMPTS: usize = 8;
+
+/// The message a `LimitExceededException` carries for a pool that has already
+/// had its day's recovery previews: "You can create up to three recovery
+/// previews of a user pool ... in a 24-hour period"
+/// (`InitiatePointInTimeRecovery`).
+const DAILY_PREVIEW_QUOTA_MESSAGE: &str =
+    "You can create up to three recovery previews of a user pool in a 24-hour period.";
+
+/// The message a `LimitExceededException` carries for a pool that has had its
+/// month's recovery previews: "You can create up to ten recovery previews of a
+/// user pool in a 30-day period" (`InitiatePointInTimeRecovery`).
+const MONTHLY_PREVIEW_QUOTA_MESSAGE: &str =
+    "You can create up to ten recovery previews of a user pool in a 30-day period.";
+
+/// This operation's `ResourceNotFoundException` for an absent user pool.
+fn user_pool_not_found(user_pool_id: &str) -> InitiatePointInTimeRecoveryError {
+    InitiatePointInTimeRecoveryErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(format!("User pool {user_pool_id} does not exist.")),
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a secondary replica of the pool
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]).
+fn operation_not_enabled_in_region() -> InitiatePointInTimeRecoveryError {
+    InitiatePointInTimeRecoveryErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// This operation's `FeatureUnavailableInTierException` for a pool whose feature
+/// plan does not include point-in-time recovery, carrying `message`.
+fn feature_unavailable_in_tier(message: String) -> InitiatePointInTimeRecoveryError {
+    InitiatePointInTimeRecoveryErrorModeled::FeatureUnavailableInTierException(
+        FeatureUnavailableInTierException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`.
+fn invalid_parameter(message: String) -> InitiatePointInTimeRecoveryError {
+    InitiatePointInTimeRecoveryErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+        // `ReasonCode` is an optional machine code AWS fills in for a few
+        // specific refusals only, so none is invented here.
+        reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `ConcurrentModificationException`, carrying `message`.
+fn concurrent_modification(message: String) -> InitiatePointInTimeRecoveryError {
+    InitiatePointInTimeRecoveryErrorModeled::ConcurrentModificationException(
+        ConcurrentModificationException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// This operation's `LimitExceededException`, carrying `message`.
+fn limit_exceeded(message: String) -> InitiatePointInTimeRecoveryError {
+    InitiatePointInTimeRecoveryErrorModeled::LimitExceededException(LimitExceededException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> InitiatePointInTimeRecoveryError {
+    InitiatePointInTimeRecoveryErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
+}
+
+/// The modelled server error for a `RestoreId` the mint could not make unique.
+fn mint_failed() -> InitiatePointInTimeRecoveryError {
+    InitiatePointInTimeRecoveryErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("could not mint a unique RestoreId; retry the request".to_string()),
+    })
+    .into()
 }

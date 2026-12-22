@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelPointInTimeRecovery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelPointInTimeRecovery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelPointInTimeRecovery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! DISCARDS the recovery the request names: the stored record is moved to
+//! `PREVIEW_CANCELLED` and answered as it now stands, and the pool's data is
+//! left exactly as it was — a discarded recovery changes nothing. A recovery
+//! that has already been applied, discarded or expired is no longer one to
+//! discard and is refused with the modelled parameter error.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +174,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelPointInTimeRecovery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelPointInTimeRecoveryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelPointInTimeRecovery"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+        let now = ::std::time::SystemTime::now();
+        // The Region the request NAMES — `None` where it names none — which
+        // decides whether this write of the pool's own data is served there, for
+        // the reason the initiation states
+        // ([`crate::state::UserPool::region_withholds_pool_write`]).
+        let region = crate::state::named_request_region(ctx.parts());
+
+        // The write and the read that renders the response happen under ONE hold
+        // of the state lock, so two calls racing on one recovery are serialized
+        // and each answers the record as it stands after its own write.
+        let mut guard = state.lock();
+        let pool = guard
+            .pool_mut(&input.user_pool_id)
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        if pool.region_withholds_pool_write(region.as_deref(), now) {
+            return Err(operation_not_enabled_in_region());
+        }
+        let restoration = pool
+            .restoration_mut(&input.restore_id)
+            .ok_or_else(|| restoration_not_found(&input.restore_id))?;
+
+        // Only a recovery whose preview is still standing is one to discard
+        // ([`crate::state::Restoration::is_cancellable`]); the refusal reports
+        // the status it is in instead.
+        if !restoration.is_cancellable(now) {
+            return Err(invalid_parameter(
+                crate::state::recovery_not_cancellable_message(restoration.status(now)),
+            ));
+        }
+        restoration.cancel(now);
+        // Rendered from the STORED record under the same lock hold, so the
+        // response carries the status THIS call stored.
+        Ok(CancelPointInTimeRecoveryOutput {
+            restoration: Some(restoration.to_restoration_type(now)),
+        })
     }
+}
+
+/// This operation's `ResourceNotFoundException` for an absent user pool.
+fn user_pool_not_found(user_pool_id: &str) -> CancelPointInTimeRecoveryError {
+    CancelPointInTimeRecoveryErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(format!("User pool {user_pool_id} does not exist.")),
+    })
+    .into()
+}
+
+/// This operation's `ResourceNotFoundException` for a `RestoreId` the addressed
+/// pool holds no recovery under
+/// ([`crate::state::restoration_not_found_message`]).
+fn restoration_not_found(restore_id: &str) -> CancelPointInTimeRecoveryError {
+    CancelPointInTimeRecoveryErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::restoration_not_found_message(restore_id)),
+    })
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a secondary replica of the pool
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]).
+fn operation_not_enabled_in_region() -> CancelPointInTimeRecoveryError {
+    CancelPointInTimeRecoveryErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`.
+fn invalid_parameter(message: String) -> CancelPointInTimeRecoveryError {
+    CancelPointInTimeRecoveryErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+        // `ReasonCode` is an optional machine code AWS fills in for a few
+        // specific refusals only, so none is invented here.
+        reason_code: None,
+    })
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> CancelPointInTimeRecoveryError {
+    CancelPointInTimeRecoveryErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
 }
