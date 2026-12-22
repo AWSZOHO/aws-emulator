@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteCampaign
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteCampaign`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteCampaign::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -67,6 +58,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state as runtime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -155,20 +148,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteCampaign` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteCampaignErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteCampaign"))
+        // See `create_schema.rs`: this operation models no server-side error, so a
+        // stateless mount is reported through the scaffold channel. It is also the only
+        // engine on which the inference registry below is unreachable, so the withdrawal
+        // can count on reaching it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DeleteCampaign",
+            ));
+        };
+
+        // LOCK ORDER: this service's store first, the inference registry second (the
+        // withdrawal below) — the order `CreateCampaign` takes them in, so the two cannot
+        // invert.
+        let mut state = state.lock();
+
+        let Some(record) = state.campaigns.get(&input.campaign_arn) else {
+            // The not-found class carries the wording Personalize uses for the KIND of
+            // resource that was looked up, with the ARN the caller asked about as its one
+            // variable part ([`crate::state::resource_not_found_message`]). An ARN naming
+            // another kind of resource, and a campaign this store no longer holds,
+            // resolve to nothing here and read the same.
+            return Err(not_found(&input.campaign_arn));
+        };
+        // A campaign whose own deployment the clock has not completed is work in flight:
+        // the delete is refused through the modelled in-use channel and leaves the record
+        // and its registration exactly as they were, so a caller waits out the status it
+        // is already polling for rather than tearing a half-made deployment down. Worded
+        // by the sentence the whole service words the not-yet-settled class with
+        // ([`crate::state::pipeline::not_active_yet_message`]), as `DeleteSolution` words
+        // it for a solution version whose creation is still outstanding.
+        let status = crate::state::creation_status(record.active_at);
+        if status == crate::state::STATUS_CREATE_PENDING
+            || status == crate::state::STATUS_CREATE_IN_PROGRESS
+        {
+            return Err(in_use(crate::state::pipeline::not_active_yet_message(
+                "Campaign",
+                &input.campaign_arn,
+                status,
+            )));
+        }
+
+        // "Removes a campaign by deleting the solution deployment": the control plane's
+        // record goes, so `DescribeCampaign` answers `ResourceNotFoundException`, the name
+        // the ARN is minted from is free again and the solution underneath can be deleted
+        // once no campaign deploys a version of it any more. "The solution that the
+        // campaign is based on is not deleted and can be redeployed when needed", so
+        // nothing else of the pipeline is touched.
+        state.campaigns.remove(&input.campaign_arn);
+        // UNDEPLOY: the entry `CreateCampaign` seeded in the Amazon Personalize Runtime
+        // inference registry is withdrawn too, so "a deleted campaign can no longer be
+        // specified in a GetRecommendations request" — the data plane refuses the ARN
+        // exactly as it refuses one that was never deployed.
+        runtime::deregister_campaign(&*self.engine, &input.campaign_arn);
+
+        Ok(DeleteCampaignOutput)
     }
+}
+
+/// This operation's modelled `ResourceNotFoundException`, worded the way every lookup of a
+/// campaign words the class.
+fn not_found(arn: &str) -> DeleteCampaignError {
+    DeleteCampaignErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            crate::state::MissingResource::Campaign,
+            arn,
+        )),
+    })
+    .into()
+}
+
+/// This operation's modelled `ResourceInUseException`, carrying `message`.
+fn in_use(message: String) -> DeleteCampaignError {
+    DeleteCampaignErrorModeled::ResourceInUseException(ResourceInUseException {
+        message: Some(message),
+    })
+    .into()
 }

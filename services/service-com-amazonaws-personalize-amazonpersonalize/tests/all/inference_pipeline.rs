@@ -26,7 +26,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -78,8 +78,13 @@ const CATALOG_ACTIONS: usize = 6;
 
 /// One emulator: the Personalize control plane, the Personalize Runtime inference plane
 /// and S3, all on ONE shared engine — which is what the assembled router does.
+///
+/// The engine is kept beside the router so a case can also drive the CLOCK a stored
+/// resource's status is derived from, which is the only way a pipeline this emulator
+/// provisioned holds a resource whose create is still outstanding.
 struct Pipeline {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Pipeline {
@@ -102,7 +107,7 @@ impl Pipeline {
         router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
             Arc::clone(&engine),
         ));
-        Self { router }
+        Self { router, engine }
     }
 
     /// One control-plane call (`AmazonPersonalize.<Operation>` on `POST /`).
@@ -244,6 +249,27 @@ impl Pipeline {
             "case {case:?}: expected {operation} to report ACTIVE, got {resource}"
         );
         resource
+    }
+
+    /// Move the instant the clock owes `campaign` its terminal status to `due`.
+    ///
+    /// The one member of the stored record a campaign's status is derived from, reached
+    /// through this service's own store seam. Every create of this emulator finishes its
+    /// own work before it answers, so a pipeline provisioned over the wire holds no
+    /// campaign whose deployment is still outstanding, and this is what puts one in that
+    /// state — the state a campaign chained behind a solution version that is not ready
+    /// yet is in.
+    fn set_campaign_due(&self, campaign: &str, due: SystemTime, case: &str) {
+        let store = service_com_amazonaws_personalize_amazonpersonalize::state::service_state(
+            &*self.engine,
+        )
+        .unwrap_or_else(|| panic!("case {case:?}: expected the engine to carry the store"));
+        let mut store = store.lock();
+        let record = store
+            .campaigns
+            .get_mut(campaign)
+            .unwrap_or_else(|| panic!("case {case:?}: expected the store to hold {campaign}"));
+        record.active_at = due;
     }
 
     /// Call `operation` EXACTLY ONCE and return the resource it reports.
@@ -4177,5 +4203,442 @@ async fn list_solution_versions_refuses_an_unknown_solution_and_a_token_it_did_n
         resumed,
         of_present[1..].to_vec(),
         "case \"a filtered resume\": expected the solution's remaining versions"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Deleting a campaign releases the deployment, in both planes
+// ---------------------------------------------------------------------------
+
+/// What a `campaignArn` resolving to no campaign is refused with: Amazon Personalize words
+/// a missing campaign Arn-generically, naming neither the resource kind nor the operation,
+/// so the ARN the request carried is the sentence's one variable part. Written out here
+/// rather than read from `crate::state`: a test asserting the handler's own constant would
+/// pass whatever that constant said.
+fn absent_campaign_message(arn: &str) -> String {
+    format!("Resource Arn {arn} does not exist.")
+}
+
+/// What the INFERENCE plane answers for a `campaignArn` its registry does not resolve to a
+/// deployed campaign — one that was never created, and one whose deployment is gone.
+fn undeployed_campaign_message(arn: &str) -> String {
+    format!("{arn} does not exist or is not active yet.")
+}
+
+/// One row of the teardown table: the recipe the pipeline under test is provisioned with
+/// and the inference route that serves the campaign it deploys.
+struct TeardownCase {
+    case: &'static str,
+    recipe: &'static str,
+    served: &'static str,
+    /// Whether the pipeline needs an action-interactions dataset rather than an
+    /// item-interactions one.
+    actions: bool,
+}
+
+/// RULE: an accepted `DeleteCampaign` removes the deployment its `campaignArn` names from
+/// BOTH planes and answers HTTP 200 with an empty body — the control plane stops resolving
+/// the ARN, the inference plane stops serving it, the name the ARN is minted from is free
+/// again and the solution underneath, which no campaign deploys a version of any more, can
+/// be deleted. Nothing else of the pipeline is touched.
+///
+/// The rows vary the recipe the deployed model was trained with, so the rule is asserted
+/// over each inference operation that can serve a campaign; the recorded case — a
+/// personalized-ranking pipeline torn down after a `GetPersonalizedRanking` — is one row
+/// among them.
+#[tokio::test]
+async fn deleting_a_campaign_withdraws_the_deployment_from_both_planes() {
+    let cases = [
+        TeardownCase {
+            case: "personalized ranking",
+            recipe: RANKING_RECIPE,
+            served: PERSONALIZE_RANKING,
+            actions: false,
+        },
+        TeardownCase {
+            case: "user personalization",
+            recipe: USER_RECIPE,
+            served: RECOMMENDATIONS,
+            actions: false,
+        },
+        TeardownCase {
+            case: "personalized actions",
+            recipe: ACTIONS_RECIPE,
+            served: ACTION_RECOMMENDATIONS,
+            actions: true,
+        },
+    ];
+
+    for (index, row) in cases.iter().enumerate() {
+        let emulator = Pipeline::new();
+        let suffix = format!("teardown-{index}");
+        let name = format!("campaign-{suffix}");
+        let group = emulator.active_group(row.case, &suffix).await;
+        let fixture = if row.actions {
+            action_interactions_fixture(CATALOG_ACTIONS)
+        } else {
+            interactions_fixture(CATALOG_ITEMS)
+        };
+        emulator
+            .import_dataset(
+                row.case,
+                &suffix,
+                &group,
+                fixture.dataset_type,
+                fixture.columns,
+                &fixture.csv,
+            )
+            .await;
+        let (solution, version, _) = emulator.train(row.case, &suffix, &group, row.recipe).await;
+        let campaign = emulator.deploy(row.case, &suffix, &version, false).await;
+        let known: Vec<String> = if row.actions {
+            (1..=CATALOG_ACTIONS).map(action_id).collect()
+        } else {
+            (1..=CATALOG_ITEMS).map(item_id).collect()
+        };
+        let request = request_for(row.served, &campaign, &known);
+        let (member, id_member) = list_of(row.served);
+
+        // The deployment serves before it is deleted, so what the delete withdraws is a
+        // campaign the inference plane really was answering from.
+        let served = emulator
+            .inference_ok(row.served, &request, row.case)
+            .await;
+        assert!(
+            !ids(&served, member, id_member).is_empty(),
+            "case {:?}: expected the deployed campaign to serve before it is deleted, got {served}",
+            row.case
+        );
+
+        // While the campaign stands, the solution underneath cannot be deleted.
+        let (status, body) = emulator
+            .control("DeleteSolution", &json!({"solutionArn": solution}))
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {:?}: expected a deployed solution's delete to be refused, got {status} {body}",
+            row.case
+        );
+        assert_eq!(
+            error_message(&body),
+            SOLUTION_IN_USE_MESSAGE,
+            "case {:?}: expected the in-use wording, got {body}",
+            row.case
+        );
+
+        // The delete is accepted, and its output carries no members at all.
+        let (status, body) = emulator
+            .control("DeleteCampaign", &json!({"campaignArn": campaign}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected DeleteCampaign to answer 200, got {status} {body}",
+            row.case
+        );
+        assert!(
+            body.as_object().is_none_or(|members| members.is_empty()),
+            "case {:?}: expected DeleteCampaign to answer an empty body, got {body}",
+            row.case
+        );
+
+        // The control plane no longer resolves the ARN — and neither does a second delete
+        // of it, which has nothing left to remove.
+        for operation in ["DescribeCampaign", "DeleteCampaign"] {
+            let (status, body) = emulator
+                .control(operation, &json!({"campaignArn": campaign}))
+                .await;
+            assert_eq!(
+                status, CLIENT_ERROR_STATUS,
+                "case {:?}: expected {operation} to refuse the deleted campaign, got {status} \
+                 {body}",
+                row.case
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {:?}: expected the missing-resource class from {operation}, got {body}",
+                row.case
+            );
+            assert_eq!(
+                error_message(&body),
+                absent_campaign_message(&campaign),
+                "case {:?}: expected the absent-campaign wording from {operation}, got {body}",
+                row.case
+            );
+        }
+
+        // "A deleted campaign can no longer be specified in a GetRecommendations request":
+        // the inference plane refuses the same request it was serving a moment ago, exactly
+        // as it refuses a campaign that was never deployed.
+        let (status, body) = emulator.inference(row.served, &request).await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {:?}: expected {} to stop serving the deleted campaign, got {status} {body}",
+            row.case, row.served
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidInputException",
+            "case {:?}: expected the invalid-input class from {}, got {body}",
+            row.case,
+            row.served
+        );
+        assert_eq!(
+            error_message(&body),
+            undeployed_campaign_message(&campaign),
+            "case {:?}: expected the unresolved-campaign wording from {}, got {body}",
+            row.case,
+            row.served
+        );
+
+        // The name is free again: "the solution that the campaign is based on is not
+        // deleted and can be redeployed when needed", and the redeployment mints the same
+        // ARN and serves — which only a registry the delete really withdrew the entry from
+        // can accept.
+        let again = emulator
+            .control_ok(
+                "CreateCampaign",
+                &json!({"name": name, "solutionVersionArn": version}),
+                row.case,
+            )
+            .await["campaignArn"]
+            .as_str()
+            .expect("a campaignArn")
+            .to_string();
+        assert_eq!(
+            again, campaign,
+            "case {:?}: expected the redeployment to mint the ARN of the freed name",
+            row.case
+        );
+        emulator
+            .await_active("DescribeCampaign", "campaignArn", "campaign", &again, row.case)
+            .await;
+        let reserved = emulator.inference_ok(row.served, &request, row.case).await;
+        assert!(
+            !ids(&reserved, member, id_member).is_empty(),
+            "case {:?}: expected the redeployed campaign to serve, got {reserved}",
+            row.case
+        );
+
+        // With no campaign deploying a version of it, the solution goes too — the teardown
+        // the deployment used to dead-end runs to its end.
+        emulator
+            .control_ok("DeleteCampaign", &json!({"campaignArn": again}), row.case)
+            .await;
+        emulator
+            .control_ok("DeleteSolution", &json!({"solutionArn": solution}), row.case)
+            .await;
+        let (status, body) = emulator
+            .control("DescribeSolution", &json!({"solutionArn": solution}))
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {:?}: expected the deleted solution to stop resolving, got {status} {body}",
+            row.case
+        );
+        assert_eq!(
+            error_message(&body),
+            absent_solution_message(&solution),
+            "case {:?}: expected the absent-solution wording, got {body}",
+            row.case
+        );
+
+        // The dataset group and its dataset are untouched: the delete reached the campaign
+        // and the solution it was asked about, and nothing below them.
+        let standing = emulator
+            .describe_once(
+                "DescribeDatasetGroup",
+                "datasetGroupArn",
+                "datasetGroup",
+                &group,
+                row.case,
+            )
+            .await;
+        assert_eq!(
+            standing["status"].as_str().unwrap_or(""),
+            "ACTIVE",
+            "case {:?}: expected the dataset group to be untouched, got {standing}",
+            row.case
+        );
+    }
+}
+
+/// RULE: a `campaignArn` this store holds no campaign for is refused as a missing
+/// resource, whatever shape the ARN has, and the refusal removes nothing.
+///
+/// The rows span what the rule generalises over: a campaign name nothing was created
+/// under, a campaign of another region and of another partition, and ARNs whose resource
+/// part names another KIND of resource of the very pipeline under test.
+#[tokio::test]
+async fn delete_campaign_refuses_every_arn_this_store_holds_no_campaign_for() {
+    let emulator = Pipeline::new();
+    let case = "an ARN naming no campaign";
+    let group = emulator.active_group(case, "absent").await;
+    emulator
+        .import_dataset(
+            case,
+            "absent",
+            &group,
+            "Interactions",
+            &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
+            &interactions_csv(CATALOG_ITEMS),
+        )
+        .await;
+    let (solution, version, _) = emulator.train(case, "absent", &group, RANKING_RECIPE).await;
+    // One campaign the store DOES hold, so every row below is refused for the ARN it
+    // carries and not for an empty store.
+    let campaign = emulator.deploy(case, "absent", &version, false).await;
+
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "a campaign name nothing was created under",
+            format!("arn:aws:personalize:{REGION}:{ACCOUNT}:campaign/never-created"),
+        ),
+        (
+            "the stored campaign's name in another region",
+            campaign.replace(REGION, "eu-west-1"),
+        ),
+        (
+            "the stored campaign's ARN in another partition",
+            campaign.replace("arn:aws:", "arn:aws-us-gov:"),
+        ),
+        ("the solution of the same pipeline", solution.clone()),
+        (
+            "the solution version the campaign deploys",
+            version.clone(),
+        ),
+        ("the dataset group of the same pipeline", group.clone()),
+    ];
+
+    for (row, arn) in &rows {
+        let (status, body) = emulator
+            .control("DeleteCampaign", &json!({"campaignArn": arn}))
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {row:?}: expected DeleteCampaign to refuse {arn}, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {row:?}: expected the missing-resource class, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            absent_campaign_message(arn),
+            "case {row:?}: expected the absent-campaign wording, got {body}"
+        );
+    }
+
+    // None of those refusals removed anything: the campaign the store does hold is still
+    // ACTIVE, and so is the solution one of the rows named.
+    let standing = emulator
+        .describe_once("DescribeCampaign", "campaignArn", "campaign", &campaign, case)
+        .await;
+    assert_eq!(
+        standing["status"].as_str().unwrap_or(""),
+        "ACTIVE",
+        "case {case:?}: expected the refused deletes to leave the campaign, got {standing}"
+    );
+    let owner = emulator
+        .describe_once("DescribeSolution", "solutionArn", "solution", &solution, case)
+        .await;
+    assert_eq!(
+        owner["status"].as_str().unwrap_or(""),
+        "ACTIVE",
+        "case {case:?}: expected the refused deletes to leave the solution, got {owner}"
+    );
+}
+
+/// RULE boundary: a campaign whose deployment the clock has not completed is work in
+/// flight, so `DeleteCampaign` refuses it through the modelled in-use channel and removes
+/// nothing; once that deployment is due, the same request is accepted.
+///
+/// Every create of this emulator finishes its own work before it answers, so the stored due
+/// instant — the one member of the record a campaign's status is derived from — is what the
+/// rows vary, which is also what a campaign chained behind a solution version that is not
+/// ready yet carries.
+#[tokio::test]
+async fn a_campaign_whose_deployment_is_not_complete_yet_is_not_deleted() {
+    let emulator = Pipeline::new();
+    let case = "a deployment still outstanding";
+    let group = emulator.active_group(case, "pending").await;
+    emulator
+        .import_dataset(
+            case,
+            "pending",
+            &group,
+            "Interactions",
+            &["USER_ID", "ITEM_ID", "TIMESTAMP", "EVENT_TYPE"],
+            &interactions_csv(CATALOG_ITEMS),
+        )
+        .await;
+    let (_, version, _) = emulator.train(case, "pending", &group, RANKING_RECIPE).await;
+    let campaign = emulator.deploy(case, "pending", &version, false).await;
+
+    // The deployment is owed its terminal status well after this call, so the control
+    // plane reports it as still being created.
+    emulator.set_campaign_due(
+        &campaign,
+        SystemTime::now() + Duration::from_secs(600),
+        case,
+    );
+    let described = emulator
+        .describe_once("DescribeCampaign", "campaignArn", "campaign", &campaign, case)
+        .await;
+    let reported = described["status"].as_str().unwrap_or("").to_string();
+    assert!(
+        TRANSIENT_STATUSES.contains(&reported.as_str()),
+        "case {case:?}: expected a status the create has not settled, got {described}"
+    );
+
+    let (status, body) = emulator
+        .control("DeleteCampaign", &json!({"campaignArn": campaign}))
+        .await;
+    assert_eq!(
+        status, CLIENT_ERROR_STATUS,
+        "case {case:?}: expected the delete of an outstanding deployment to be refused, got \
+         {status} {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "ResourceInUseException",
+        "case {case:?}: expected the in-use class, got {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        format!("Campaign {campaign} is in status {reported}; wait until it is ACTIVE."),
+        "case {case:?}: expected the not-settled-yet wording, got {body}"
+    );
+    let survived = emulator
+        .describe_once("DescribeCampaign", "campaignArn", "campaign", &campaign, case)
+        .await;
+    assert_eq!(
+        survived["status"].as_str().unwrap_or(""),
+        reported,
+        "case {case:?}: expected the refused delete to leave the campaign as it was, got \
+         {survived}"
+    );
+
+    // Once the deployment is due, the very same request is accepted and the campaign is
+    // gone.
+    emulator.set_campaign_due(&campaign, SystemTime::now(), case);
+    emulator
+        .await_active("DescribeCampaign", "campaignArn", "campaign", &campaign, case)
+        .await;
+    emulator
+        .control_ok("DeleteCampaign", &json!({"campaignArn": campaign}), case)
+        .await;
+    let (status, body) = emulator
+        .control("DescribeCampaign", &json!({"campaignArn": campaign}))
+        .await;
+    assert_eq!(
+        status, CLIENT_ERROR_STATUS,
+        "case {case:?}: expected the deleted campaign to stop resolving, got {status} {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        absent_campaign_message(&campaign),
+        "case {case:?}: expected the absent-campaign wording, got {body}"
     );
 }

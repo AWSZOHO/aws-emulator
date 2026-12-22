@@ -1395,6 +1395,23 @@ pub fn register_campaign<Eng: Send + Sync + 'static>(engine: &Eng, campaign: Cam
     true
 }
 
+/// Withdraw the campaign registered under `arn` — the other half of
+/// [`register_campaign`], for the control plane that deletes a deployment.
+///
+/// Returns `true` when a registration was withdrawn, and `false` without touching
+/// anything when `arn` is registered as no campaign at all or when `engine` does not
+/// carry this service's state. The entry is REMOVED rather than marked, so every
+/// inference operation then refuses the ARN exactly as one that was never registered
+/// ([`Denied::unresolvable`]) and no later request is served from a deployment the
+/// control plane no longer holds.
+pub fn deregister_campaign<Eng: Send + Sync + 'static>(engine: &Eng, arn: &str) -> bool {
+    let Some(state) = service_state(engine) else {
+        return false;
+    };
+    let mut guard = state.lock();
+    guard.campaigns.remove(arn).is_some()
+}
+
 /// Register a domain recommender.
 ///
 /// Returns `false` without touching anything when the ARN references no recommender at
