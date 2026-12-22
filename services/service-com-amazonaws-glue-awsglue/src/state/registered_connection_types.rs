@@ -161,12 +161,16 @@ impl RegisteredConnectionTypeEntry {
         let family = CUSTOM_CONNECTION_FAMILY;
         let summary = self.summary();
         let capabilities = summary.capabilities;
-        let connection_options = family.connection_options();
+        // The options the family publishes, carried as the list the catalog lists them in: the
+        // configuration of each compute environment presents the ones its driver takes at their
+        // positions, and the map a job writes into is that same list keyed by name.
+        let listed_options = family.listed_connection_options();
         // A registration declares no configuration of a compute environment's own driver: the
         // connector is configured in every environment with what a REST source's family
         // publishes, so no connector catalog is read for one.
         let compute_environment_configurations =
-            family.compute_environment_configurations(&capabilities, &connection_options, None);
+            family.compute_environment_configurations(&capabilities, &listed_options, None);
+        let connection_options = super::connection_type_catalog::property_map(listed_options);
         ConnectionTypeDetails {
             connection_type: summary.connection_type,
             description: summary.description,

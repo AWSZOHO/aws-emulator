@@ -129,19 +129,18 @@ const OAUTH2_GRANTS: &[&str] = &[
 
 /// The type of a property's VALUE where that value is text, named by the modelled
 /// `FieldDataType` values ([`crate::ops::types::FIELD_DATA_TYPE_VALUES`]) — the one
-/// vocabulary this service names data types in. A property of the catalog's own SHARED
-/// descriptors takes text unless the values it admits are the two boolean literals
-/// ([`DATA_TYPE_BOOLEAN`]); a descriptor a CONNECTOR publishes takes the type that
-/// connector's catalog records, which for a script option a job writes into a map of strings
-/// is text whatever the option's values spell
+/// vocabulary this service names data types in. A property takes text unless the values it
+/// admits are the two boolean literals ([`DATA_TYPE_BOOLEAN`]), whichever part of the catalog
+/// publishes the descriptor: the type named is the type of the VALUE, so a shared descriptor
+/// and a connector's own descriptor of the same kind of value name the same type
 /// (`crate::state::PropertySpec::property`).
 pub const DATA_TYPE_STRING: &str = "STRING";
 
-/// The type of a property's value where a SHARED descriptor admits the two boolean literals
+/// The type of a property's value where the descriptor admits the two boolean literals
 /// alone. See [`DATA_TYPE_STRING`].
 pub const DATA_TYPE_BOOLEAN: &str = "BOOLEAN";
 
-/// The two values a BOOLEAN property admits, which is what makes a SHARED descriptor one.
+/// The two values a BOOLEAN property admits, which is what makes a descriptor one.
 const BOOLEAN_VALUES: [&str; 2] = ["true", "false"];
 
 /// A validation that matches a property's value against patterns: the kind of check the
@@ -438,12 +437,18 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
     // to no connector's resources, so no connector it ships retrieves any, exactly as no
     // connector an account registered does ([`registered_connector_capabilities`]).
     capabilities.supports_resource_retrieval = Some(false);
-    let connection_options = match profile {
-        Some(profile) => profile.published_connection_options(family.connection_options()),
-        None => family.connection_options(),
+    // The options the catalog LISTS for this type, in the order it lists them: the family's
+    // own, with the connector's stated over them. The order is what a compute environment's
+    // configuration publishes the position of each option from
+    // ([`ConnectionFamily::compute_environment_configurations`]), so the list is carried as a
+    // list and keyed only where the document reports a map.
+    let listed_options = match profile {
+        Some(profile) => profile.listed_connection_options(family.listed_connection_options()),
+        None => family.listed_connection_options(),
     };
+    let connection_options = property_map(listed_options.clone());
     let compute_environment_configurations =
-        family.compute_environment_configurations(&capabilities, &connection_options, profile);
+        family.compute_environment_configurations(&capabilities, &listed_options, profile);
     let authentication_configuration =
         authentication_configuration(entry.authentication_types, family, profile);
     let shared_properties =
@@ -853,6 +858,14 @@ impl ConnectionFamily {
     /// options map, which is what `ConnectionOptions` reports. These are the script's own
     /// keys, not the create's: the model keys them with no enum.
     pub fn connection_options(self) -> HashMap<String, Property> {
+        property_map(self.listed_connection_options())
+    }
+
+    /// The same options, in the ORDER the catalog lists them rather than keyed by their names:
+    /// the order a connector's own options are stated over ([`published_over`]) and the order
+    /// the position each option is presented at follows
+    /// ([`Self::compute_environment_configurations`]).
+    pub fn listed_connection_options(self) -> Vec<Property> {
         let options = match self {
             Self::GenericJdbc | Self::Relational => vec![
                 scoped(
@@ -950,7 +963,7 @@ impl ConnectionFamily {
                 Vec::new()
             }
         };
-        property_map(options)
+        options
     }
 
     /// One configuration per compute environment the family supports, each carrying that
@@ -967,7 +980,7 @@ impl ConnectionFamily {
     pub fn compute_environment_configurations(
         self,
         capabilities: &Capabilities,
-        connection_options: &HashMap<String, Property>,
+        listed_options: &[Property],
         profile: Option<&ConnectorProfile>,
     ) -> HashMap<String, ComputeEnvironmentConfiguration> {
         capabilities
@@ -978,8 +991,8 @@ impl ConnectionFamily {
                     .and_then(|profile| profile.environment_profile(environment));
                 let options = match profile.zip(published) {
                     Some((profile, published)) => profile
-                        .published_environment_options(published, connection_options.clone()),
-                    None => connection_options.clone(),
+                        .published_environment_options(published, listed_options.to_vec()),
+                    None => listed_options.to_vec(),
                 };
                 (
                     environment.clone(),
@@ -990,7 +1003,7 @@ impl ConnectionFamily {
                         supported_authentication_types: capabilities
                             .supported_authentication_types
                             .clone(),
-                        connection_options: options,
+                        connection_options: at_published_positions(options),
                         connection_property_name_overrides: reported_name_overrides(
                             &environment_property_name_overrides(self, published, environment),
                         ),
@@ -1207,7 +1220,9 @@ pub fn authentication_configuration(
 
 /// The descriptor of the Secrets Manager secret a connection's credentials may be held in
 /// instead of on the connection itself: the one property of the configuration whose value
-/// has a FORM, so it is the one that carries a validation.
+/// has a FORM, so it is the one that carries a validation, published at the position the
+/// catalog presents it at within the authentication configuration
+/// ([`SECRET_ARN_ORDER`]).
 fn secret_arn_property() -> Property {
     let mut property = supplied_at_credential_phase(labelled(
         optional_input("SecretArn", SECRET_ARN_DESCRIPTION),
@@ -1217,7 +1232,7 @@ fn secret_arn_property() -> Property {
         SECRET_ARN_PATTERN,
         ARN_VALIDATION_DESCRIPTION,
     )]);
-    property
+    ordered(property, SECRET_ARN_ORDER)
 }
 
 /// The validation the catalog publishes for a value that has a FORM: the kind of check it is,
@@ -1240,8 +1255,14 @@ const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. 
                                       eliminate hardcoding sensitive information.";
 
 /// The label of the `SecretArn` property: what the value IS rather than the words of its
-/// own name — a secret of this cloud, which is what the caller picks.
-const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
+/// own name — the ARN of a secret of this cloud's own secret manager, which is what the caller
+/// picks.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
+
+/// The position the catalog presents the stored secret at within the authentication
+/// configuration: after the authentication type a connection is created with and the
+/// credentials that type calls for.
+const SECRET_ARN_ORDER: i32 = 3;
 
 /// What an ARN-valued property's validation requires of the value: an ARN, which is the form
 /// every ARN-valued property of this surface is written in — one requirement for every such
@@ -1932,11 +1953,12 @@ fn property(name: &str, description: &str, required: bool, property_type: &str) 
     }
 }
 
-/// The human-readable LABEL of the property or value named `name`: the name's own words,
-/// each rendered as a word, where a word is a run between the underscores an upper-case name
-/// is written with and the capitals a camel-cased one is. A word already written as a word
-/// is kept as written; one the name spells in CAPITALS is rendered as a word, unless it is
-/// no longer than [`MAX_ABBREVIATION`], which makes it an abbreviation and keeps it.
+/// The human-readable LABEL of the property or value named `name`: the name's own words, each
+/// rendered as a word of a sentence, where a word is a run between the separators a name is
+/// written with — the underscores, hyphens and periods of a keyed name and the capitals of a
+/// camel-cased one. Every word is rendered capitalised; a word the name SPELLS as one of the
+/// abbreviations this surface writes ([`ABBREVIATIONS`]) is rendered in that abbreviation's
+/// own capitals instead, which a name spelling the word in lower case throughout does not do.
 ///
 /// Composed from the name, so no label has to be recorded beside it and a property the
 /// catalog adds later is labelled the same way every one of them is.
@@ -1946,12 +1968,13 @@ pub fn display_label(name: &str) -> String {
     labelled.join(" ")
 }
 
-/// The words of `name`: the underscore-, hyphen- and space-separated parts of it, each split
-/// again where a capital follows a lower-case letter, which is where one word of a
-/// camel-cased name ends and the next begins.
+/// The words of `name`: the underscore-, hyphen-, period- and space-separated parts of it,
+/// each split again where a capital follows a lower-case letter, which is where one word of a
+/// camel-cased name ends and the next begins. A dotted key names its words the way an
+/// underscored one does, so each segment of such a key is a word of the label too.
 fn name_words(name: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
-    for part in name.split(['_', '-', ' ']).filter(|part| !part.is_empty()) {
+    for part in name.split(['_', '-', '.', ' ']).filter(|part| !part.is_empty()) {
         let mut word = String::new();
         for character in part.chars() {
             if character.is_uppercase() && word.chars().any(char::is_lowercase) {
@@ -1968,22 +1991,31 @@ fn name_words(name: &str) -> Vec<String> {
 
 /// One word of a name, as a label renders it ([`display_label`]).
 fn label_of(word: &str) -> String {
-    // A word the surface writes as an ABBREVIATION is rendered as that abbreviation, however
-    // the name spells it: `AuthorizationCodeUrl` and `AUTHORIZATION_CODE_URL` name the same
-    // property, so they cannot be labelled differently.
-    if let Some(abbreviation) = ABBREVIATIONS
-        .iter()
-        .find(|abbreviation| word.eq_ignore_ascii_case(abbreviation))
-    {
-        return (*abbreviation).to_string();
+    // A word the name SPELLS as an abbreviation is rendered as that abbreviation, however the
+    // name capitalises it: `AuthorizationCodeUrl` and `AUTHORIZATION_CODE_URL` name the same
+    // property, so they cannot be labelled differently. A word the name writes in lower case
+    // throughout is spelled as a word and not as an abbreviation, so it is rendered as the
+    // word it is written as: the key of a credential a provider names `apiToken` is labelled
+    // with that word capitalised and not with an abbreviation the key never spells.
+    let spelled_as_an_abbreviation = word.chars().any(char::is_uppercase);
+    if spelled_as_an_abbreviation {
+        if let Some(abbreviation) = ABBREVIATIONS
+            .iter()
+            .find(|abbreviation| word.eq_ignore_ascii_case(abbreviation))
+        {
+            return (*abbreviation).to_string();
+        }
     }
-    // A word carrying a lower-case letter is already written as a word.
-    if word.chars().any(char::is_lowercase) || word.chars().count() <= MAX_ABBREVIATION {
-        return word.to_string();
-    }
-    let mut characters = word.chars();
+    // A word written in CAPITALS throughout is rendered as a word; every other word keeps the
+    // letters it is written with, capitalised, because a label is a word of a sentence.
+    let rendered = if word.chars().all(|character| !character.is_lowercase()) {
+        word.to_lowercase()
+    } else {
+        word.to_string()
+    };
+    let mut characters = rendered.chars();
     match characters.next() {
-        Some(first) => first.to_string() + &characters.as_str().to_lowercase(),
+        Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
         None => String::new(),
     }
 }
@@ -1992,10 +2024,6 @@ fn label_of(word: &str) -> String {
 /// the capitals the abbreviation is written in whether the name spells it in capitals
 /// (`SECRET_ARN`) or camel-cases it (`SecretArn`).
 const ABBREVIATIONS: &[&str] = &["URL", "URI", "ARN", "ID", "SSL", "API", "AWS", "IAM", "VPC"];
-
-/// The longest word a label keeps the capitals of ([`display_label`]): the width of the
-/// abbreviations this surface's names are written with — `URL`, `ARN`, `SSL`, `ID`.
-const MAX_ABBREVIATION: usize = 3;
 
 /// The same property, stated when the CONNECTION is created: the phase a property of the
 /// connection's own configuration is supplied at ([`PHASE_CONNECTION_CREATION`]).
@@ -2196,7 +2224,7 @@ pub fn allowed_value(value: &str, description: Option<String>) -> AllowedValue {
 /// The same property, with the values it admits. A property admitting the two boolean
 /// literals and nothing else takes a BOOLEAN value, which is what its data type then says.
 fn allowing(mut property: Property, values: &[&str]) -> Property {
-    if values == BOOLEAN_VALUES {
+    if admits_the_boolean_literals(values) {
         property.data_type = Some(DATA_TYPE_BOOLEAN.to_string());
     }
     property.allowed_values = Some(
@@ -2206,6 +2234,19 @@ fn allowing(mut property: Property, values: &[&str]) -> Property {
             .collect(),
     );
     property
+}
+
+/// Whether a descriptor admitting exactly `values` describes a BOOLEAN: the two boolean
+/// literals and nothing else ([`BOOLEAN_VALUES`]), whichever order they are listed in.
+///
+/// The one place the catalog decides it, so a shared descriptor and a descriptor a connector
+/// publishes (`crate::state::PropertySpec::property`) cannot disagree about the type of the
+/// same kind of value.
+pub(super) fn admits_the_boolean_literals(values: &[&str]) -> bool {
+    values.len() == BOOLEAN_VALUES.len()
+        && BOOLEAN_VALUES
+            .iter()
+            .all(|literal| values.contains(literal))
 }
 
 /// The same property, with the value it takes when the caller sets none.
@@ -2223,9 +2264,45 @@ fn scoped(mut property: Property, operations: &[&str]) -> Property {
 
 /// A properties map, keyed by each property's own name — which is how the create and the
 /// script that read these maps address a property.
-fn property_map(properties: Vec<Property>) -> HashMap<String, Property> {
+pub(super) fn property_map(properties: Vec<Property>) -> HashMap<String, Property> {
     properties
         .into_iter()
         .map(|property| (property.name.clone(), property))
         .collect()
+}
+
+/// The same properties as a map, with the options the ENVIRONMENT's own driver takes each at
+/// the POSITION the catalog lists it at, the first of them at `1`: a compute environment's
+/// configuration is what a client presents that environment's own settings from, and
+/// presenting them is presenting them in an order.
+///
+/// An option addressed by a key of the vocabulary a CREATE states a connection's own
+/// properties in ([`written_in_the_creates_vocabulary`]) is a setting of the connection rather
+/// than of one environment's driver — a job states it the same way whichever environment it
+/// runs in — so no environment presents it at a position of its own, exactly as the options
+/// map a job writes into presents nothing at all ([`property_map`]).
+fn at_published_positions(properties: Vec<Property>) -> HashMap<String, Property> {
+    let mut presented: i32 = 0;
+    properties
+        .into_iter()
+        .map(|property| {
+            if written_in_the_creates_vocabulary(&property.name) {
+                return (property.name.clone(), property);
+            }
+            presented = presented.saturating_add(1);
+            (property.name.clone(), ordered(property, presented))
+        })
+        .collect()
+}
+
+/// Whether `key` is written in the vocabulary a CREATE states a connection's own properties in:
+/// upper case, with underscores between its words and digits where it numbers something, as
+/// every value of the modelled `ConnectionPropertyKey` enum is written
+/// (`smithy_query(query="shape", shape="ConnectionPropertyKey")`). A key written any other way
+/// is a key the compute environment's own DRIVER names, in that driver's own spelling.
+fn written_in_the_creates_vocabulary(key: &str) -> bool {
+    !key.is_empty()
+        && key.chars().all(|character| {
+            character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
+        })
 }

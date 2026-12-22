@@ -161,7 +161,7 @@ const ROWS: &[Row] = &[
         vendor: CONNECTOR_VENDOR_SELF,
         category: "AWS",
         logo_asset: DEFAULT_LOGO_ASSET,
-        catalog_federation: false,
+        catalog_federation: true,
         service_managed_authorization: true,
         stores_credentials: false,
     },

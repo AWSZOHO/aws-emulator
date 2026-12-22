@@ -36,6 +36,7 @@ use service_com_amazonaws_glue_awsglue::ops::types::CONNECTION_TYPE_VALUES;
 use service_com_amazonaws_glue_awsglue::state::{connector_profile, CONNECTOR_PROFILES};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::connection_type_option_presentation::the_drivers_own_key;
 use crate::wire::{emulator, ok, string_list};
 
 /// Read one connection type's published catalog, which must be answered.
@@ -311,7 +312,7 @@ const OPTION_ROWS: &[OptionRow] = &[
         case: "a table setting of an Amazon Web Services service client",
         connection_type: "DYNAMODB",
         option: "dynamodb.input.tableName",
-        required: false,
+        required: true,
         admitted: &[],
         default_value: None,
     },
@@ -366,16 +367,53 @@ async fn a_connector_publishes_its_own_script_options() {
             row.default_value
         );
         // A script option of one compute environment is the option that environment's own
-        // configuration carries too: one read cannot answer two option sets.
+        // configuration carries too: one read cannot answer two option sets. What the
+        // configuration adds is the POSITION the environment presents the options its own
+        // driver takes at — a setting of the connection itself, addressed by a key of the
+        // create's own vocabulary, is presented at none.
+        let the_drivers_own_key = the_drivers_own_key(row.option);
         for environment in string_list(&read["Capabilities"], "SupportedComputeEnvironments") {
             let configured =
                 &read["ComputeEnvironmentConfigurations"][&environment]["ConnectionOptions"];
+            let (presented, order) = configured
+                .get(row.option)
+                .cloned()
+                .map(|mut descriptor| {
+                    let order = descriptor
+                        .as_object_mut()
+                        .and_then(|descriptor| descriptor.remove("Order"));
+                    (descriptor, order)
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: the {environment} configuration must carry the {} \
+                         descriptor, got {configured}",
+                        row.option
+                    )
+                });
             assert_eq!(
-                configured.get(row.option),
+                Some(&presented),
                 read["ConnectionOptions"].get(row.option),
                 "case {case:?}: the {environment} configuration must carry the same {} \
                  descriptor, got {configured}",
                 row.option
+            );
+            assert_eq!(
+                order
+                    .as_ref()
+                    .and_then(Value::as_i64)
+                    .is_some_and(|order| order >= 1),
+                the_drivers_own_key,
+                "case {case:?}: the {environment} configuration presents the options its own \
+                 driver takes at a position and the connection's own settings at none, got \
+                 {order:?} for {}",
+                row.option
+            );
+            assert!(
+                read["ConnectionOptions"][row.option].get("Order").is_none(),
+                "case {case:?}: the options map a job writes is addressed by key and presents \
+                 nothing, got {}",
+                read["ConnectionOptions"][row.option]
             );
         }
     }
@@ -678,8 +716,14 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     let secret = &read["AuthenticationConfiguration"]["SecretArn"];
     assert_eq!(
         secret.get("DisplayName").and_then(Value::as_str),
-        Some("AWS Secret"),
+        Some("AWS Secret Manager ARN"),
         "case the stored secret: the label names what the value is, got {secret}"
+    );
+    assert_eq!(
+        secret.get("Order").and_then(Value::as_i64),
+        Some(3),
+        "case the stored secret: it is presented at the position the catalog publishes it at, \
+         got {secret}"
     );
     let validation = &secret["Validations"][0];
     assert_eq!(

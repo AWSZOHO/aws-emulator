@@ -77,15 +77,16 @@ impl EnvironmentProfile {
     }
 
     /// The options this environment's driver takes, over the ones the type publishes for every
-    /// environment — the same rule a connector's own options follow over its family's
-    /// ([`ConnectorProfile::published_connection_options`]). `documentation_url` is where the
-    /// catalog documents the connection type these options belong to.
+    /// environment and in the order the catalog lists them — the same rule a connector's own
+    /// options follow over its family's ([`ConnectorProfile::listed_connection_options`]).
+    /// `documentation_url` is where the catalog documents the connection type these options
+    /// belong to.
     #[must_use]
-    pub fn published_connection_options(
+    pub fn listed_connection_options(
         &self,
-        shared_options: HashMap<String, Property>,
+        shared_options: Vec<Property>,
         documentation_url: &str,
-    ) -> HashMap<String, Property> {
+    ) -> Vec<Property> {
         published_over(shared_options, self.connection_options, documentation_url)
     }
 
@@ -226,6 +227,36 @@ pub const STAGED_LOAD_ENVIRONMENTS: &[EnvironmentProfile] =
             "partition_size_in_mb",
             "The size in megabytes the staged data is split into.",
         ),
+    ])];
+
+/// The compute environments of a source a FEDERATED CATALOG queries through a connector of
+/// this service's own: the engine running the federated query hands the connector a bucket to
+/// spill the rows a query cannot hold in memory to, so what that environment is configured
+/// with is where the spill is written and how it is encrypted.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const FEDERATED_QUERY_ENVIRONMENTS: &[EnvironmentProfile] =
+    &[environment(COMPUTE_ENVIRONMENT_ATHENA).properties(&[
+        PropertySpec::new(
+            "spill_bucket",
+            "The Amazon S3 bucket a federated query's spilled rows are written to.",
+        )
+        .required()
+        .matching(S3_BUCKET_NAME_PATTERN, S3_BUCKET_NAME_VALIDATION),
+        PropertySpec::new(
+            "spill_prefix",
+            "The prefix within that bucket the spilled rows are written under.",
+        ),
+        PropertySpec::new(
+            "spill_kms_key_id",
+            "The KMS key the spilled rows are encrypted with.",
+        ),
+        PropertySpec::new(
+            "disable_spill_encryption",
+            "Whether the spilled rows are written unencrypted.",
+        )
+        .admitting(BOOLEAN_CHOICES)
+        .defaulting_to("false"),
     ])];
 
 /// The create property both JDBC-reached families publish for the encryption of the

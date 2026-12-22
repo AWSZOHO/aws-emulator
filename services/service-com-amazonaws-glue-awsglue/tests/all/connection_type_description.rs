@@ -480,7 +480,9 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &[],
         authentication_types: &["IAM"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        // The catalog publishes this store for the Spark runtime and for a federated catalog,
+        // which queries it through the connector the catalog ships for that environment.
+        compute_environments: &["SPARK", "ATHENA"],
         placement_required: false,
     },
     FamilyRow {

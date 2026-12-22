@@ -869,14 +869,18 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the store is published as queryable through a FEDERATED CATALOG beside the
+        // Spark runtime — the catalog ships a connector for it in both — and the service
+        // authorizes a connection of it itself, since it carries the caller's own identity.
         "DYNAMODB",
         ConnectionFamily::AwsService,
         CONNECTOR_VENDOR_SELF,
         AWS_SERVICE,
         IAM_ONLY,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "GOOGLECLOUDSTORAGE",

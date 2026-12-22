@@ -163,6 +163,10 @@ const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that w
 const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. AWS secrets \
                                       eliminate hardcoding sensitive information.";
 
+/// The label it publishes for that secret: the ARN of a secret of this cloud's own secret
+/// manager, which is what the caller picks rather than the words of the key's own name.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
+
 /// The prose it publishes for the base URL of a REST-reached type, which is the key a create
 /// of such a connection states the base address under.
 const BASE_URL_DESCRIPTION: &str = "baseUrl to be used for connecting to the REST Connection \
@@ -257,7 +261,7 @@ const TEXT_ROWS: &[TextRow] = &[
         member: "AuthenticationConfiguration",
         key: "SecretArn",
         description: SECRET_ARN_DESCRIPTION,
-        display_name: "AWS Secret",
+        display_name: SECRET_ARN_DISPLAY_NAME,
     },
     TextRow {
         case: "the secret a shipped connector's credentials may be held in",
@@ -265,7 +269,7 @@ const TEXT_ROWS: &[TextRow] = &[
         member: "AuthenticationConfiguration",
         key: "SecretArn",
         description: SECRET_ARN_DESCRIPTION,
-        display_name: "AWS Secret",
+        display_name: SECRET_ARN_DISPLAY_NAME,
     },
 ];
 

@@ -277,6 +277,19 @@ impl PropertySpec {
                     .collect(),
             );
         }
+        // The data type published for a property is the type of its VALUE, so a descriptor
+        // admitting the two boolean literals and nothing else publishes a boolean — decided
+        // where every descriptor of the catalog decides it ([`admits_the_boolean_literals`]),
+        // so a shared descriptor and a connector's own descriptor of the same kind of value
+        // cannot name different types.
+        let admitted: Vec<&str> = self
+            .allowed_values
+            .iter()
+            .map(|admitted| admitted.value)
+            .collect();
+        if admits_the_boolean_literals(&admitted) {
+            reported.data_type = Some(DATA_TYPE_BOOLEAN.to_string());
+        }
         if let Some(default_value) = self.default_value {
             reported = defaulting(reported, default_value);
         }
@@ -431,14 +444,14 @@ impl ConnectorProfile {
     }
 
     /// The options the driver `published` is this connector's configuration of takes, over the
-    /// ones the type publishes for every environment.
+    /// ones the type publishes for every environment, in the order the catalog lists them.
     #[must_use]
     pub fn published_environment_options(
         &self,
         published: &EnvironmentProfile,
-        shared_options: HashMap<String, Property>,
-    ) -> HashMap<String, Property> {
-        published.published_connection_options(
+        shared_options: Vec<Property>,
+    ) -> Vec<Property> {
+        published.listed_connection_options(
             shared_options,
             &connection_properties_section_url(self.connection_type),
         )
@@ -516,12 +529,10 @@ impl ConnectorProfile {
         published
     }
 
-    /// The script options of this connector, over the ones its family publishes.
+    /// The script options of this connector, over the ones its family publishes, in the order
+    /// the catalog lists them.
     #[must_use]
-    pub fn published_connection_options(
-        &self,
-        family_options: HashMap<String, Property>,
-    ) -> HashMap<String, Property> {
+    pub fn listed_connection_options(&self, family_options: Vec<Property>) -> Vec<Property> {
         published_over(
             family_options,
             self.connection_options,
@@ -530,16 +541,21 @@ impl ConnectorProfile {
     }
 }
 
-/// The descriptors `published` state, over the ones `shared` holds: a key only `published`
-/// names is added, and a key both name is the connector's own descriptor, because what the
-/// connector publishes about its own key is what a read of that connector answers.
+/// The descriptors `published` state, over the ones `shared` lists: a key only `published`
+/// names is added after them, and a key both name is the connector's own descriptor stated
+/// where the shared list already holds it, because what the connector publishes about its own
+/// key is what a read of that connector answers and the catalog lists a key once.
 pub(super) fn published_over(
-    mut shared: HashMap<String, Property>,
+    mut shared: Vec<Property>,
     published: &[PropertySpec],
     documentation_url: &str,
-) -> HashMap<String, Property> {
+) -> Vec<Property> {
     for spec in published {
-        shared.insert(spec.name.to_string(), spec.property(documentation_url));
+        let stated = spec.property(documentation_url);
+        match shared.iter_mut().find(|listed| listed.name == stated.name) {
+            Some(listed) => *listed = stated,
+            None => shared.push(stated),
+        }
     }
     shared
 }
@@ -726,7 +742,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .required()])
         .authorization_urls(&[described_value(
             "https://{SUBDOMAIN}.auth.marketingcloudapis.com/v2/authorize",
-            "SalesforceMarketingCloud authorization code URL.",
+            "SalesforceMarketingCloud auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://{SUBDOMAIN}.auth.marketingcloudapis.com/v2/token",
@@ -778,23 +794,23 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .authorization_urls(&[
             described_value(
                 "https://www.facebook.com/v17.0/dialog/oauth",
-                "FacebookAds v17.0 authorization code URL.",
+                "FacebookAds v17.0 auth code URL.",
             ),
             described_value(
                 "https://www.facebook.com/v18.0/dialog/oauth",
-                "FacebookAds v18.0 authorization code URL.",
+                "FacebookAds v18.0 auth code URL.",
             ),
             described_value(
                 "https://www.facebook.com/v19.0/dialog/oauth",
-                "FacebookAds v19.0 authorization code URL.",
+                "FacebookAds v19.0 auth code URL.",
             ),
             described_value(
                 "https://www.facebook.com/v20.0/dialog/oauth",
-                "FacebookAds v20.0 authorization code URL.",
+                "FacebookAds v20.0 auth code URL.",
             ),
             described_value(
                 "https://www.facebook.com/v21.0/dialog/oauth",
-                "FacebookAds v21.0 authorization code URL.",
+                "FacebookAds v21.0 auth code URL.",
             ),
         ])
         .token_urls(&[
@@ -823,7 +839,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("FACEBOOKPAGEINSIGHTS")
         .authorization_urls(&[described_value(
             "https://www.facebook.com/v21.0/dialog/oauth",
-            "FacebookPageInsights v21.0 authorization code URL.",
+            "FacebookPageInsights v21.0 auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://graph.facebook.com/v21.0/oauth/access_token",
@@ -833,7 +849,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("INSTAGRAMADS")
         .authorization_urls(&[described_value(
             "https://api.instagram.com/oauth/authorize",
-            "InstagramAds authorization code URL.",
+            "InstagramAds auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://api.instagram.com/oauth/access_token",
@@ -889,7 +905,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .credential()])
         .authorization_urls(&[described_value(
             "https://app.asana.com/-/oauth_authorize",
-            "Asana authorization code URL.",
+            "Asana auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://app.asana.com/-/oauth_token",
@@ -920,7 +936,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("HUBSPOT")
         .authorization_urls(&[described_value(
             "https://app.hubspot.com/oauth/authorize",
-            "HubSpot authorization code URL.",
+            "HubSpot auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://api.hubapi.com/oauth/v1/token",
@@ -930,7 +946,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("SLACK")
         .authorization_urls(&[described_value(
             "https://slack.com/oauth/v2/authorize",
-            "Slack authorization code URL.",
+            "Slack auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://slack.com/api/oauth.v2.access",
@@ -955,7 +971,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         ])
         .authorization_urls(&[described_value(
             "https://{SUBDOMAIN}.zendesk.com/oauth/authorizations/new",
-            "Zendesk authorization code URL.",
+            "Zendesk auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://{SUBDOMAIN}.zendesk.com/oauth/tokens",
@@ -965,7 +981,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("JIRACLOUD")
         .authorization_urls(&[described_value(
             "https://auth.atlassian.com/authorize",
-            "JiraCloud authorization code URL.",
+            "JiraCloud auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://auth.atlassian.com/oauth/token",
@@ -988,7 +1004,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         ])
         .authorization_urls(&[described_value(
             "https://{INSTANCE_URL}/oauth_auth.do",
-            "ServiceNow authorization code URL.",
+            "ServiceNow auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://{INSTANCE_URL}/oauth_token.do",
@@ -1031,7 +1047,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("ZOOM")
         .authorization_urls(&[described_value(
             "https://zoom.us/oauth/authorize",
-            "Zoom authorization code URL.",
+            "Zoom auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://zoom.us/oauth/token",
@@ -1040,7 +1056,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("INTERCOM")
         .authorization_urls(&[described_value(
             "https://app.intercom.com/oauth",
-            "Intercom authorization code URL.",
+            "Intercom auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://api.intercom.io/auth/eagle/token",
@@ -1062,7 +1078,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         ])
         .authorization_urls(&[described_value(
             "https://appcenter.intuit.com/connect/oauth2",
-            "QuickBooks authorization code URL.",
+            "QuickBooks auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
@@ -1072,7 +1088,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("MAILCHIMP")
         .authorization_urls(&[described_value(
             "https://login.mailchimp.com/oauth2/authorize",
-            "Mailchimp authorization code URL.",
+            "Mailchimp auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://login.mailchimp.com/oauth2/token",
@@ -1081,7 +1097,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("GITLAB")
         .authorization_urls(&[described_value(
             "https://gitlab.com/oauth/authorize",
-            "GitLab authorization code URL.",
+            "GitLab auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://gitlab.com/oauth/token",
@@ -1091,7 +1107,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("LINKEDIN")
         .authorization_urls(&[described_value(
             "https://www.linkedin.com/oauth/v2/authorization",
-            "LinkedIn authorization code URL.",
+            "LinkedIn auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://www.linkedin.com/oauth/v2/accessToken",
@@ -1101,7 +1117,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("SNAPCHATADS")
         .authorization_urls(&[described_value(
             "https://accounts.snapchat.com/accounts/oauth2/auth",
-            "SnapchatAds authorization code URL.",
+            "SnapchatAds auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://accounts.snapchat.com/login/oauth2/access_token",
@@ -1111,7 +1127,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("MICROSOFTTEAMS")
         .authorization_urls(&[described_value(
             "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-            "MicrosoftTeams authorization code URL.",
+            "MicrosoftTeams auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://login.microsoftonline.com/common/oauth2/v2.0/token",
@@ -1120,7 +1136,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("MICROSOFTDYNAMICS365CRM")
         .authorization_urls(&[described_value(
             "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-            "MicrosoftDynamics365Crm authorization code URL.",
+            "MicrosoftDynamics365Crm auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://login.microsoftonline.com/common/oauth2/v2.0/token",
@@ -1129,7 +1145,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("MICROSOFTDYNAMIC365FINANCEANDOPS")
         .authorization_urls(&[described_value(
             "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-            "MicrosoftDynamic365FinanceAndOps authorization code URL.",
+            "MicrosoftDynamic365FinanceAndOps auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://login.microsoftonline.com/common/oauth2/v2.0/token",
@@ -1138,7 +1154,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("ZOHOCRM")
         .authorization_urls(&[described_value(
             "https://accounts.zoho.com/oauth/v2/auth",
-            "ZohoCrm authorization code URL.",
+            "ZohoCrm auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://accounts.zoho.com/oauth/v2/token",
@@ -1148,7 +1164,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("SMARTSHEET")
         .authorization_urls(&[described_value(
             "https://app.smartsheet.com/b/authorize",
-            "Smartsheet authorization code URL.",
+            "Smartsheet auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://api.smartsheet.com/2.0/token",
@@ -1158,7 +1174,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("DOCUSIGNMONITOR")
         .authorization_urls(&[described_value(
             "https://account.docusign.com/oauth/auth",
-            "DocuSignMonitor authorization code URL.",
+            "DocuSignMonitor auth code URL.",
         )])
         .token_urls(&[described_value(
             "https://account.docusign.com/oauth/token",
@@ -1168,7 +1184,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("PAYPAL")
         .authorization_urls(&[described_value(
             "https://www.paypal.com/connect",
-            "PayPal authorization code URL.",
+            "PayPal auth code URL.",
         )])
         .token_urls(PAYPAL_TOKEN_URLS)
         // The provider runs one token endpoint per environment of the product and the CALLER
@@ -1400,43 +1416,59 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .listening_on("5433")
         .in_environments(EXPORTING_WAREHOUSE_ENVIRONMENTS),
     // The Amazon Web Services services whose Spark options are the service client's own.
-    profile("DYNAMODB").options(&[
-        PropertySpec::new(
-            "dynamodb.input.tableName",
-            "The DynamoDB table a job reads.",
-        )
-        .scoped_to(&[DATA_OPERATION_READ]),
-        PropertySpec::new(
-            "dynamodb.output.tableName",
-            "The DynamoDB table a job writes.",
-        )
-        .scoped_to(&[DATA_OPERATION_WRITE]),
-        PropertySpec::new(
-            "dynamodb.splits",
-            "The number of splits the table is read in parallel over.",
-        )
-        .scoped_to(&[DATA_OPERATION_READ]),
-        PropertySpec::new(
-            "dynamodb.throughput.read.percent",
-            "The share of the table's read capacity a read consumes.",
-        )
-        .defaulting_to("0.5")
-        .scoped_to(&[DATA_OPERATION_READ]),
-        PropertySpec::new(
-            "dynamodb.throughput.write.percent",
-            "The share of the table's write capacity a write consumes.",
-        )
-        .defaulting_to("0.5")
-        .scoped_to(&[DATA_OPERATION_WRITE]),
-        PropertySpec::new(
-            "dynamodb.use.dataframe",
-            "Whether the table is read into a DataFrame rather than a DynamicFrame.",
-        )
-        .admitting(&[value("true"), value("false")])
-        .defaulting_to("false")
-        .scoped_to(&[DATA_OPERATION_READ]),
-        REGION_OPTION,
-    ]),
+    //
+    // What the key-value store's own connector takes is DOCUMENTED by this service, and the
+    // catalog lists those options the way that documentation does: the options of a READ first
+    // — the table it reads, the share of the table's read capacity it consumes, the number of
+    // splits it is parallelised over and the frame it is loaded into — and then the options of
+    // a WRITE, its table and the share of the write capacity it consumes. Each table has to be
+    // named, each capacity share defaults to half of the table's, and a read is split once
+    // unless the job asks for more.
+    profile("DYNAMODB")
+        .options(&[
+            PropertySpec::new(
+                "dynamodb.input.tableName",
+                "The DynamoDB table to read from.",
+            )
+            .required()
+            .scoped_to(&[DATA_OPERATION_READ]),
+            PropertySpec::new(
+                "dynamodb.throughput.read.percent",
+                "The percentage of read capacity units (RCU) to use.",
+            )
+            .defaulting_to("0.5")
+            .scoped_to(&[DATA_OPERATION_READ]),
+            PropertySpec::new(
+                "dynamodb.splits",
+                "The number of splits this DynamoDB table is partitioned into while reading.",
+            )
+            .defaulting_to("1")
+            .scoped_to(&[DATA_OPERATION_READ]),
+            PropertySpec::new(
+                "dynamodb.use.dataframe",
+                "Whether the table is read into a DataFrame rather than a DynamicFrame.",
+            )
+            .admitting(BOOLEAN_CHOICES)
+            .defaulting_to("false")
+            .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE]),
+            PropertySpec::new(
+                "dynamodb.output.tableName",
+                "The DynamoDB table to write to.",
+            )
+            .required()
+            .scoped_to(&[DATA_OPERATION_WRITE]),
+            PropertySpec::new(
+                "dynamodb.throughput.write.percent",
+                "The percentage of write capacity units (WCU) to use.",
+            )
+            .defaulting_to("0.5")
+            .scoped_to(&[DATA_OPERATION_WRITE]),
+            REGION_OPTION,
+        ])
+        // Recorded: the store is queried through a FEDERATED CATALOG as well as from the Spark
+        // runtime, and the federated query's own spill is what that environment is configured
+        // with ([`FEDERATED_QUERY_ENVIRONMENTS`]).
+        .in_environments(FEDERATED_QUERY_ENVIRONMENTS),
     profile("CLOUDWATCH").options(&[REGION_OPTION]),
     profile("CLOUDWATCHMETRICS").options(&[REGION_OPTION]),
     profile("TIMESTREAM").options(&[REGION_OPTION]),
@@ -1541,11 +1573,23 @@ const fn published_base_address(default_address: &'static str) -> PropertySpec {
 }
 
 /// The option a job names the Region of the Amazon Web Services service it reaches under,
-/// which is the service client's own setting rather than a property of the connection.
+/// which is the service client's own setting rather than a property of the connection: it
+/// applies to a read and to a write alike, because it is where the service is reached and not
+/// what is done there, and its value is written in the form this cloud names its Regions in.
 const REGION_OPTION: PropertySpec = PropertySpec::new(
     "REGION",
     "The Region the service is reached in, when it is not the Region the job runs in.",
-);
+)
+.scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE])
+.matching(REGION_PATTERN, REGION_VALIDATION);
+
+/// The form a Region of this cloud is named in: the geography it is in, the areas within that
+/// geography it is named by, and the number of the Region there — so `us-east-1` and
+/// `us-gov-west-1` alike are admitted and a name written in any other form is not.
+const REGION_PATTERN: &str = r"^[a-z]{2}(-[a-z]+)+-\d+$";
+
+/// What that form requires of the value.
+const REGION_VALIDATION: &str = "Entry must be in AWS Region format";
 
 /// The address of the Salesforce authorization server, one per environment of the product,
 /// each under the label of the environment it authorizes against
@@ -1614,7 +1658,7 @@ const MARKETO_TOKEN_URL_PATTERN: &str =
 /// product is authorized through.
 const GOOGLE_AUTHORIZATION_URLS: &[PublishedValue] = &[described_value(
     "https://accounts.google.com/o/oauth2/v2/auth",
-    "Google authorization code URL.",
+    "Google auth code URL.",
 )];
 
 /// The address of Google's own token endpoint; see [`GOOGLE_AUTHORIZATION_URLS`].
