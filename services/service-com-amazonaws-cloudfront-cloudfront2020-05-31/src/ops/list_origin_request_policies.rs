@@ -185,8 +185,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the whole store in a single response. A value the parameter cannot take is
         // refused with the one sentence this service states the constraint in, whether it
         // is out of range here or unreadable as an integer at the request boundary (see
-        // `crate::service::envelope`).
-        let max_items = input.max_items.unwrap_or(crate::state::MAX_ITEMS);
+        // `crate::service::envelope`). The `MaxItems` the answer reports is the bound it
+        // served the page under rather than the number the query wrote
+        // ([`crate::state::echoed_max_items`]).
+        let max_items = crate::state::echoed_max_items(input.max_items);
         let Some(page_size) = crate::state::page_size(input.max_items) else {
             return Err(ListOriginRequestPoliciesErrorModeled::InvalidArgument(
                 crate::state::invalid_max_items(),

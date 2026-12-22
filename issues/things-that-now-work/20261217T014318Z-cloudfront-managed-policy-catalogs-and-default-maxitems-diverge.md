@@ -53,3 +53,29 @@ Cluster service=cloudfront|ListCachePolicies|status=200->200: "$.CachePolicyList
 
 ## Steps to Reproduce
 1. Replay cloudfront-catalog-list-cache-policies#task#1: GET /2020-05-31/cache-policy with no MaxItems — expect CachePolicyList.MaxItems 100 and AWS's managed catalog, observe MaxItems 1000 and divergent summaries. 2. Replay cloudfront-catalog-list-origin-request-policies#task#1: GET /2020-05-31/origin-request-policy — expect MaxItems 100 and Quantity 8 with lowercase whitelisted CORS header names, observe 1000/7 and title-cased names. 3. Replay cloudfront-catalog-list-response-headers-policies#task#1: GET /2020-05-31/response-headers-policy — expect MaxItems 100 and Managed-CORS-and-SecurityHeadersPolicy at id e61eb60c-9c35-4d20-a928-2b84e02af89c.
+
+## Resolution
+
+Fixed:
+
+- the `MaxItems` the three policy listings report is now the page bound they applied (the
+  request's value clamped to the service's page bound), for all three causes;
+- `Managed-CORS-and-SecurityHeadersPolicy` is served under the published id
+  `e61eb60c-9c35-4d20-a928-2b84e02af89c` (cause 3 complete; its recorded unit replays clean);
+- the published descriptions of `Managed-CachingOptimizedForUncompressedObjects`,
+  `Managed-Elemental-MediaPackage`, `Managed-CORS-S3Origin` and `Managed-CORS-CustomOrigin`;
+- every published cache policy and origin request policy now names its headers in the
+  normalised (lowercase) form the service reports them in.
+
+Still open, carried by this report rather than closed:
+
+- the cache-policy catalogue entries for `Managed-Amplify`, the eight `Managed-Amplify-*`
+  policies and the two `Managed-UseOriginCacheControlHeaders` policies, and
+- the eighth managed origin request policy (`OriginRequestPolicyList.Quantity` 7 vs 8) with the
+  descriptions of `Managed-AllViewerAndCloudFrontHeaders-2022-06` and
+  `Managed-Elemental-MediaTailor-PersonalizedManifests`.
+
+Their published descriptions, and the identifiers of the entries AWS does not document, are
+not in the Smithy model and are not quoted anywhere in this report, so serving them would mean
+writing guessed text and minted UUIDs into the catalogue as if they were AWS's. They are left
+as they are until the published values are available.

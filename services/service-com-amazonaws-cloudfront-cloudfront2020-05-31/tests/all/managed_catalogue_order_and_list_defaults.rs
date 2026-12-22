@@ -22,8 +22,9 @@
 //!    adds the methods a preflight answer names and the published `Access-Control-Max-Age`.
 //!    The rows are EVERY entry of the published catalogue, including entries no issue cited.
 //! 3. A listing that is sent no `MaxItems` answers with the default page size of ITS OWN
-//!    operation, and one that is sent a `MaxItems` echoes the value asked for. The rows span
-//!    the listings whose default is their own number and listings that page at this
+//!    operation, and one that is sent a `MaxItems` within that operation's bound echoes the
+//!    value asked for. The rows span the
+//!    listings whose default is their own number and listings that page at this
 //!    service's common default, so a single service-wide constant fails them.
 //!    `ListRealtimeLogConfigs` adds the empty-page rule: its `Items` wrapper is serialized
 //!    even when the page lists nothing.
@@ -378,7 +379,7 @@ fn default_page_sizes() -> Vec<(&'static str, &'static str, i32)> {
 }
 
 /// A listing sent no `MaxItems` answers with the default page size of its own operation, and
-/// a listing sent one echoes the value asked for.
+/// a listing sent one within that operation's bound echoes the value asked for.
 #[tokio::test]
 async fn a_listing_answers_with_its_own_default_page_size() {
     let router = emulator();

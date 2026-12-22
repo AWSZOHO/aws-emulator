@@ -227,8 +227,8 @@ async fn walk_pages(router: &MultiServiceRouter, filter: &str, size: usize, tota
         );
         assert_eq!(
             page.root().text_at("MaxItems"),
-            Some(size.to_string().as_str()),
-            "case {query}: expected the requested MaxItems echoed, got {}",
+            Some(size.min(ceiling).to_string().as_str()),
+            "case {query}: expected the applied page bound reported, got {}",
             page.raw
         );
         let ids = page_ids(&page);

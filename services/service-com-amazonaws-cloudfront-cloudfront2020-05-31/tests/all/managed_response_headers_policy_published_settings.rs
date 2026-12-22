@@ -87,7 +87,7 @@ fn published() -> Vec<Published> {
             cors: true,
         },
         Published {
-            id: "e61eb345-f6c1-4b97-f0d2-0bdcb2b0b6d3",
+            id: "e61eb60c-9c35-4d20-a928-2b84e02af89c",
             name: "Managed-CORS-and-SecurityHeadersPolicy",
             comment: "Allows all origins for simple CORS requests, and adds security headers",
             security_headers: true,

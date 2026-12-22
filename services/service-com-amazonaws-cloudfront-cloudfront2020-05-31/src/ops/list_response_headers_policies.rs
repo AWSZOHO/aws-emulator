@@ -177,8 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // response" — the member BOUNDS the page rather than demanding one, so only a
         // negative size names no page
         // at all. The size served is bounded above by this emulator's own page ceiling, the
-        // same one every listing of this service is bounded by.
-        let max_items = input.max_items.unwrap_or(crate::state::MAX_ITEMS);
+        // same one every listing of this service is bounded by, and the `MaxItems` the
+        // answer reports is that bound rather than the number the query wrote
+        // ([`crate::state::echoed_max_items`]).
+        let max_items = crate::state::echoed_max_items(input.max_items);
         let Some(page_size) = crate::state::page_size(input.max_items) else {
             return Err(ListResponseHeadersPoliciesErrorModeled::InvalidArgument(
                 crate::state::invalid_max_items(),

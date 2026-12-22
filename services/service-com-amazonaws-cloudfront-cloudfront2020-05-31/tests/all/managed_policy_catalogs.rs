@@ -369,7 +369,7 @@ const PUBLISHED_RESPONSE_HEADERS_POLICIES: &[(&str, &str, bool, bool)] = &[
         true,
     ),
     (
-        "e61eb345-f6c1-4b97-f0d2-0bdcb2b0b6d3",
+        "e61eb60c-9c35-4d20-a928-2b84e02af89c",
         "Managed-CORS-and-SecurityHeadersPolicy",
         true,
         true,

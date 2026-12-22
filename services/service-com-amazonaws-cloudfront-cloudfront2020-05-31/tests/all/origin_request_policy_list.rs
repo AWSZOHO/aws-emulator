@@ -317,8 +317,9 @@ async fn walking_the_pages_enumerates_every_policy_exactly_once() {
             let list = answer.root();
             assert_eq!(
                 list.text_at("MaxItems"),
-                Some(size.to_string().as_str()),
-                "case page size {size} page {page}: expected the requested MaxItems echoed, got {}",
+                Some(size.min(ceiling).to_string().as_str()),
+                "case page size {size} page {page}: expected the applied page bound reported, \
+                 got {}",
                 answer.raw
             );
             let ids = listed_ids(list);

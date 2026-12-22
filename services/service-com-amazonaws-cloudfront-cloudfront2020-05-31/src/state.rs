@@ -293,11 +293,26 @@ pub fn resume_marker(marker: Option<&str>) -> Option<&str> {
     marker.filter(|marker| !marker.is_empty())
 }
 
+/// The `MaxItems` a listing whose response member states "the maximum number of <items>
+/// REQUESTED" reports: the page bound it ACTUALLY applied — the `MaxItems` the request named
+/// clamped to this service's page bound, or that bound itself when the request named none.
+///
+/// Those members report the maximum this response was served under rather than the number
+/// written in the query, so a request asking for more items than one page serves is answered
+/// with the bound its page was cut at ([`page_size`]) and a client that pages by the reported
+/// value computes the size the next page will really be served at. It is NOT the rule for a
+/// listing whose member the model documents as "the value you provided for the `MaxItems`
+/// request parameter" (`DistributionList`, `InvalidationList`): those echo what was asked
+/// for, and read [`MAX_ITEMS`] directly.
+pub fn echoed_max_items(max_items: Option<i32>) -> i32 {
+    max_items.unwrap_or(MAX_ITEMS).min(MAX_ITEMS)
+}
+
 /// The number of items one page of a listing whose own default page size is `default`
 /// serves: the `MaxItems` the request named, or `default` when it named none, bounded above
-/// by that same default — the default and the ceiling are one number per listing, so the
-/// size served can never drift past the size the response echoes, and a request asking for
-/// more than the ceiling is served the ceiling rather than the number it asked for.
+/// by that same default — the default and the ceiling are one number per listing, so a
+/// request asking for more than the ceiling is served the ceiling rather than the number it
+/// asked for.
 ///
 /// This is the ONE place this service decides a page size, which is what keeps a refusal
 /// made at the request boundary (`crate::service::envelope`) and one made by a list handler
@@ -3075,7 +3090,9 @@ pub struct ManagedCachePolicy {
     pub brotli: bool,
     /// A value of `CachePolicyHeaderBehavior`.
     pub header_behavior: &'static str,
-    /// The headers the cache key includes, when the behaviour names a list.
+    /// The headers the cache key includes, when the behaviour names a list, each spelled the
+    /// way the service reports a published policy's header list: LOWERCASE, the normalised
+    /// form of an HTTP field name.
     pub headers: &'static [&'static str],
     /// A value of `CachePolicyCookieBehavior`.
     pub cookie_behavior: &'static str,
@@ -3239,7 +3256,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     ManagedCachePolicy {
         id: "b2884449-e4de-46a7-ac36-70bc7f1ddd6d",
         name: "Managed-CachingOptimizedForUncompressedObjects",
-        comment: "Policy with caching enabled that does not support compression",
+        comment: "Default policy when compression is disabled",
         min_ttl: 1,
         default_ttl: 86_400,
         max_ttl: 31_536_000,
@@ -3255,14 +3272,14 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
     ManagedCachePolicy {
         id: "08627262-05a9-4f76-9ded-b50ca2e3a84f",
         name: "Managed-Elemental-MediaPackage",
-        comment: "Policy for an AWS Elemental MediaPackage origin",
+        comment: "Policy for Elemental MediaPackage Origin",
         min_ttl: 0,
         default_ttl: 86_400,
         max_ttl: 31_536_000,
         gzip: true,
         brotli: false,
         header_behavior: "whitelist",
-        headers: &["Origin"],
+        headers: &["origin"],
         cookie_behavior: "none",
         cookies: &[],
         query_string_behavior: "whitelist",
@@ -3278,7 +3295,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         gzip: true,
         brotli: true,
         header_behavior: "whitelist",
-        headers: &["Authorization", "CloudFront-Viewer-Country", "Host"],
+        headers: &["authorization", "cloudfront-viewer-country", "host"],
         cookie_behavior: "all",
         cookies: &[],
         query_string_behavior: "all",
@@ -3305,7 +3322,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         gzip: true,
         brotli: true,
         header_behavior: "whitelist",
-        headers: &["Accept", "Authorization", "CloudFront-Viewer-Country", "Host"],
+        headers: &["accept", "authorization", "cloudfront-viewer-country", "host"],
         cookie_behavior: "all",
         cookies: &[],
         query_string_behavior: "all",
@@ -3322,12 +3339,12 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         brotli: true,
         header_behavior: "whitelist",
         headers: &[
-            "Accept",
-            "Authorization",
-            "CloudFront-Viewer-Country",
-            "Host",
-            "RSC",
-            "X-Amplify-Dpl",
+            "accept",
+            "authorization",
+            "cloudfront-viewer-country",
+            "host",
+            "rsc",
+            "x-amplify-dpl",
         ],
         cookie_behavior: "all",
         cookies: &[],
@@ -3345,7 +3362,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         gzip: true,
         brotli: true,
         header_behavior: "whitelist",
-        headers: &["Accept", "Authorization", "CloudFront-Viewer-Country", "Host"],
+        headers: &["accept", "authorization", "cloudfront-viewer-country", "host"],
         cookie_behavior: "none",
         cookies: &[],
         query_string_behavior: "all",
@@ -3363,12 +3380,12 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         brotli: true,
         header_behavior: "whitelist",
         headers: &[
-            "Accept",
-            "Authorization",
-            "CloudFront-Viewer-Country",
-            "Host",
-            "RSC",
-            "X-Amplify-Dpl",
+            "accept",
+            "authorization",
+            "cloudfront-viewer-country",
+            "host",
+            "rsc",
+            "x-amplify-dpl",
         ],
         cookie_behavior: "whitelist",
         cookies: &["__dpl"],
@@ -3386,7 +3403,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         gzip: true,
         brotli: true,
         header_behavior: "whitelist",
-        headers: &["Accept", "Authorization", "Host"],
+        headers: &["accept", "authorization", "host"],
         cookie_behavior: "none",
         cookies: &[],
         query_string_behavior: "all",
@@ -3404,12 +3421,12 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         brotli: true,
         header_behavior: "whitelist",
         headers: &[
-            "Accept",
-            "Authorization",
-            "CloudFront-Viewer-Country",
-            "Host",
-            "RSC",
-            "X-Amplify-Dpl",
+            "accept",
+            "authorization",
+            "cloudfront-viewer-country",
+            "host",
+            "rsc",
+            "x-amplify-dpl",
         ],
         cookie_behavior: "whitelist",
         cookies: &["__dpl"],
@@ -3426,7 +3443,7 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         gzip: true,
         brotli: true,
         header_behavior: "whitelist",
-        headers: &["Authorization", "Host"],
+        headers: &["authorization", "host"],
         cookie_behavior: "none",
         cookies: &[],
         query_string_behavior: "none",
@@ -3443,11 +3460,11 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         brotli: true,
         header_behavior: "whitelist",
         headers: &[
-            "Authorization",
-            "CloudFront-Viewer-Country",
-            "Host",
-            "RSC",
-            "X-Amplify-Dpl",
+            "authorization",
+            "cloudfront-viewer-country",
+            "host",
+            "rsc",
+            "x-amplify-dpl",
         ],
         cookie_behavior: "whitelist",
         cookies: &["__dpl"],
@@ -3465,9 +3482,9 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         brotli: true,
         header_behavior: "whitelist",
         headers: &[
-            "Origin",
-            "Access-Control-Request-Headers",
-            "Access-Control-Request-Method",
+            "origin",
+            "access-control-request-headers",
+            "access-control-request-method",
         ],
         cookie_behavior: "none",
         cookies: &[],
@@ -3486,9 +3503,9 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         brotli: true,
         header_behavior: "whitelist",
         headers: &[
-            "Origin",
-            "Access-Control-Request-Headers",
-            "Access-Control-Request-Method",
+            "origin",
+            "access-control-request-headers",
+            "access-control-request-method",
         ],
         cookie_behavior: "none",
         cookies: &[],
@@ -3562,7 +3579,9 @@ pub struct ManagedOriginRequestPolicy {
     pub comment: &'static str,
     /// A value of `OriginRequestPolicyHeaderBehavior`.
     pub header_behavior: &'static str,
-    /// The headers the behaviour names, when it names a list.
+    /// The headers the behaviour names, when it names a list, each spelled the way the
+    /// service reports a published policy's header list: LOWERCASE, the normalised form of
+    /// an HTTP field name.
     pub headers: &'static [&'static str],
     /// A value of `OriginRequestPolicyCookieBehavior`.
     pub cookie_behavior: &'static str,
@@ -3646,9 +3665,9 @@ pub const MANAGED_ORIGIN_REQUEST_POLICIES: &[ManagedOriginRequestPolicy] = &[
     ManagedOriginRequestPolicy {
         id: "59781a5b-3903-41f3-afcb-af62929ccde1",
         name: "Managed-CORS-CustomOrigin",
-        comment: "Policy to forward the Origin header, for CORS requests to a custom origin",
+        comment: "Policy for custom origin with CORS",
         header_behavior: "whitelist",
-        headers: &["Origin"],
+        headers: &["origin"],
         cookie_behavior: "none",
         cookies: &[],
         query_string_behavior: "none",
@@ -3657,13 +3676,12 @@ pub const MANAGED_ORIGIN_REQUEST_POLICIES: &[ManagedOriginRequestPolicy] = &[
     ManagedOriginRequestPolicy {
         id: "88a5eaf4-2fd4-4709-b370-b4c650ea3fcf",
         name: "Managed-CORS-S3Origin",
-        comment: "Policy to forward the CORS request headers, for CORS requests to an \
-                  Amazon S3 origin",
+        comment: "Policy for S3 origin with CORS",
         header_behavior: "whitelist",
         headers: &[
-            "Origin",
-            "Access-Control-Request-Headers",
-            "Access-Control-Request-Method",
+            "origin",
+            "access-control-request-headers",
+            "access-control-request-method",
         ],
         cookie_behavior: "none",
         cookies: &[],
@@ -3688,27 +3706,27 @@ pub const MANAGED_ORIGIN_REQUEST_POLICIES: &[ManagedOriginRequestPolicy] = &[
                   headers added through 2022-06",
         header_behavior: "allViewerAndWhitelistCloudFront",
         headers: &[
-            "CloudFront-Forwarded-Proto",
-            "CloudFront-Is-Android-Viewer",
-            "CloudFront-Is-Desktop-Viewer",
-            "CloudFront-Is-IOS-Viewer",
-            "CloudFront-Is-Mobile-Viewer",
-            "CloudFront-Is-SmartTV-Viewer",
-            "CloudFront-Is-Tablet-Viewer",
-            "CloudFront-Viewer-ASN",
-            "CloudFront-Viewer-Address",
-            "CloudFront-Viewer-City",
-            "CloudFront-Viewer-Country",
-            "CloudFront-Viewer-Country-Name",
-            "CloudFront-Viewer-Country-Region",
-            "CloudFront-Viewer-Country-Region-Name",
-            "CloudFront-Viewer-Http-Version",
-            "CloudFront-Viewer-Latitude",
-            "CloudFront-Viewer-Longitude",
-            "CloudFront-Viewer-Metro-Code",
-            "CloudFront-Viewer-Postal-Code",
-            "CloudFront-Viewer-TLS",
-            "CloudFront-Viewer-Time-Zone",
+            "cloudfront-forwarded-proto",
+            "cloudfront-is-android-viewer",
+            "cloudfront-is-desktop-viewer",
+            "cloudfront-is-ios-viewer",
+            "cloudfront-is-mobile-viewer",
+            "cloudfront-is-smarttv-viewer",
+            "cloudfront-is-tablet-viewer",
+            "cloudfront-viewer-address",
+            "cloudfront-viewer-asn",
+            "cloudfront-viewer-city",
+            "cloudfront-viewer-country",
+            "cloudfront-viewer-country-name",
+            "cloudfront-viewer-country-region",
+            "cloudfront-viewer-country-region-name",
+            "cloudfront-viewer-http-version",
+            "cloudfront-viewer-latitude",
+            "cloudfront-viewer-longitude",
+            "cloudfront-viewer-metro-code",
+            "cloudfront-viewer-postal-code",
+            "cloudfront-viewer-time-zone",
+            "cloudfront-viewer-tls",
         ],
         cookie_behavior: "all",
         cookies: &[],
@@ -3722,11 +3740,11 @@ pub const MANAGED_ORIGIN_REQUEST_POLICIES: &[ManagedOriginRequestPolicy] = &[
                   manifests",
         header_behavior: "whitelist",
         headers: &[
-            "Origin",
-            "Access-Control-Request-Headers",
-            "Access-Control-Request-Method",
-            "User-Agent",
-            "X-Forwarded-For",
+            "origin",
+            "access-control-request-headers",
+            "access-control-request-method",
+            "user-agent",
+            "x-forwarded-for",
         ],
         cookie_behavior: "none",
         cookies: &[],
@@ -4039,7 +4057,7 @@ pub const MANAGED_RESPONSE_HEADERS_POLICIES: &[ManagedResponseHeadersPolicy] = &
         security_headers: true,
     },
     ManagedResponseHeadersPolicy {
-        id: "e61eb345-f6c1-4b97-f0d2-0bdcb2b0b6d3",
+        id: "e61eb60c-9c35-4d20-a928-2b84e02af89c",
         name: "Managed-CORS-and-SecurityHeadersPolicy",
         comment: "Allows all origins for simple CORS requests, and adds security headers",
         cors: Some(MANAGED_SIMPLE_CORS),
