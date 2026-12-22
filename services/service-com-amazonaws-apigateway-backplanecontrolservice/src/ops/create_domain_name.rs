@@ -209,7 +209,10 @@ use crate::state::{
 /// for any of them, and so nothing reports them and nothing is stored — only THAT a
 /// certificate was uploaded, as `certificateUploadDate`. A private key is a secret, and
 /// this emulator keeps none.
-fn bound_input(input: &CreateDomainNameInput) -> Result<(), String> {
+fn bound_input(
+    input: &CreateDomainNameInput,
+    origin: crate::state::TagKeyOrigin,
+) -> Result<(), String> {
     bound_domain_name(&input.domain_name)?;
     for (member, value) in [
         ("certificateName", &input.certificate_name),
@@ -283,7 +286,7 @@ fn bound_input(input: &CreateDomainNameInput) -> Result<(), String> {
     if let Some(tags) = &input.tags {
         crate::state::bound_tags(tags.len())?;
         for (key, value) in tags {
-            bound_tag(key, value)?;
+            bound_tag(key, value, origin)?;
         }
     }
     Ok(())
@@ -461,7 +464,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Nothing caller-sized reaches the store unchecked: the request's members are
         // bounded, and the domain name is read as a domain name, before the store lock
         // is taken at all.
-        bound_input(&input).map_err(bad_request)?;
+        bound_input(&input, crate::state::tag_key_origin(ctx)).map_err(bad_request)?;
 
         // `endpointAccessMode` is "only available for DomainNames that use security
         // policies that start with SecurityPolicy_", so the pair is read as the record

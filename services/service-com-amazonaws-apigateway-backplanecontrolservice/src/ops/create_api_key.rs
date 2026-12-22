@@ -218,7 +218,10 @@ impl From<&ApiKeyEntry> for CreateApiKeyOutput {
 /// Called BEFORE the store lock is taken, so an over-sized request never reaches the
 /// records at all. Each bound is a published API Gateway/AWS quota or, where the
 /// service publishes none, this emulator's own resource guard — see `crate::state`.
-fn bound_input(input: &CreateApiKeyInput) -> Result<(), String> {
+fn bound_input(
+    input: &CreateApiKeyInput,
+    origin: crate::state::TagKeyOrigin,
+) -> Result<(), String> {
     use crate::state::{
         bound_chars, bound_entries, bound_tag, MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS,
     };
@@ -256,7 +259,7 @@ fn bound_input(input: &CreateApiKeyInput) -> Result<(), String> {
     if let Some(tags) = &input.tags {
         crate::state::bound_tags(tags.len())?;
         for (key, value) in tags {
-            bound_tag(key, value)?;
+            bound_tag(key, value, origin)?;
         }
     }
     Ok(())
@@ -347,7 +350,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Nothing caller-sized reaches the store unchecked: the request's members are
         // bounded first, before the store lock is taken at all.
-        bound_input(&input).map_err(bad_request)?;
+        bound_input(&input, crate::state::tag_key_origin(ctx)).map_err(bad_request)?;
 
         // A caller-supplied key value is what a client will present in `x-api-key`, so
         // it must be long enough to be a key at all. The model declares no length, so

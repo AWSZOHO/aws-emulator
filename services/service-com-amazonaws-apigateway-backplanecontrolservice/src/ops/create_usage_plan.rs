@@ -140,7 +140,10 @@ impl From<&UsagePlanEntry> for CreateUsagePlanOutput {
 /// Called BEFORE the store lock is taken, so a refused request never reaches the records
 /// at all. Each bound is a published API Gateway/AWS quota or, where the service
 /// publishes none, this emulator's own resource guard — see `crate::state`.
-fn bound_input(input: &CreateUsagePlanInput) -> Result<(), String> {
+fn bound_input(
+    input: &CreateUsagePlanInput,
+    origin: crate::state::TagKeyOrigin,
+) -> Result<(), String> {
     use crate::state::{
         bound_chars, bound_entries, bound_quota_settings, bound_tag, bound_throttle_settings,
         MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS,
@@ -179,7 +182,7 @@ fn bound_input(input: &CreateUsagePlanInput) -> Result<(), String> {
     if let Some(tags) = &input.tags {
         crate::state::bound_tags(tags.len())?;
         for (key, value) in tags {
-            bound_tag(key, value)?;
+            bound_tag(key, value, origin)?;
         }
     }
     Ok(())
@@ -270,7 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Nothing caller-sized or out of range reaches the store: the request's members
         // are bounded and its limits checked first, before the store lock is taken.
-        bound_input(&input).map_err(bad_request)?;
+        bound_input(&input, crate::state::tag_key_origin(ctx)).map_err(bad_request)?;
 
         // Each `apiStages` entry names one stage of one API — the stage this plan's
         // limits apply to — so both members are needed for it to name anything.

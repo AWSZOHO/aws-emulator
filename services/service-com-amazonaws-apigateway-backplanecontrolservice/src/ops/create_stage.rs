@@ -252,7 +252,10 @@ pub fn stage_body_as_of(
 ///
 /// Called BEFORE the store lock is taken, so an over-sized request never reaches the
 /// records at all.
-fn bound_input(input: &CreateStageInput) -> Result<(), String> {
+fn bound_input(
+    input: &CreateStageInput,
+    origin: crate::state::TagKeyOrigin,
+) -> Result<(), String> {
     use crate::state::{bound_chars, bound_tag, MAX_STRING_CHARS};
 
     for (member, value) in [
@@ -298,7 +301,7 @@ fn bound_input(input: &CreateStageInput) -> Result<(), String> {
     if let Some(tags) = &input.tags {
         crate::state::bound_tags(tags.len())?;
         for (key, value) in tags {
-            bound_tag(key, value)?;
+            bound_tag(key, value, origin)?;
         }
     }
     Ok(())
@@ -389,7 +392,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Nothing caller-sized reaches the store unchecked, and the checks run before
         // the store lock is taken.
-        bound_input(&input).map_err(bad_request)?;
+        bound_input(&input, crate::state::tag_key_origin(ctx)).map_err(bad_request)?;
         validate_stage_name(&input.stage_name).map_err(bad_request)?;
 
         // Whole epoch seconds, like every other instant this surface reports; see

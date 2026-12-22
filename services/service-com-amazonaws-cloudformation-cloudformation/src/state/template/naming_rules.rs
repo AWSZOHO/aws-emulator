@@ -923,10 +923,10 @@ pub(super) fn generated_name(
         GENERATED_NAME_DIGEST_CHARS,
         Alphabet::Upper,
     );
-    // ...and a type whose minted name carries FIXED-WIDTH segments of the two takes that form
-    // ([`minted_name_segments`]), whatever the stack name and the logical id are long.
-    if let Some(segments) = minted_name_segments(resource_type) {
-        return segmented_minted_name(segments, logical_id, scope, &unique, suffix, rules);
+    // ...and a type whose minted name FITS the two into a budget of its own takes that form
+    // ([`minted_name_budget`]), whatever the stack name and the logical id are long.
+    if let Some(budget) = minted_name_budget(resource_type) {
+        return segmented_minted_name(budget, logical_id, scope, &unique, suffix, rules);
     }
     let Some(rules) = rules else {
         return format!("{}-{logical_id}-{unique}{suffix}", scope.stack_name);
@@ -1001,86 +1001,110 @@ pub(super) fn issued_record_identity(
 /// 128-bit identifier, which the 8-4-4-4-12 grouping lays out.
 const ISSUED_IDENTITY_DIGEST_CHARS: usize = 32;
 
-/// How many characters of the STACK NAME and of the LOGICAL ID the name CloudFormation MINTS
-/// for a resource of a type carries, where that name is built from fixed-width segments of the
-/// two rather than from both in full.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct MintedSegments {
-    /// How many of the stack name's first characters the name carries.
-    stack_characters: usize,
-    /// How many of the logical id's first characters it carries.
-    logical_characters: usize,
-}
-
-/// The fixed-width segments the name CloudFormation mints for a resource of `resource_type`
-/// carries, or `None` for a type whose minted name carries the stack name and the logical id in
-/// full ([`generated_name`]).
+/// How many characters the stack name and the logical id SHARE BETWEEN THEM in the name
+/// CloudFormation mints for a resource of `resource_type`, or `None` for a type whose minted
+/// name carries both in full ([`generated_name`]).
 ///
 /// `<stack name>-<logical id>-<unique id>` is the form CloudFormation documents for itself, and
 /// most types take it. A few are minted from SHORTENED segments instead, whatever the two are
-/// long: an `AWS::AutoScaling::ScheduledAction` is held under the stack name's first
-/// [`SCHEDULED_ACTION_STACK_CHARACTERS`] characters, the logical id's first
-/// [`SCHEDULED_ACTION_LOGICAL_CHARACTERS`] and the unique segment — the form such an action's
-/// name is recorded under in the behavioral corpus `simparity-behavioral-aws-v1` (check
-/// `autoscaling__cloudformation.deploy-scheduled-action-name-minted-not-template-set`, whose
-/// action resolves in Amazon EC2 Auto Scaling under exactly that form). That type's name is one
-/// a declaration cannot state at all ([`super::read_only_properties`]), so the minted name is
-/// the only name such a resource ever carries.
+/// long: the name is FITTED to a budget the two segments share, each keeping as much of itself
+/// as that allows ([`minted_segments`]), so the same type's minted name carries more of the
+/// stack name where the logical id is short and less where it is long.
+///
+/// Two types' own recorded minted names show that budget, and show it as a budget rather than as
+/// a pair of fixed widths, since the two split it differently — both in the behavioral corpus
+/// `simparity-behavioral-aws-v1`:
+///
+/// * an `AWS::AutoScaling::ScheduledAction` of a stack whose name is longer than the budget and
+///   whose logical id is longer than its share carries the stack name's first 6 characters and
+///   the logical id's first 5 (check
+///   `autoscaling__cloudformation.deploy-scheduled-action-name-minted-not-template-set`, whose
+///   action resolves in Amazon EC2 Auto Scaling under exactly that form). That type's name is
+///   one a declaration cannot state at all ([`super::read_only_properties`]), so the minted name
+///   is the only name such a resource ever carries;
+/// * an `AWS::ApiGateway::ApiKey` of such a stack whose logical id is SHORTER than its share
+///   carries that logical id whole and the stack name's first 8 characters (check
+///   `apigateway__cloudformation.cfn-apigw-apikey-without-name-gets-generated-name`, whose key
+///   API Gateway reports under exactly that form) — 11 characters between the two either way,
+///   which is [`MINTED_NAME_SHARED_CHARACTERS`].
 ///
 /// Deliberately PARTIAL and fail-safe, as every per-type catalogue in this crate is: a type no
 /// row names takes the full stack-scoped form. A row is added for a type whose own recorded
-/// minted name shows its segments.
-pub(super) fn minted_name_segments(resource_type: &str) -> Option<MintedSegments> {
+/// minted name shows it is fitted to that budget.
+pub(super) fn minted_name_budget(resource_type: &str) -> Option<usize> {
     match resource_type {
-        crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_SCHEDULED_ACTION => {
-            Some(MintedSegments {
-                stack_characters: SCHEDULED_ACTION_STACK_CHARACTERS,
-                logical_characters: SCHEDULED_ACTION_LOGICAL_CHARACTERS,
-            })
-        }
+        crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_SCHEDULED_ACTION
+        | APIGATEWAY_API_KEY => Some(MINTED_NAME_SHARED_CHARACTERS),
         _ => None,
     }
 }
 
-/// The two widths an `AWS::AutoScaling::ScheduledAction`'s minted name carries, read off the
-/// recorded name [`minted_name_segments`] cites.
-const SCHEDULED_ACTION_STACK_CHARACTERS: usize = 6;
-const SCHEDULED_ACTION_LOGICAL_CHARACTERS: usize = 5;
-
-/// The stack name's and the logical id's leading `segments` characters joined with the unique
-/// segment: the name CloudFormation mints for a resource of a type whose minted name carries
-/// fixed-width segments of the two ([`minted_name_segments`]).
+/// How many characters the stack name and the logical id share in such a minted name, read off
+/// the recorded names [`minted_name_budget`] cites.
 ///
-/// The unique segment is never what the widths give up — it is what keeps two resources of one
+/// It is NOT a name-length limit of the owning services: each publishes a far wider bound for
+/// the member such a resource is created under (an API Gateway api key's `name` admits 1024
+/// characters, an Amazon EC2 Auto Scaling scheduled action's 255), and a limit a generated name
+/// could break is fitted by [`naming_rules`] instead. It is what the resource PROVIDER of such a
+/// type spends on the two names, so it is read off a recorded minted name per type rather than
+/// derived.
+const MINTED_NAME_SHARED_CHARACTERS: usize = 11;
+
+/// The stack name's and the logical id's leading characters, each keeping as much of itself as
+/// `budget` characters between them allow.
+///
+/// Where the two together are inside the budget both are kept WHOLE — nothing is cut that does
+/// not have to be. Where they are not, the budget is split as evenly as the two need it: each
+/// keeps at least its share of it, the LOGICAL id taking the smaller half of an odd budget (the
+/// split the recorded names [`minted_name_budget`] cites show), and a segment shorter than its
+/// share leaves the characters it does not use to the other.
+///
+/// A segment this CUT gives up a trailing hyphen too, for the reason [`shortened_to`] does: a
+/// name carrying two hyphens together is one several owning services refuse.
+fn minted_segments(stack_name: &str, logical_id: &str, budget: usize) -> (String, String) {
+    let (stack_characters, logical_characters) =
+        (stack_name.chars().count(), logical_id.chars().count());
+    let cut = |segment: &str, characters: usize| -> String {
+        if characters >= segment.chars().count() {
+            return segment.to_string();
+        }
+        let shortened: String = segment.chars().take(characters).collect();
+        shortened.trim_end_matches('-').to_string()
+    };
+    if stack_characters + logical_characters <= budget {
+        return (stack_name.to_string(), logical_id.to_string());
+    }
+    // The logical id's own share: half the budget rounded DOWN, or whatever the stack name
+    // leaves unused where that is more.
+    let logical_kept = logical_characters.min(
+        (budget / 2).max(budget.saturating_sub(stack_characters)),
+    );
+    let stack_kept = stack_characters.min(budget.saturating_sub(logical_kept));
+    (cut(stack_name, stack_kept), cut(logical_id, logical_kept))
+}
+
+/// The stack name and the logical id fitted to `budget` characters between them, joined with the
+/// unique segment: the name CloudFormation mints for a resource of a type whose minted name is
+/// fitted to such a budget ([`minted_name_budget`]).
+///
+/// The unique segment is never what the budget gives up — it is what keeps two resources of one
 /// stack, and two stacks of one name, apart — and it is derived from the FULL stack id and
 /// logical id ([`generated_name`]), so two resources whose shortened segments coincide still
-/// carry different names. A segment the widths CUT gives up a trailing hyphen too, for the
-/// reason [`shortened_to`] does: a name carrying two hyphens together is one several owning
-/// services refuse.
+/// carry different names.
 ///
 /// `suffix` is what the owning service requires on the name of the declared variant, and
 /// `rules` the character set such a name is held to — both applied exactly as
 /// [`generated_name`] applies them to the full form.
 fn segmented_minted_name(
-    segments: MintedSegments,
+    budget: usize,
     logical_id: &str,
     scope: StackScope<'_>,
     unique: &str,
     suffix: &str,
     rules: Option<NameRules>,
 ) -> String {
-    let cut = |segment: &str, characters: usize| -> String {
-        let shortened: String = segment.chars().take(characters).collect();
-        match shortened.chars().count() < segment.chars().count() {
-            true => shortened.trim_end_matches('-').to_string(),
-            false => shortened,
-        }
-    };
-    let name = format!(
-        "{}-{}-{unique}",
-        cut(scope.stack_name, segments.stack_characters),
-        cut(logical_id, segments.logical_characters),
-    );
+    let (stack_segment, logical_segment) = minted_segments(scope.stack_name, logical_id, budget);
+    let name = format!("{stack_segment}-{logical_segment}-{unique}");
     match rules {
         Some(rules) => format!("{}{suffix}", within(name, rules.characters)),
         None => format!("{name}{suffix}"),

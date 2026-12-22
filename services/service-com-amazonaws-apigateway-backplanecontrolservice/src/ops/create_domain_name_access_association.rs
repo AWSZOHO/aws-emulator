@@ -131,7 +131,10 @@ fn domain_name_key_of(value: &str) -> Option<String> {
 /// Called BEFORE the store lock is taken, so an over-sized request never reaches the
 /// records at all. The tags a create carries are checked by the SAME rule `TagResource`
 /// applies, so a tag this service refuses on one path cannot be stored through the other.
-fn bound_input(input: &CreateDomainNameAccessAssociationInput) -> Result<(), String> {
+fn bound_input(
+    input: &CreateDomainNameAccessAssociationInput,
+    origin: crate::state::TagKeyOrigin,
+) -> Result<(), String> {
     bound_chars("domainNameArn", &input.domain_name_arn, MAX_STRING_CHARS)?;
     bound_chars(
         "accessAssociationSource",
@@ -143,7 +146,7 @@ fn bound_input(input: &CreateDomainNameAccessAssociationInput) -> Result<(), Str
     if let Some(tags) = &input.tags {
         crate::state::bound_tags(tags.len())?;
         for (key, value) in tags {
-            bound_tag(key, value)?;
+            bound_tag(key, value, origin)?;
         }
     }
     Ok(())
@@ -319,7 +322,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the store lock is taken at all. `accessAssociationSourceType` is NOT
         // checked for membership of its value set here: it is a modelled enum, so a value
         // outside it is refused before this handler runs.
-        bound_input(&input).map_err(bad_request)?;
+        bound_input(&input, crate::state::tag_key_origin(ctx)).map_err(bad_request)?;
         let domain_name_key = domain_name_key_of(&input.domain_name_arn)
             .ok_or_else(|| bad_request(crate::state::INVALID_DOMAIN_NAME_ARN.to_string()))?;
         // The member is typed as the ARN of a PRIVATE custom domain name — this operation

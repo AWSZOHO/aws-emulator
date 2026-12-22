@@ -648,13 +648,15 @@ async fn untagging_removes_the_keys_it_names_and_ignores_a_key_the_resource_does
         // Removal is stated as the RESULT it asks for, so a key the resource does not
         // carry is already in that state: the request SUCCEEDS and leaves every other tag
         // alone, which is what makes a repeated teardown idempotent. Rows span an unknown
-        // key alone, mixed with a known one (whose tag is still dropped), an empty key and
-        // a reserved key, which can never have been stored.
+        // key alone, mixed with a known one (whose tag is still dropped), and an empty key. A
+        // key in AWS's RESERVED namespace is not one of them: that namespace is AWS's
+        // whichever way a caller reaches for a key in it, so such a removal is refused rather
+        // than answered as the no-op it would be (`reserved_tag_key_origin`, which owns that
+        // rule).
         let unknown: Vec<(&str, Vec<&str>)> = vec![
             ("one key the resource never carried", vec!["absent"]),
             ("an unknown key beside a known one", vec!["team", "absent"]),
             ("an empty key", vec![""]),
-            ("a reserved key, which can never be stored", vec!["aws:region"]),
             ("a key already removed", vec!["team"]),
         ];
         for (row, keys) in &unknown {

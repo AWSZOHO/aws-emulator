@@ -134,7 +134,10 @@ pub fn vpc_link_body(entry: &VpcLinkEntry) -> CreateVpcLinkOutput {
 /// decided while the link is being PROVISIONED, because creating a link is "an
 /// asynchronous operation" — so an ARN that names no network load balancer settles the
 /// link in `FAILED` ([`provisioning_failure`]) instead of refusing the call.
-fn bound_input(input: &CreateVpcLinkInput) -> Result<(), String> {
+fn bound_input(
+    input: &CreateVpcLinkInput,
+    origin: crate::state::TagKeyOrigin,
+) -> Result<(), String> {
     use crate::state::{
         bound_chars, bound_entries, bound_tag, MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS,
     };
@@ -171,7 +174,7 @@ fn bound_input(input: &CreateVpcLinkInput) -> Result<(), String> {
     if let Some(tags) = &input.tags {
         crate::state::bound_tags(tags.len())?;
         for (key, value) in tags {
-            bound_tag(key, value)?;
+            bound_tag(key, value, origin)?;
         }
     }
     Ok(())
@@ -316,7 +319,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Nothing caller-sized reaches the store unchecked, and the checks run before the
         // store lock is taken.
-        bound_input(&input).map_err(|message| {
+        bound_input(&input, crate::state::tag_key_origin(ctx)).map_err(|message| {
             CreateVpcLinkErrorModeled::BadRequestException(BadRequestException {
                 message: Some(message),
             })

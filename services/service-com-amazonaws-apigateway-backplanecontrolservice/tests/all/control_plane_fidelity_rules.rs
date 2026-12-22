@@ -588,9 +588,11 @@ async fn untagging_a_key_the_resource_does_not_carry_succeeds_and_changes_nothin
     );
 
     // Rows differ along WHY the key names no stored tag — never written, written and
-    // already removed, one of several, the empty key, a key AWS reserves and could never
-    // have stored — and along how many keys one request names. Each row's `left` is the
-    // collection the resource must carry afterwards.
+    // already removed, one of several, the empty key — and along how many keys one request
+    // names. Each row's `left` is the collection the resource must carry afterwards. A key in
+    // AWS's RESERVED namespace is not one of them: that namespace is AWS's whichever way a
+    // caller reaches for a key in it, so such a removal is refused rather than answered as the
+    // no-op it would be (`reserved_tag_key_origin`, which owns that rule).
     let rows: Vec<(&str, Vec<&str>, Value)> = vec![
         (
             "a key the resource never carried",
@@ -603,11 +605,6 @@ async fn untagging_a_key_the_resource_does_not_carry_succeeds_and_changes_nothin
             json!({ "team": "api", "env": "test" }),
         ),
         ("the empty key", vec![""], json!({ "team": "api", "env": "test" })),
-        (
-            "a reserved key, which can never be stored",
-            vec!["aws:region"],
-            json!({ "team": "api", "env": "test" }),
-        ),
         (
             "an unknown key beside a stored one",
             vec!["env", "absent"],

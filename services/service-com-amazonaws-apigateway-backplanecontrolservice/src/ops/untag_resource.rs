@@ -186,6 +186,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Ok(())
                 })
             })
+            .and_then(|()| {
+                // The namespace AWS reserves for its own tags is AWS's whichever way a caller
+                // reaches for a key in it: a request asking for one to be REMOVED is refused
+                // with the same sentence the way in answers, and removes none of the keys it
+                // carried. The rule is about WHO named the key, so the tags AWS sets from
+                // inside itself are still removable on the in-process path a provisioning call
+                // of another emulated service arrives over ([`crate::state::tag_key_origin`]).
+                match crate::state::reserved_key_refused(
+                    input.tag_keys.iter().map(String::as_str),
+                    crate::state::tag_key_origin(ctx),
+                ) {
+                    Some(_) => Err(crate::state::reserved_tag_key_prefix()),
+                    None => Ok(()),
+                }
+            })
             .map_err(|message| {
                 UntagResourceErrorModeled::BadRequestException(BadRequestException {
                     message: Some(message),

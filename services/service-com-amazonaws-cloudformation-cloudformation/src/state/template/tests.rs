@@ -353,6 +353,101 @@ fn an_unnamed_resource_takes_the_generated_name_of_whoever_names_the_type() {
     }
 }
 
+/// RULE: the name CloudFormation MINTS for a resource of a type whose minted name is fitted to
+/// a budget ([`naming_rules::minted_name_budget`]) carries the stack name and the logical id
+/// FITTED to that budget between them — both whole where the two are inside it, and each cut to
+/// its share where they are not, with the logical id taking the smaller half — joined with the
+/// unique segment, which the fitting never gives up. A type with no budget of its own carries
+/// both in full.
+///
+/// The rows span the two budgeted types, the three ways the budget is split (a logical id longer
+/// than its share, one shorter than it, a stack name shorter than its own), a pair that needs no
+/// fitting at all, a cut landing just after a hyphen, and a type the catalogue does not name.
+#[test]
+fn a_minted_name_fits_the_stack_name_and_the_logical_id_into_the_types_budget() {
+    let minted = |resource_type: &str, stack_name: &str, logical_id: &str| -> String {
+        let stack = StackScope {
+            region: "us-east-1",
+            stack_name,
+            stack_id: "a-stack-id",
+            notification_arns: &[],
+        };
+        naming_rules::generated_name(resource_type, logical_id, stack, "")
+    };
+    let scheduled_action =
+        crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_SCHEDULED_ACTION;
+    // (case, the type, the stack name, the logical id, the name before the unique segment)
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "a logical id longer than its share of the budget",
+            scheduled_action,
+            "sim2real-behav-stk-c833f7805c9a",
+            "ScheduledAction",
+            "sim2re-Sched-",
+        ),
+        (
+            "a logical id shorter than its share, which leaves the rest to the stack name",
+            APIGATEWAY_API_KEY,
+            "sim2real-behav-stk-c833f7805c9a",
+            "Key",
+            "sim2real-Key-",
+        ),
+        (
+            "a stack name shorter than its share, which leaves the rest to the logical id",
+            APIGATEWAY_API_KEY,
+            "ab",
+            "LongLogicalId",
+            "ab-LongLogic-",
+        ),
+        (
+            "two segments already inside the budget, both kept whole",
+            APIGATEWAY_API_KEY,
+            "short",
+            "Key",
+            "short-Key-",
+        ),
+        (
+            "a cut landing just after a hyphen, which the segment gives up too",
+            APIGATEWAY_API_KEY,
+            "sim2rea-llylongstackname",
+            "Key",
+            "sim2rea-Key-",
+        ),
+        (
+            "a type the budget catalogue does not name, which carries both in full",
+            SQS_QUEUE,
+            "sim2real-behav-stk-c833f7805c9a",
+            "Key",
+            "sim2real-behav-stk-c833f7805c9a-Key-",
+        ),
+    ];
+    for (case, resource_type, stack_name, logical_id, stem) in rows {
+        let actual = minted(resource_type, stack_name, logical_id);
+        let segment = actual.strip_prefix(*stem).unwrap_or_default().to_string();
+        assert_eq!(
+            segment.chars().count(),
+            naming_rules::GENERATED_NAME_DIGEST_CHARS,
+            "case {case:?}: expected {stem}<unique segment>, got {actual:?}"
+        );
+        assert!(
+            segment
+                .chars()
+                .all(|character| character.is_ascii_digit() || character.is_ascii_uppercase()),
+            "case {case:?}: expected the unique segment inside its alphabet, got {actual:?}"
+        );
+    }
+    // ...and the unique segment is a function of the stack id and the logical id, so two
+    // resources whose fitted segments coincide still carry different names.
+    let stack = "sim2real-behav-stk-c833f7805c9a";
+    let first = minted(APIGATEWAY_API_KEY, stack, "KeyOne");
+    let second = minted(APIGATEWAY_API_KEY, stack, "KeyOnx");
+    assert_ne!(
+        first, second,
+        "case \"two logical ids cut to the same segment\": expected different names, got \
+         {first:?} and {second:?}"
+    );
+}
+
 /// Every site [`substitute_identifier`] rewrites is one [`identifier_reads`] counts, and the
 /// count is the same whichever characters the loop identifier carries.
 ///

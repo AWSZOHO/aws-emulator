@@ -3603,7 +3603,7 @@ fn is_tag_text(text: &str) -> bool {
     })
 }
 
-/// Refuse one caller-supplied tag this service will not store.
+/// Refuse one tag this service will not store.
 ///
 /// Every bound comes from the `tags` member's own documentation — "The tag key can be
 /// up to 128 characters and must not start with aws:. The tag value can be up to 256
@@ -3613,7 +3613,14 @@ fn is_tag_text(text: &str) -> bool {
 /// a value past its bound, and one carrying a character outside the tag character class
 /// ([`is_tag_text`]) — earns the one tag-contract sentence [`invalid_tag`] states,
 /// whichever rule it broke.
-pub fn bound_tag(key: &str, value: &str) -> Result<(), String> {
+///
+/// The reserved namespace is the one rule that depends on WHO named the key
+/// ([`tag_key_origin`]): "must not start with aws:" is what this service answers a CALLER,
+/// while the tags AWS sets from inside itself are in that namespace and reach this service on
+/// the in-process path another emulated service's provisioning call arrives over. So such a
+/// key is refused to a caller and stored for a service, and the keys a request asks to have
+/// REMOVED are read by the same rule (`UntagResource`).
+pub fn bound_tag(key: &str, value: &str, origin: TagKeyOrigin) -> Result<(), String> {
     // A key is what names a tag, so a tag has to carry one: an EMPTY key names nothing and
     // is outside the contract exactly as a key past its bound is, which is why it earns the
     // same sentence rather than one of this emulator's own.
@@ -3626,10 +3633,7 @@ pub fn bound_tag(key: &str, value: &str) -> Result<(), String> {
         return Err(invalid_tag());
     }
     // The reserved namespace is AWS's own, and a prefix is a prefix whatever its case.
-    if key
-        .to_ascii_lowercase()
-        .starts_with(RESERVED_TAG_KEY_PREFIX)
-    {
+    if reserved_key_refused([key], origin).is_some() {
         return Err(reserved_tag_key_prefix());
     }
     Ok(())
@@ -4904,3 +4908,9 @@ pub use usage_plan_method_throttle::*;
 /// WHERE the certificate an edge-optimized custom domain name presents has to live, which is
 /// the Region the distribution serving it reads certificates from.
 pub mod edge_certificate_region;
+
+/// WHO is naming the tag keys a request carries, which is what decides whether a key in AWS's
+/// reserved namespace may be written; re-exported whole, so a handler still reaches each name
+/// as `crate::state::…`.
+pub mod tag_key_origin;
+pub use tag_key_origin::*;

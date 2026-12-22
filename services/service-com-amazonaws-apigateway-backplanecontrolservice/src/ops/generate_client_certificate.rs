@@ -119,7 +119,10 @@ pub fn client_certificate_body(entry: &ClientCertificateEntry) -> GenerateClient
 /// publishes no limit for, and the tags a create carries are checked by the SAME rule
 /// `TagResource` applies, so a tag this service refuses on one path cannot be stored
 /// through the other.
-fn bound_input(input: &GenerateClientCertificateInput) -> Result<(), String> {
+fn bound_input(
+    input: &GenerateClientCertificateInput,
+    origin: crate::state::TagKeyOrigin,
+) -> Result<(), String> {
     use crate::state::{bound_chars, bound_tag, MAX_STRING_CHARS};
 
     if let Some(description) = &input.description {
@@ -128,7 +131,7 @@ fn bound_input(input: &GenerateClientCertificateInput) -> Result<(), String> {
     if let Some(tags) = &input.tags {
         crate::state::bound_tags(tags.len())?;
         for (key, value) in tags {
-            bound_tag(key, value)?;
+            bound_tag(key, value, origin)?;
         }
     }
     Ok(())
@@ -231,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Nothing caller-sized reaches the store unchecked: the request's members are
         // bounded first, before the store lock is taken at all.
-        bound_input(&input).map_err(bad_request)?;
+        bound_input(&input, crate::state::tag_key_origin(ctx)).map_err(bad_request)?;
 
         let created_date = crate::state::now();
         let expiration_date = crate::state::client_certificate_expiration(created_date);

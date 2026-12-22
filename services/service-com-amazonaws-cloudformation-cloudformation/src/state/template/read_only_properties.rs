@@ -321,7 +321,7 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
     // ([`crate::state::provisioner::auto_scaling_group_children`] sends that name, never the
     // declaration's). So a template that carries one is deployed as though it had not, and what
     // the stack publishes for the action is the minted name
-    // ([`super::naming_rules::minted_name_segments`] is the form it takes). (The LIFECYCLE
+    // ([`super::naming_rules::minted_name_budget`] is the form it takes). (The LIFECYCLE
     // HOOK beside it is NOT this case: its `LifecycleHookName` is a settable property, so the
     // hook is created under the name the declaration states.)
     ReadOnlyProperties {

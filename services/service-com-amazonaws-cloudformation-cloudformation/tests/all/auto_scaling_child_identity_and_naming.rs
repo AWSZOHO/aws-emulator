@@ -95,11 +95,6 @@ const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
 /// (`GENERATED_NAME_DIGEST_CHARS`, upper-case alphanumerics).
 const GENERATED_SUFFIX_CHARACTERS: usize = 12;
 
-/// How many characters of the stack name and of the logical id the name CloudFormation MINTS
-/// for a scheduled action carries. Source: `state::template`'s naming rules
-/// (`minted_name_segments`), read off the name such an action is recorded under.
-const MINTED_STACK_CHARACTERS: usize = 6;
-const MINTED_LOGICAL_CHARACTERS: usize = 5;
 
 /// One launch template and one Auto Scaling group that launches from it, under `logical_id`.
 ///
@@ -874,14 +869,23 @@ fn assert_unique_segment(case: &str, segment: &str, name: &str) {
 // 4. The NAME a scheduled action is held under, which the template cannot state
 // ---------------------------------------------------------------------------
 
-/// One row of the minted-name table: the stack the action is declared in, and whether its
-/// declaration asks for a name of its own.
+/// One row of the minted-name table: the stack the action is declared in, whether its
+/// declaration asks for a name of its own, and the minted name it must carry, up to the unique
+/// segment.
+///
+/// The stack name and the logical id share 11 characters between them in such a name (source:
+/// `state::template`'s naming rules, `minted_name_budget`, read off the name such an action is
+/// recorded under); each row states the stem that leaves LITERALLY, so a wrong split fails the
+/// table rather than being recomputed into it.
 struct ActionRow {
     case: &'static str,
     stack: &'static str,
     logical_id: &'static str,
     /// The `ScheduledActionName` the declaration states, which reaches nothing.
     requested: Option<&'static str>,
+    /// The minted name without its unique segment, stated LITERALLY: the stack name and the
+    /// logical id fitted to the characters they share.
+    minted_prefix: &'static str,
 }
 
 /// The two stacks the rows below are declared in: one whose name is longer than a minted name
@@ -898,29 +902,38 @@ const SILENT_RECURRENCE: &str = "30 2 * * *";
 
 fn action_rows() -> Vec<ActionRow> {
     vec![
+        // A long-named stack is past the budget, so both segments are cut to their share of it:
+        // six characters of the stack name, five of the logical id.
         ActionRow {
             case: "an action asking for a name of its own, in a long-named stack",
             stack: LONG_ACTION_STACK,
             logical_id: REQUESTING_ACTION,
             requested: Some("asg-scheduled-action-nightly"),
+            minted_prefix: "asg-sc-Actio-",
         },
+        // ...and a logical id already inside its share is carried whole.
         ActionRow {
             case: "an action asking for none, in a long-named stack",
             stack: LONG_ACTION_STACK,
             logical_id: SILENT_ACTION,
             requested: None,
+            minted_prefix: "asg-sc-Sched-",
         },
+        // A short-named stack needs no fitting at all: the two are inside the budget together,
+        // so the minted name carries both in full.
         ActionRow {
             case: "an action asking for a name of its own, in a short-named stack",
             stack: SHORT_ACTION_STACK,
             logical_id: REQUESTING_ACTION,
             requested: Some("asg4-nightly"),
+            minted_prefix: "asg4-Action-",
         },
         ActionRow {
             case: "an action asking for none, in a short-named stack",
             stack: SHORT_ACTION_STACK,
             logical_id: SILENT_ACTION,
             requested: None,
+            minted_prefix: "asg4-Sched-",
         },
     ]
 }
@@ -981,17 +994,11 @@ async fn a_scheduled_action_is_held_under_a_minted_name_whatever_the_template_as
         for row in action_rows().iter().filter(|row| row.stack == stack) {
             let case = row.case;
             let name = output(case, &described, row.logical_id);
-            // The name CloudFormation minted: the stack name's and the logical id's leading
-            // characters and a unique segment — never the name the declaration asked for.
-            let prefix = format!(
-                "{}-{}-",
-                stack.chars().take(MINTED_STACK_CHARACTERS).collect::<String>(),
-                row.logical_id
-                    .chars()
-                    .take(MINTED_LOGICAL_CHARACTERS)
-                    .collect::<String>(),
-            );
-            let suffix = name.strip_prefix(&prefix).unwrap_or_else(|| {
+            // The name CloudFormation minted: the stack name and the logical id fitted to the
+            // budget the two share, and a unique segment — never the name the declaration
+            // asked for. The row states that fitted stem literally.
+            let prefix = row.minted_prefix;
+            let suffix = name.strip_prefix(prefix).unwrap_or_else(|| {
                 panic!("case {case:?}: expected a minted name starting {prefix:?}, got {name:?}")
             });
             assert_unique_segment(case, suffix, &name);

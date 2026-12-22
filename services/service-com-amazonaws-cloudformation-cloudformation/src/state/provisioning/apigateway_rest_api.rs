@@ -77,12 +77,12 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{
-    applicable_tags, call_rest_json, call_rest_json_named, call_rest_payload, percent_encoded,
+    call_rest_json, call_rest_json_named, call_rest_payload, percent_encoded, storable_tags,
     Created, Readiness, Refusal,
 };
 use crate::state::provisioner::{
     api_gateway_answered, api_gateway_deleted, attribute_text, lower_camel_members, tags_as_map,
-    tags_of, API_GATEWAY_NOT_FOUND, API_GATEWAY_SIGNING_NAME,
+    API_GATEWAY_NOT_FOUND, API_GATEWAY_SIGNING_NAME,
 };
 use crate::state::template::{
     APIGATEWAY_ACCOUNT, APIGATEWAY_CLIENT_CERTIFICATE, APIGATEWAY_DEPLOYMENT,
@@ -1847,18 +1847,16 @@ fn patch(op: &str, path: &str, value: &str) -> Value {
     Value::Object(operation)
 }
 
-/// Those of the tags CloudFormation gives one of these resources that API Gateway's own
-/// calls will TAKE.
+/// The tags CloudFormation gives one of these resources, as API Gateway's own calls take them.
 ///
-/// That service refuses a tag key in AWS's reserved namespace on every call that takes tags —
-/// the `tags` member of a create and `TagResource` alike, in the one check its own crate's tag
-/// validation makes ("Tag keys cannot start with 'aws:'") — so the three tags CloudFormation
-/// records of its own accord are left off rather than sent to be refused: a stack must not
-/// fail over tags CloudFormation adds. The stack's own tags, and the declaration's, are
-/// ordinary keys and are applied either way ([`applicable_tags`], the one place that rule is
-/// written).
+/// The three records CloudFormation keeps about a resource it provisioned travel with them: AWS
+/// sets those from inside itself, through no public call, and API Gateway reserves that
+/// namespace against a CALLER's tag write rather than against the in-process path a
+/// provisioning call reaches it over, so a resource a stack created carries them and the
+/// service's own read of it reports them ([`storable_tags`], the one reading of that split).
+/// The stack's own tags, and the declaration's, are ordinary keys and are applied either way.
 fn gateway_tags(properties: &Value, propagated: &[(String, String)]) -> Map<String, Value> {
-    tags_as_map(&tags_of(properties, &applicable_tags(propagated)))
+    tags_as_map(&storable_tags(properties, propagated))
 }
 
 /// One declared property as the member it travels as.

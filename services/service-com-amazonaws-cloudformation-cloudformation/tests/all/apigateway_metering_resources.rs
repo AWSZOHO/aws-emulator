@@ -65,6 +65,11 @@ struct Row {
     plan_name: Option<&'static str>,
     /// The api key's `Name`, or `None` to declare none.
     key_name: Option<&'static str>,
+    /// The name a key the template does NOT name is minted under, without its unique segment,
+    /// stated LITERALLY: the stack name and the logical id fitted to the characters they share
+    /// (see [`generated_prefix`]). Empty where the template names the key, which is then the
+    /// name the key carries.
+    key_prefix: &'static str,
 }
 
 const ROWS: &[Row] = &[
@@ -73,24 +78,30 @@ const ROWS: &[Row] = &[
         stack: "apigw-metering-named",
         plan_name: Some("named-plan"),
         key_name: Some("named-key"),
+        key_prefix: "",
     },
     Row {
         case: "a plan the template does not name",
         stack: "apigw-metering-unnamed-plan",
         plan_name: None,
         key_name: Some("plan-less-name"),
+        key_prefix: "",
     },
     Row {
         case: "a key the template does not name",
         stack: "apigw-metering-unnamed-key",
         plan_name: Some("key-less-name"),
         key_name: None,
+        // Past the characters the two share, so both are cut to their share of them, and the
+        // stack name's cut lands just after a hyphen, which the segment gives up too.
+        key_prefix: "apigw-TestA-",
     },
     Row {
         case: "neither the plan nor the key named, as a generated template declares them",
         stack: "apigw-metering-unnamed-both",
         plan_name: None,
         key_name: None,
+        key_prefix: "apigw-TestA-",
     },
 ];
 
@@ -208,11 +219,24 @@ fn template(row: &Row) -> String {
     .to_string()
 }
 
-/// Whether `name` is the name CloudFormation generates for a resource a template leaves
-/// unnamed: `<stack name>-<logical id>-<unique id>`, with a unique segment of its own.
-fn is_generated_name(name: &str, stack: &str, logical_id: &str) -> bool {
-    name.strip_prefix(&format!("{stack}-{logical_id}-"))
+/// Whether `name` is a name CloudFormation generated for a resource a template leaves unnamed:
+/// `generated_prefix` and a unique segment of its own.
+fn is_generated_name(name: &str, generated_prefix: &str) -> bool {
+    name.strip_prefix(generated_prefix)
         .is_some_and(|unique| !unique.is_empty() && unique.chars().all(char::is_alphanumeric))
+}
+
+/// The name CloudFormation generates for an unnamed resource of a type that carries the stack
+/// name and the logical id IN FULL, without its unique segment.
+///
+/// A type whose minted name FITS the two into the characters they SHARE — an
+/// `AWS::ApiGateway::ApiKey` is such a type — does not take this form: each row states that
+/// fitted stem LITERALLY ([`Row::key_prefix`]), so a wrong split fails the table rather than
+/// being recomputed into it. The rule itself, and the figure those stems were read off, live in
+/// `state::template`'s naming rules (`minted_name_budget`) and in the
+/// `auto_scaling_child_identity_and_naming` suite, which pins the other type fitted to it.
+fn generated_prefix(stack: &str, logical_id: &str) -> String {
+    format!("{stack}-{logical_id}-")
 }
 
 /// Assert the resource was created under the name the rule says: the one the template
@@ -222,8 +246,7 @@ fn assert_name(
     case: &str,
     reported: Option<String>,
     declared: Option<&str>,
-    stack: &str,
-    logical_id: &str,
+    generated_prefix: &str,
 ) {
     match declared {
         Some(name) => assert_eq!(
@@ -234,9 +257,9 @@ fn assert_name(
         None => {
             let reported = reported.unwrap_or_default();
             assert!(
-                is_generated_name(&reported, stack, logical_id),
+                is_generated_name(&reported, generated_prefix),
                 "case {case:?}: expected the name CloudFormation generates for an unnamed \
-                 resource ({stack}-{logical_id}- plus a unique segment), got {reported:?}"
+                 resource ({generated_prefix} plus a unique segment), got {reported:?}"
             );
         }
     }
@@ -304,8 +327,7 @@ async fn a_declared_usage_plan_api_key_and_association_are_created_in_api_gatewa
             case,
             member_text(&plan, "name"),
             row.plan_name,
-            row.stack,
-            PLAN_ID,
+            &generated_prefix(row.stack, PLAN_ID),
         );
         assert_eq!(
             plan.get("throttle")
@@ -361,8 +383,7 @@ async fn a_declared_usage_plan_api_key_and_association_are_created_in_api_gatewa
             case,
             member_text(&key, "name"),
             row.key_name,
-            row.stack,
-            KEY_ID,
+            row.key_prefix,
         );
         assert_eq!(
             key.get("enabled").and_then(Value::as_bool),

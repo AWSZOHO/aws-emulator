@@ -189,8 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Collected into a BTreeMap so the merge below is over the sorted collection the
         // records keep.
         let mut requested: BTreeMap<String, String> = BTreeMap::new();
+        let origin = crate::state::tag_key_origin(ctx);
         for (key, value) in &input.tags {
-            crate::state::bound_tag(key, value).map_err(bad_request)?;
+            crate::state::bound_tag(key, value, origin).map_err(bad_request)?;
             requested.insert(key.clone(), value.clone());
         }
         let requested_count = requested.len();
