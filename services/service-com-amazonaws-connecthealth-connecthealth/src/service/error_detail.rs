@@ -93,6 +93,28 @@ pub fn range_violation_message(member_path: &str, value: i32, min: i32, max: i32
     }])
 }
 
+/// AWS's constraint-violation text for a collection of `length` entries outside the
+/// `@length` of the member at `member_path`.
+///
+/// Rendered by the framework (see [`rendered_violation`]), exactly as
+/// [`range_violation_message`] is, so a `@length` a HANDLER has to enforce itself — one on
+/// a member of a `@streaming` union's event, which the boundary walk does not reach —
+/// reads like the same bound on a member it does reach, down to how a collection's size is
+/// displayed (`<n> items`, the rendering `ValidatingSerializer` gives one).
+pub fn length_violation_message(member_path: &str, length: usize, min: usize, max: usize) -> String {
+    let kind = if length < min {
+        ViolationKind::MinLength(min as i64)
+    } else {
+        ViolationKind::MaxLength(max as i64)
+    };
+    rendered_violation(&[Violation {
+        path: member_path.to_string(),
+        kind,
+        value: Some(format!("{length} items")),
+        sensitive: false,
+    }])
+}
+
 /// How much of a value read off the REQUEST one refusal sentence of this service echoes.
 ///
 /// A refusal names the value the caller addressed, because that is what tells one refusal

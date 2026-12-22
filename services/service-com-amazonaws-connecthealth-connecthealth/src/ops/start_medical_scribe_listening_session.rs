@@ -25,7 +25,10 @@
 //!   with (required WITHIN that event), its optional `channelDefinitions` and its
 //!   optional `encounterContext`. All of it is stored on the session, which is where the
 //!   reader gets it from; the context itself is `@sensitive` and only the modelled
-//!   `encounterContextProvided` flag is kept.
+//!   `encounterContextProvided` flag is kept. Where its note template is the CUSTOM one,
+//!   the rules its members state about one another — which sections the note has, and
+//!   where they come from — are checked before anything is stored
+//!   ([`check_custom_template`]).
 //! * `audioEvent` / `binaryAudioEvent` — one chunk of audio each. They differ only in
 //!   where the chunk travels: `MedicalScribeAudioEvent$audioChunk` is an ordinary blob
 //!   member, so it arrives base64-encoded inside the frame's JSON payload, while
@@ -465,6 +468,14 @@ fn apply_input_stream(
                     message.payload(),
                     &MedicalScribeConfigurationEvent::SCHEMA,
                 )?;
+                // The model's own traits admitted the payload; the rules that relate one
+                // member of a custom note template to another are checked here.
+                check_note_template(
+                    &configuration
+                        .post_stream_action_settings
+                        .clinical_note_generation_settings
+                        .note_template_settings,
+                )?;
                 apply_configuration(session, configuration);
             }
             MEMBER_AUDIO_EVENT => {
@@ -507,6 +518,180 @@ fn apply_input_stream(
         }
     }
     Ok(streamed)
+}
+
+/// The one `CustomTemplateBase` value whose standard sections the note may keep: the base
+/// template `CustomTemplate$baseSectionsToInclude` is documented as usable with
+/// (`smithy_query(query="shape", shape="CustomTemplate")`).
+pub const SECTION_SELECTION_BASE: &str = "HISTORY_AND_PHYSICAL";
+
+/// The standard sections of [`SECTION_SELECTION_BASE`], in the order
+/// `BaseSectionSelection$sectionNames` lists them as the names that member accepts
+/// (`smithy_query(query="shape", shape="BaseSectionSelection")`).
+///
+/// `BaseSectionName` enumerates the sections of EVERY base template, so the enum alone
+/// does not say which names belong to this one; this is that subset, and it is what
+/// `allSections` keeps.
+pub const STANDARD_BASE_SECTIONS: &[&str] = &[
+    "CHIEF_COMPLAINT",
+    "HISTORY_OF_PRESENT_ILLNESS",
+    "REVIEW_OF_SYSTEMS",
+    "PAST_MEDICAL_HISTORY",
+    "PAST_FAMILY_HISTORY",
+    "PAST_SOCIAL_HISTORY",
+    "PHYSICAL_EXAMINATION",
+    "DIAGNOSTIC_TESTING",
+    "ASSESSMENT",
+    "PLAN",
+];
+
+/// `BaseSectionSelection$sectionNames`: `@length 1..50`
+/// (`smithy_query(query="shape", shape="BaseSectionSelection")`). The bound is on a member
+/// the boundary walk does not reach — it travels inside a `@streaming` union's event — so
+/// the handler holds it, rendered as the walk renders the same bound
+/// ([`crate::service::error_detail::length_violation_message`]).
+pub const MIN_KEPT_SECTIONS: usize = 1;
+/// See [`MIN_KEPT_SECTIONS`].
+pub const MAX_KEPT_SECTIONS: usize = 50;
+
+/// The member path a refusal of that bound names: the trail from the event this service
+/// read to the member at fault, which is the trail the walk's own clauses carry.
+const SECTION_NAMES_PATH: &str = "postStreamActionSettings.clinicalNoteGenerationSettings\
+     .noteTemplateSettings.customTemplate.baseSectionsToInclude.sectionNames";
+
+/// Check a `configurationEvent`'s note template against the rules the model states ABOUT
+/// its members rather than about one of them.
+///
+/// A managed template has one member and nothing to relate, so only the custom one is
+/// checked ([`check_custom_template`]).
+fn check_note_template(
+    settings: &NoteTemplateSettings,
+) -> Result<(), StartMedicalScribeListeningSessionErrorModeled> {
+    match settings {
+        NoteTemplateSettings::managedTemplate(_) => Ok(()),
+        NoteTemplateSettings::customTemplate(template) => check_custom_template(template),
+    }
+}
+
+/// The rules `CustomTemplate` states across its members, which no single trait of the
+/// model can carry and the boundary walk therefore cannot enforce
+/// (`smithy_query(query="shape", shape="CustomTemplate,BaseSectionSelection")`):
+///
+/// 1. A note needs at least one source of sections. `templateInstructions` carries a
+///    `@default` of `[]`, so a template that sends neither an instruction nor
+///    `baseSectionsToInclude` asks for a note with no section at all.
+/// 2. Only [`SECTION_SELECTION_BASE`] publishes standard sections to keep, so
+///    `baseSectionsToInclude` belongs to that base template alone.
+/// 3. A kept section is named once and is a standard section of that base template;
+///    `BaseSectionName` also enumerates the sections of the other base templates, which
+///    this one has none of.
+/// 4. A section header is unique, and — where sections of the base template are kept —
+///    either names one of the kept sections, which it rewrites, or a section the note does
+///    not already have. A header naming a standard section that is left out, or spelling a
+///    standard section's name differently only in case or underscores, names no section the
+///    note can have.
+///
+/// A `sectionHeader` is `@sensitive`, so a refusal about one states the rule and not the
+/// header; the names of the sections the request asked to keep are not, and are named the
+/// way every other refusal of this service names a request value ([`error_detail::echoed`]).
+fn check_custom_template(
+    template: &CustomTemplate,
+) -> Result<(), StartMedicalScribeListeningSessionErrorModeled> {
+    use crate::service::error_detail::echoed;
+
+    let kept: Option<Vec<&str>> = match &template.base_sections_to_include {
+        None => None,
+        Some(_) if template.template_type != SECTION_SELECTION_BASE => {
+            return Err(invalid(format!(
+                "baseSectionsToInclude can be used only when templateType is \
+                 {SECTION_SELECTION_BASE}, not '{}'",
+                echoed(&template.template_type)
+            )))
+        }
+        Some(BaseSectionSelection::allSections(_)) => Some(STANDARD_BASE_SECTIONS.to_vec()),
+        Some(BaseSectionSelection::sectionNames(names)) => {
+            if !(MIN_KEPT_SECTIONS..=MAX_KEPT_SECTIONS).contains(&names.len()) {
+                return Err(invalid(crate::service::error_detail::length_violation_message(
+                    SECTION_NAMES_PATH,
+                    names.len(),
+                    MIN_KEPT_SECTIONS,
+                    MAX_KEPT_SECTIONS,
+                )));
+            }
+            let mut kept: Vec<&str> = Vec::new();
+            for name in names {
+                if !STANDARD_BASE_SECTIONS.contains(&name.as_str()) {
+                    return Err(invalid(format!(
+                        "'{}' is not a standard section of {SECTION_SELECTION_BASE}; each \
+                         name in sectionNames must be one of {}",
+                        echoed(name),
+                        STANDARD_BASE_SECTIONS.join(", ")
+                    )));
+                }
+                if kept.contains(&name.as_str()) {
+                    return Err(invalid(format!(
+                        "sectionNames must name each section at most once, and '{}' is \
+                         listed more than once",
+                        echoed(name)
+                    )));
+                }
+                kept.push(name);
+            }
+            Some(kept)
+        }
+    };
+
+    let instructions = template.template_instructions.as_deref().unwrap_or_default();
+    if instructions.is_empty() && kept.is_none() {
+        return Err(invalid(
+            "a custom template must carry 1 to 20 templateInstructions, or set \
+             baseSectionsToInclude to keep standard sections of the base template",
+        ));
+    }
+
+    let mut headers: Vec<&str> = Vec::new();
+    for instruction in instructions {
+        let header = instruction.section_header.as_str();
+        if headers.contains(&header) {
+            return Err(invalid(
+                "the sectionHeader of each template instruction must be unique",
+            ));
+        }
+        headers.push(header);
+        let Some(kept) = kept.as_deref() else {
+            // Without kept sections the note contains exactly the sections the
+            // instructions define, so any header defines one.
+            continue;
+        };
+        if kept.contains(&header) {
+            continue;
+        }
+        if STANDARD_BASE_SECTIONS.contains(&header) {
+            return Err(invalid(format!(
+                "a sectionHeader may not name a standard section of {SECTION_SELECTION_BASE} \
+                 that baseSectionsToInclude does not keep"
+            )));
+        }
+        if STANDARD_BASE_SECTIONS
+            .iter()
+            .any(|section| section_name_key(section) == section_name_key(header))
+        {
+            return Err(invalid(format!(
+                "a sectionHeader may not spell the name of a standard section of \
+                 {SECTION_SELECTION_BASE} differently only in case or underscores"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A section name with the two spelling differences the service treats as naming the SAME
+/// section removed: letter case and underscores.
+fn section_name_key(name: &str) -> String {
+    name.chars()
+        .filter(|character| *character != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Persist everything a `configurationEvent` carries onto the session, because

@@ -179,12 +179,37 @@ pub struct ManagedTemplate {
     pub template_type: String,
 }
 
+/// A custom note template: a base template type, the per-section instructions that
+/// define or rewrite sections of the generated note, and which standard sections of the
+/// base template the note keeps.
+///
+/// `templateInstructions` carries a `@default` of `[]` and is therefore optional on the
+/// wire; `baseSectionsToInclude` is optional too
+/// (`smithy_query(query="shape", shape="CustomTemplate")`). Which combinations of the two
+/// the service admits is checked in [`super::super::start_medical_scribe_listening_session`].
 #[smithy_macros::smithy(shape = "com.amazonaws.connecthealth#CustomTemplate")]
 #[derive(Debug, Clone, Default)]
 pub struct CustomTemplate {
     pub template_type: String,
-    pub template_instructions: Vec<TemplateSectionInstruction>,
+    pub template_instructions: Option<Vec<TemplateSectionInstruction>>,
+    pub base_sections_to_include: Option<BaseSectionSelection>,
 }
+
+/// Which standard sections of the base template the note keeps: exactly one of the two
+/// members, `allSections` (every standard section) or `sectionNames` (the ones listed)
+/// (`smithy_query(query="shape", shape="BaseSectionSelection")`).
+#[smithy_macros::smithy(union_for = "com.amazonaws.connecthealth#BaseSectionSelection")]
+#[derive(Debug, Clone)]
+pub enum BaseSectionSelection {
+    allSections(AllBaseSections),
+    sectionNames(Vec<String>),
+}
+
+/// The empty structure `allSections` is set to
+/// (`smithy_query(query="shape", shape="AllBaseSections")`).
+#[smithy_macros::smithy(shape = "com.amazonaws.connecthealth#AllBaseSections")]
+#[derive(Debug, Clone, Default)]
+pub struct AllBaseSections {}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connecthealth#TemplateSectionInstruction")]
 #[derive(Debug, Clone, Default)]

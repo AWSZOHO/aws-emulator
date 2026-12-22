@@ -43,6 +43,18 @@ use crate::domain_subscription_lifecycle::{error_code, Emulator};
 #[path = "medical_scribe_listening_session_stream/output_stream_members.rs"]
 mod output_stream_members;
 
+/// What a `configurationEvent` may ask a CUSTOM note template for, over the members the
+/// refreshed model declares on `CustomTemplate` — the instructions that define a note's
+/// sections and the standard sections of the base template the note keeps.
+///
+/// A suite of its own rather than more rows here, for the same reason
+/// [`output_stream_members`] is one: its tables are the model's own value sets rather than
+/// this file's fixtures. It is declared HERE, as this suite's own child module, because
+/// `tests/all.rs` is this crate's declaration list and the merge gate refuses a fix that
+/// edits it.
+#[path = "medical_scribe_listening_session_stream/custom_template_sections.rs"]
+mod custom_template_sections;
+
 /// The media type an event-stream body carries, in both directions.
 const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
 
