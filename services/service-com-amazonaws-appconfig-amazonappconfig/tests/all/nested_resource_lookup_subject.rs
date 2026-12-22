@@ -2,13 +2,19 @@
 
 //! Which resource a path nested under an application is refused as when it resolves nothing.
 //!
-//! The rule under test, in one sentence: an operation whose request path addresses a
+//! The rule under test, in one sentence: an operation whose request path ADDRESSES a
 //! resource nested under an application resolves that whole path as ONE lookup and refuses a
 //! path resolving nothing with `ResourceNotFoundException` (HTTP 404) naming the resource
-//! the path ADDRESSES — its deepest level — in that kind's own template, with every
+//! the path addresses — its deepest level — in that kind's own template, with every
 //! identifier the request scoped the lookup with and the account it was scoped to, whichever
 //! level of the path is the unresolvable one; it is never refused as the first parent level
 //! the lookup happened to miss on.
+//!
+//! An operation that MINTS a new resource under that path addresses nothing yet, so it is
+//! the exception the last table states: it resolves the path top-down and names the FIRST
+//! level that resolves nothing, which is why `CreateHostedConfigurationVersion` under an
+//! application the account does not hold is refused as that APPLICATION while the listing
+//! and the validation of the very same path are refused as the profile.
 //!
 //! Every row drives real HTTP requests through the router the emulator's front door uses, so
 //! what is asserted is the refusal an AppConfig client reads on the wire.
@@ -227,6 +233,17 @@ const PROFILE_CALLS: [ProfileCall; 3] = [
     ProfileCall::CreateHostedVersion,
     ProfileCall::Validate,
 ];
+
+impl ProfileCall {
+    /// Whether this call MINTS a resource under the path instead of addressing one that is
+    /// already there, which is what decides which level of an unresolvable path it names.
+    fn mints_a_resource(self) -> bool {
+        match self {
+            ProfileCall::ListHostedVersions | ProfileCall::Validate => false,
+            ProfileCall::CreateHostedVersion => true,
+        }
+    }
+}
 
 /// Assert `answer` is the modelled 404 whose `Message` STARTS WITH `sentence`.
 ///
@@ -459,7 +476,9 @@ async fn a_deployment_path_that_misses_names_the_deployment() {
 }
 
 /// A path that resolves no configuration profile is refused as that PROFILE by every
-/// operation addressed at one, listing, writing or validating what it holds.
+/// operation addressed at one, listing or validating what it holds — while the write that
+/// mints a version into it resolves the path top-down and is refused as the APPLICATION when
+/// that first level is the unresolvable one.
 #[tokio::test]
 async fn a_profile_path_that_misses_names_the_profile_for_its_contents() {
     let router = router();
@@ -478,72 +497,92 @@ async fn a_profile_path_that_misses_names_the_profile_for_its_contents() {
     let other_application = create_application(&router, "profile-contents-elsewhere").await;
     let other_profile = create_profile(&router, &other_application, "elsewhere").await;
 
-    // (case, the ApplicationId the request carries, the ConfigurationProfileId it carries).
-    let rows: Vec<(&str, String, String)> = vec![
+    // (case, the ApplicationId the request carries, the ConfigurationProfileId it carries,
+    // whether that ApplicationId resolves an application of this account).
+    let rows: Vec<(&str, String, String, bool)> = vec![
         (
             "a profile id of the minted shape that was never minted",
             application.clone(),
             "nope123".to_string(),
+            true,
         ),
         (
             "a profile id of one character",
             application.clone(),
             "p".to_string(),
+            true,
         ),
         (
             "a profile id at the member's length maximum",
             application.clone(),
             "p".repeat(LONG_NAME_MAX_LENGTH),
+            true,
         ),
         (
             "a profile id differing from the real one only in case",
             application.clone(),
             profile.to_uppercase(),
+            true,
         ),
         (
             "a profile id that belongs to another application",
             application.clone(),
             other_profile.clone(),
+            true,
         ),
         (
             "an application id that was never minted",
             "zzzzzzz".to_string(),
             profile.clone(),
+            false,
         ),
         (
             "an application id of one character",
             "a".to_string(),
             profile.clone(),
+            false,
         ),
         (
             "an application id at the member's length maximum",
             "a".repeat(NAME_MAX_LENGTH),
             profile.clone(),
+            false,
         ),
         (
             "an application id differing from the real one only in case",
             application.to_uppercase(),
             profile.clone(),
+            false,
         ),
         (
             "a real profile addressed through another application",
             other_application.clone(),
             profile.clone(),
+            true,
         ),
         (
             "neither identifier resolves",
             "zzzzzzz".to_string(),
             "nope123".to_string(),
+            false,
         ),
     ];
 
     let version = version.to_string();
-    for (case, application_id, configuration_profile_id) in &rows {
-        let expected = format!(
+    for (case, application_id, configuration_profile_id, application_resolves) in &rows {
+        let profile_refusal = format!(
             "Configuration Profile with Application Id {application_id} and Configuration \
              Profile Id {configuration_profile_id} could not be found for account {account}."
         );
+        let application_refusal = format!(
+            "Application with Id {application_id} could not be found for account {account}."
+        );
         for call in PROFILE_CALLS {
+            let expected = if call.mints_a_resource() && !application_resolves {
+                application_refusal.clone()
+            } else {
+                profile_refusal.clone()
+            };
             let answer = call
                 .call(&router, application_id, configuration_profile_id, &version)
                 .await;
