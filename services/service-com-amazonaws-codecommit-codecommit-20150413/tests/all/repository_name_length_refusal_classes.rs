@@ -70,7 +70,11 @@ const MERGE_OPTION: &str = "THREE_WAY_MERGE";
 /// A name of `length` characters taken only from the set the pattern admits, padded
 /// with letters after a prefix that combines every class the message names — letters
 /// in both cases, numbers, a period, an underscore and a dash.
-fn mixed_name_of(length: usize) -> String {
+///
+/// `pub(crate)` so the sibling suite that drives the WRITE paths
+/// (`write_path_repository_name_refusal_classes.rs`) builds its rows from this same
+/// definition rather than a second spelling of it.
+pub(crate) fn mixed_name_of(length: usize) -> String {
     let prefix = "Repo.Name_9-v2";
     let mut name = String::from(prefix);
     name.extend(std::iter::repeat_n('a', length.saturating_sub(prefix.chars().count())));
@@ -79,7 +83,9 @@ fn mixed_name_of(length: usize) -> String {
 }
 
 /// A name of `length` 'a's: the plainest value the pattern admits at any length.
-fn filler(length: usize) -> String {
+///
+/// `pub(crate)` for the same reason as [`mixed_name_of`].
+pub(crate) fn filler(length: usize) -> String {
     "a".repeat(length)
 }
 
