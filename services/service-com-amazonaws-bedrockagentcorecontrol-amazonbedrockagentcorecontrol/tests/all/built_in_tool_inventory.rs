@@ -131,9 +131,8 @@ async fn a_service_owned_tool_reports_the_values_the_service_publishes_for_it() 
 /// to list. If not specified, all browser types are returned"): `SYSTEM` is the tool the
 /// service owns, `CUSTOM` what this account created.
 ///
-/// `ListBrowsers` is the only inventory of the two tools this service serves —
-/// `ListCodeInterpreters` is still a scaffold stub answering 501 — so the rows below are the
-/// browser's.
+/// The rows below are the browser's; the code interpreter's own inventory
+/// (`ListCodeInterpreters`) is covered by `code_interpreter_listing`.
 #[tokio::test]
 async fn the_inventory_reports_the_service_owned_tool_as_the_read_does() {
     let router = router();

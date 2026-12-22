@@ -10,7 +10,8 @@
 
 use super::*;
 use crate::ops::types::{
-    BrowserSummary, ConfigurationBundleSummary, ConfigurationBundleVersionSummary, MemorySummary,
+    BrowserSummary, CodeInterpreterSummary, ConfigurationBundleSummary,
+    ConfigurationBundleVersionSummary, MemorySummary,
 };
 
 /// `ResourceType` values, which a listing filters on: the resources the
@@ -29,6 +30,24 @@ impl BrowserRecord {
         BrowserSummary {
             browser_id: self.browser_id.clone(),
             browser_arn: self.browser_arn.clone(),
+            name: Some(self.name.clone()),
+            description: self.description.clone(),
+            status: self.status.clone(),
+            created_at: timestamp(self.created_at),
+            last_updated_at: Some(timestamp(self.updated_at)),
+        }
+    }
+}
+
+impl CodeInterpreterRecord {
+    /// This code interpreter as `ListCodeInterpreters` reports it: the members
+    /// `CodeInterpreterSummary` declares, every one of them off the same record
+    /// [`CodeInterpreterRecord::get_output`] renders, so the listing and the read
+    /// report one interpreter alike.
+    pub fn summary(&self) -> CodeInterpreterSummary {
+        CodeInterpreterSummary {
+            code_interpreter_id: self.code_interpreter_id.clone(),
+            code_interpreter_arn: self.code_interpreter_arn.clone(),
             name: Some(self.name.clone()),
             description: self.description.clone(),
             status: self.status.clone(),
