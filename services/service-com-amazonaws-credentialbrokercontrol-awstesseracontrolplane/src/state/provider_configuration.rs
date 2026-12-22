@@ -135,6 +135,113 @@ pub fn provider_type_of(input: &CredentialProviderConfigurationInput) -> &'stati
     }
 }
 
+/// The stored configuration an UPDATE leaves the provider holding: every member the
+/// request carried, resolved exactly as a create's is, and every member it omitted as
+/// the provider already holds it.
+///
+/// "The same shape is used for create and update: on create the service requires the
+/// type-specific fields; on update every field is optional and an omitted field is
+/// left unchanged (partial update)" — so an update carries no required member of its
+/// own, and `held` is the configuration the provider holds now, which every omitted
+/// member is taken from. Call it with NO state guard held, for the reason
+/// [`resolve`] gives.
+pub async fn resolve_update(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    pool: &PoolContext<'_>,
+    provider_name: &str,
+    input: CredentialProviderConfigurationInput,
+    held: &CredentialProviderConfigurationOutput,
+) -> Result<CredentialProviderConfigurationOutput, ConfigurationRefusal> {
+    match input {
+        CredentialProviderConfigurationInput::apiKeyConfiguration(api_key) => {
+            let held_secret = match held {
+                CredentialProviderConfigurationOutput::apiKeyConfiguration(held) => {
+                    held.api_key_secret_output.clone()
+                }
+                CredentialProviderConfigurationOutput::oauthConfiguration(_) => None,
+            };
+            // "On update it is optional and omitting it leaves the stored secret
+            // unchanged": material the request did carry is put where a create would
+            // have put it, so the provider keeps naming one secret of its own.
+            let api_key_secret_output = match api_key.api_key_secret_input {
+                Some(secret_input) => Some(
+                    resolve_api_key_secret(ctx, region, pool, provider_name, secret_input).await?,
+                ),
+                None => held_secret,
+            };
+            Ok(CredentialProviderConfigurationOutput::apiKeyConfiguration(
+                ApiKeyCredentialProviderConfigurationOutput {
+                    api_key_secret_output,
+                },
+            ))
+        }
+        CredentialProviderConfigurationInput::oauthConfiguration(oauth) => {
+            let held = match held {
+                CredentialProviderConfigurationOutput::oauthConfiguration(held) => Some(held),
+                CredentialProviderConfigurationOutput::apiKeyConfiguration(_) => None,
+            };
+            // "Required on create; omit on update to leave unchanged" — so a member the
+            // request omits is answered from the record, and is missing only when the
+            // record holds none either.
+            let Some(allowed_grant_types) = oauth
+                .allowed_grant_types
+                .or_else(|| held.map(|held| held.allowed_grant_types.clone()))
+            else {
+                return Err(ConfigurationRefusal::Validation(missing_required_field(
+                    "providerConfigurationInput.oauthConfiguration.allowedGrantTypes",
+                    "an OAuth provider is created with the grant types it is allowed to use",
+                )));
+            };
+            let allowed_session_binding_urls = oauth
+                .allowed_session_binding_urls
+                .or_else(|| held.and_then(|held| held.allowed_session_binding_urls.clone()));
+            // The rule is about the configuration the provider ENDS UP with, so it is
+            // applied to the resulting grants and URLs rather than to the request's.
+            if allowed_grant_types
+                .iter()
+                .any(|grant| grant == GRANT_AUTHORIZATION_CODE)
+                && allowed_session_binding_urls.is_none()
+            {
+                return Err(ConfigurationRefusal::Validation(missing_required_field(
+                    "providerConfigurationInput.oauthConfiguration.allowedSessionBindingUrls",
+                    "a provider allowing the AUTHORIZATION_CODE grant is created with the return \
+                     URLs it accepts at the end of a user consent flow",
+                )));
+            }
+            // "Omit to leave the current encryption configuration unchanged."
+            let (encryption_configuration, encryption_source) =
+                match oauth.provider_encryption_configuration {
+                    Some(override_configuration) => {
+                        provider_encryption(pool, Some(override_configuration))
+                    }
+                    None => (
+                        held.and_then(|held| held.encryption_configuration.clone()),
+                        held.and_then(|held| held.encryption_source.clone()),
+                    ),
+                };
+            let vendor_configuration_output = match oauth.vendor_configuration_input {
+                Some(vendor) => Some(resolve_vendor(ctx, region, pool, provider_name, vendor).await?),
+                None => held.and_then(|held| held.vendor_configuration_output.clone()),
+            };
+            Ok(CredentialProviderConfigurationOutput::oauthConfiguration(
+                OAuthCredentialProviderConfigurationOutput {
+                    allowed_grant_types,
+                    vendor_configuration_output,
+                    encryption_configuration,
+                    encryption_source,
+                    // Reported exactly as a create reports them: no Identity Center
+                    // application is created, and the instance is the pool's.
+                    identity_center_application_arn: None,
+                    idc_instance_arn: pool.idc_instance_arn.clone(),
+                    allowed_session_binding_urls,
+                    callback_urls: None,
+                },
+            ))
+        }
+    }
+}
+
 /// The provider type and the stored configuration a create's
 /// `providerConfigurationInput` resolves to.
 ///
@@ -671,7 +778,8 @@ fn refused(field: &str) -> impl Fn(SecretProblem) -> ConfigurationRefusal + '_ {
             // this is the modelled 400 and not a failure of the call that would have
             // stored it.
             ConfigurationRefusal::Validation(ValidationException {
-                message: "The credential value is too large to store in Secrets Manager"
+                message: "The credential value is too large to store in Secrets Manager. \
+                          Provide a shorter value."
                     .to_string(),
                 reason: REASON_INVALID_FIELD_VALUE.to_string(),
             })

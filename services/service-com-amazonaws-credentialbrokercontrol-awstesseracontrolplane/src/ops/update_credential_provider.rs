@@ -27,9 +27,11 @@
 //!   provider's new name, which "must be unique among the providers that currently
 //!   exist in the same pool".
 //! * `providerConfigurationInput` (CredentialProviderConfigurationInput) — the
-//!   configuration to hold from now on. It carries the provider's own type, and is
-//!   resolved exactly as a create's is: every secret value it supplies is put where
-//!   the create would have put it and recorded as that secret's ARN.
+//!   configuration to hold from now on. It carries the provider's own type, and every
+//!   member it supplies is resolved exactly as a create's is: the secret value goes
+//!   where the create would have put it and is recorded as that secret's ARN. "On
+//!   update every field is optional and an omitted field is left unchanged (partial
+//!   update)."
 //!
 //! ## Output
 //!
@@ -43,8 +45,10 @@
 //! * `AccessDeniedException` (HTTP 403), `ConflictException` (HTTP 409),
 //!   `InternalServerException` (HTTP 500), `ResourceNotFoundException` (HTTP 404),
 //!   `ThrottlingException` (HTTP 429), `ValidationException` (HTTP 400) — whose
-//!   `IMMUTABLE_FIELD_CHANGE` reason is declared for "a field that is fixed once the
-//!   resource is created, such as its vendor or its provider type".
+//!   `UNSUPPORTED_CONFIGURATION` reason is declared for "every field is individually
+//!   valid, but the service does not support this combination", which is what a
+//!   configuration of another provider type is: `providerType` is not an input member
+//!   of this operation at all.
 //!
 //! ```text
 //! smithy_query(query="operation",operation="UpdateCredentialProvider",model_path="services/service-com-amazonaws-credentialbrokercontrol-awstesseracontrolplane/smithy-model/com-amazonaws-credentialbrokercontrol-awstesseracontrolplane.json")
@@ -99,6 +103,10 @@ struct Addressed<'a> {
     /// resolution has to know it.
     resulting_name: String,
     provider_type: String,
+    /// The configuration the provider holds now, which every member an update omits is
+    /// left at ("on update every field is optional and an omitted field is left
+    /// unchanged").
+    held_configuration: CredentialProviderConfigurationOutput,
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
@@ -172,12 +180,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .clone()
                     .unwrap_or_else(|| provider.name.clone()),
                 provider_type: provider.provider_type.clone(),
+                held_configuration: provider.provider_configuration.clone(),
             }
         };
 
         // "The configuration member you set must match the provider's existing type":
         // the type the member carries is read WITHOUT resolving anything, so an update
-        // that would change the type writes no secret material before it is refused.
+        // whose configuration does not match the stored provider writes no secret
+        // material before it is refused.
         let provider_configuration = match input.provider_configuration_input {
             None => None,
             Some(configuration) => {
@@ -185,21 +195,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::provider_configuration::provider_type_of(&configuration);
                 if requested_type != addressed.provider_type {
                     return Err(UpdateCredentialProviderErrorModeled::ValidationException(
-                        crate::state::immutable_provider_type(),
+                        crate::state::configuration_member_required(&addressed.provider_type),
                     )
                     .into());
                 }
-                Some(
-                    crate::state::provider_configuration::resolve(
+                Some((
+                    addressed.provider_type.clone(),
+                    crate::state::provider_configuration::resolve_update(
                         ctx,
                         &region,
                         &addressed.pool,
                         &addressed.resulting_name,
                         configuration,
+                        &addressed.held_configuration,
                     )
                     .await
                     .map_err(refused_configuration)?,
-                )
+                ))
             }
         };
 

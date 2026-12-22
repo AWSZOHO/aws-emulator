@@ -160,9 +160,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into())
             }
-            Err(crate::state::TagRefusal::TooManyTags { resulting, limit }) => {
+            Err(crate::state::TagRefusal::TooManyTags { limit }) => {
                 Err(TagResourceErrorModeled::ValidationException(
-                    crate::state::tag_ceiling_exceeded(resulting, limit),
+                    crate::state::tag_ceiling_exceeded(limit),
                 )
                 .into())
             }

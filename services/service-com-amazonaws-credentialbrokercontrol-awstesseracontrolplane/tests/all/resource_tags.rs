@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ListTagsForResource` and `TagResource` over the resources this service tags.
+//! `ListTagsForResource`, `TagResource` and `UntagResource` over the resources this
+//! service tags.
 //!
 //! The rules under test, each over a TABLE of inputs rather than one case:
 //! a tag listing answers the tag set PERSISTED on the resource `resourceArn`
 //! names — a credential provider pool, or a credential provider nested under its
 //! pool — and an empty map when that resource carries no tags; a tagging write
 //! MERGES the request's pairs into that stored set, overwriting a key already
-//! present and leaving a key it does not name alone; and an ARN of the modelled
-//! form that names no resource this account holds is the modelled
-//! resource-not-found error for either of them.
+//! present and leaving a key it does not name alone; a tag removal takes only the
+//! keys it names off that same set and ignores a key the resource does not carry;
+//! and an ARN of the modelled form that names no resource this account holds is the
+//! modelled resource-not-found error for any of them.
 //!
 //! The rows differ along what the rule generalises over: how many tags the
 //! resource carries (none, one, the ceiling the model's `TagMap` declares), the
@@ -153,6 +155,14 @@ impl Broker {
         self.post(
             "/TagResource",
             &json!({"resourceArn": resource_arn, "tags": tags}),
+        )
+        .await
+    }
+
+    async fn untag(&self, resource_arn: &str, tag_keys: &[&str]) -> Answer {
+        self.post(
+            "/UntagResource",
+            &json!({"resourceArn": resource_arn, "tagKeys": tag_keys}),
         )
         .await
     }
@@ -923,12 +933,18 @@ async fn a_write_past_the_tag_ceiling_is_refused() {
     );
     assert_eq!(
         past_bound.text("message"),
-        format!(
-            "tags is not valid: a resource may carry at most {TAG_CEILING} tags, and this request \
-             would leave it carrying {}.",
-            TAG_CEILING + 1
-        ),
+        format!("The resultant tag set must not have more than {TAG_CEILING} user tags."),
         "case \"one key past the ceiling\": the refusal must name the ceiling, got {past_bound:?}"
+    );
+    // The sentence states the ceiling and nothing of the one request that broke it, so
+    // it does not vary per request.
+    assert!(
+        !past_bound.text("message").contains("one-too-many")
+            && !past_bound
+                .text("message")
+                .contains(&(TAG_CEILING + 1).to_string()),
+        "case \"one key past the ceiling\": the refusal must quote nothing of the request, got \
+         {past_bound:?}"
     );
     assert_eq!(
         past_bound.text("reason"),
@@ -952,5 +968,145 @@ async fn a_write_past_the_tag_ceiling_is_refused() {
     assert!(
         tags.get("one-too-many").is_none(),
         "case \"one key past the ceiling\": the refused key must not be stored, got {after:?}"
+    );
+}
+
+/// RULE: a tag removal takes exactly the keys it names off the stored tag set of the
+/// resource its ARN names, leaves every other key alone, and ignores a key the
+/// resource does not carry — so repeating a removal succeeds and changes nothing
+/// further.
+///
+/// The rows differ along what the rule generalises over: which KIND of resource the
+/// ARN names, and which keys the removal names — one key held, several, one the
+/// resource never carried, a repeat of a removal already served, and every key left.
+#[tokio::test]
+async fn a_tag_removal_takes_only_the_keys_it_names() {
+    let broker = Broker::new();
+    let held = json!({"alpha": "1", "beta": "2", "gamma": "3"});
+    let pool_id = broker.tagged_pool("untag-pool", &held).await;
+    let provider_id = broker
+        .tagged_provider(&pool_id, "untag-provider", &held)
+        .await;
+    broker.settle_now();
+
+    // The removals, applied in order to each resource: the keys each names, and the
+    // keys the resource must be left carrying afterwards.
+    let steps: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+        (
+            "one key the resource carries",
+            vec!["beta"],
+            vec!["alpha", "gamma"],
+        ),
+        (
+            "the same key again, now absent",
+            vec!["beta"],
+            vec!["alpha", "gamma"],
+        ),
+        (
+            "a key the resource never carried",
+            vec!["delta"],
+            vec!["alpha", "gamma"],
+        ),
+        (
+            "a key held beside one that is not",
+            vec!["alpha", "delta"],
+            vec!["gamma"],
+        ),
+        ("every key left", vec!["gamma"], vec![]),
+    ];
+
+    for (resource, arn) in [
+        ("a credential provider pool", pool_arn(&pool_id)),
+        (
+            "a credential provider",
+            provider_arn(&pool_id, &provider_id),
+        ),
+    ] {
+        for (step, removed, remaining) in &steps {
+            let case = format!("{resource}: {step}");
+            let answered = broker.untag(&arn, removed).await;
+            assert_eq!(
+                answered.status, 200,
+                "case {case:?}: a removal must be served with 200, got {answered:?}"
+            );
+
+            // Read back through the listing: the removal is a write on the one record
+            // the listing reports.
+            let listed = broker.list_tags(&arn).await;
+            let tags = listed.tags();
+            assert_eq!(
+                tags.as_object().map(Map::len),
+                Some(remaining.len()),
+                "case {case:?}: expected {} tags left, got {listed:?}",
+                remaining.len()
+            );
+            for key in remaining {
+                assert!(
+                    tags.get(*key).is_some(),
+                    "case {case:?}: the key {key:?} must be left alone, got {listed:?}"
+                );
+            }
+            for key in removed {
+                assert!(
+                    tags.get(*key).is_none(),
+                    "case {case:?}: the key {key:?} must be gone, got {listed:?}"
+                );
+            }
+        }
+
+        // The set a removal emptied takes tags again, on the same record.
+        let written = broker.tag(&arn, &json!({"alpha": "again"})).await;
+        assert_eq!(
+            written.status, 200,
+            "case {resource:?}: a write after a removal must be served, got {written:?}"
+        );
+        let listed = broker.list_tags(&arn).await;
+        assert_eq!(
+            listed.tags().get("alpha").and_then(Value::as_str),
+            Some("again"),
+            "case {resource:?}: the rewritten key must read back, got {listed:?}"
+        );
+    }
+
+    // The tags of one resource are not the tags of another: removing a pool's keys
+    // leaves its provider's alone, which is what makes the two records distinct.
+    let other_pool = broker.tagged_pool("untag-other-pool", &held).await;
+    let other_provider = broker
+        .tagged_provider(&other_pool, "untag-other-provider", &held)
+        .await;
+    broker.settle_now();
+    let removed = broker.untag(&pool_arn(&other_pool), &["alpha"]).await;
+    assert_eq!(
+        removed.status, 200,
+        "case \"a pool's own removal\": expected 200, got {removed:?}"
+    );
+    let provider_tags = broker
+        .list_tags(&provider_arn(&other_pool, &other_provider))
+        .await;
+    assert_eq!(
+        provider_tags.tags().get("alpha").and_then(Value::as_str),
+        Some("1"),
+        "case \"a pool's own removal\": the provider's tags must be untouched, got \
+         {provider_tags:?}"
+    );
+
+    // An ARN that names no resource this account holds is the modelled 404, exactly as
+    // the tag write and the tag listing answer it.
+    let missing = broker
+        .untag(&pool_arn("cpp0000000000099"), &["alpha"])
+        .await;
+    assert_eq!(
+        missing.status, 404,
+        "case \"an ARN naming no resource\": expected 404, got {missing:?}"
+    );
+    assert_eq!(
+        missing.error_code(),
+        "ResourceNotFoundException",
+        "case \"an ARN naming no resource\": expected a ResourceNotFoundException, got {missing:?}"
+    );
+    assert_eq!(
+        missing.text("message"),
+        format!("Resource not found: {}", pool_arn("cpp0000000000099")),
+        "case \"an ARN naming no resource\": the refusal must name the ARN, got {missing:?}"
     );
 }

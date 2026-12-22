@@ -92,9 +92,10 @@ pub const REASON_MISSING_REQUIRED_FIELD: &str = "MISSING_REQUIRED_FIELD";
 pub const REASON_INVALID_FIELD_VALUE: &str = "INVALID_FIELD_VALUE";
 /// `ValidationExceptionReason` for a reference to a secret that cannot be read.
 pub const REASON_INVALID_SECRET_REFERENCE: &str = "INVALID_SECRET_REFERENCE";
-/// `ValidationExceptionReason` for "a field that is fixed once the resource is
-/// created, such as its vendor or its provider type".
-pub const REASON_IMMUTABLE_FIELD_CHANGE: &str = "IMMUTABLE_FIELD_CHANGE";
+/// `ValidationExceptionReason` for a request whose fields are each valid on their own
+/// but whose combination the service does not serve: "every field is individually
+/// valid, but the service does not support this combination".
+pub const REASON_UNSUPPORTED_CONFIGURATION: &str = "UNSUPPORTED_CONFIGURATION";
 /// `ValidationExceptionReason` for a customer-managed KMS key identifier that names
 /// no key this account and Region hold.
 pub const REASON_KMS_KEY_NOT_FOUND: &str = "KMS_KEY_NOT_FOUND";
@@ -606,7 +607,7 @@ pub enum TagRefusal {
     Missing,
     /// The resource would be left carrying more tags than one may: the modelled
     /// 400, since a tagging operation models no quota error.
-    TooManyTags { resulting: usize, limit: usize },
+    TooManyTags { limit: usize },
 }
 
 /// Why a delete cannot be served. Each maps to one modelled failure.
@@ -833,7 +834,6 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         let resulting = held.len() + tags.keys().filter(|key| !held.contains_key(*key)).count();
         if resulting > TAGS_PER_RESOURCE_MAX {
             return Err(TagRefusal::TooManyTags {
-                resulting,
                 limit: TAGS_PER_RESOURCE_MAX,
             });
         }
@@ -842,6 +842,22 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             stored.insert(key.clone(), value.clone());
         }
         Ok(())
+    }
+
+    /// Remove the tag keys `keys` from the taggable resource `resource_arn` names.
+    ///
+    /// "Keys that are not present on the resource are ignored, so removing the same
+    /// keys twice succeeds", and a key the request does not name is left alone — so
+    /// this is the exact inverse of [`tag_resource`](Self::tag_resource) over the one
+    /// record a tag listing reads from. `None` is the only way a removal can be
+    /// refused: the ARN names no resource this account holds. A removal never grows a
+    /// set, so it cannot reach the ceiling a write can.
+    pub fn untag_resource(&mut self, resource_arn: &str, keys: &[String]) -> Option<()> {
+        let stored = self.resource_tags_mut(resource_arn)?;
+        for key in keys {
+            stored.remove(key);
+        }
+        Some(())
     }
 
     /// The provider of the pool `pool_id` the `clientToken` `client_token`
@@ -1385,9 +1401,17 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 
 /// The `ResourceNotFoundException` for a pool identifier that names no pool: one
 /// never created, or one whose deletion has finished.
+///
+/// The sentence names the pool's ID, not the spelling the request carried: an
+/// identifier is resolved to the resource it names before the refusal is worded, so
+/// the two spellings a `CredentialProviderPoolIdentifier` admits — the id and the
+/// pool's ARN, which "both refer to the same pool" — are refused with ONE message.
+/// `resourceId` is the other half of that pair and stays as sent: it is "echoed from
+/// the request".
 pub fn pool_not_found(identifier: &str) -> ResourceNotFoundException {
+    let pool_id = resolved_pool_id(identifier);
     ResourceNotFoundException {
-        message: format!("CredentialProviderPool [{identifier}] not found"),
+        message: format!("CredentialProviderPool [{pool_id}] not found"),
         resource_id: Some(identifier.to_string()),
         resource_type: Some(POOL_ARN_TYPE.to_string()),
     }
@@ -1396,12 +1420,25 @@ pub fn pool_not_found(identifier: &str) -> ResourceNotFoundException {
 /// The `ResourceNotFoundException` for a provider identifier that names no
 /// provider OF THE POOL the request named: one never created, or one whose
 /// deletion has finished.
+///
+/// Both identifiers are resolved to the ids they name before the sentence is worded,
+/// for the reason [`pool_not_found`] gives.
 pub fn provider_not_found(pool_identifier: &str, identifier: &str) -> ResourceNotFoundException {
+    let pool_id = resolved_pool_id(pool_identifier);
+    let provider_id = provider_ref_from_identifier(identifier)
+        .map(|(_, provider_id)| provider_id)
+        .unwrap_or_else(|| identifier.to_string());
     ResourceNotFoundException {
-        message: format!("CredentialProvider [{identifier}] not found in pool [{pool_identifier}]"),
+        message: format!("CredentialProvider [{provider_id}] not found in pool [{pool_id}]"),
         resource_id: Some(identifier.to_string()),
         resource_type: Some(PROVIDER_ARN_TYPE.to_string()),
     }
+}
+
+/// The pool id an identifier names, or the identifier itself when it names no pool
+/// at all (an ARN of another resource kind, which resolves to no id to name).
+fn resolved_pool_id(identifier: &str) -> String {
+    pool_id_from_identifier(identifier).unwrap_or_else(|| identifier.to_string())
 }
 
 /// The `ResourceNotFoundException` a tagging operation answers for a `resourceArn`
@@ -1424,16 +1461,15 @@ pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundExceptio
 /// leave the resource carrying more tags than one may.
 ///
 /// A tagging operation models no quota failure, so the only channel for a request
-/// that cannot be served at all is the modelled 400, and it names the ceiling and
-/// the size the request would have produced.
-pub fn tag_ceiling_exceeded(resulting: usize, limit: usize) -> ValidationException {
-    invalid_field_value(
-        "tags",
-        &format!(
-            "a resource may carry at most {limit} tags, and this request would leave it carrying \
-             {resulting}."
-        ),
-    )
+/// that cannot be served at all is the modelled 400. The sentence states the rule the
+/// resulting tag set broke and names the service's constant ceiling, and nothing of
+/// the one request that broke it — not the member, not the key and not the count the
+/// request would have produced.
+pub fn tag_ceiling_exceeded(limit: usize) -> ValidationException {
+    ValidationException {
+        message: format!("The resultant tag set must not have more than {limit} user tags."),
+        reason: REASON_INVALID_FIELD_VALUE.to_string(),
+    }
 }
 
 /// The `ValidationException` a tagging operation answers for a `resourceArn` whose
@@ -1521,12 +1557,12 @@ pub fn pool_state_conflict(pool_id: &str, status: &str) -> ConflictException {
 /// `resourceId`/`resourceType` stay unset: the conflict is with whatever the pool
 /// still holds rather than with one resource the refusal could name, and both
 /// members are reported only "when the service attributes the conflict to a single
-/// resource".
+/// resource". The sentence names the pool's id, resolved from the identifier for the
+/// reason [`pool_not_found`] gives.
 pub fn pool_holds_providers(pool_identifier: &str) -> ConflictException {
+    let pool_id = resolved_pool_id(pool_identifier);
     ConflictException {
-        message: format!(
-            "Cannot delete CredentialProviderPool [{pool_identifier}]: child providers exist"
-        ),
+        message: format!("Cannot delete CredentialProviderPool [{pool_id}]: child providers exist"),
         resource_id: None,
         resource_type: None,
         reason: REASON_RESOURCE_STATE_CONFLICT.to_string(),
@@ -1571,20 +1607,34 @@ pub fn kms_key_not_found(identifier: &str) -> ValidationException {
 }
 
 /// The `ValidationException` for an update whose configuration carries the member of
-/// a provider type other than the one the provider was created with.
+/// a provider type other than the one the provider holds.
 ///
-/// The sentence is the operation's OWN documented rule, not wording of this
-/// emulator's: `UpdateCredentialProvider` states "the configuration member you set
-/// must match the provider's existing type — an update cannot change the provider
-/// type", and `ValidationExceptionReason`'s `IMMUTABLE_FIELD_CHANGE` is declared for
-/// "a field that is fixed once the resource is created, such as its vendor or its
-/// provider type". The rule has no variable part: it holds for every provider and
-/// every configuration member, so the refusal states the rule and nothing of the one
-/// request that broke it.
-pub fn immutable_provider_type() -> ValidationException {
+/// `providerType` is not an input member of the update at all, so a configuration of
+/// another type is not a field change the request asked for: it is a combination the
+/// service does not serve, which is what `UNSUPPORTED_CONFIGURATION` is declared for
+/// ("every field is individually valid, but the service does not support this
+/// combination"). The sentence names the member the STORED provider's type requires —
+/// derived from the record, never from the request — so the operator is told which
+/// configuration to send instead.
+pub fn configuration_member_required(provider_type: &str) -> ValidationException {
+    let (member, kind) = configuration_member_of(provider_type);
     ValidationException {
-        message: "An update cannot change the provider type".to_string(),
-        reason: REASON_IMMUTABLE_FIELD_CHANGE.to_string(),
+        message: format!("configuration must specify {member} for {kind} credential provider."),
+        reason: REASON_UNSUPPORTED_CONFIGURATION.to_string(),
+    }
+}
+
+/// The `CredentialProviderConfigurationInput` member a provider of `provider_type` is
+/// configured with, and how that type reads in a sentence.
+///
+/// "The provider type is determined by which member of `providerConfigurationInput`
+/// you set: `oauthConfiguration` creates an `OAUTH` provider, `apiKeyConfiguration` an
+/// `API_KEY` provider" — so the pairing is the model's, not this emulator's.
+fn configuration_member_of(provider_type: &str) -> (&'static str, &'static str) {
+    if provider_type == PROVIDER_TYPE_OAUTH {
+        ("oauthConfiguration", "an OAuth")
+    } else {
+        ("apiKeyConfiguration", "an API key")
     }
 }
 

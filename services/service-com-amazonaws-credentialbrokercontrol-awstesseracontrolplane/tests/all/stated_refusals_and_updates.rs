@@ -303,6 +303,11 @@ fn pool_arn(pool_id: &str) -> String {
     )
 }
 
+/// The ARN a provider id has under its pool in this emulator's account and Region.
+fn provider_arn(pool_id: &str, provider_id: &str) -> String {
+    format!("{}/credentialprovider/{provider_id}", pool_arn(pool_id))
+}
+
 /// The message the boundary envelope states for `clauses`, each a member path and the
 /// requirement its value broke.
 fn stated_refusal(clauses: &[(&str, &str)]) -> String {
@@ -386,7 +391,8 @@ async fn a_name_a_sibling_already_holds_is_stated_as_taken() {
 }
 
 /// RULE: an identifier that names no pool of this account is refused with a sentence
-/// naming that identifier exactly as the request spelled it.
+/// naming the pool ID the identifier resolves to, whichever of the two spellings a
+/// `CredentialProviderPoolIdentifier` admits the request used.
 ///
 /// The rows differ along the spellings a `CredentialProviderPoolIdentifier` admits, and
 /// along why each names nothing: never minted, already deleted, or another account's.
@@ -407,20 +413,37 @@ async fn an_identifier_naming_no_pool_is_stated_as_not_found() {
     );
     broker.settle_now();
 
-    let rows: Vec<(&str, String)> = vec![
-        ("an id nothing minted", "cpp0000000000099".to_string()),
+    // Each row carries the identifier the request spells and the pool ID it resolves
+    // to, which is what the refusal has to name.
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "an id nothing minted",
+            "cpp0000000000099".to_string(),
+            "cpp0000000000099".to_string(),
+        ),
         (
             "the ARN of a pool nothing minted",
             pool_arn("cpp0000000000099"),
+            "cpp0000000000099".to_string(),
         ),
-        ("the id of a pool whose delete finished", deleted.clone()),
+        (
+            "the id of a pool whose delete finished",
+            deleted.clone(),
+            deleted.clone(),
+        ),
+        (
+            "the ARN of a pool whose delete finished",
+            pool_arn(&deleted),
+            deleted.clone(),
+        ),
         (
             "an ARN of another account's pool",
             format!("arn:aws:credentialbroker:{REGION}:000000000001:credentialproviderpool/{held}"),
+            held.clone(),
         ),
     ];
 
-    for (case, identifier) in &rows {
+    for (case, identifier, pool_id) in &rows {
         let answered = broker.get_pool(identifier).await;
         assert_eq!(
             answered.status, 404,
@@ -433,11 +456,22 @@ async fn an_identifier_naming_no_pool_is_stated_as_not_found() {
         );
         assert_eq!(
             answered.text("message"),
-            format!("CredentialProviderPool [{identifier}] not found"),
-            "case {case:?}: the refusal must name the identifier the request carried, got \
+            format!("CredentialProviderPool [{pool_id}] not found"),
+            "case {case:?}: the refusal must name the pool id the identifier resolves to, got \
              {answered:?}"
         );
     }
+
+    // The two spellings of ONE missing pool are refused with ONE body: the message is a
+    // function of which pool is missing, never of how the caller spelled it.
+    let by_id = broker.get_pool(&deleted).await;
+    let by_arn = broker.get_pool(&pool_arn(&deleted)).await;
+    assert_eq!(
+        by_id.text("message"),
+        by_arn.text("message"),
+        "case \"both spellings of one missing pool\": one missing pool must be stated one way, \
+         got {by_id:?} and {by_arn:?}"
+    );
 }
 
 /// RULE: a `clientToken` already spent on another request is refused with a sentence
@@ -680,7 +714,8 @@ async fn a_credential_value_too_large_for_a_secret_is_refused() {
             );
             assert_eq!(
                 answered.text("message"),
-                "The credential value is too large to store in Secrets Manager",
+                "The credential value is too large to store in Secrets Manager. Provide a shorter \
+                 value.",
                 "case {case:?}: expected the too-large sentence, got {answered:?}"
             );
             assert!(
@@ -1054,8 +1089,8 @@ async fn a_pool_update_is_refused_for_a_taken_name_and_an_unknown_pool() {
 
 /// RULE: `UpdateCredentialProvider` renames a provider and repoints its credential
 /// material, leaving every field the request did not carry as it was — and refuses a
-/// configuration of another provider type, because the type "is fixed once the resource
-/// is created".
+/// configuration of another provider type as a combination it does not serve, naming
+/// the member the stored provider's type requires.
 #[tokio::test]
 async fn a_provider_update_renames_and_repoints_but_cannot_change_the_type() {
     let broker = Broker::new();
@@ -1134,10 +1169,10 @@ async fn a_provider_update_renames_and_repoints_but_cannot_change_the_type() {
          got {read:?}"
     );
 
-    // The OTHER provider type, in BOTH directions: refused with the modelled
-    // immutable-field failure, with nothing written and with one sentence — the rule
-    // holds for every provider and every configuration member, so the refusal must not
-    // vary with the provider, the direction or the configuration the request carried.
+    // The OTHER provider type, in BOTH directions: refused as a combination the
+    // service does not serve, with nothing written, and told which configuration member
+    // the STORED provider requires — so the sentence follows the provider's own type
+    // and never the request's.
     let oauth_pool = broker.ready_pool("update-oauth-pool").await;
     let oauth_created = broker
         .create_provider(&json!({
@@ -1153,13 +1188,14 @@ async fn a_provider_update_renames_and_repoints_but_cannot_change_the_type() {
     broker.settle_now();
     let oauth_provider_id = oauth_created.text("credentialProviderId");
 
-    let directions: Vec<(&str, &str, &str, Value, &str)> = vec![
+    let directions: Vec<(&str, &str, &str, Value, &str, &str)> = vec![
         (
             "an OAuth configuration on an API key provider",
             &pool_id,
             &provider_id,
             oauth_configuration("client-id"),
             "API_KEY",
+            "configuration must specify apiKeyConfiguration for an API key credential provider.",
         ),
         (
             "an API key configuration on an OAuth provider",
@@ -1167,11 +1203,11 @@ async fn a_provider_update_renames_and_repoints_but_cannot_change_the_type() {
             &oauth_provider_id,
             api_key_configuration("third-material"),
             "OAUTH",
+            "configuration must specify oauthConfiguration for an OAuth credential provider.",
         ),
     ];
 
-    let mut stated: Vec<String> = Vec::new();
-    for (case, pool, provider, configuration, held_type) in &directions {
+    for (case, pool, provider, configuration, held_type, expected_message) in &directions {
         let type_change = broker
             .update_provider(&json!({
                 "credentialProviderPoolIdentifier": pool,
@@ -1190,11 +1226,18 @@ async fn a_provider_update_renames_and_repoints_but_cannot_change_the_type() {
         );
         assert_eq!(
             type_change.text("reason"),
-            "IMMUTABLE_FIELD_CHANGE",
-            "case {case:?}: expected the immutable-field reason, got {type_change:?}"
+            "UNSUPPORTED_CONFIGURATION",
+            "case {case:?}: expected the unsupported-combination reason, got {type_change:?}"
         );
-        // The refusal states the RULE, so it quotes nothing of the one request that
-        // broke it: not the provider, not its pool and not the credential material.
+        assert_eq!(
+            type_change.text("message"),
+            *expected_message,
+            "case {case:?}: the refusal must name the member the stored provider requires, got \
+             {type_change:?}"
+        );
+        // The sentence is derived from the STORED provider, so it quotes nothing of the
+        // one request that broke the rule: not the provider, not its pool and not the
+        // credential material.
         for quoted in [*pool, *provider, "client-id", "third-material"] {
             assert!(
                 !type_change.text("message").contains(quoted),
@@ -1209,13 +1252,7 @@ async fn a_provider_update_renames_and_repoints_but_cannot_change_the_type() {
             *held_type,
             "case {case:?}: the refused update must write nothing, got {after:?}"
         );
-        stated.push(type_change.text("message"));
     }
-    assert_eq!(
-        stated.first(),
-        stated.last(),
-        "case \"both directions of a type change\": one rule must be stated one way, got {stated:?}"
-    );
 
     let after = broker.get_provider(&pool_id, &provider_id).await;
     assert_eq!(
@@ -1242,4 +1279,291 @@ async fn a_provider_update_renames_and_repoints_but_cannot_change_the_type() {
         "ResourceNotFoundException",
         "case \"an id nothing minted\": expected a ResourceNotFoundException, got {missing:?}"
     );
+}
+
+/// RULE: an update's `providerConfigurationInput` is a PARTIAL configuration — "on
+/// update every field is optional and an omitted field is left unchanged" — so each
+/// member the request carries is resolved exactly as a create's is and each member it
+/// omits stays at what the provider already holds.
+///
+/// The rows differ along what the rule generalises over: the provider type, which
+/// member the request carries, and whether it carries none at all.
+#[tokio::test]
+async fn an_update_configuration_leaves_every_member_it_omits_unchanged() {
+    let broker = Broker::new();
+    let pool_id = broker.ready_pool("partial-pool").await;
+
+    // The API key provider: the only member its configuration has is the secret
+    // material, so an update that omits it must leave the provider naming the same
+    // secret.
+    let api_key_provider = broker
+        .ready_provider(&pool_id, "partial-api-key", "first-material")
+        .await;
+    let before = broker.get_provider(&pool_id, &api_key_provider).await;
+    let secret_at = "providerConfiguration/apiKeyConfiguration/apiKeySecretOutput/apiKeySecretArn";
+    let held_secret = before.deep(secret_at);
+    assert!(
+        !held_secret.is_empty(),
+        "the fixture provider must name the secret holding its key, got {before:?}"
+    );
+
+    let empty_configuration = broker
+        .update_provider(&json!({
+            "credentialProviderPoolIdentifier": pool_id,
+            "credentialProviderIdentifier": api_key_provider,
+            "providerConfigurationInput": {"apiKeyConfiguration": {}},
+        }))
+        .await;
+    assert_eq!(
+        empty_configuration.status, 202,
+        "case \"an API key configuration carrying no member\": expected 202, got \
+         {empty_configuration:?}"
+    );
+    broker.settle_now();
+    let read = broker.get_provider(&pool_id, &api_key_provider).await;
+    assert_eq!(
+        read.deep(secret_at),
+        held_secret,
+        "case \"an API key configuration carrying no member\": the stored secret must be left \
+         unchanged, got {read:?}"
+    );
+    assert_eq!(
+        read.text("providerType"),
+        "API_KEY",
+        "case \"an API key configuration carrying no member\": the type must be left unchanged, \
+         got {read:?}"
+    );
+
+    // The OAuth provider: the members are independent, so each row carries one and
+    // leaves the others where they were.
+    let oauth_created = broker
+        .create_provider(&json!({
+            "credentialProviderPoolIdentifier": pool_id,
+            "name": "partial-oauth",
+            "providerConfigurationInput": oauth_configuration("client-id"),
+        }))
+        .await;
+    assert_eq!(
+        oauth_created.status, 202,
+        "the fixture OAuth provider must be accepted, got {oauth_created:?}"
+    );
+    broker.settle_now();
+    let oauth_provider = oauth_created.text("credentialProviderId");
+    let grants_at = "providerConfiguration/oauthConfiguration/allowedGrantTypes";
+    let client_id_at = "providerConfiguration/oauthConfiguration/vendorConfigurationOutput/\
+                        githubConfiguration/clientAuthenticationConfiguration/clientId";
+
+    let rows: Vec<(&str, Value, Value, &str)> = vec![
+        (
+            "an OAuth configuration carrying no member",
+            json!({"oauthConfiguration": {}}),
+            json!(["CLIENT_CREDENTIALS"]),
+            "client-id",
+        ),
+        (
+            "an OAuth configuration carrying only the grant types",
+            json!({"oauthConfiguration": {"allowedGrantTypes": ["TOKEN_EXCHANGE"]}}),
+            json!(["TOKEN_EXCHANGE"]),
+            "client-id",
+        ),
+        (
+            "an OAuth configuration carrying only the vendor",
+            json!({
+                "oauthConfiguration": {
+                    "vendorConfigurationInput": {
+                        "githubConfiguration": {
+                            "clientAuthenticationConfiguration": {
+                                "clientId": "second-client-id",
+                                "clientSecret": {"clientSecret": "gh-secret-value"},
+                            }
+                        }
+                    }
+                }
+            }),
+            json!(["TOKEN_EXCHANGE"]),
+            "second-client-id",
+        ),
+    ];
+
+    for (case, configuration, expected_grants, expected_client_id) in &rows {
+        let answered = broker
+            .update_provider(&json!({
+                "credentialProviderPoolIdentifier": pool_id,
+                "credentialProviderIdentifier": oauth_provider,
+                "providerConfigurationInput": configuration,
+            }))
+            .await;
+        assert_eq!(
+            answered.status, 202,
+            "case {case:?}: expected 202, got {answered:?}"
+        );
+        broker.settle_now();
+        let read = broker.get_provider(&pool_id, &oauth_provider).await;
+        assert_eq!(
+            read.at(grants_at),
+            Some(expected_grants),
+            "case {case:?}: the grant types must be the resulting ones, got {read:?}"
+        );
+        assert_eq!(
+            read.deep(client_id_at),
+            *expected_client_id,
+            "case {case:?}: the vendor configuration must be the resulting one, got {read:?}"
+        );
+    }
+}
+
+/// RULE: a not-found refusal names the RESOURCE the identifier resolves to, so every
+/// operation refusing the same missing resource states the same sentence whichever of
+/// the spellings its identifier member admits — the service-generated id or the
+/// resource's ARN — the request carried.
+///
+/// The rows differ along what the rule generalises over: which resource is missing
+/// (a pool, a provider), why it is missing (never minted, deleted), which operation
+/// addresses it, and which spelling each identifier the request carries uses.
+#[tokio::test]
+async fn a_not_found_refusal_names_the_resource_its_identifier_resolves_to() {
+    let broker = Broker::new();
+    let live_pool = broker.ready_pool("wording-live-pool").await;
+    let gone_provider = broker
+        .ready_provider(&live_pool, "wording-gone-provider", "sk-live-1")
+        .await;
+    let provider_deleted = broker
+        .post(
+            "/DeleteCredentialProvider",
+            &json!({
+                "credentialProviderPoolIdentifier": live_pool,
+                "credentialProviderIdentifier": gone_provider,
+            }),
+        )
+        .await;
+    assert_eq!(
+        provider_deleted.status, 202,
+        "the fixture provider delete must be accepted, got {provider_deleted:?}"
+    );
+    let gone_pool = broker.ready_pool("wording-gone-pool").await;
+    let pool_deleted = broker
+        .post(
+            "/DeleteCredentialProviderPool",
+            &json!({"credentialProviderPoolIdentifier": gone_pool}),
+        )
+        .await;
+    assert_eq!(
+        pool_deleted.status, 202,
+        "the fixture pool delete must be accepted, got {pool_deleted:?}"
+    );
+    broker.settle_now();
+
+    // Ids of the form this service mints that it never minted.
+    let unminted_pool = "cpp0000000000099".to_string();
+    let unminted_provider = "cpr0000000000099".to_string();
+
+    // Every operation that addresses a pool by `credentialProviderPoolIdentifier`, each
+    // asked for a pool that is not there in both spellings of it.
+    type PoolRequest = fn(&str) -> Value;
+    let pool_routes: Vec<(&str, PoolRequest)> = vec![
+        ("/GetCredentialProviderPool", |identifier| {
+            json!({"credentialProviderPoolIdentifier": identifier})
+        }),
+        ("/UpdateCredentialProviderPool", |identifier| {
+            json!({"credentialProviderPoolIdentifier": identifier, "name": "renamed"})
+        }),
+        ("/DeleteCredentialProviderPool", |identifier| {
+            json!({"credentialProviderPoolIdentifier": identifier})
+        }),
+        ("/ListCredentialProviders", |identifier| {
+            json!({"credentialProviderPoolIdentifier": identifier})
+        }),
+        ("/CreateCredentialProvider", |identifier| {
+            json!({
+                "credentialProviderPoolIdentifier": identifier,
+                "name": "orphan",
+                "providerConfigurationInput": {
+                    "apiKeyConfiguration": {"apiKeySecretInput": {"apiKey": "sk-live-2"}}
+                },
+            })
+        }),
+    ];
+    let missing_pools = [
+        ("a pool nothing minted", unminted_pool.clone()),
+        ("a pool whose delete finished", gone_pool.clone()),
+    ];
+
+    for (why, pool_id) in &missing_pools {
+        for (spelling, identifier) in [("its id", pool_id.clone()), ("its ARN", pool_arn(pool_id))] {
+            for (route, body) in &pool_routes {
+                let case = format!("{route} asked for {why} by {spelling}");
+                let answered = broker.post(route, &body(&identifier)).await;
+                assert_eq!(
+                    answered.status, 404,
+                    "case {case:?}: expected 404, got {answered:?}"
+                );
+                assert_eq!(
+                    answered.error_code(),
+                    "ResourceNotFoundException",
+                    "case {case:?}: expected a ResourceNotFoundException, got {answered:?}"
+                );
+                assert_eq!(
+                    answered.text("message"),
+                    format!("CredentialProviderPool [{pool_id}] not found"),
+                    "case {case:?}: the refusal must name the pool id, got {answered:?}"
+                );
+            }
+        }
+    }
+
+    // Every operation that addresses a provider, asked for a provider that is not
+    // there — with BOTH identifiers it carries spelled each way, because each slot of
+    // the sentence names the resource its identifier resolves to.
+    let provider_routes = [
+        "/GetCredentialProvider",
+        "/UpdateCredentialProvider",
+        "/DeleteCredentialProvider",
+    ];
+    let missing_providers = [
+        ("a provider nothing minted", unminted_provider.clone()),
+        ("a provider whose delete finished", gone_provider.clone()),
+    ];
+
+    for (why, provider_id) in &missing_providers {
+        for (pool_spelling, pool_identifier) in [
+            ("its id", live_pool.clone()),
+            ("its ARN", pool_arn(&live_pool)),
+        ] {
+            for (spelling, identifier) in [
+                ("its id", provider_id.clone()),
+                ("its ARN", provider_arn(&live_pool, provider_id)),
+            ] {
+                for route in &provider_routes {
+                    let case = format!(
+                        "{route} asked for {why} by {spelling} in a pool named by {pool_spelling}"
+                    );
+                    let mut body = json!({
+                        "credentialProviderPoolIdentifier": pool_identifier,
+                        "credentialProviderIdentifier": identifier,
+                    });
+                    if *route == "/UpdateCredentialProvider" {
+                        body["name"] = json!("renamed");
+                    }
+                    let answered = broker.post(route, &body).await;
+                    assert_eq!(
+                        answered.status, 404,
+                        "case {case:?}: expected 404, got {answered:?}"
+                    );
+                    assert_eq!(
+                        answered.error_code(),
+                        "ResourceNotFoundException",
+                        "case {case:?}: expected a ResourceNotFoundException, got {answered:?}"
+                    );
+                    assert_eq!(
+                        answered.text("message"),
+                        format!(
+                            "CredentialProvider [{provider_id}] not found in pool [{live_pool}]"
+                        ),
+                        "case {case:?}: the refusal must name the provider id and its pool id, \
+                         got {answered:?}"
+                    );
+                }
+            }
+        }
+    }
 }

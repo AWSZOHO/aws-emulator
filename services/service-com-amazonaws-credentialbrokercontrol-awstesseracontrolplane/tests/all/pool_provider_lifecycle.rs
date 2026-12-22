@@ -1363,8 +1363,8 @@ async fn a_pool_that_still_holds_providers_refuses_its_delete() {
             }
         }
 
-        // Both spellings of the identifier name the same pool, and the refusal
-        // reports the one the request carried.
+        // Both spellings of the identifier name the same pool, and the refusal names the
+        // pool each resolves to.
         for identifier in [pool_id.clone(), expected_pool_arn(&pool_id)] {
             let refused = broker.delete_pool(&identifier).await;
             assert_eq!(
@@ -1386,9 +1386,9 @@ async fn a_pool_that_still_holds_providers_refuses_its_delete() {
             );
             assert_eq!(
                 refused.text("message"),
-                format!("Cannot delete CredentialProviderPool [{identifier}]: child providers exist"),
-                "case {:?}: the refusal must be worded for the identifier the request \
-                 carried, got {refused:?}",
+                format!("Cannot delete CredentialProviderPool [{pool_id}]: child providers exist"),
+                "case {:?}: the refusal must name the pool the identifier resolves to, got \
+                 {refused:?}",
                 row.case
             );
         }
@@ -1571,8 +1571,8 @@ async fn a_deleted_provider_leaves_its_pool() {
             );
             assert_eq!(
                 answered.text("message"),
-                format!("CredentialProvider [{identifier}] not found in pool [{pool_id}]"),
-                "case {:?}: {what} must be worded for the identifiers the request carried, got \
+                format!("CredentialProvider [{provider_id}] not found in pool [{pool_id}]"),
+                "case {:?}: {what} must name the ids the identifiers resolve to, got \
                  {answered:?}",
                 row.case
             );
