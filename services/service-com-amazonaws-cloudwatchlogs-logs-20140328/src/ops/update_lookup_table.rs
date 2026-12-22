@@ -6,8 +6,10 @@
 //! body — applies the description and KMS key the request named, and hands back the table's
 //! ARN and the instant of the write. A request naming both content sources or neither, a CSV
 //! body it cannot read, a `queryId` naming no completed or cancelled query, a `kmsKeyId` that
-//! is not a KMS key's or that names a key CloudWatch Logs may not use to encrypt THIS table
-//! ([`crate::state::kms_key_reference`], [`crate::state::kms_key_grant`]), or an ARN no table
+//! is not a KMS key's, one KMS refuses the data key this table's content would be sealed under
+//! ([`crate::state::kms_key_reference::data_key_refusal_for`], whose refusal is relayed in
+//! KMS's own words) or one whose key policy does not let CloudWatch Logs encrypt THIS table
+//! ([`crate::state::kms_key_grant`]), or an ARN no table
 //! of this account is stored under writes nothing and is refused. This is the ONLY file to
 //! touch for this operation.
 //!
@@ -295,13 +297,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Re-keying the table is a KMS operation on the NEW key, so whether CloudWatch Logs
-        // MAY perform it is decided by that key's own policy and by what KIND of key it is —
-        // both read where KMS holds them, with no lock held. A key the policy does not grant
-        // this service for THIS table could never encrypt it, so the table is left on the key
-        // and the rows it already had.
+        // MAY perform it is decided by that key itself and by its own policy — both read where
+        // KMS holds them, with no lock held. The key is validated by asking KMS for the data
+        // key the table's content would be sealed under, so whatever KMS refuses that call for
+        // is relayed in this service's clause for a key it could not validate
+        // ([`crate::state::kms_key_reference::data_key_refusal_for`]); a key the policy does
+        // not grant this service for THIS table could never encrypt it either. In both cases
+        // the table is left on the key and the rows it already had.
         if let Some(Some(kms_key_id)) = kms_key_update.as_ref() {
             if let Some(message) =
-                crate::state::kms_key_reference::key_usage_refusal_for(ctx, &region, kms_key_id)
+                crate::state::kms_key_reference::data_key_refusal_for(ctx, &region, kms_key_id)
                     .await
             {
                 return Err(invalid(message));

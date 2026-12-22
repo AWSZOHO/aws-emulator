@@ -27,6 +27,15 @@
 //! encryption key does. A key KMS reports as performing anything else is refused with
 //! [`INVALID_KEY_USAGE_MESSAGE`].
 //!
+//! Some operations do not READ that question off the key's metadata but PUT it to KMS as the
+//! very call the encryption needs — asking for the data key the resource's content would be
+//! sealed under — and answer what KMS refuses that call with
+//! ([`data_key_refusal_for`]): the key's kind, its state and an identifier KMS holds no key for
+//! are then one answer, stated by KMS, and it is relayed inside this service's own clause
+//! ([`failed_to_validate_message`]) rather than reworded here. An answer that is not KMS judging
+//! the key — no KMS to call, a call it does not serve, an authorization refusal, which is the
+//! separate question below — relays nothing.
+//!
 //! A key is resolved through the endpoint the request reached, and a KMS key ARN addresses one
 //! key in one Region, so a key ARN naming another Region names no key findable here
 //! ([`names_another_region`]) — it is the first condition, decided from the identifier alone,
@@ -302,23 +311,93 @@ pub async fn refusal_for(
     }
 }
 
-/// `Some(`[`INVALID_KEY_USAGE_MESSAGE`]`)` when KMS reports the key `kms_key_id` names as one
-/// that performs some other cryptography than symmetric encryption, and `None` for every other
-/// answer.
+/// The clause a relayed KMS validation failure is introduced by: what CloudWatch Logs could
+/// not do — validate the key the request named — and the key it names, so the caller sees which
+/// identifier the rest of the sentence is about.
+const FAILED_TO_VALIDATE_PREFIX: &str = "Failed to validate KMS key";
+
+/// The codes that are the in-process TRANSPORT's own refusal rather than an answer from KMS:
+/// this emulator holds no KMS at the endpoint that was called, or more than one of its services
+/// claims it. Either way the call reached no KMS, so it says nothing about the key.
+const TRANSPORT_REFUSALS: [&str; 2] = ["UnknownService", "AmbiguousService"];
+
+/// The codes an answer that is not KMS judging the KEY carries: a data-key call no KMS of this
+/// emulator serves, and the two authorization classes — whether the caller may USE the key is
+/// the question [`super::kms_key_grant`] asks, and the operations answer it in their own words,
+/// so an authorization refusal of this call is not relayed as something wrong with the key.
+const UNSTATED_CODES: [&str; 3] = [
+    "NotImplemented",
+    "AccessDeniedException",
+    "NotAuthorizedException",
+];
+
+/// The length of the data key asked for, the one every AWS service seals data under: a 256-bit
+/// AES key (`smithy_query(query="shape",shape="DataKeySpec")`). Which length is asked for does
+/// not change whether the key can wrap one, which is the question being put.
+const VALIDATION_DATA_KEY_SPEC: ::aws_sdk_kms::types::DataKeySpec =
+    ::aws_sdk_kms::types::DataKeySpec::Aes256;
+
+/// `Some(message)` when KMS refuses to generate a data key under the key `kms_key_id` names, as
+/// the refusal to answer the caller with; `None` when it generates one, and for every answer
+/// that is not KMS judging the key ([`UNSTATED_CODES`], [`TRANSPORT_REFUSALS`], a fault that
+/// reached no answer), which establishes nothing (see the module docs).
 ///
-/// This is the gate on its own, for an operation that binds a resource's data to a key without
-/// resolving the identifier against KMS otherwise: a key KMS does not report on establishes
-/// nothing here, so only a key it DOES report, of another kind, is refused.
-pub async fn key_usage_refusal_for(
+/// This is how a resource whose data is sealed under a data key the named CMK wraps validates
+/// that key: the question is not read off the key's metadata but PUT to KMS as the very
+/// operation the encryption needs, so whatever KMS refuses it for — the key's kind, its state,
+/// an identifier it holds no key for — is one answer, and the sentence KMS stated is relayed
+/// inside this service's own clause ([`failed_to_validate_message`]) rather than reworded here.
+pub async fn data_key_refusal_for(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kms_key_id: &str,
 ) -> Option<String> {
-    matches!(
-        usability(ctx, region, kms_key_id).await,
-        KeyUsability::NotEncryptDecrypt
-    )
-    .then(|| INVALID_KEY_USAGE_MESSAGE.to_string())
+    let narrowed = ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION);
+    let client = callback_client!(aws_sdk_kms, ctx.callback(), "kms", narrowed);
+    let error = client
+        .generate_data_key()
+        .key_id(kms_key_id)
+        .key_spec(VALIDATION_DATA_KEY_SPEC)
+        .send()
+        .await
+        .err()?;
+    let stated = stated_refusal(&error)?;
+    Some(failed_to_validate_message(kms_key_id, &stated))
+}
+
+/// The sentence a relayed KMS validation failure is answered as: the clause naming what could
+/// not be validated and the key it is about, then the refusal KMS itself stated.
+///
+/// AWS's own relay ends in the identifier of the KMS answer it wraps, which belongs to that one
+/// call rather than to the class of failure, so nothing of the kind is appended here.
+#[must_use]
+pub fn failed_to_validate_message(kms_key_id: &str, stated: &str) -> String {
+    format!("{FAILED_TO_VALIDATE_PREFIX} '{kms_key_id}': {stated}")
+}
+
+/// The sentence KMS stated about the key in refusing the data-key call, or `None` when the
+/// answer is not KMS judging the key at all — so a refusal is only ever relayed on an answer
+/// KMS gave about it.
+fn stated_refusal(
+    error: &::aws_smithy_runtime_api::client::result::SdkError<
+        ::aws_sdk_kms::operation::generate_data_key::GenerateDataKeyError,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >,
+) -> Option<String> {
+    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
+
+    let code = ProvideErrorMetadata::code(error)?;
+    if TRANSPORT_REFUSALS.contains(&code) || UNSTATED_CODES.contains(&code) {
+        ::tracing::debug!(
+            code,
+            "the KMS data-key call said nothing about the key this request names, so the key is \
+             not judged"
+        );
+        return None;
+    }
+    ProvideErrorMetadata::message(error)
+        .filter(|message| !message.is_empty())
+        .map(str::to_string)
 }
 
 /// Whether the key KMS reported is ENABLED, the one state its data keys can be used in: every

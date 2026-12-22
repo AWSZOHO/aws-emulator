@@ -6,9 +6,10 @@
 //! it minted for the table and the instant it was created — refusing a request that names
 //! both content sources or neither, a CSV body it cannot read or whose header row declares
 //! the same column name twice, a `queryId` naming no completed or cancelled query, a
-//! `kmsKeyId` that is not a KMS key's or that names a key CloudWatch Logs may not use to
-//! encrypt THIS table ([`crate::state::kms_key_reference`], [`crate::state::kms_key_grant`]),
-//! a name the account
+//! `kmsKeyId` that is not a KMS key's, one KMS refuses the data key this table's content
+//! would be sealed under ([`crate::state::kms_key_reference::data_key_refusal_for`], whose
+//! refusal is relayed in KMS's own words) or one whose key policy does not let CloudWatch
+//! Logs encrypt THIS table ([`crate::state::kms_key_grant`]), a name the account
 //! already holds a table under, or a create that would grow the account's table store past
 //! the emulator's own ceilings — on the number of tables it holds, and on the bytes of CSV
 //! content they hold between them. This is the ONLY file to touch for this operation.
@@ -277,13 +278,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let arn = crate::state::lookup_table_arn(&region, &input.lookup_table_name);
 
         // Encrypting the table's data is a KMS operation, so whether CloudWatch Logs MAY
-        // perform it under the named key is decided by the KEY's own policy and by what KIND
-        // of key it is — both read where KMS holds them, with no lock held. A key the policy
-        // does not grant this service for THIS table could never encrypt it, so the table is
-        // not created at all.
+        // perform it under the named key is decided by the KEY itself and by the KEY's own
+        // policy — both read where KMS holds them, with no lock held. The key is validated by
+        // asking KMS for the data key the table's content would be sealed under, so whatever
+        // KMS refuses that call for is relayed in this service's clause for a key it could not
+        // validate ([`crate::state::kms_key_reference::data_key_refusal_for`]); a key the
+        // policy does not grant this service for THIS table could never encrypt it either. In
+        // both cases the table is not created at all.
         if let Some(kms_key_id) = input.kms_key_id.as_deref() {
             if let Some(message) =
-                crate::state::kms_key_reference::key_usage_refusal_for(ctx, &region, kms_key_id)
+                crate::state::kms_key_reference::data_key_refusal_for(ctx, &region, kms_key_id)
                     .await
             {
                 return Err(invalid(message));
