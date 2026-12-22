@@ -213,18 +213,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.apply_due_transitions(now);
         let table = store.table_for_policy_mut(&resource).map_err(lift)?;
         let slot = table.policy_slot_mut(&resource).map_err(lift)?;
-        // The hold the newest policy write leaves on the resource, exactly as the attach
-        // path states it ([`crate::state::ResourcePolicySlot::update_pending`]): a removal
-        // asked for while that write is still being applied is refused rather than carried
-        // out, so the revision in flight is the one that settles.
-        if slot.update_pending(now) {
-            return Err(DeleteResourcePolicyErrorModeled::ResourceInUseException(
-                ResourceInUseException {
-                    message: Some(crate::state::pending_policy_update_message(&resource.table)),
-                },
-            )
-            .into());
-        }
+        // The propagation of the write the resource already carries is a property of what a
+        // READ reports ([`crate::state::ResourcePolicySlot::visible`]), never a lock on the
+        // resource: this removal is decided on the revision the writes have left, exactly as
+        // the attach path decides its own.
+        //
         // "When you provide an expected revision ID, if the revision ID of the existing
         // policy on the resource doesn't match or if there's no policy attached to the
         // resource, the request will fail and return a PolicyNotFoundException"

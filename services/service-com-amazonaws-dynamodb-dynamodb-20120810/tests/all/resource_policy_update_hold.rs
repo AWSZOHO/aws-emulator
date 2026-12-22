@@ -1,43 +1,53 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The HOLD a resource-based policy write leaves on the resource it was made against.
+//! What a resource-based policy write that is STILL PROPAGATING does to the next change of
+//! the same resource.
 //!
-//! RULE under test: while the newest resource-based policy write on a resource has not been
-//! applied yet — the span between the write landing and the revision it left coming into
-//! force, which is the same span an eventually consistent read lags by ("`PutResourcePolicy`
-//! is an asynchronous operation", "the policy application is eventually consistent") — that
-//! resource is one "that was already being updated… wait for the ongoing update to complete
-//! and attempt the request again" (the `ResourceInUseException` doc, the error both
-//! `PutResourcePolicy` and `DeleteResourcePolicy` model). So every further change to it is
-//! refused with HTTP 400 `ResourceInUseException` and ONE sentence naming the table the held
-//! resource belongs to, and nothing of the refused call is applied: a second put, a replacing
-//! put and a delete of the policy, and the `DeleteTable` that would destroy the table
-//! carrying it — which keeps serving its items meanwhile. Once the hold lapses the identical
-//! calls are served.
+//! RULE under test: the span between a policy write landing on a resource and the revision it
+//! left coming into force is a property of what a READ reports — "`PutResourcePolicy` is an
+//! asynchronous operation. If you issue a `GetResourcePolicy` request immediately after a
+//! `PutResourcePolicy` request, DynamoDB might return your previous policy, if there was one,
+//! or return the `PolicyNotFoundException`" (the `PutResourcePolicy` doc) — and it is NOT a
+//! lock on the resource. Every further change is decided on the revision the WRITES have left
+//! on it: a further attach, a removal, and the deletion of the table carrying the policy are
+//! served inside that span, and a conditional one is answered on its `ExpectedRevisionId`
+//! against that stored revision — "if the revision ID of the existing policy on the resource
+//! doesn't match or if there's no policy attached to the resource, your request will be
+//! rejected with a `PolicyNotFoundException`" (`PutResourcePolicy$ExpectedRevisionId`).
+//! `ResourceInUseException` states the resource's OWN availability instead — "You attempted to
+//! recreate an existing table. You tried to delete a table currently in the CREATING state"
+//! (the `ResourceInUseException` doc) — which the table's status decides.
 //!
-//! The rows span what the rule generalises over: WHICH change is attempted (remove the
-//! policy, re-attach the same document, attach a different one, delete the table), and WHICH
-//! of the two resources a policy attaches to carries the held write (a table and that table's
-//! stream, each holding its own writes).
+//! The rows span what the rule generalises over: WHICH change follows the propagating write
+//! (remove the policy, re-attach the same document, attach a different one, delete the table),
+//! WHICH of the two resources a policy attaches to carries it (a table and that table's
+//! stream, each holding its own writes), and — for the conditional calls — WHICH expectation
+//! the request states (a revision nothing minted, and `NO_POLICY` against a resource that does
+//! carry one). Each refusal is driven twice, once inside the propagation span and once after
+//! it has settled, and both have to answer the same: a decision that moved with the
+//! propagation would differ between the two.
 //!
 //! Driven over the wire (`POST /` with `X-Amz-Target: DynamoDB_20120810.<Operation>`) through
-//! the same `MultiServiceRouter` the emulator's front doors use, and every assertion reads
-//! the outcome back through the service's own readers.
+//! the same `MultiServiceRouter` the emulator's front doors use, and every assertion reads the
+//! outcome back through the service's own readers. Nothing sleeps for a span: the waits poll
+//! for the CONDITION under a generous deadline.
 
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{
-    call, describe_when_active, emulator, error_code, message, ok, POLL_INTERVAL, REGION,
-};
+use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok, POLL_INTERVAL};
 
-/// How long a poll for the hold to lapse may take before the test calls it a defect:
-/// generously more than the span itself, so a loaded or slow host is not one.
-const LAPSE_DEADLINE: Duration = Duration::from_secs(60);
+/// How long a poll for a propagating write to come into force may take before the suite calls
+/// it a defect: generously more than the span itself, so a loaded or slow host is not one.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 
-/// The item every row's table holds, so a refused `DeleteTable` can be shown to have
+/// The fixed opening of every `PolicyNotFoundException` message, written out here rather than
+/// read off the crate under test: the WORDING is what these rows hold the service to.
+const POLICY_NOT_FOUND_PREFIX: &str = "Resource-based policy not found for the provided ResourceArn: ";
+
+/// The item every row's table holds, so a served `DeleteTable` can be told apart from one that
 /// destroyed nothing.
 fn kept_item() -> Value {
     json!({"id": {"S": "kept"}, "n": {"N": "7"}})
@@ -88,7 +98,108 @@ async fn policy_table(router: &MultiServiceRouter, name: &str) -> (String, Strin
     )
 }
 
-/// Which change one row attempts while the resource is held.
+/// The ARN of the resource a row writes its policy against — the table, or that table's
+/// stream — asserting the table reports the stream ARN a policy attaches to.
+fn policy_resource(case: &str, on_stream: bool, table_arn: String, stream_arn: String) -> String {
+    if on_stream {
+        assert!(
+            !stream_arn.is_empty(),
+            "case {case:?}: the table reports the stream ARN a policy attaches to"
+        );
+        stream_arn
+    } else {
+        table_arn
+    }
+}
+
+/// The actions the one statement of a read document states, in either spelling the IAM
+/// grammar admits for a single-valued element: the store holds such an element in its
+/// canonical form, so one action reads back as the value itself rather than as a list of one.
+fn stated_actions(case: &str, read: &Value) -> Vec<String> {
+    let text = read["Policy"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the read reports a policy document, got {read}"));
+    let document: Value = serde_json::from_str(text).unwrap_or_else(|error| {
+        panic!("case {case:?}: the reported document must be JSON, got {error} for {text}")
+    });
+    match &document["Statement"][0]["Action"] {
+        Value::String(one) => vec![one.clone()],
+        Value::Array(values) => values
+            .iter()
+            .map(|value| value.as_str().unwrap_or_default().to_string())
+            .collect(),
+        other => panic!("case {case:?}: a statement states the actions it grants, got {other}"),
+    }
+}
+
+/// The `RevisionId` a policy write reported, held to the form the member takes.
+fn revision_id(case: &str, body: &Value) -> String {
+    let reported = body["RevisionId"].as_str().unwrap_or_default().to_string();
+    assert!(
+        !reported.is_empty()
+            && reported.len() <= 255
+            && reported.chars().all(|digit| digit.is_ascii_digit()),
+        "case {case:?}: a revision id is 1..255 decimal digits, got {reported:?}"
+    );
+    reported
+}
+
+/// Wait for the write that left `revision` to come into force, which is the instant an
+/// eventually consistent read starts reporting it: polled for the CONDITION, never slept out,
+/// so a slow host only makes the loop go round again.
+async fn propagation_settled(router: &MultiServiceRouter, case: &str, arn: &str, revision: &str) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (_, read) = call(router, "GetResourcePolicy", json!({"ResourceArn": arn})).await;
+        if read["RevisionId"].as_str() == Some(revision) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the write to come into force as revision {revision}, last \
+             {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Wait for the resource `arn` to report no policy at all, which is what a served removal
+/// leaves behind once its propagation has fallen due.
+async fn policy_gone(router: &MultiServiceRouter, case: &str, arn: &str) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = call(router, "GetResourcePolicy", json!({"ResourceArn": arn})).await;
+        if (status, error_code(&body).as_str()) == (400, "PolicyNotFoundException") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the removal to leave the resource without a policy, last \
+             {status} with {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Wait for the table `name` to be gone, which is what a served `DeleteTable` leaves behind.
+async fn table_gone(router: &MultiServiceRouter, case: &str, name: &str) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = call(router, "DescribeTable", json!({"TableName": name})).await;
+        if (status, error_code(&body).as_str()) == (400, "ResourceNotFoundException") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the accepted delete to destroy the table, last {status} with \
+             {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Which change one row of the first table makes while the resource's newest write is still
+/// propagating.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
     /// Remove the policy the resource carries.
@@ -97,7 +208,7 @@ enum Change {
     Reattach,
     /// Attach a different document.
     Replace,
-    /// Delete the table the held resource belongs to.
+    /// Delete the table the written resource belongs to.
     DeleteTable,
 }
 
@@ -122,80 +233,49 @@ impl Change {
     }
 }
 
-/// One served row: the resource whose policy write holds it, and the change that runs into
-/// the hold.
+/// One row of the first table: the resource whose policy write is propagating, and the change
+/// made while it is.
 struct Row {
     case: &'static str,
-    /// The table the row works on, one per row so the rows cannot hold each other up.
+    /// The table the row works on, one per row so the rows cannot interfere.
     table: &'static str,
-    /// Whether the held write was made against the table's stream rather than the table.
+    /// Whether the propagating write was made against the table's stream rather than the table.
     on_stream: bool,
-    /// The change attempted inside the hold.
+    /// The change made inside the propagation span.
     change: Change,
 }
 
-/// The `RevisionId` a policy write reported, held to the form the member takes.
-fn revision_id(case: &str, body: &Value) -> String {
-    let reported = body["RevisionId"].as_str().unwrap_or_default().to_string();
-    assert!(
-        !reported.is_empty()
-            && reported.len() <= 255
-            && reported.chars().all(|digit| digit.is_ascii_digit()),
-        "case {case:?}: a revision id is 1..255 decimal digits, got {reported:?}"
-    );
-    reported
-}
-
-/// Wait for the hold to lapse, which is the instant the revision the write left becomes the
-/// one an eventually consistent read reports: polled for the CONDITION, never slept out, so a
-/// slow host only makes the loop go round again.
-async fn hold_lapsed(router: &MultiServiceRouter, case: &str, arn: &str, revision: &str) {
-    let deadline = Instant::now() + LAPSE_DEADLINE;
-    loop {
-        let (_, read) = call(router, "GetResourcePolicy", json!({"ResourceArn": arn})).await;
-        if read["RevisionId"].as_str() == Some(revision) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected the write to come into force as revision {revision}, last \
-             {read}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
-
 #[tokio::test]
-async fn a_policy_write_still_being_applied_holds_every_further_change() {
+async fn a_policy_write_still_propagating_holds_no_further_change() {
     let router = emulator();
 
     let rows: [Row; 5] = [
         Row {
-            case: "the policy removed inside the hold",
+            case: "the policy removed inside the span",
             table: "PolicyHoldRemove",
             on_stream: false,
             change: Change::Remove,
         },
         Row {
-            case: "the same document re-attached inside the hold",
+            case: "the same document re-attached inside the span",
             table: "PolicyHoldReattach",
             on_stream: false,
             change: Change::Reattach,
         },
         Row {
-            case: "a different document attached inside the hold",
+            case: "a different document attached inside the span",
             table: "PolicyHoldReplace",
             on_stream: false,
             change: Change::Replace,
         },
         Row {
-            case: "the table deleted inside the hold",
+            case: "the table deleted inside the span",
             table: "PolicyHoldDeleteTable",
             on_stream: false,
             change: Change::DeleteTable,
         },
         Row {
-            case: "the stream's own policy replaced inside its hold",
+            case: "the stream's own policy replaced inside its span",
             table: "PolicyHoldStream",
             on_stream: true,
             change: Change::Replace,
@@ -205,33 +285,22 @@ async fn a_policy_write_still_being_applied_holds_every_further_change() {
     for row in rows {
         let case = row.case;
         let (table_arn, stream_arn) = policy_table(&router, row.table).await;
-        let arn = if row.on_stream {
-            assert!(
-                !stream_arn.is_empty(),
-                "case {case:?}: the table reports the stream ARN a policy attaches to"
-            );
-            stream_arn
+        let arn = policy_resource(case, row.on_stream, table_arn, stream_arn);
+        let attached_action = if row.on_stream {
+            "dynamodb:GetRecords"
         } else {
-            table_arn
+            "dynamodb:GetItem"
         };
-        let attached = document(
-            if row.on_stream {
-                "dynamodb:GetRecords"
-            } else {
-                "dynamodb:GetItem"
-            },
-            &arn,
-        );
-        let other = document(
-            if row.on_stream {
-                "dynamodb:DescribeStream"
-            } else {
-                "dynamodb:Query"
-            },
-            &arn,
-        );
+        let other_action = if row.on_stream {
+            "dynamodb:DescribeStream"
+        } else {
+            "dynamodb:Query"
+        };
+        let attached = document(attached_action, &arn);
+        let other = document(other_action, &arn);
 
-        // The write that holds the resource: accepted, and reporting the revision it left.
+        // The write whose application is still outstanding: accepted, and reporting the
+        // revision it left on the resource.
         let written = ok(
             &router,
             "PutResourcePolicy",
@@ -240,56 +309,7 @@ async fn a_policy_write_still_being_applied_holds_every_further_change() {
         .await;
         let revision = revision_id(case, &written);
 
-        // THE DIVERGENCE: inside that hold, the change is refused rather than applied.
-        let (status, refused) = call(
-            &router,
-            row.change.operation(),
-            row.change.body(row.table, &arn, &attached, &other),
-        )
-        .await;
-        assert_eq!(
-            (status, error_code(&refused).as_str()),
-            (400, "ResourceInUseException"),
-            "case {case:?}: expected the held resource to refuse {}, got {status} with {refused}",
-            row.change.operation()
-        );
-        let expected = format!(
-            "Attempt to change a resource which is still in use: Table is pending previous \
-             resource-based policy update: {}",
-            row.table
-        );
-        let stated = message(&refused);
-        assert_eq!(
-            stated, expected,
-            "case {case:?}: expected the message {expected:?}, got {stated:?}"
-        );
-
-        // Nothing of the refused call was applied: the table is there, ACTIVE, and still
-        // serving the item it holds.
-        let described = ok(&router, "DescribeTable", json!({"TableName": row.table})).await;
-        assert_eq!(
-            described["Table"]["TableStatus"],
-            json!("ACTIVE"),
-            "case {case:?}: a refused change leaves the table ACTIVE, got {described}"
-        );
-        let read = ok(
-            &router,
-            "GetItem",
-            json!({
-                "TableName": row.table,
-                "Key": {"id": {"S": "kept"}},
-                "ConsistentRead": true,
-            }),
-        )
-        .await;
-        assert_eq!(
-            read["Item"],
-            kept_item(),
-            "case {case:?}: a refused change destroys no item, got {read}"
-        );
-
-        // ...and once the hold lapses the identical call is served.
-        hold_lapsed(&router, case, &arn, &revision).await;
+        // Inside that span, the change is SERVED: the propagation is a read's lag, not a hold.
         let (status, served) = call(
             &router,
             row.change.operation(),
@@ -298,54 +318,235 @@ async fn a_policy_write_still_being_applied_holds_every_further_change() {
         .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected {} to be served once the hold lapsed, got {status} with \
-             {served}",
+            "case {case:?}: expected {} to be served while the previous write propagates, got \
+             {status} with {served}",
             row.change.operation()
         );
-        if row.change == Change::DeleteTable {
-            assert_eq!(
-                served["TableDescription"]["TableStatus"],
-                json!("DELETING"),
-                "case {case:?}: the accepted delete reports the table going, got {served}"
-            );
-        } else {
-            revision_id(case, &served);
+
+        // ...and what it asked for really happened, read back through this service's own
+        // readers once the change it made has itself come into force.
+        match row.change {
+            Change::Remove => {
+                assert_eq!(
+                    revision_id(case, &served),
+                    revision,
+                    "case {case:?}: a removal reports the revision it removed, got {served}"
+                );
+                policy_gone(&router, case, &arn).await;
+            }
+            Change::Reattach => {
+                assert_eq!(
+                    revision_id(case, &served),
+                    revision,
+                    "case {case:?}: re-attaching the stored document reports the revision the \
+                     resource already carries, got {served}"
+                );
+                propagation_settled(&router, case, &arn, &revision).await;
+            }
+            Change::Replace => {
+                let replaced = revision_id(case, &served);
+                assert_ne!(
+                    replaced, revision,
+                    "case {case:?}: a different document is a new revision, got {served}"
+                );
+                propagation_settled(&router, case, &arn, &replaced).await;
+                let read = ok(&router, "GetResourcePolicy", json!({"ResourceArn": &arn})).await;
+                assert_eq!(
+                    stated_actions(case, &read),
+                    vec![other_action.to_string()],
+                    "case {case:?}: the document the served attach left is the one in force, got \
+                     {read}"
+                );
+            }
+            Change::DeleteTable => {
+                assert_eq!(
+                    served["TableDescription"]["TableStatus"],
+                    json!("DELETING"),
+                    "case {case:?}: the accepted delete reports the table going, got {served}"
+                );
+                table_gone(&router, case, row.table).await;
+            }
         }
     }
 }
 
+/// What a conditional call states as its `ExpectedRevisionId`.
+#[derive(Clone, Copy)]
+enum Expectation {
+    /// A revision id of the right form that no write on this resource ever minted.
+    Unminted,
+    /// `NO_POLICY`, which asks for the ABSENCE of a policy on a resource that carries one.
+    NoPolicy,
+}
+
+/// One row of the conditional table: the resource carrying the propagating write, the call
+/// made against it, and the expectation that call states.
+struct Conditioned {
+    case: &'static str,
+    table: &'static str,
+    on_stream: bool,
+    /// The conditional call: a further attach, or the removal of the policy.
+    operation: &'static str,
+    expectation: Expectation,
+}
+
 #[tokio::test]
-async fn a_policy_that_arrives_with_the_table_holds_nothing() {
+async fn a_conditional_call_inside_the_span_is_decided_on_the_stored_revision() {
     let router = emulator();
-    let name = "PolicyHoldSeeded";
-    let arn = engine::emulator_arn("dynamodb", REGION, &format!("table/{name}"));
-    // "When you attach a resource-based policy while creating a table, the policy application
-    // is strongly consistent" (`CreateTable$ResourcePolicy`): nothing is being applied after
-    // such a create, so the table takes a policy change straight away.
-    ok(
+
+    let rows: [Conditioned; 3] = [
+        Conditioned {
+            case: "an attach naming a revision nothing minted",
+            table: "PolicyRevisionAttach",
+            on_stream: false,
+            operation: "PutResourcePolicy",
+            expectation: Expectation::Unminted,
+        },
+        Conditioned {
+            case: "an attach asking for no policy at all",
+            table: "PolicyRevisionNoPolicy",
+            on_stream: false,
+            operation: "PutResourcePolicy",
+            expectation: Expectation::NoPolicy,
+        },
+        Conditioned {
+            case: "a removal naming a revision nothing minted, on the stream's own policy",
+            table: "PolicyRevisionStream",
+            on_stream: true,
+            operation: "DeleteResourcePolicy",
+            expectation: Expectation::Unminted,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let (table_arn, stream_arn) = policy_table(&router, row.table).await;
+        let arn = policy_resource(case, row.on_stream, table_arn, stream_arn);
+        let attached = document(
+            if row.on_stream {
+                "dynamodb:GetRecords"
+            } else {
+                "dynamodb:GetItem"
+            },
+            &arn,
+        );
+        let written = ok(
+            &router,
+            "PutResourcePolicy",
+            json!({"ResourceArn": &arn, "Policy": &attached}),
+        )
+        .await;
+        let revision = revision_id(case, &written);
+
+        // A revision id of the modelled form that no write minted: the stored one with a digit
+        // appended, so it is never the revision the resource actually carries.
+        let expected_revision = match row.expectation {
+            Expectation::Unminted => format!("{revision}0"),
+            Expectation::NoPolicy => "NO_POLICY".to_string(),
+        };
+        let mut request = json!({
+            "ResourceArn": &arn,
+            "ExpectedRevisionId": &expected_revision,
+        });
+        if row.operation == "PutResourcePolicy" {
+            request["Policy"] = json!(&attached);
+        }
+
+        // The refusal names the revision the request asked for and the one the WRITES have
+        // left on the resource, which is what tells a stale revision from a policy that is
+        // not there.
+        let expected_message = format!(
+            "{POLICY_NOT_FOUND_PREFIX}Requested update for policy with revision id \
+             {expected_revision}, but the policy associated to target table {} has revision id \
+             {revision}.",
+            row.table
+        );
+
+        // Inside the propagation span: decided on the stored revision, so the modelled
+        // not-found refusal rather than the resource's availability.
+        let (status, refused) = call(&router, row.operation, request.clone()).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "PolicyNotFoundException"),
+            "case {case:?}: expected {} inside the span to be decided on the stored revision, got \
+             {status} with {refused}",
+            row.operation
+        );
+        let stated = message(&refused);
+        assert_eq!(
+            stated, expected_message,
+            "case {case:?}: expected the message {expected_message:?}, got {stated:?}"
+        );
+
+        // ...and the identical call answers the identical refusal once that write has come
+        // into force: the decision follows the stored revision, never the propagation.
+        propagation_settled(&router, case, &arn, &revision).await;
+        let (settled_status, settled) = call(&router, row.operation, request).await;
+        assert_eq!(
+            (settled_status, error_code(&settled), message(&settled)),
+            (status, error_code(&refused), stated),
+            "case {case:?}: the answer must not move with the propagation, got {settled_status} \
+             with {settled}"
+        );
+
+        // Nothing of either refused call was applied: the revision the accepted write left is
+        // still the one the resource carries.
+        let read = ok(&router, "GetResourcePolicy", json!({"ResourceArn": &arn})).await;
+        assert_eq!(
+            revision_id(case, &read),
+            revision,
+            "case {case:?}: a refused conditional call changes no revision, got {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_conditional_attach_naming_the_stored_revision_is_served_inside_the_span() {
+    let router = emulator();
+    let case = "an attach naming the revision the propagating write left";
+    let table = "PolicyRevisionMatched";
+    let (arn, _) = policy_table(&router, table).await;
+
+    let attached = document("dynamodb:GetItem", &arn);
+    let other_action = "dynamodb:Query";
+    let other = document(other_action, &arn);
+    let written = ok(
         &router,
-        "CreateTable",
-        json!({
-            "TableName": name,
-            "BillingMode": "PAY_PER_REQUEST",
-            "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
-            "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}],
-            "ResourcePolicy": document("dynamodb:GetItem", &arn),
-        }),
+        "PutResourcePolicy",
+        json!({"ResourceArn": &arn, "Policy": &attached}),
     )
     .await;
-    describe_when_active(&router, "seeded policy", name).await;
+    let revision = revision_id(case, &written);
 
+    // The positive control: the expectation the stored revision satisfies is served while that
+    // very write is still propagating, so what the rows above refuse is the EXPECTATION and
+    // not the propagation.
     let (status, served) = call(
         &router,
         "PutResourcePolicy",
-        json!({"ResourceArn": &arn, "Policy": document("dynamodb:Query", &arn)}),
+        json!({
+            "ResourceArn": &arn,
+            "Policy": &other,
+            "ExpectedRevisionId": &revision,
+        }),
     )
     .await;
     assert_eq!(
         status, 200,
-        "case a policy attached by the create: no application is in flight, so the next write \
-         is served, got {status} with {served}"
+        "case {case:?}: expected the satisfied expectation to be served, got {status} with \
+         {served}"
     );
-    revision_id("a policy attached by the create", &served);
+    let replaced = revision_id(case, &served);
+    assert_ne!(
+        replaced, revision,
+        "case {case:?}: the accepted attach is a new revision, got {served}"
+    );
+
+    propagation_settled(&router, case, &arn, &replaced).await;
+    let read = ok(&router, "GetResourcePolicy", json!({"ResourceArn": &arn})).await;
+    assert_eq!(
+        stated_actions(case, &read),
+        vec![other_action.to_string()],
+        "case {case:?}: the document the served attach left is the one in force, got {read}"
+    );
 }

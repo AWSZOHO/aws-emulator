@@ -384,6 +384,11 @@ impl AttachedPolicy {
 /// A policy that arrives WITH the table is applied at once instead, because "when you
 /// attach a resource-based policy while creating a table, the policy application is
 /// strongly consistent" (`CreateTable$ResourcePolicy`) — [`Self::seeded`].
+///
+/// That span is a property of what a READ reports and of nothing else: it is no lock on the
+/// resource, so a later WRITE — a further attach, a removal, or the deletion of the table
+/// carrying the policy — is decided on [`Self::stored`], the revision the writes have left,
+/// however recently the previous write landed.
 #[derive(Debug, Default)]
 pub struct ResourcePolicySlot {
     /// The revision the writes have left on the resource: what the next write reads and
@@ -422,18 +427,6 @@ impl ResourcePolicySlot {
             Some(due) if now < due => self.superseded.as_ref(),
             _ => self.stored.as_ref(),
         }
-    }
-
-    /// Whether the newest write on this slot is STILL BEING APPLIED at `now` — the window
-    /// between a policy write landing on the resource and its application falling due (see
-    /// the type docs), during which the resource is one "that was already being updated"
-    /// (the `ResourceInUseException` doc).
-    ///
-    /// Derived from the stored due instant, so nothing sleeps and no read writes: the hold
-    /// lapses by itself exactly when the revision the write left becomes the one in force,
-    /// which is the same instant [`Self::visible`] starts reporting it.
-    pub fn update_pending(&self, now: SystemTime) -> bool {
-        self.applied_at.is_some_and(|due| now < due)
     }
 
     /// Attach `policy` and report the revision id the resource now carries.
@@ -739,22 +732,6 @@ pub fn check_stream_policy_actions(policy: &AttachedPolicy) -> Result<(), Policy
 /// [`policy_revision_mismatch_message`].
 pub const POLICY_NOT_FOUND_PREFIX: &str =
     "Resource-based policy not found for the provided ResourceArn: ";
-
-/// How a change to a resource whose newest resource-based policy write has not been applied
-/// yet is refused: AWS's fixed sentence for "you tried to update a resource that was already
-/// being updated… wait for the ongoing update to complete and attempt the request again"
-/// (the `ResourceInUseException` doc), over the table the held resource belongs to — the one
-/// variable part, read from the request and from this store.
-///
-/// The same sentence whichever call is refused, because what it states is the hold rather
-/// than the call that ran into it: a further policy write on the resource, or the deletion of
-/// the table that carries it.
-pub fn pending_policy_update_message(table: &str) -> String {
-    format!(
-        "Attempt to change a resource which is still in use: Table is pending previous \
-         resource-based policy update: {table}"
-    )
-}
 
 /// The refusal of an UNCONDITIONED request for a policy that is not there: the fixed
 /// prefix and the `ResourceArn` the request sent, spelled as the request spelled it.

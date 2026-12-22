@@ -276,25 +276,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             crate::state::TableStatus::Active => {}
         }
-        // A policy write the table carries that is still being applied holds the table the
-        // same way an update in flight does — "you tried to update a resource that was
-        // already being updated… wait for the ongoing update to complete and attempt the
-        // request again" (the `ResourceInUseException` doc). The delete is refused rather
-        // than accepted, so the table stays ACTIVE and keeps serving its items while the
-        // revision in flight settles ([`crate::state::ResourcePolicySlot::update_pending`]).
-        // The refusal states the hold itself, in the one sentence every call that runs into
-        // it carries ([`crate::state::pending_policy_update_message`]): what stands in the
-        // way is the policy write in flight rather than anything this request got wrong. The
-        // hold is the table's own: the policy of its stream is that stream's resource,
-        // written and held in a slot of its own.
-        if table.resource_policy.update_pending(now) {
-            return Err(DeleteTableErrorModeled::ResourceInUseException(
-                ResourceInUseException {
-                    message: Some(crate::state::pending_policy_update_message(&name)),
-                },
-            )
-            .into());
-        }
+        // A policy write the table carries that is still propagating does NOT hold the
+        // table: that span is what a READ of the policy lags by
+        // ([`crate::state::ResourcePolicySlot::visible`]) and nothing about the table's own
+        // availability, which is what `ResourceInUseException` states ("You tried to delete a
+        // table currently in the CREATING state") and what the status walk above answers.
         // A Region that has just sourced a replica add cannot be deleted: the replica it
         // sourced is still catching up with it, so this table holds the copy the
         // replication group would lose ([`crate::state::sourced_replica_recently`]). The

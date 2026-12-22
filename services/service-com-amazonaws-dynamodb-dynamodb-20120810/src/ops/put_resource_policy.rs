@@ -296,20 +296,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // table can carry. A table whose deletion is already due is gone by the time
         // this lookup runs, and answers `ResourceNotFoundException` above.
         let slot = table.policy_slot_mut(&resource).map_err(lift)?;
-        // "You tried to update a resource that was already being updated… wait for the
-        // ongoing update to complete and attempt the request again" (the
-        // `ResourceInUseException` doc): the write this resource already carries is still
-        // being applied, so the resource takes no further policy change until that
-        // application falls due ([`crate::state::ResourcePolicySlot::update_pending`]). The
-        // refused call writes nothing, so the revision in flight is the one that settles.
-        if slot.update_pending(now) {
-            return Err(PutResourcePolicyErrorModeled::ResourceInUseException(
-                ResourceInUseException {
-                    message: Some(crate::state::pending_policy_update_message(&resource.table)),
-                },
-            )
-            .into());
-        }
+        // The propagation of the write this resource already carries is a property of what
+        // a READ reports ([`crate::state::ResourcePolicySlot::visible`]), never a lock on
+        // the resource: this write is decided on the revision the writes have left, however
+        // recently the previous one landed. `ResourceInUseException` is the resource's own
+        // availability — "you attempted to recreate an existing table. You tried to delete a
+        // table currently in the CREATING state" (the `ResourceInUseException` doc) — which
+        // the table status above answers.
+        //
         // "When you provide an expected revision ID, if the revision ID of the existing
         // policy on the resource doesn't match or if there's no policy attached to the
         // resource, your request will be rejected with a PolicyNotFoundException. To
