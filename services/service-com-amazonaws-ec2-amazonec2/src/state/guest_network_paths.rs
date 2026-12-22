@@ -12,7 +12,12 @@
 //!
 //! * the security groups on the two interfaces — the one the packet leaves and the one it
 //!   arrives at — which this crate decides in one place
-//!   ([`super::security_group_admission`]);
+//!   ([`super::security_group_admission`]), and which TRACK the connection: a group admits the
+//!   reply to a request it let through whatever its own rules for the other direction say;
+//! * the NETWORK ACLS of the two subnets, which this crate decides in one place
+//!   ([`super::network_acl_admission`]) and which do NOT track it: an ACL is read once per
+//!   direction per subnet boundary, so the reply to an admitted request is dropped where the
+//!   entries carrying it back do not admit it;
 //! * the FIREWALL ENDPOINT the route to that address names, where the VPC's route tables send
 //!   the traffic through one: "you use this to identify the firewall endpoint in the VPC route
 //!   tables, when you redirect traffic to it"
@@ -65,11 +70,12 @@ use ::service_common::firewall_endpoint_packets::{
 use ::service_common::posix_shell_volume::StreamSink;
 
 use super::guest_services::{GuestHttpResponse, GuestServer, served_by};
+use super::network_acl_admission::network_acl_admits;
 use super::security_group_admission::{
     group_admits_ingress, group_admits_outbound, PrefixListSources,
 };
 use super::{ComAmazonawsEc2Amazonec2State, InstanceStateName};
-use crate::ops::types::SecurityGroup;
+use crate::ops::types::{NetworkAclEntry, SecurityGroup};
 
 /// The protocol a connection a program opens carries, as a rule names it.
 pub const CONNECTION_PROTOCOL: &str = "tcp";
@@ -191,6 +197,15 @@ struct ReachableHost {
     /// when it names the machine rather than its address (the Amazon-provided DNS server
     /// resolves those names inside the VPC).
     dns_names: Vec<String>,
+    /// The SUBNET its interface sits in, which is the boundary a packet to it crosses: the
+    /// network ACL of that subnet is what decides the packet there, and two machines of ONE
+    /// subnet exchange packets that cross no such boundary at all
+    /// ([`GuestNetworkView::crosses_a_subnet_boundary`]).
+    subnet_id: String,
+    /// The entries of the network ACL in force on that subnet
+    /// ([`ComAmazonawsEc2Amazonec2State::subnet_network_acl_entries`]), and `None` for a subnet
+    /// this store holds no ACL for — which is filtered by nothing.
+    acl_entries: Option<Vec<NetworkAclEntry>>,
     /// The ports its guest is listening on ([`super::guest_services`]).
     listening: Vec<i32>,
     /// Whether what it is listening on is KNOWN at all
@@ -248,6 +263,14 @@ pub struct GuestNetworkView {
     /// to, which is what decides WHICH machine an address of that network names
     /// ([`Self::reached`]).
     source_vpc_id: String,
+    /// The SUBNET that interface sits in, and the empty string for a view of no machine at
+    /// all: the network ACL of that subnet decides the machine's own packets as they leave it
+    /// and as the replies to them come back.
+    source_subnet_id: String,
+    /// The entries of the network ACL in force on that subnet
+    /// ([`ComAmazonawsEc2Amazonec2State::subnet_network_acl_entries`]), and `None` for a subnet
+    /// this store holds no ACL for — which is filtered by nothing.
+    source_acl_entries: Option<Vec<NetworkAclEntry>>,
     /// The ids of the security groups on that interface, which a rule naming another security
     /// group as its source matches on.
     source_group_ids: Vec<String>,
@@ -539,9 +562,11 @@ impl GuestNetworkView {
     /// `http` where the program made one.
     ///
     /// The decisions are taken in the order the packet meets them: what the network between the
-    /// two carries, then the groups on the interface it leaves, then the firewall endpoints the
-    /// route sends it through, then the groups on the interface it arrives at, and last what is
-    /// listening there.
+    /// two carries, then the groups on the interface it leaves, then the NETWORK ACL of the
+    /// subnet it leaves, then the firewall endpoints the route sends it through, then the
+    /// network ACL of the subnet it arrives in, then the groups on the interface it arrives at,
+    /// then whether the REPLY is admitted back out of that subnet and into this one, and last
+    /// what is listening there.
     fn path_of(
         &self,
         reached: &ReachableHost,
@@ -576,6 +601,21 @@ impl GuestNetworkView {
                 ingress_admitted: None,
             };
         }
+        // The ADDRESS the packets are sent to, which is what the ACLs on the path compare
+        // against their entries' own ranges: a program may have named the machine by a DNS name
+        // the account's resolver answers, and a rule is written about addresses.
+        let destination = Self::addressed(reached, host);
+        // ... and the NETWORK ACL of the subnet they leave, which decides them as they cross
+        // that subnet's boundary. The packets left the interface and the subnet dropped them,
+        // so nothing of the other machine decided anything about them and nothing came back.
+        if !self.acl_admits_out(reached, &destination, port) {
+            return PathOutcome {
+                connection: GuestConnection::Dropped,
+                carried: true,
+                egress_admitted: false,
+                ingress_admitted: None,
+            };
+        }
         let packet = InspectedPacket {
             protocol: CONNECTION_PROTOCOL.to_string(),
             source: self.source_address.clone(),
@@ -601,6 +641,17 @@ impl GuestNetworkView {
                 }
             }
         }
+        // The NETWORK ACL of the subnet the packets arrive IN, which decides them as they cross
+        // that boundary — independently of the entry that let them out of their own subnet,
+        // because the two directions of two ACLs are four separate sets of rules.
+        if !self.acl_admits_in(reached, port) {
+            return PathOutcome {
+                connection: GuestConnection::Dropped,
+                carried: true,
+                egress_admitted: true,
+                ingress_admitted: Some(false),
+            };
+        }
         let ingress_admitted = reached.groups.iter().any(|group| {
             group_admits_ingress(
                 group,
@@ -611,16 +662,104 @@ impl GuestNetworkView {
                 &self.prefix_lists,
             )
         });
+        if !ingress_admitted {
+            return PathOutcome {
+                connection: GuestConnection::Dropped,
+                carried: true,
+                egress_admitted: true,
+                ingress_admitted: Some(false),
+            };
+        }
         PathOutcome {
-            connection: if ingress_admitted {
+            // A network ACL is STATELESS, so the REPLY is decided by rules of its own: it leaves
+            // the far subnet and arrives in this one, addressed to the port this machine's
+            // connection came FROM ([`EPHEMERAL_SOURCE_PORT`]). A reply those entries do not
+            // admit is dropped, so this machine never sees the connection accepted however
+            // widely the request itself was admitted — which is the whole difference between a
+            // network ACL and the security groups above, whose tracking of the connection lets
+            // the reply back whatever their own rules for the other direction say.
+            connection: if self.acl_admits_reply(reached, &destination) {
                 listening_answer(&reached.listening, reached.listening_is_known, port)
             } else {
                 GuestConnection::Dropped
             },
             carried: true,
             egress_admitted: true,
-            ingress_admitted: Some(ingress_admitted),
+            ingress_admitted: Some(true),
         }
+    }
+
+    /// Whether a packet of this machine's CROSSES a subnet boundary on its way to `reached` —
+    /// `false` for a machine in this one's own subnet.
+    ///
+    /// "A network ACL allows or denies specific inbound or outbound traffic at the subnet level"
+    /// (Amazon VPC User Guide, "Control subnet traffic with network access control lists"), so
+    /// what an ACL decides is traffic crossing the EDGE of the subnet it is associated with: two
+    /// machines of one subnet exchange packets that never reach that edge, and no entry of that
+    /// subnet's ACL is read against them in either direction. A view of no machine at all, and a
+    /// machine this store can place in no subnet, names no subnet to compare, so nothing is held
+    /// to be inside one.
+    fn crosses_a_subnet_boundary(&self, reached: &ReachableHost) -> bool {
+        self.source_subnet_id.is_empty()
+            || reached.subnet_id.is_empty()
+            || reached.subnet_id != self.source_subnet_id
+    }
+
+    /// Whether the network ACL of this machine's own subnet admits the packet LEAVING it for
+    /// `destination` on `port`.
+    fn acl_admits_out(&self, reached: &ReachableHost, destination: &str, port: u16) -> bool {
+        if !self.crosses_a_subnet_boundary(reached) {
+            return true;
+        }
+        self.source_acl_entries.as_deref().is_none_or(|entries| {
+            network_acl_admits(entries, true, CONNECTION_PROTOCOL, destination, port)
+        })
+    }
+
+    /// Whether the network ACL of `reached`'s subnet admits that packet ARRIVING there: its
+    /// other end is the address this machine sent from, and its port the one it was sent to.
+    fn acl_admits_in(&self, reached: &ReachableHost, port: u16) -> bool {
+        if !self.crosses_a_subnet_boundary(reached) {
+            return true;
+        }
+        reached.acl_entries.as_deref().is_none_or(|entries| {
+            network_acl_admits(
+                entries,
+                false,
+                CONNECTION_PROTOCOL,
+                &self.source_address,
+                port,
+            )
+        })
+    }
+
+    /// Whether the two subnets' ACLs admit the REPLY to that packet: out of `reached`'s subnet
+    /// towards this machine, and into this machine's own subnet from `destination` — both
+    /// addressed to the port this machine's connection came from, which is the port a reply to
+    /// it is sent to.
+    fn acl_admits_reply(&self, reached: &ReachableHost, destination: &str) -> bool {
+        if !self.crosses_a_subnet_boundary(reached) {
+            return true;
+        }
+        let out_of_the_far_subnet = reached.acl_entries.as_deref().is_none_or(|entries| {
+            network_acl_admits(
+                entries,
+                true,
+                CONNECTION_PROTOCOL,
+                &self.source_address,
+                EPHEMERAL_SOURCE_PORT,
+            )
+        });
+        out_of_the_far_subnet
+            && self.source_acl_entries.as_deref().is_none_or(|entries| {
+                network_acl_admits(
+                    entries,
+                    false,
+                    CONNECTION_PROTOCOL,
+                    destination,
+                    EPHEMERAL_SOURCE_PORT,
+                )
+            })
     }
 
     /// What ONE HTTP request this machine makes to `port` at `host` comes to.
@@ -922,6 +1061,11 @@ impl ComAmazonawsEc2Amazonec2State {
                 ReachableHost {
                     instance_id: instance.instance_id.clone(),
                     vpc_id: vpc.clone(),
+                    subnet_id: subnet.clone(),
+                    // The network ACL in force on the subnet its interface sits in, read through
+                    // the one place this crate resolves that
+                    // ([`Self::subnet_network_acl_entries`]).
+                    acl_entries: self.subnet_network_acl_entries(&subnet, &vpc),
                     network_interface_id: self
                         .primary_network_interface_of_instance(&instance.instance_id)
                         .and_then(|interface| interface.network_interface_id.clone()),
@@ -952,6 +1096,10 @@ impl ComAmazonawsEc2Amazonec2State {
                 .and_then(|interface| interface.network_interface_id.clone()),
             source_address: source.private_ip.clone(),
             source_vpc_id: source_vpc.clone(),
+            source_subnet_id: source_subnet.clone(),
+            // The network ACL in force on the machine's own subnet, which decides its packets
+            // as they leave that subnet and the replies as they come back into it.
+            source_acl_entries: self.subnet_network_acl_entries(&source_subnet, &source_vpc),
             source_groups: self.interface_groups(source),
             source_group_ids,
             // The ranges a rule whose source is a managed prefix list admits
@@ -1251,6 +1399,8 @@ mod tests {
         ReachableHost {
             instance_id: "i-0123456789abcdef0".to_string(),
             vpc_id: "vpc-0123456789abcdef0".to_string(),
+            subnet_id: "subnet-0123456789abcdef0".to_string(),
+            acl_entries: None,
             network_interface_id: Some("eni-0000000000000first".to_string()),
             addresses: vec!["10.0.1.10".to_string(), "10.0.1.20".to_string()],
             interface_of_address: BTreeMap::from([

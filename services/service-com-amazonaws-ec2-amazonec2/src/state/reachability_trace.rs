@@ -963,35 +963,23 @@ impl ComAmazonawsEc2Amazonec2State {
         peer: &PacketPeer,
         packet: &TracedPacket<'_>,
     ) -> Option<AclVerdict> {
-        let (acl_id, acl) = self
-            .network_acls
-            .iter()
-            .find(|(_, acl)| {
-                acl.associations
-                    .iter()
-                    .flatten()
-                    .any(|association| association.subnet_id.as_deref() == Some(subnet_id))
-            })
-            .or_else(|| {
-                self.network_acls.iter().find(|(_, acl)| {
-                    acl.vpc_id.as_deref() == Some(vpc_id) && acl.is_default == Some(true)
-                })
-            })?;
-        let mut entries: Vec<&NetworkAclEntry> = acl
-            .entries
-            .iter()
-            .flatten()
-            .filter(|entry| entry.egress.unwrap_or(false) == egress)
-            .collect();
-        entries.sort_by_key(|entry| entry.rule_number.unwrap_or(i32::MAX));
-        let matched = entries
-            .into_iter()
-            .find(|entry| acl_entry_matches(entry, peer, packet));
+        // Which ACL decides, and which of its entries — read through the one place this crate
+        // decides a network ACL's question ([`super::network_acl_admission`]), so a path
+        // analysis and the packets of a guest's own program cannot read one ACL two ways. The
+        // other end of a path can be a RANGE rather than one address, which is what the entry's
+        // own range is compared against here ([`PacketPeer::covered_by`]).
+        let (acl_id, acl) = self.subnet_network_acl(subnet_id, vpc_id)?;
+        let matched = first_matching_network_acl_entry(
+            acl.entries.as_deref().unwrap_or_default(),
+            egress,
+            packet.protocol,
+            packet.port,
+            &|block| peer.covered_by(block),
+        );
         Some(AclVerdict {
             acl_id: acl_id.clone(),
             entry: matched.cloned(),
-            admits: matched
-                .is_some_and(|entry| entry.rule_action.as_deref() == Some(RULE_ACTION_ALLOW)),
+            admits: network_acl_entry_admits(matched),
         })
     }
 
@@ -1007,41 +995,6 @@ impl ComAmazonawsEc2Amazonec2State {
             ..PathComponent::default()
         }
     }
-}
-
-/// Does the network ACL entry `entry` match the packet?
-///
-/// "The protocol number. A value of `-1` means all protocols"
-/// (`NetworkAclEntry$Protocol`), and an entry on a protocol with ports matches only inside the
-/// range it names ("the range of ports the rule applies to", `$PortRange`); the entry's CIDR
-/// block has to cover the other end of the packet ([`PacketPeer::covered_by`]).
-fn acl_entry_matches(
-    entry: &NetworkAclEntry,
-    peer: &PacketPeer,
-    packet: &TracedPacket<'_>,
-) -> bool {
-    let entry_protocol = entry.protocol.as_deref().unwrap_or(ALL_IP_PROTOCOLS);
-    if entry_protocol != ALL_IP_PROTOCOLS
-        && Some(entry_protocol)
-            != protocol_number(packet.protocol)
-                .map(|number| number.to_string())
-                .as_deref()
-    {
-        return false;
-    }
-    if let Some(port) = packet.port {
-        if let Some(range) = entry.port_range.as_ref() {
-            let from = range.from.unwrap_or(0);
-            let to = range.to.unwrap_or(MAX_PORT);
-            if !(from..=to).contains(&port) {
-                return false;
-            }
-        }
-    }
-    entry
-        .cidr_block
-        .as_deref()
-        .is_some_and(|block| peer.covered_by(block))
 }
 
 /// Does the route `route` name `target_id` as its target?

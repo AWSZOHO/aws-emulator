@@ -3149,6 +3149,12 @@ pub use guest_http_client::*;
 pub mod security_group_admission;
 pub use security_group_admission::*;
 
+/// Whether the NETWORK ACL of a subnet admits one packet crossing that subnet's boundary — the
+/// numbered, stateless, per-direction decision every reader of an ACL in this crate asks here. A
+/// SUBMODULE for the same reason [`image_usage_reports`] is one.
+pub mod network_acl_admission;
+pub use network_acl_admission::*;
+
 /// Whether a program inside one instance's guest can OPEN A CONNECTION to an address of the
 /// account's own network — the security groups on the two interfaces, the firewall endpoint the
 /// route sends the packets through, and what is listening there. A SUBMODULE for the same
