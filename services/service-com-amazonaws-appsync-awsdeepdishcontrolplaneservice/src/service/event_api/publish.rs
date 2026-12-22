@@ -18,6 +18,14 @@
 //! browser (`Origin` / `Sec-Fetch-Site`) check — and the request is read under one deadline
 //! and one body ceiling, both the core's, so a slow or oversized publisher cannot hold a
 //! connection permit open.
+//!
+//! Every answer this endpoint writes — the publish's own, and each refusal above — carries
+//! the id of the request it answers in the field every data-plane answer of this service
+//! names the request by ([`super::REQUEST_ID_FIELD`]), minted per request by the API's own
+//! data plane (`crate::state::EventDataPlane::mint_request_id`). It is what a client
+//! correlates a publish with what was logged about serving it, and what SDK and CLI tracing
+//! report the call by: an API carrying an `eventConfig.logConfig` writes the publish it ran
+//! into its own log group under that very id ([`super::logs`]).
 
 use ::std::future::Future;
 use ::std::pin::Pin;
@@ -90,13 +98,23 @@ async fn serve_connection(context: PlaneContext, in_flight: Arc<Semaphore>, conn
         let context = context.clone();
         let in_flight = Arc::clone(&in_flight);
         async move {
+            // The id of THIS request, minted by the API's own data plane before anything of
+            // the request is read, so every answer below — including one this endpoint
+            // refuses and a contained panic — names the request it is of.
+            let request_id = context.state.lock().event_data_plane.mint_request_id();
             // Every request's whole answer is driven through the core's panic containment,
             // because this socket is served by this module rather than by the front door's
             // router: there is no middleware layer to carry it.
             let facts = ::emulator_server::RequestFacts::from_request(&request);
-            Ok::<_, ::std::convert::Infallible>(
-                contained(facts, answer(context, in_flight, request)).await,
+            let answered = contained(
+                facts,
+                answer(context, in_flight, request, request_id.clone()),
             )
+            .await;
+            Ok::<_, ::std::convert::Infallible>(super::stamped_with_request_id(
+                answered,
+                &request_id,
+            ))
         }
     });
     if let Err(error) = ::hyper::server::conn::http1::Builder::new()
@@ -163,6 +181,7 @@ async fn answer(
     context: PlaneContext,
     in_flight: Arc<Semaphore>,
     request: ::http::Request<::hyper::body::Incoming>,
+    request_id: String,
 ) -> ::http::Response<Full<Bytes>> {
     let (parts, body) = request.into_parts();
     if let Some(refused) = refused_before_dispatch(&parts) {
@@ -185,7 +204,7 @@ async fn answer(
         let Ok(collected) = limited.collect().await else {
             return error_response(413, BAD_REQUEST_ERROR_TYPE, Some(BODY_TOO_LARGE));
         };
-        served_request(&context, &parts, &collected.to_bytes()).await
+        served_request(&context, &parts, &collected.to_bytes(), &request_id).await
     })
     .await;
     served
@@ -198,6 +217,7 @@ async fn served_request(
     context: &PlaneContext,
     parts: &::http::request::Parts,
     body: &[u8],
+    request_id: &str,
 ) -> ::http::Response<Full<Bytes>> {
     if parts.uri.path() != PUBLISH_PATH {
         return error_response(404, NOT_FOUND_ERROR_TYPE, Some(NO_SUCH_ROUTE));
@@ -215,8 +235,37 @@ async fn served_request(
         return error_response(400, BAD_REQUEST_ERROR_TYPE, Some(PUBLISH_CARRIES_EVENTS));
     };
     let auth = PresentedAuth::from_fields(&parts.headers);
+    // The clock this call's own latency is measured on, which is what its summary line states
+    // ([`super::logs`]).
+    let clock = ::std::time::Instant::now();
     match publish(context, &auth, channel, events).await {
-        Ok(outcome) => json_response(200, &outcome.answered()),
+        Ok(outcome) => {
+            let answered = json_response(200, &outcome.answered());
+            // What the API LOGS about the publish it just ran ([`super::logs`]), under the id
+            // this request is answered with: the events that came in, the ones that went out,
+            // and what the namespace refused the rest with.
+            let refused: Vec<&str> = outcome
+                .failed
+                .iter()
+                .filter_map(|event| event.get("message").and_then(Json::as_str))
+                .collect();
+            super::logs::delivered(
+                context,
+                &super::logs::Executed {
+                    request_id,
+                    operation: super::logs::PUBLISH_OPERATION,
+                    handler: super::logs::PUBLISH_HANDLER,
+                    channel: &plane::normalised_channel(channel),
+                    in_events: events.len(),
+                    out_events: outcome.successful.len(),
+                    errors: &refused,
+                    status: answered.status().as_u16(),
+                    latency: clock.elapsed(),
+                },
+            )
+            .await;
+            answered
+        }
         Err(refusal) => error_response(
             refusal.status(),
             refusal.error_type(),

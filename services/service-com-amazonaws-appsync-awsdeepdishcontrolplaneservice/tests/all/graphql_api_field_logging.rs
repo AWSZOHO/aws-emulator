@@ -12,9 +12,10 @@
 //! > request into the log group of that API, `/aws/appsync/apis/<apiId>`, with every record
 //! > stamped with that same id. WHICH records are written is what `fieldLogLevel` states: the
 //! > request-level records of the request as a whole whenever logging is configured, and
-//! > field-level records — "field-level tracing information" and "the generated
-//! > request/response functions that got resolved" — for EVERY field at `ALL`, for only "the
-//! > fields that are in error" at `ERROR`, and for none at `NONE`.
+//! > field-level records — "field-level tracing information", the field's own error where it
+//! > did not resolve, and "the generated request/response functions that got resolved" — for
+//! > EVERY field at `ALL`, for only "the fields that are in error" at `ERROR`, and for none at
+//! > `NONE`.
 //! > `excludeVerboseContent` excludes the sections carrying the context and the evaluated
 //! > templates "regardless of logging level". The group itself comes into existence with the
 //! > FIRST record the API writes into it — configuring logging names the role AppSync
@@ -45,6 +46,7 @@ const EXECUTION_SUMMARY: &str = "ExecutionSummary";
 const TRACING: &str = "Tracing";
 const REQUEST_MAPPING: &str = "RequestMapping";
 const RESPONSE_MAPPING: &str = "ResponseMapping";
+const FIELD_RUNTIME_ERROR: &str = "GraphQLFieldRuntimeError";
 
 /// The role every `logConfig` below names: the service role AppSync assumes to publish to
 /// CloudWatch Logs (`LogConfig$cloudWatchLogsRoleArn`).
@@ -283,6 +285,92 @@ async fn the_field_log_level_decides_which_fields_are_reported() {
                     "case {case:?}: a failed field's record carries the error, got {record}"
                 );
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_field_that_did_not_resolve_is_reported_as_a_field_runtime_error() {
+    /// One row: the level an API logs at, and whether the field that failed is reported with a
+    /// record of the field's OWN error at that level. Source: `LogConfig$fieldLogLevel`'s own
+    /// documentation, "the field-level errors and the generated request/response functions
+    /// that got resolved for error fields".
+    struct Row<'a> {
+        case: &'a str,
+        level: &'a str,
+        failed_field_reported: bool,
+    }
+    let rows: &[Row] = &[
+        Row {
+            case: "ALL, which reports every field",
+            level: "ALL",
+            failed_field_reported: true,
+        },
+        Row {
+            case: "ERROR, which reports the fields in error",
+            level: "ERROR",
+            failed_field_reported: true,
+        },
+        Row {
+            case: "NONE, which reports no field",
+            level: "NONE",
+            failed_field_reported: false,
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        let router = emulator();
+        let api = create_api(
+            &router,
+            &format!("runtime-error-{}", row.level).to_ascii_lowercase(),
+            Some(log_config(row.level, false)),
+        )
+        .await;
+        // Both fields of the class: the one whose resolver raises, and one that resolves.
+        for field in ["refused", "probe(msg: \"hello\")"] {
+            let (status, _, document) = post_graphql_answer(
+                case,
+                &api,
+                &json!({"query": format!("query {{ {field} }}")}),
+                &[("x-api-key", api.api_key.as_str())],
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the query is answered whatever the API logs, got {document}"
+            );
+        }
+        let records = delivered(&router, &api).await;
+        let failures: Vec<&Value> = records
+            .iter()
+            .filter(|record| record["logType"].as_str() == Some(FIELD_RUNTIME_ERROR))
+            .collect();
+        assert_eq!(
+            !failures.is_empty(),
+            row.failed_field_reported,
+            "case {case:?}: expected a {FIELD_RUNTIME_ERROR} record for the field that \
+             failed={}, got {records:?}",
+            row.failed_field_reported
+        );
+        // Every such record is of the field that FAILED, and names where that field sits —
+        // which is what a reader keyed on this type reports as having failed. The field that
+        // resolved has none, whatever else the level reports about it.
+        for failure in failures {
+            assert_eq!(
+                (
+                    failure["fieldName"].as_str(),
+                    failure["path"].clone(),
+                    failure["fieldInError"].as_bool(),
+                ),
+                (Some("refused"), json!(["refused"]), Some(true)),
+                "case {case:?}: expected the record of the field that failed, got {failure}"
+            );
+            assert!(
+                failure["errors"]
+                    .as_array()
+                    .is_some_and(|errors| !errors.is_empty()),
+                "case {case:?}: the record carries the field's own error, got {failure}"
+            );
         }
     }
 }
@@ -561,7 +649,15 @@ async fn delivered(router: &MultiServiceRouter, api: &GraphqlApi) -> Vec<Value> 
 }
 
 /// One CloudWatch Logs call over its `awsJson1_1` wire.
-async fn logs(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+///
+/// Shared with the suite that asserts what an EVENT API logs about a publish
+/// ([`crate::event_api_publish_request_id`]), so this crate's suites read one log store one
+/// way.
+pub(crate) async fn logs(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("https://logs.{REGION}.amazonaws.com/"))

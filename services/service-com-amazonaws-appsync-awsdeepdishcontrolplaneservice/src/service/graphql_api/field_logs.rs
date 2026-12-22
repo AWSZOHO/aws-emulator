@@ -24,7 +24,11 @@
 //!   (`smithy_query(query="doc",shape="LogConfig",member="fieldLogLevel")`):
 //!   * `NONE` — "No field-level logs are captured";
 //!   * `ERROR` — "for the fields that are in error": the field-level errors and "the
-//!     generated request/response functions that got resolved for error fields";
+//!     generated request/response functions that got resolved for error fields". So a
+//!     captured field that did NOT resolve has a record of its own failure
+//!     ([`FIELD_RUNTIME_ERROR_LOG_TYPE`]) beside the records of the functions that ran for
+//!     it, and a field that resolved has none — which is what lets a reader keyed on that
+//!     type (a dashboard, a metric filter, a subscription filter) see a resolver failing;
 //!   * `ALL` — "for all fields in the query": "Field-level tracing information" and "the
 //!     generated request/response functions that got resolved for each field".
 //!
@@ -84,6 +88,9 @@ pub const EXECUTION_SUMMARY_LOG_TYPE: &str = "ExecutionSummary";
 pub const TRACING_LOG_TYPE: &str = "Tracing";
 pub const REQUEST_MAPPING_LOG_TYPE: &str = "RequestMapping";
 pub const RESPONSE_MAPPING_LOG_TYPE: &str = "ResponseMapping";
+/// The record of the field's OWN failure: what a field that did not resolve put in the log
+/// group, told apart from the records of the functions that ran for it by this type alone.
+pub const FIELD_RUNTIME_ERROR_LOG_TYPE: &str = "GraphQLFieldRuntimeError";
 
 /// The `FieldLogLevel` values this module reads by name; the rest of them capture the fields
 /// `ERROR` does not ([`FieldLevel`]).
@@ -279,7 +286,8 @@ fn execution_summary(api_id: &str, served: &Served<'_>) -> Json {
 }
 
 /// The records ONE captured field produces: its tracing information at a level that captures
-/// every field, and the request and response each of its steps generated.
+/// every field, the field's own failure when it did not resolve, and the request and response
+/// each of its steps generated.
 fn field_records(
     api_id: &str,
     logging: Logging,
@@ -296,6 +304,17 @@ fn field_records(
         insert(&mut tracing, "startOffset", json!(nanos(trace.start_offset)));
         insert(&mut tracing, "duration", json!(nanos(trace.duration)));
         records.push(Json::Object(tracing));
+    }
+    // The field's OWN failure, for a field that did not resolve: "the field-level errors" a
+    // captured field in error is logged with, which is the record a reader selects a resolver
+    // failure by. It carries the sentence the field failed with beside the members every
+    // field-level record carries — where the field sits above all, since that is what names
+    // which field of the request failed.
+    if let Some(message) = trace.error.as_ref() {
+        let mut failure = field_envelope(api_id, served, trace);
+        insert(&mut failure, "logType", json!(FIELD_RUNTIME_ERROR_LOG_TYPE));
+        insert(&mut failure, "message", json!(message));
+        records.push(Json::Object(failure));
     }
     for step in &trace.steps {
         records.push(step_record(
@@ -426,6 +445,108 @@ mod tests {
                  {:?}",
                 read.captures(failed.as_ref())
             );
+        }
+    }
+
+    /// One field's trace, as the execution hands one to the logging: `error` is the sentence
+    /// a field that did not resolve failed with, and `None` for one that resolved.
+    fn trace(path: &str, error: Option<&str>) -> FieldTrace {
+        FieldTrace {
+            path: vec![json!(path)],
+            parent_type: "Query".to_string(),
+            field_name: path.to_string(),
+            return_type: "String".to_string(),
+            resolver_arn: None,
+            start_offset: Duration::from_millis(1),
+            duration: Duration::from_millis(2),
+            error: error.map(str::to_string),
+            context: json!({"arguments": {}}),
+            steps: vec![GeneratedStep {
+                name: path.to_string(),
+                request: Some(json!({"version": "2018-05-29"})),
+                response: Some(json!({"result": null})),
+            }],
+        }
+    }
+
+    /// The records one request produces, parsed back as the documents they travel as.
+    fn logged(level: &str, traces: Vec<FieldTrace>) -> Vec<Json> {
+        let answer = Answer {
+            traces,
+            ..Answer::default()
+        };
+        let served = Served {
+            request_id: "11111111-2222-4333-8444-555555555555",
+            status: 200,
+            started: SystemTime::UNIX_EPOCH,
+            latency: Duration::from_millis(7),
+            answer: Some(&answer),
+        };
+        records(
+            "abcd1234",
+            Logging {
+                level: FieldLevel::of(level),
+                excludes_verbose_content: false,
+            },
+            &served,
+        )
+        .iter()
+        .map(|record| ::serde_json::from_str::<Json>(record).expect("a record is a document"))
+        .collect()
+    }
+
+    /// RULE: a captured field that did NOT resolve is logged with a record of its own failure
+    /// — `logType` [`FIELD_RUNTIME_ERROR_LOG_TYPE`], naming where the field sits — beside the
+    /// records of the functions that ran for it, and a field that resolved is logged with no
+    /// such record. Source: `LogConfig$fieldLogLevel`'s own wording, "the field-level errors
+    /// and the generated request/response functions that got resolved for error fields"
+    /// (`smithy_query(query="doc",shape="LogConfig",member="fieldLogLevel")`).
+    #[test]
+    fn a_field_that_did_not_resolve_is_logged_as_a_field_runtime_error() {
+        // The rows span what the rule generalises over: the level (every one the model
+        // carries, and one it does not), and whether the field resolved or failed.
+        for level in ["NONE", "ERROR", "ALL", "INFO", "DEBUG", "SOMETHING_ELSE"] {
+            let captured = FieldLevel::of(level);
+            for (case, error) in [
+                ("a field that resolved", None),
+                ("a field whose resolver raised", Some("the resolver failed")),
+            ] {
+                let records = logged(level, vec![trace("probe", error)]);
+                let failed = error.map(str::to_string);
+                let failures: Vec<&Json> = records
+                    .iter()
+                    .filter(|record| {
+                        record["logType"].as_str() == Some(FIELD_RUNTIME_ERROR_LOG_TYPE)
+                    })
+                    .collect();
+                let expected = usize::from(captured.captures(failed.as_ref()) && error.is_some());
+                assert_eq!(
+                    failures.len(),
+                    expected,
+                    "case ({level:?}, {case:?}): expected {expected} \
+                     {FIELD_RUNTIME_ERROR_LOG_TYPE} record(s), got {records:?}"
+                );
+                for failure in failures {
+                    assert_eq!(
+                        failure["path"],
+                        json!(["probe"]),
+                        "case ({level:?}, {case:?}): the record names where the field sits, got \
+                         {failure}"
+                    );
+                    assert_eq!(
+                        failure["fieldInError"].as_bool(),
+                        Some(true),
+                        "case ({level:?}, {case:?}): the record is of a field in error, got \
+                         {failure}"
+                    );
+                    assert_eq!(
+                        failure["errors"],
+                        json!(["the resolver failed"]),
+                        "case ({level:?}, {case:?}): the record carries the field's error, got \
+                         {failure}"
+                    );
+                }
+            }
         }
     }
 

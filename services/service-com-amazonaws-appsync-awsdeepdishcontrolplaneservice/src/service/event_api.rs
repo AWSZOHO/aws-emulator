@@ -61,6 +61,7 @@ pub mod authorizer;
 pub mod gauges;
 pub mod handlers;
 pub mod integration;
+pub mod logs;
 pub mod metrics;
 pub mod publish;
 pub mod realtime;
@@ -389,6 +390,33 @@ pub const UNAUTHORIZED_MESSAGE: &str = "You are not authorized to make this call
 /// one that names no host at all.
 pub const HOST_NOT_ALLOWED: &str = "This endpoint does not serve that host.";
 pub const HOST_REQUIRED: &str = "This endpoint requires the host it is addressed by.";
+
+/// The response field every HTTP answer a DATA PLANE of this service writes carries the id of
+/// the request it answers in, as AppSync names it.
+///
+/// One field of one service's data plane rather than of one endpoint: it is what a client
+/// correlates its answer with what was logged about producing it by, and what SDK and CLI
+/// tracing report a call by, whichever endpoint answered. So the Event API's publish endpoint
+/// ([`publish`]) and a GraphQL API's own ([`super::graphql_api::query`]) write it alike.
+pub const REQUEST_ID_FIELD: &str = "x-amzn-requestid";
+
+/// `answered` with the id of the request it answers written on it in [`REQUEST_ID_FIELD`].
+///
+/// An answer already carrying the field keeps what it carries rather than being stamped
+/// twice, and an id no field can hold leaves the answer as it stands rather than failing a
+/// request that has already been served.
+pub fn stamped_with_request_id<B>(
+    mut answered: ::http::Response<B>,
+    request_id: &str,
+) -> ::http::Response<B> {
+    if let Ok(value) = ::http::HeaderValue::from_str(request_id) {
+        answered
+            .headers_mut()
+            .entry(::http::HeaderName::from_static(REQUEST_ID_FIELD))
+            .or_insert(value);
+    }
+    answered
+}
 
 /// Whether a request's `Host` names the interface this plane's sockets were bound on, by
 /// the rule a core HTTP listener applies: a loopback `Host` on the default loopback bind —

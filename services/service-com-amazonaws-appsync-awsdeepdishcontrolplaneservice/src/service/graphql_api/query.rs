@@ -73,8 +73,10 @@ use super::{authorizer, caller, field_auth, field_logs, PlaneContext};
 use crate::service::event_api::{self, PresentedAuth};
 
 /// The response field every answer this endpoint writes carries the request's own id in, as
-/// AppSync names it.
-pub const REQUEST_ID_FIELD: &str = "x-amzn-requestid";
+/// AppSync names it: the data plane's ONE reading of that field
+/// ([`event_api::REQUEST_ID_FIELD`]), since every HTTP answer this service's planes write
+/// carries it.
+pub use crate::service::event_api::REQUEST_ID_FIELD;
 
 /// The path the GraphQL endpoint serves its API at — the path `uris`'s `GRAPHQL` entry
 /// carries, which is the same `/graphql` the real-time endpoint is addressed at: the two are
@@ -227,14 +229,11 @@ where
 /// none of the answers to a request that reached no operation of the API, which no route of it
 /// produced ([`cross_origin_permission`] decides both).
 fn stamped(
-    mut answered: ::http::Response<Full<Bytes>>,
+    answered: ::http::Response<Full<Bytes>>,
     request_id: &str,
     permission: Option<Vec<(&'static str, ::http::HeaderValue)>>,
 ) -> ::http::Response<Full<Bytes>> {
-    let name = ::http::HeaderName::from_static(REQUEST_ID_FIELD);
-    if let Ok(value) = ::http::HeaderValue::from_str(request_id) {
-        answered.headers_mut().entry(name).or_insert(value);
-    }
+    let mut answered = event_api::stamped_with_request_id(answered, request_id);
     for (name, value) in permission.into_iter().flatten() {
         answered
             .headers_mut()

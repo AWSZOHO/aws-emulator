@@ -97,6 +97,9 @@ pub struct EventDataPlane {
     connection_seed: u64,
     /// Drives [`Self::mint_event_identifier`]: how many events this plane has accepted.
     event_seed: u64,
+    /// Drives [`Self::mint_request_id`]: how many requests this plane's HTTP endpoints have
+    /// answered.
+    request_seed: u64,
 }
 
 // By hand, because a `ResourceListener` is a live socket and carries no `Debug` of its own:
@@ -128,6 +131,7 @@ impl std::fmt::Debug for EventDataPlane {
             .field("apis", &apis)
             .field("connection_seed", &self.connection_seed)
             .field("event_seed", &self.event_seed)
+            .field("request_seed", &self.request_seed)
             .finish()
     }
 }
@@ -266,6 +270,19 @@ impl EventDataPlane {
     pub fn mint_event_identifier(&mut self) -> String {
         self.event_seed = self.event_seed.wrapping_add(1);
         uuid_from(EVENT_IDENTIFIER_MIX_DOMAIN, self.event_seed)
+    }
+
+    /// Mint the next REQUEST id: a UUID, which is the shape AppSync identifies one request to
+    /// an API by — the value an answer of this plane's HTTP endpoint carries in the field
+    /// every data-plane answer names the request by
+    /// (`crate::service::event_api::REQUEST_ID_FIELD`).
+    ///
+    /// Minted from this plane's own counter, under a domain of its own, so no request id can
+    /// coincide with a connection id or an event identifier minted from the same counter
+    /// value and nothing a client sends chooses it.
+    pub fn mint_request_id(&mut self) -> String {
+        self.request_seed = self.request_seed.wrapping_add(1);
+        uuid_from(REQUEST_ID_MIX_DOMAIN, self.request_seed)
     }
 
     /// Record that `connection_id` is open on `api_id`, with `frames` as the queue a
@@ -413,6 +430,10 @@ const CONNECTION_ID_MIX_DOMAIN: u64 = 0x4170_7053_796E_6301;
 /// why the two differ).
 const EVENT_IDENTIFIER_MIX_DOMAIN: u64 = 0x4170_7053_796E_6302;
 
+/// What a REQUEST id's bytes are mixed with ([`CONNECTION_ID_MIX_DOMAIN`] states why each
+/// kind of id has its own).
+const REQUEST_ID_MIX_DOMAIN: u64 = 0x4170_7053_796E_6305;
+
 /// What the LOW half of an id is domain-separated from the high half by, so the halves of
 /// one id are not the same eight bytes twice.
 const UUID_LOW_HALF_DOMAIN: u64 = 0xA5A5_A5A5_A5A5_A5A5;
@@ -513,9 +534,13 @@ mod tests {
         let mut plane = EventDataPlane::default();
         let mut seen: Vec<String> = Vec::new();
         // The rows span what the minting generalises over: the first id a plane mints, a
-        // run of later ones, and both kinds of id, which are minted from one counter each.
+        // run of later ones, and every kind of id, which are minted from one counter each.
         for case in 1..=8u64 {
-            for minted in [plane.mint_connection_id(), plane.mint_event_identifier()] {
+            for minted in [
+                plane.mint_connection_id(),
+                plane.mint_event_identifier(),
+                plane.mint_request_id(),
+            ] {
                 let shape: Vec<usize> = minted.split('-').map(str::len).collect();
                 assert_eq!(
                     shape,
