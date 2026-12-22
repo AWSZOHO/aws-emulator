@@ -483,18 +483,28 @@ fn store_structure(
     budget: &Budget,
 ) {
     let room = super::MAX_FIELDS_PER_EVENT.saturating_sub(record.values.len());
-    let flattened = super::discovery::flattened(
+    let walked = super::discovery::flattened(
         path,
         value,
         super::discovery::Containers::Stored,
         room,
     );
-    for (member_path, member) in flattened {
+    for (member_path, member) in walked.fields {
         // Storing one member is work the run pays for, as every other computed value is.
         if !budget.tick() {
             return;
         }
         store(record, &member_path, member, budget);
+    }
+    // The path a container sits at carries the JSON that container is, and that value is no
+    // STRING: the record notes those paths — the ones the SAME walk stored the containers
+    // under — so the string tests of the query language answer for a parsed structure the way
+    // they answer for a field there is no text under ([`super::Record::structures`]). Noted
+    // once the values are stored, because storing one replaces whatever the field held.
+    for container in walked.containers {
+        if record.get(&container).is_some() {
+            record.mark_structure(&container);
+        }
     }
 }
 
@@ -614,7 +624,7 @@ fn fields(
                 break;
             }
             for column in &columns {
-                record.values.remove(column);
+                record.remove(column);
             }
         }
         if let Some(kept) = rows.columns.as_mut() {
@@ -783,8 +793,15 @@ fn rename(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execu
             if !budget.tick() {
                 break;
             }
-            if let Some(value) = record.values.remove(&from) {
+            // A renamed field carries the WHOLE of what stood under the old name, a parsed
+            // structure's own mark included ([`super::Record::structures`]), so the string
+            // tests answer for it under its new name as they did under the old one.
+            let structure = record.holds_a_structure(&from);
+            if let Some(value) = record.remove(&from) {
                 record.set(&to, value);
+                if structure {
+                    record.mark_structure(&to);
+                }
             }
         }
         if let Some(columns) = rows.columns.as_mut() {
@@ -958,7 +975,7 @@ fn stats(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execut
             // The aggregates' own values are not columns of the result: only what the command
             // names is, so the fields they were read by come off the row again.
             for index in 0..aggregates.len() {
-                record.values.remove(&aggregate_field(index));
+                record.remove(&aggregate_field(index));
             }
             for (name, value) in values {
                 store(&mut record, &name, value, budget);
@@ -2056,9 +2073,23 @@ fn split_items(text: &str) -> Vec<String> {
     let mut current = String::new();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
+    // Whether the character in hand stands under a BACKSLASH: inside a quoted string a
+    // backslash escapes whatever follows it, so a delimiter the string escapes is part of the
+    // string rather than its end — the reading the expression tokenizer makes of the same text
+    // ([`expression::parse`]), which the items have to agree with or a stage would be split
+    // where no separator stands.
+    let mut escaped = false;
     for (index, character) in text.chars().enumerate() {
         if let Some(delimiter) = quote {
             current.push(character);
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if character == '\\' {
+                escaped = true;
+                continue;
+            }
             if character == delimiter {
                 quote = None;
             }
@@ -2132,6 +2163,11 @@ fn split_on_keyword(text: &str, keyword: &str) -> (String, Option<String>) {
     while index < characters.len() {
         let character = characters[index];
         if let Some(delimiter) = quote {
+            // A quote the string ESCAPES is part of it rather than its end ([`split_items`]).
+            if character == '\\' {
+                index += 2;
+                continue;
+            }
             if character == delimiter {
                 quote = None;
             }
@@ -2164,4 +2200,60 @@ fn split_on_keyword(text: &str, keyword: &str) -> (String, Option<String>) {
         index += 1;
     }
     (text.trim().to_string(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{split_alias, split_items};
+
+    /// RULE: a quoted string a command's argument text carries is read the way the expression
+    /// tokenizer reads it, so a quote the string ESCAPES is part of the string and separates
+    /// nothing.
+    #[test]
+    fn an_escaped_quote_inside_a_literal_separates_nothing() {
+        // (case, the argument text, the items it is split into)
+        let cases: Vec<(&str, &str, Vec<&str>)> = vec![
+            (
+                "a call whose operand is an escaped single quote",
+                "replace(s, '\\'', 'q') as a, upper(s) as b",
+                vec!["replace(s, '\\'', 'q') as a", "upper(s) as b"],
+            ),
+            (
+                "an escaped double quote inside a double-quoted string",
+                "replace(s, \"\\\"\", 'q') as a, lower(s) as b",
+                vec!["replace(s, \"\\\"\", 'q') as a", "lower(s) as b"],
+            ),
+            (
+                "an escaped backslash, which escapes nothing after it",
+                "replace(s, '\\\\', 'B') as a, strlen(s) as b",
+                vec!["replace(s, '\\\\', 'B') as a", "strlen(s) as b"],
+            ),
+            (
+                "a comma and a bracket inside a string, which separate nothing",
+                "replace(s, ',', ';') as a, replace(s, '(', '[') as b",
+                vec!["replace(s, ',', ';') as a", "replace(s, '(', '[') as b"],
+            ),
+        ];
+        for (case, text, expected) in cases {
+            let items = split_items(text);
+            assert_eq!(
+                items,
+                expected
+                    .iter()
+                    .map(|item| (*item).to_string())
+                    .collect::<Vec<String>>(),
+                "case {case:?}: expected {expected:?}, got {items:?}"
+            );
+            // The `as` clause of each item is found the same way, so an item carrying such a
+            // string is still read as the expression and the name it names.
+            for item in &items {
+                let (expression, alias) = split_alias(item);
+                assert!(
+                    alias.is_some() && !expression.is_empty(),
+                    "case {case:?}: the item {item:?} names an expression and an alias, got \
+                     {expression:?} and {alias:?}"
+                );
+            }
+        }
+    }
 }

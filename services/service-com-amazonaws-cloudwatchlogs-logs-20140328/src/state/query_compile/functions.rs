@@ -14,8 +14,9 @@
 //!
 //! [`NAMED_FUNCTIONS`] is the closed catalogue, read off the operations-and-functions list of
 //! the CloudWatch Logs Insights query syntax `StartQuery` refers to ("For more information,
-//! see CloudWatch Logs Insights Query Syntax"), which groups them as the comments below do.
-//! A function the language adds later is refused here until it is added to that one list —
+//! see CloudWatch Logs Insights Query Syntax"), which groups them as the comments below do,
+//! AND the functions the service is recorded compiling though that list does not write them.
+//! A function the language adds later is refused here until it is added to this one list —
 //! the same deliberate trade the command vocabulary ([`super::COMMANDS`]) makes.
 //!
 //! Beside the catalogue, every function this emulator can actually EVALUATE is admitted
@@ -27,11 +28,14 @@
 
 use super::QueryCompileFailure;
 use crate::state::insights::expression::{
-    AggregateFunction, GROUPING_FUNCTIONS, SCALAR_FUNCTIONS,
+    AggregateFunction, GROUPING_FUNCTIONS, JSON_STRINGIFY, REGEX_REPLACE, SCALAR_FUNCTIONS,
 };
 
 /// The functions the query language defines, lowercased, as the query-syntax documentation
-/// lists them:
+/// lists them — and, beside them, the ones the service is RECORDED compiling though that
+/// documentation writes none of them (`variance` beside `stddev`, `regexReplace` beside
+/// `replace`, `jsonStringify` beside `jsonParse`), each standing with the group whose work it
+/// does:
 ///
 /// * aggregation functions a `stats` command computes over a group — with the spellings that
 ///   documentation gives as synonyms (`avg`/`average`/`mean`,
@@ -41,8 +45,8 @@ use crate::state::insights::expression::{
 /// * string functions;
 /// * datetime functions, including the `bin` a `by` clause buckets time with;
 /// * IP-address functions;
-/// * the general functions `ispresent`, `coalesce`, `jsonParse` and `unmask`.
-const NAMED_FUNCTIONS: [&str; 54] = [
+/// * the general functions `ispresent`, `coalesce`, `jsonParse`, `jsonStringify` and `unmask`.
+const NAMED_FUNCTIONS: [&str; 57] = [
     // Aggregation.
     "avg",
     "average",
@@ -58,6 +62,7 @@ const NAMED_FUNCTIONS: [&str; 54] = [
     "percentile",
     "stddev",
     "sum",
+    "variance",
     // Non-aggregation `stats` functions.
     "earliest",
     "latest",
@@ -78,6 +83,7 @@ const NAMED_FUNCTIONS: [&str; 54] = [
     "ltrim",
     "lower",
     "replace",
+    REGEX_REPLACE,
     "rtrim",
     "strcontains",
     "strlen",
@@ -103,6 +109,7 @@ const NAMED_FUNCTIONS: [&str; 54] = [
     "coalesce",
     "ispresent",
     JSON_PARSE,
+    JSON_STRINGIFY,
     "unmask",
 ];
 
@@ -1427,9 +1434,15 @@ impl Arity {
 /// written over the field AND the rank it answers at (`pct(fieldName, value)`). Each synonym
 /// the documentation gives is written over the same operands as the spelling beside it.
 ///
+/// A function the documentation writes no signature for is written over the operands its work
+/// needs, as the function it stands beside is: `variance` over the one field whose spread it
+/// computes, `jsonStringify` over the one value it writes back as JSON, and `regexReplace` over
+/// the subject, the pattern and the replacement the way `replace(string1, string2, string3)`
+/// is written over its three.
+///
 /// A GROUPING function buckets an instant by a span of time, written with the span alone
 /// (`bin(5m)`) or with the field the span is taken over beside it.
-const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 55] = [
+const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 58] = [
     // Aggregation.
     ("count", 0, Some(1)),
     ("count_distinct", 1, Some(1)),
@@ -1443,6 +1456,7 @@ const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 55] = [
     ("min", 1, Some(1)),
     ("max", 1, Some(1)),
     ("stddev", 1, Some(1)),
+    ("variance", 1, Some(1)),
     ("pct", 2, Some(2)),
     ("percentile", 2, Some(2)),
     // Grouping.
@@ -1453,6 +1467,7 @@ const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 55] = [
     ("coalesce", 1, None),
     ("unmask", 1, Some(1)),
     (JSON_PARSE, 1, Some(1)),
+    (JSON_STRINGIFY, 1, Some(1)),
     // Non-aggregation `stats` functions.
     ("earliest", 1, Some(1)),
     ("latest", 1, Some(1)),
@@ -1469,6 +1484,7 @@ const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 55] = [
     ("toupper", 1, Some(1)),
     ("concat", 1, None),
     ("replace", 3, Some(3)),
+    (REGEX_REPLACE, 3, Some(3)),
     ("substr", 2, Some(3)),
     ("trim", 1, Some(2)),
     ("ltrim", 1, Some(2)),
@@ -1599,6 +1615,8 @@ mod tests {
                     "mean",
                     "min",
                     "max",
+                    "stddev",
+                    "variance",
                 ]
                 .iter(),
             );

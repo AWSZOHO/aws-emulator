@@ -47,7 +47,7 @@
 //! `Failed` status of an execution that produced nothing. The run also yields as it goes, so
 //! a cancelled or timed-out request has somewhere to land.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     ComAmazonawsCloudwatchlogsLogs20140328State as State, QueryRecord, MILLIS_PER_SECOND,
@@ -365,6 +365,16 @@ pub struct Record {
     /// that asks for the original ([`Self::original`]). `None` for an event nothing was masked
     /// in, whose stored message is already the original.
     pub unmasked_message: Option<String>,
+    /// The fields whose value is a STRUCTURE a stage of the query parsed: the paths a parsed
+    /// document is addressable at — the document itself and every object and list inside it
+    /// ([`pipeline`]).
+    ///
+    /// Held beside the fields for the same reason the original of a masked message is: the path
+    /// a structure sits at still carries the JSON that structure is, so a column reports it and
+    /// a later stage reads it, and what this adds is only that the value there is no STRING —
+    /// which is what the string-emptiness tests of the query language ask about ([`expression`]
+    /// computes `isEmpty` and `isBlank` from it).
+    pub structures: BTreeSet<String>,
 }
 
 impl Record {
@@ -386,8 +396,33 @@ impl Record {
     }
 
     /// Set `field` to `value`, replacing whatever this record carried under that name.
+    ///
+    /// What it carried is replaced WHOLE: a field that held a parsed structure and is written
+    /// again carries whatever was written there, so it is one no longer
+    /// ([`Self::structures`]).
     pub fn set(&mut self, field: &str, value: impl Into<String>) {
         self.values.insert(field.to_string(), value.into());
+        self.structures.remove(field);
+    }
+
+    /// Note that `field` carries a STRUCTURE a stage parsed, its value having been set first.
+    pub fn mark_structure(&mut self, field: &str) {
+        self.structures.insert(field.to_string());
+    }
+
+    /// Whether `field` carries such a structure ([`Self::structures`]).
+    pub fn holds_a_structure(&self, field: &str) -> bool {
+        self.structures.contains(field)
+    }
+
+    /// Take `field` off this record, answering the value it carried.
+    ///
+    /// The WHOLE of what stood there goes: a field that held a parsed structure is no longer
+    /// one, so nothing is left behind for a field written there later to inherit
+    /// ([`Self::structures`]).
+    pub fn remove(&mut self, field: &str) -> Option<String> {
+        self.structures.remove(field);
+        self.values.remove(field)
     }
 
     /// How many bytes this record's fields hold, names and values alike — plus the original of

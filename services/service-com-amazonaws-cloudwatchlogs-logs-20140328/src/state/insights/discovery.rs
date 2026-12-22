@@ -33,7 +33,7 @@
 //! What ONE event may name is bounded here rather than by the message: a caller controls both
 //! how many keys a message holds and how deeply it nests them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// THE EMULATOR'S OWN CEILING on how many fields are taken from ONE event, the generated ones
 /// included: one JSON message can name arbitrarily many keys, and each name costs an
@@ -71,12 +71,21 @@ pub fn discovered_fields(message: &str, budget: usize) -> BTreeMap<String, Strin
     }
     platform_fields(message, budget, &mut fields);
     if let Some(members) = first_json_object(message) {
+        let mut walked = Flattened::default();
         for (key, value) in &members {
-            if fields.len() >= budget {
+            if fields.len().saturating_add(walked.fields.len()) >= budget {
                 break;
             }
-            flatten_json(&discovered_name(key), value, 1, budget, Containers::Omitted, &mut fields);
+            flatten_json(
+                &discovered_name(key),
+                value,
+                1,
+                budget,
+                Containers::Omitted,
+                &mut walked,
+            );
         }
+        fields.append(&mut walked.fields);
     }
     fields
 }
@@ -118,6 +127,19 @@ pub enum Containers {
     Stored,
 }
 
+/// What one flattening produced.
+#[derive(Debug, Clone, Default)]
+pub struct Flattened {
+    /// The dotted paths the walk reached, each with the value it carries.
+    pub fields: BTreeMap<String, String>,
+    /// The paths among them a CONTAINER sits at — empty for a walk that stored none
+    /// ([`Containers::Omitted`]). The value at such a path is the JSON that container is and no
+    /// string, which is what a record notes when a stage stores a structure a query parsed
+    /// ([`crate::state::insights::Record::mark_structure`]); they come from the SAME walk the
+    /// fields do, so a container is named by exactly the path its value was stored under.
+    pub containers: BTreeSet<String>,
+}
+
 /// The fields the JSON value `value` names under `path`: the dotted paths its members are
 /// reached by, with the containers themselves included when `containers` says so, and at most
 /// `budget` of them.
@@ -130,10 +152,10 @@ pub fn flattened(
     value: &::serde_json::Value,
     containers: Containers,
     budget: usize,
-) -> BTreeMap<String, String> {
-    let mut fields: BTreeMap<String, String> = BTreeMap::new();
-    flatten_json(path, value, 1, budget, containers, &mut fields);
-    fields
+) -> Flattened {
+    let mut walked = Flattened::default();
+    flatten_json(path, value, 1, budget, containers, &mut walked);
+    walked
 }
 
 /// How a JSON value is written into the value of a field: a string keeps its own text, and
@@ -160,18 +182,26 @@ fn flatten_json(
     depth: usize,
     budget: usize,
     containers: Containers,
-    into: &mut BTreeMap<String, String>,
+    into: &mut Flattened,
 ) {
-    if into.len() >= budget || path.len() > MAX_FIELD_NAME_BYTES {
+    if into.fields.len() >= budget || path.len() > MAX_FIELD_NAME_BYTES {
         return;
     }
     if containers == Containers::Stored {
-        into.insert(path.to_string(), rendered_json(value));
+        into.fields.insert(path.to_string(), rendered_json(value));
+        // A container is stored under its own path AND noted as one, in the same step, so the
+        // two cannot name different paths.
+        if matches!(
+            value,
+            ::serde_json::Value::Object(_) | ::serde_json::Value::Array(_)
+        ) {
+            into.containers.insert(path.to_string());
+        }
     }
     match value {
         ::serde_json::Value::Object(members) if depth < MAX_FIELD_DEPTH => {
             for (key, member) in members {
-                if into.len() >= budget {
+                if into.fields.len() >= budget {
                     break;
                 }
                 flatten_json(
@@ -186,7 +216,7 @@ fn flatten_json(
         }
         ::serde_json::Value::Array(items) if depth < MAX_FIELD_DEPTH => {
             for (index, item) in items.iter().enumerate() {
-                if into.len() >= budget {
+                if into.fields.len() >= budget {
                     break;
                 }
                 flatten_json(
@@ -201,7 +231,7 @@ fn flatten_json(
         }
         // A scalar, and a container the walk may not descend into, carry their own text.
         other => {
-            into.insert(path.to_string(), rendered_json(other));
+            into.fields.insert(path.to_string(), rendered_json(other));
         }
     }
 }

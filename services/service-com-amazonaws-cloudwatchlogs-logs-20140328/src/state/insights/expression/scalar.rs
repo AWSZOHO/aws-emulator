@@ -19,22 +19,28 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use super::{Budget, Expr, Record, Value, JSON_PARSE};
+use super::{
+    Budget, Expr, Record, Value, JSON_PARSE, JSON_STRINGIFY, REGEX_REPLACE,
+    REGEX_REPLACE_PATTERN_OPERAND,
+};
 use crate::state::insights::{format_timestamp, parse_timestamp};
 
 /// The scalar functions an expression may call, lowercased the way a call's name is matched.
 ///
 /// Source: the operations-and-functions list of the CloudWatch Logs Insights query syntax
 /// `StartQuery` refers to ("For more information, see CloudWatch Logs Insights Query Syntax"),
-/// whose groups the entries below follow. The query language's catalogue is the one the
-/// compiler judges a call's NAME against
+/// whose groups the entries below follow — and, beside them, the functions the service is
+/// RECORDED compiling and computing with though that list does not write them
+/// ([`JSON_STRINGIFY`], [`REGEX_REPLACE`]), which a query may use all the same. The query
+/// language's catalogue is the one the compiler judges a call's NAME against
 /// ([`crate::state::query_compile`]); this list is what the execution can actually compute,
 /// and the compiler admits every name in it.
-pub const SCALAR_FUNCTIONS: [&str; 35] = [
+pub const SCALAR_FUNCTIONS: [&str; 37] = [
     // General.
     "ispresent",
     "coalesce",
     JSON_PARSE,
+    JSON_STRINGIFY,
     "unmask",
     // Strings.
     "isempty",
@@ -47,6 +53,7 @@ pub const SCALAR_FUNCTIONS: [&str; 35] = [
     "toupper",
     "concat",
     "replace",
+    REGEX_REPLACE,
     "substr",
     "trim",
     "ltrim",
@@ -170,11 +177,24 @@ pub(super) fn call(
         // "parses a JSON string into an addressable structure": the structure is the value,
         // written back as the JSON it is, and text that is no JSON parses to nothing. The
         // members inside it are reached by the paths the defining stage puts on the record,
-        // which is where a structure becomes addressable.
-        JSON_PARSE => {
-            super::parsed_structure(&text(0)).map_or(Value::Null, |structure| {
-                Value::Text(crate::state::insights::discovery::rendered_json(&structure))
-            })
+        // which is where a structure becomes addressable — so text holding a JSON SCALAR parses
+        // to no structure at all: there is no member to address, and the call answers nothing.
+        JSON_PARSE => super::parsed_structure(&text(0)).map_or(Value::Null, |structure| {
+            Value::Text(crate::state::insights::discovery::rendered_json(&structure))
+        }),
+        // The reading `jsonParse` does, undone: a STRUCTURE is written back as the JSON text it
+        // is — the record carries it as that text, so the parse and this round-trip answer one
+        // another. A value that is no structure, and a field there is no value for at all, have
+        // no structure to write, so the call answers NO TEXT for them: that is what a query
+        // shows for a field whose text held a scalar and for one whose text was no JSON.
+        JSON_STRINGIFY => {
+            let written = super::parsed_structure(&text(0))
+                .map(|structure| crate::state::insights::discovery::rendered_json(&structure))
+                .unwrap_or_default();
+            if !within_value_ceiling(written.len()) {
+                return Value::Null;
+            }
+            Value::Text(written)
         }
         // "unmask — Displays all the content of a log event that has masked data": a data
         // protection policy's masking is what a query reads by default
@@ -191,11 +211,15 @@ pub(super) fn call(
         },
         // ---- Strings ----
         // "isEmpty — Returns true if the field is missing or is an empty string." A field the
-        // record does not carry evaluates to nothing, which renders as that empty text.
-        "isempty" => Value::Bool(text(0).is_empty()),
+        // record does not carry evaluates to nothing, which renders as that empty text — and so
+        // does a field holding a STRUCTURE a stage parsed: there is no string under it, whatever
+        // JSON its own path writes back ([`holds_a_structure`]).
+        "isempty" => Value::Bool(holds_a_structure(args.first(), record) || text(0).is_empty()),
         // "isBlank — Returns true if the field is missing, is an empty string, or contains only
-        // white space" — the one difference between it and `isEmpty`.
-        "isblank" => Value::Bool(text(0).trim().is_empty()),
+        // white space" — the one difference between it and `isEmpty`, asked of the same string.
+        "isblank" => {
+            Value::Bool(holds_a_structure(args.first(), record) || text(0).trim().is_empty())
+        }
         // "strlen — Returns the length of the string in Unicode code points", which is what a
         // character of the text is.
         "strlen" => Value::Number(text(0).chars().count() as f64),
@@ -243,6 +267,25 @@ pub(super) fn call(
                 return Value::Null;
             }
             Value::Text(subject.replace(looked_for.as_str(), &replacement))
+        }
+        // Every match of a REGULAR EXPRESSION in the first operand is replaced by the third,
+        // which is the one difference between this and the literal `replace` beside it: the
+        // pattern is read as the expression it is, and the replacement's `$1` and `${name}`
+        // stand for what the groups of that expression captured. Text that is no regular
+        // expression matches nothing, so a call written with it computes nothing rather than
+        // the subject it was handed.
+        REGEX_REPLACE => {
+            let subject = text(0);
+            let pattern = match args.get(REGEX_REPLACE_PATTERN_OPERAND) {
+                // The pattern a stage compiled once, where it was parsed.
+                Some(Expr::Pattern(compiled)) => std::borrow::Cow::Borrowed(compiled),
+                // A pattern read out of the record, which is compiled where it is matched.
+                _ => match super::compile_pattern(&text(REGEX_REPLACE_PATTERN_OPERAND)) {
+                    Ok(compiled) => std::borrow::Cow::Owned(compiled),
+                    Err(_) => return Value::Null,
+                },
+            };
+            pattern_replaced(&pattern, &subject, &text(2))
         }
         // "substr — Returns a substring from the index specified by the number argument to the
         // end of the string. If the optional length is given, returns that many characters."
@@ -342,6 +385,50 @@ pub(super) fn call(
             Value::Null
         }
     }
+}
+
+/// `subject` with every match of `pattern` replaced by `replacement`, the groups the pattern
+/// captured substituted into it where it names them (`$1`, `${name}`).
+///
+/// The result is built one match at a time and the text it would hold is asked of the value
+/// ceiling as it grows ([`within_value_ceiling`]): a replacement naming a group repeats what
+/// that group matched, so how long the result would be is a product of the subject's own length
+/// and what the query wrote, and a replacement past that ceiling computes nothing rather than
+/// being built first.
+fn pattern_replaced(pattern: &::regex::Regex, subject: &str, replacement: &str) -> Value {
+    let mut built = String::new();
+    let mut read = 0usize;
+    for captures in pattern.captures_iter(subject) {
+        let Some(whole) = captures.get(0) else {
+            continue;
+        };
+        let mut expanded = String::new();
+        captures.expand(replacement, &mut expanded);
+        let projected = built
+            .len()
+            .saturating_add(whole.start().saturating_sub(read))
+            .saturating_add(expanded.len())
+            .saturating_add(subject.len().saturating_sub(whole.end()));
+        if !within_value_ceiling(projected) {
+            return Value::Null;
+        }
+        built.push_str(subject.get(read..whole.start()).unwrap_or_default());
+        built.push_str(&expanded);
+        read = whole.end();
+    }
+    built.push_str(subject.get(read..).unwrap_or_default());
+    Value::Text(built)
+}
+
+/// Whether the call's argument names a FIELD the record carries a parsed STRUCTURE under
+/// ([`Record::holds_a_structure`]).
+///
+/// A structure is no string: the path it sits at writes the JSON it is, so a column reports it
+/// and a later stage parses it again, but the string tests of the query language find no string
+/// there — the same answer they give for a field there is no text under at all. An argument
+/// that is no field of the record is the value it computes, and no structure.
+fn holds_a_structure(argument: Option<&Expr>, record: &Record) -> bool {
+    matches!(argument, Some(Expr::Field(field)) if record.holds_a_structure(field))
 }
 
 /// How a NULL value reads as the text a record's field carries: a record's fields are text, so

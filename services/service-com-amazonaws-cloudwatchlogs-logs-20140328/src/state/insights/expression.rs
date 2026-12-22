@@ -15,6 +15,13 @@
 //! functions a `stats` command names and the scalar functions an expression may use
 //! ([`SCALAR_FUNCTIONS`]).
 //!
+//! The JSON a `jsonParse` reads is read by `serde_json` and by nothing else here: what this
+//! module adds is a REWRITE of the two relaxations the service is recorded admitting, a
+//! single-quoted string and a comma after the last member ([`relaxed_json`]), and no admit or
+//! refuse decision of its own. A JSON5 reader cannot stand in for it: JSON5 admits those two
+//! and a good deal besides — an unquoted key among them — which the recording shows this
+//! service refusing, so it would answer a value where the service answers none.
+//!
 //! WHAT BOUNDS IT: the query string is `@length(0..10000)` (`QueryString`), the parse is a
 //! single pass over its tokens with no backtracking, the tree it builds is bounded in DEPTH
 //! by [`super::MAX_EXPRESSION_DEPTH`] and in NODE COUNT by [`super::MAX_EXPRESSION_NODES`] —
@@ -213,6 +220,23 @@ pub enum BinaryOp {
 /// a record can carry; the members INSIDE it are reached by the paths the stage that defines a
 /// field from such a call puts on the record ([`super::pipeline`]).
 pub const JSON_PARSE: &str = "jsonparse";
+
+/// The function that writes its one argument back as JSON TEXT — the reading [`JSON_PARSE`]
+/// does, undone. Lowercased, the way a call's name is matched.
+///
+/// A record's fields are text, so the structure a parse produced is carried as the JSON that
+/// structure is ([`super::discovery::rendered_json`]); this writes any value as the JSON it
+/// stands for, which is how a query shows what a parse made of a field.
+pub const JSON_STRINGIFY: &str = "jsonstringify";
+
+/// The function that replaces every match of a REGULAR EXPRESSION in its first argument, as
+/// opposed to the literal text `replace` looks for. Lowercased, the way a call's name is
+/// matched.
+pub const REGEX_REPLACE: &str = "regexreplace";
+
+/// Which argument of a [`REGEX_REPLACE`] call carries the pattern: the one between the subject
+/// it is matched in and the text every match is replaced by.
+pub const REGEX_REPLACE_PATTERN_OPERAND: usize = 1;
 
 /// The functions that group records into spans of time rather than computing a value, which
 /// a `stats` command's `by` clause names and the caller of this module reads
@@ -633,13 +657,146 @@ pub fn parses_a_structure(expression: &Expr) -> bool {
 /// The JSON structure `text` holds, or `None` when it is no JSON at all.
 ///
 /// A bare scalar is JSON too (`"1"` parses as the number one), so what makes a value a
-/// STRUCTURE is being an object or a list: a scalar has no member to address and is the value
-/// it already was.
+/// STRUCTURE is being an object or a list: a scalar has no member to address, so the text that
+/// writes one holds no structure at all.
 pub fn parsed_structure(text: &str) -> Option<::serde_json::Value> {
-    match ::serde_json::from_str::<::serde_json::Value>(text) {
-        Ok(value @ (::serde_json::Value::Object(_) | ::serde_json::Value::Array(_))) => Some(value),
+    match parsed_json(text) {
+        Some(value @ (::serde_json::Value::Object(_) | ::serde_json::Value::Array(_))) => Some(value),
         _ => None,
     }
+}
+
+/// The JSON value `text` holds, and `None` for text that writes none.
+///
+/// Every value is read by `serde_json` — nothing here parses JSON. Text strict JSON does not
+/// write is handed to it a second time with the two RELAXATIONS this service is recorded
+/// admitting written out of it ([`relaxed_json`]): recorded, a document whose strings are
+/// written between single quotes, and one carrying a comma after its last member, both parse
+/// and their members are addressable, while text that departs from JSON in any other way — a
+/// key written with no quotes at all, a document nothing closes — holds no value. A JSON5
+/// reader admits those two and a good deal else (an unquoted key among them), so it would
+/// answer a value where this service is recorded answering none.
+fn parsed_json(text: &str) -> Option<::serde_json::Value> {
+    if let Ok(value) = ::serde_json::from_str::<::serde_json::Value>(text) {
+        return Some(value);
+    }
+    let written_strictly = relaxed_json(text)?;
+    ::serde_json::from_str::<::serde_json::Value>(&written_strictly).ok()
+}
+
+/// `text` with the two relaxations [`parsed_json`] admits written the way strict JSON writes
+/// them — a single-quoted string between the double quotes a JSON string is written with, and
+/// no comma where one stands before a closing bracket — and `None` for text carrying neither,
+/// which is already the JSON it is or no JSON at all.
+///
+/// Only those two things change: a double-quoted string passes through exactly as it stands,
+/// escapes and all, so a comma or a quote INSIDE a string is part of that string rather than
+/// punctuation of the document. A single-quoted string is written out as the JSON string it is:
+/// `\'` stands for the quote itself (which a JSON string needs no escape for), an escape the
+/// text already carries is kept, and a bare double quote is given the escape JSON writes it
+/// with. A single-quoted string nothing closes is no string at all, and the text holds no JSON.
+///
+/// WHAT BOUNDS IT: this is a REWRITE, not a parse — it reads no structure, admits nothing and
+/// refuses nothing, leaving every one of those decisions to `serde_json` ([`parsed_json`]). It
+/// is ONE left-to-right pass over the text, with no recursion and so no depth of the caller's
+/// choosing, and it writes at most two characters for every one it reads, over text that is a
+/// value of one record — bounded by [`super::MAX_VALUE_BYTES`] where a stage computed it and by
+/// the scan's own bounds where an event carried it.
+fn relaxed_json(text: &str) -> Option<String> {
+    let characters: Vec<char> = text.chars().collect();
+    let mut written = String::new();
+    let mut relaxed = false;
+    let mut index = 0usize;
+    while index < characters.len() {
+        let character = characters[index];
+        index += 1;
+        match character {
+            '"' => {
+                written.push(character);
+                while index < characters.len() {
+                    let inside = characters[index];
+                    index += 1;
+                    written.push(inside);
+                    if inside == '\\' {
+                        written.push(*characters.get(index)?);
+                        index += 1;
+                        continue;
+                    }
+                    if inside == '"' {
+                        break;
+                    }
+                }
+            }
+            '\'' => {
+                relaxed = true;
+                // The string is written out AS A JSON STRING as it is read, between the double
+                // quotes JSON writes one with: an escape the text already carries is kept as the
+                // escape it is, the quote the string escapes needs none inside a JSON string,
+                // and a bare double quote is given the escape JSON writes it with.
+                let mut written_as_json = String::from('"');
+                let mut closed = false;
+                while index < characters.len() {
+                    let inside = characters[index];
+                    index += 1;
+                    if inside == '\\' {
+                        match *characters.get(index)? {
+                            '\'' => written_as_json.push('\''),
+                            escaped => {
+                                written_as_json.push('\\');
+                                written_as_json.push(escaped);
+                            }
+                        }
+                        index += 1;
+                        continue;
+                    }
+                    if inside == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    if inside == '"' {
+                        written_as_json.push('\\');
+                    }
+                    written_as_json.push(inside);
+                }
+                if !closed {
+                    return None;
+                }
+                written_as_json.push('"');
+                written.push_str(&written_as_json);
+            }
+            // A comma standing before a closing bracket separates the last member from
+            // nothing, so strict JSON writes no comma there at all — as long as a member really
+            // stands before it, which is what makes it a trailing comma rather than a comma
+            // written where no member was ([`follows_a_member`]).
+            ','
+                if closes_the_container(&characters[index..]) && follows_a_member(&written) =>
+            {
+                relaxed = true;
+            }
+            other => written.push(other),
+        }
+    }
+    relaxed.then_some(written)
+}
+
+/// Whether the first thing `rest` writes, past any blanks, CLOSES the container a comma was just
+/// read inside — which is what makes that comma a trailing one.
+fn closes_the_container(rest: &[char]) -> bool {
+    rest.iter()
+        .find(|character| !character.is_whitespace())
+        .is_some_and(|character| matches!(character, '}' | ']'))
+}
+
+/// Whether a member stands BEFORE the comma just read, which is the other half of what makes it
+/// a trailing comma: a comma written where no member stands — straight after the opening bracket
+/// or after another comma — writes no document strict JSON writes with one comma fewer, so the
+/// text holds no JSON at all.
+fn follows_a_member(written: &str) -> bool {
+    written
+        .trim_end()
+        .chars()
+        .next_back()
+        .is_some_and(|character| !matches!(character, '{' | '[' | ','))
 }
 
 /// What one aggregate function computes over the values of a group.
@@ -668,7 +825,12 @@ pub enum AggregateFunction {
     /// PERCENT the call's second argument names, so the function carries it. A call that names
     /// no rank is read as the one [`DEFAULT_PERCENTILE_RANK`] stands for.
     Percentile(f64),
-    /// How far the group's numbers spread around their mean.
+    /// How far the group's numbers spread around their mean, as the MEAN SQUARED distance from
+    /// it — the spread of the values the group HOLDS, which is what a whole group of values has
+    /// rather than a sample drawn from something larger ([`Accumulator::population_variance`]).
+    Variance,
+    /// The same spread as a distance rather than a squared one: the square root of
+    /// [`Self::Variance`] over the same values.
     StandardDeviation,
     /// The value the group's EARLIEST log event carries: "returns the value of fieldName from
     /// the log event that has the earliest timestamp", so the value is picked by EVENT TIME
@@ -707,6 +869,7 @@ impl AggregateFunction {
             "min" => Some(Self::Minimum),
             "max" => Some(Self::Maximum),
             "pct" | "percentile" => Some(Self::Percentile(DEFAULT_PERCENTILE_RANK)),
+            "variance" => Some(Self::Variance),
             "stddev" => Some(Self::StandardDeviation),
             // The non-aggregation `stats` functions, which SELECT one of the group's values
             // instead of computing a new one.
@@ -917,17 +1080,14 @@ impl Accumulator {
             AggregateFunction::Minimum => self.least.clone().unwrap_or(Value::Null),
             AggregateFunction::Maximum => self.greatest.clone().unwrap_or(Value::Null),
             AggregateFunction::Percentile(rank) => self.at_rank(rank),
-            AggregateFunction::StandardDeviation => {
-                if self.numbers == 0 {
-                    return Value::Null;
-                }
-                let count = self.numbers as f64;
-                let mean = self.sum / count;
-                // The spread of the values the group HOLDS around their own mean, which is
-                // what a group of values has rather than a sample drawn from something larger.
-                let variance = (self.sum_of_squares / count - mean * mean).max(0.0);
-                Value::Number(variance.sqrt())
-            }
+            AggregateFunction::Variance => self
+                .population_variance()
+                .map_or(Value::Null, Value::Number),
+            // A standard deviation is the variance as a distance rather than a squared one, so
+            // the two are computed from the SAME spread and cannot disagree about it.
+            AggregateFunction::StandardDeviation => self
+                .population_variance()
+                .map_or(Value::Null, |variance| Value::Number(variance.sqrt())),
             // The two selections by event time answer the value the event at that end of the
             // group's time range carried; the two sort selections answer the values standing
             // at each end of the group's values in the natural order.
@@ -942,6 +1102,24 @@ impl Accumulator {
             AggregateFunction::SortsFirst => self.sorts_first.clone().unwrap_or(Value::Null),
             AggregateFunction::SortsLast => self.sorts_last.clone().unwrap_or(Value::Null),
         }
+    }
+
+    /// The spread of the group's numbers around their own mean: the mean of their SQUARED
+    /// distances from it, which is the spread a whole group of values has rather than the one
+    /// estimated from a sample drawn out of something larger (the group IS the population here
+    /// — the events the query read). `None` for a group holding no number, which has no mean to
+    /// spread around.
+    ///
+    /// It is computed from the total and the total of the squares, so it costs the same whatever
+    /// the group holds; rounding can leave that difference a shade below zero for values that
+    /// are all the same, and a spread is never negative.
+    fn population_variance(&self) -> Option<f64> {
+        if self.numbers == 0 {
+            return None;
+        }
+        let count = self.numbers as f64;
+        let mean = self.sum / count;
+        Some((self.sum_of_squares / count - mean * mean).max(0.0))
     }
 
     /// The value standing at `rank` percent among the group's ordered numbers, by NEAREST
@@ -1475,12 +1653,39 @@ impl Parser {
             }
             args.push(self.expression(depth + 1)?);
         }
+        let name = name.to_lowercase();
+        // A pattern the query wrote as a LITERAL is compiled where the stage is parsed, the way
+        // every other regular expression of a query string is — once, rather than once per
+        // record the stage reads.
+        let args = if name == REGEX_REPLACE {
+            compiled_pattern_operand(args)
+        } else {
+            args
+        };
         Ok(Expr::Call {
-            name: name.to_lowercase(),
+            name,
             args,
             wildcard,
         })
     }
+}
+
+/// `args` with the pattern operand of a regular-expression replacement compiled, where that
+/// operand is a literal the query wrote.
+///
+/// An operand the query reads OUT OF A RECORD is the caller's data rather than part of the
+/// query, so it is compiled where it is matched; a literal that is no regular expression is
+/// left as the text it is, and a call matching with it computes nothing
+/// ([`scalar::call`]).
+fn compiled_pattern_operand(mut args: Vec<Expr>) -> Vec<Expr> {
+    let compiled = match args.get(REGEX_REPLACE_PATTERN_OPERAND) {
+        Some(Expr::Literal(Value::Text(pattern))) => compile_pattern(pattern).ok(),
+        _ => None,
+    };
+    if let Some(compiled) = compiled {
+        args[REGEX_REPLACE_PATTERN_OPERAND] = Expr::Pattern(compiled);
+    }
+    args
 }
 
 /// What a parser read at an operator position.
@@ -1523,4 +1728,114 @@ pub fn compile_pattern(pattern: &str) -> Result<::regex::Regex, String> {
         .size_limit(MAX_COMPILED_REGEX_BYTES)
         .build()
         .map_err(|error| format!("the regular expression /{pattern}/ is not valid: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parsed_structure;
+
+    /// RULE: the text of a field holds a structure when it writes one as JSON — with the two
+    /// relaxations this service admits — and holds none when it departs from JSON in any other
+    /// way, however long or deeply nested the text is.
+    #[test]
+    fn a_structure_is_read_from_json_and_from_the_two_relaxations_of_it() {
+        // (case, the text, the structure it holds — `None` where it holds none)
+        let cases: Vec<(&str, String, Option<String>)> = vec![
+            (
+                "an object",
+                r#"{"k":"v"}"#.to_string(),
+                Some(r#"{"k":"v"}"#.to_string()),
+            ),
+            ("a list", "[1,2]".to_string(), Some("[1,2]".to_string())),
+            (
+                "blanks around a document",
+                "  {\"k\":\"v\"} ".to_string(),
+                Some(r#"{"k":"v"}"#.to_string()),
+            ),
+            (
+                "single-quoted strings",
+                "{'k':'v'}".to_string(),
+                Some(r#"{"k":"v"}"#.to_string()),
+            ),
+            (
+                "a comma after the last member",
+                r#"{"k":"v",}"#.to_string(),
+                Some(r#"{"k":"v"}"#.to_string()),
+            ),
+            (
+                "a comma after the last element",
+                "[1,2,]".to_string(),
+                Some("[1,2]".to_string()),
+            ),
+            (
+                "both relaxations at once, nested",
+                "{'outer':{'inner':[1,2,],},}".to_string(),
+                Some(r#"{"outer":{"inner":[1,2]}}"#.to_string()),
+            ),
+            (
+                "a quote the single-quoted string escapes",
+                r#"{'k':'it\'s'}"#.to_string(),
+                Some(r#"{"k":"it's"}"#.to_string()),
+            ),
+            (
+                "a double quote inside a single-quoted string",
+                "{'k':'say \"hi\"'}".to_string(),
+                Some(r#"{"k":"say \"hi\""}"#.to_string()),
+            ),
+            (
+                "a double quote the single-quoted string already escapes",
+                r#"{'k':'a\"b'}"#.to_string(),
+                Some(r#"{"k":"a\"b"}"#.to_string()),
+            ),
+            (
+                "an escaped backslash before a quote",
+                r#"{'k':'a\\'}"#.to_string(),
+                Some(r#"{"k":"a\\"}"#.to_string()),
+            ),
+            (
+                "a comma inside a string, which closes nothing",
+                r#"{"k":"a,b"}"#.to_string(),
+                Some(r#"{"k":"a,b"}"#.to_string()),
+            ),
+            // A key written with no quotes at all is no relaxation this service admits, and
+            // neither is a document nothing closes — text that departs from JSON otherwise
+            // holds no structure.
+            ("an unquoted key", r#"{k:"v"}"#.to_string(), None),
+            ("a truncated document", r#"{"k":"v""#.to_string(), None),
+            (
+                "a single-quoted string nothing closes",
+                "{'k':'v}".to_string(),
+                None,
+            ),
+            ("text that is no JSON", "plain words".to_string(), None),
+            ("a bare scalar, which has no member", "42".to_string(), None),
+            ("the empty text", String::new(), None),
+            (
+                "a comma where no member follows and none stood before",
+                "{,}".to_string(),
+                None,
+            ),
+            // Long and deep text: the reading is one pass with no recursion of its own, so
+            // what bounds these is what `serde_json` admits — a long document is the document
+            // it writes, and one nested deeper than that reader admits holds no structure.
+            (
+                "a long list carrying a comma after its last element",
+                format!("[{}1,]", "1,".repeat(2_000)),
+                Some(format!("[{}1]", "1,".repeat(2_000))),
+            ),
+            (
+                "nesting deeper than a reader admits",
+                format!("{}{}", "[".repeat(2_000), "]".repeat(2_000)),
+                None,
+            ),
+        ];
+        for (case, text, expected) in cases {
+            let held = parsed_structure(&text).map(|structure| structure.to_string());
+            assert_eq!(
+                held.as_deref(),
+                expected.as_deref(),
+                "case {case:?}: expected {expected:?}, got {held:?}"
+            );
+        }
+    }
 }
