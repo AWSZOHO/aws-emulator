@@ -40,6 +40,10 @@
 //! * a member of the list in [`MISSING_FIELD_MEMBERS`] is reported as a missing FIELD naming
 //!   that member alone ([`missing_required_field`]): "you did not send this field" and "the
 //!   value you sent broke a constraint" are two refusals, and this service words them as two;
+//! * an IDENTIFIER a call is addressed by, whose surface states one sentence for a value
+//!   outside the form its member declares ([`STATED_IDENTIFIERS`]): the identifier, and what
+//!   it admits in prose — the bounds read off the member's own expression — rather than the
+//!   expression quoted back in the envelope;
 //! * the IDENTITY plane states one sentence for a `@required` member the request did not
 //!   carry: the member and the requirement in prose and nothing else
 //!   ([`identity_absent_member_refusal`]), and one for each of the parameters LISTED in
@@ -341,6 +345,115 @@ fn missing_field_refusal(violations: &[Violation]) -> Option<Refused> {
     })
 }
 
+/// An IDENTIFIER of this service whose own surface words a value outside the form its member
+/// declares as ONE sentence of its own, rather than in the envelope quoting the expression.
+///
+/// Keyed by the member path AND the expression the model declares for it, matched whole, for
+/// the reason [`PaymentParameter`] gives: the refusal seam is handed violations and nothing
+/// else, with no operation and no route (`vendor/smithy-server-runtime`'s `Refusal`), so a
+/// member of another surface that happens to share the NAME keeps the envelope unless it
+/// declares the very same form — which is what makes the sentence a fact about the identifier
+/// rather than about an operation, stated alike by every operation of this service that
+/// carries it, in whatever binding and at whatever depth.
+struct StatedIdentifier {
+    /// The member path the framework's validating walk reports the `@pattern` miss at,
+    /// matched WHOLE: a member of the same name nested under another member is a different
+    /// parameter.
+    member: &'static str,
+    /// The expression that member's model declares, exactly as declared — anchors and all,
+    /// which is how the walk reports it.
+    pattern: &'static str,
+    /// How that surface words the refusal, given the member and the expression it broke.
+    /// `None` leaves the refusal in the envelope, which is the fail-safe direction for an
+    /// expression the sentence cannot be read off.
+    stated: fn(&str, &str) -> Option<String>,
+}
+
+/// The identifiers whose refusal reads that way, with the expression each one declares
+/// (source: `smithy_query(query="operation", operation="DeleteCapacityProviderSession,\
+/// DeleteDatasetGeneration,GetDatasetGeneration,ListDatasetGenerations,\
+/// StartDatasetGeneration")` — `capacityProviderId` -> `@pattern
+/// ^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$`, and the `datasetId` every dataset
+/// operation binds as its `@httpLabel` -> `@pattern ^[a-zA-Z0-9_-]{1,110}$`).
+///
+/// Only the identifiers whose recordings show such a sentence are listed: every other
+/// `@pattern` miss of this service keeps the envelope naming the member and quoting the
+/// expression, which is what the suite at the end of this file pins the edges of.
+const STATED_IDENTIFIERS: [StatedIdentifier; 2] = [
+    StatedIdentifier {
+        member: "capacityProviderId",
+        pattern: "^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$",
+        stated: |_, _| Some(INVALID_CAPACITY_PROVIDER_ID.to_owned()),
+    },
+    StatedIdentifier {
+        member: "datasetId",
+        pattern: "^[a-zA-Z0-9_-]{1,110}$",
+        stated: admitted_characters_refusal,
+    },
+];
+
+/// How the capacity-provider surface words an identifier that is not one it admits: fixed
+/// text and nothing else — neither the value, nor the expression, nor a clause count around
+/// it. The remedy is to address a capacity provider by the id that surface issued, which no
+/// part of the request restates.
+const INVALID_CAPACITY_PROVIDER_ID: &str = "Invalid capacity provider ID format";
+
+/// How the dataset surface words an identifier outside the form its member declares: the
+/// member the request carried it as, the bounds that member's OWN expression states, and the
+/// characters it admits in prose.
+///
+/// The bounds are READ OFF the expression rather than written here, so the sentence states
+/// the very bounds the request was judged against and follows the model if it ever declares
+/// others; `None` for an expression carrying no repetition to read, which leaves the
+/// envelope. The characters are the prose for the one class the identifiers in
+/// [`STATED_IDENTIFIERS`] declare (`[a-zA-Z0-9_-]`), which is why the table keys on the whole
+/// expression: a member admitting another class is not told it admits these.
+fn admitted_characters_refusal(member: &str, pattern: &str) -> Option<String> {
+    let (minimum, maximum) = declared_repetition(pattern)?;
+    Some(format!(
+        "Specify a {member} containing {minimum} to {maximum} letters, numbers, underscores, \
+         or hyphens"
+    ))
+}
+
+/// The bounds the LAST repetition of `pattern` states — `{<minimum>,<maximum>}` — or `None`
+/// for an expression that states no such pair.
+///
+/// A whole-value expression bounds the value's length by that repetition, so those two
+/// numbers are the bounds a sentence about the member's length states.
+fn declared_repetition(pattern: &str) -> Option<(i64, i64)> {
+    let opened = pattern.rfind('{')?;
+    let repetition = pattern[opened + 1..].split_once('}')?.0;
+    let (minimum, maximum) = repetition.split_once(',')?;
+    Some((minimum.trim().parse().ok()?, maximum.trim().parse().ok()?))
+}
+
+/// The sentence an identifier of [`STATED_IDENTIFIERS`] earns for a value outside the form
+/// its member declares, and `None` for a refusal that holds no such violation.
+///
+/// Stated whenever such a violation is among them, whichever other member of the same request
+/// is also at fault: the call is addressed BY that identifier, so the surface reports the
+/// identifier it could not read rather than the first thing a walk happened to find.
+fn stated_identifier_refusal(violations: &[Violation]) -> Option<Refused> {
+    let message = violations.iter().find_map(|violation| {
+        let ViolationKind::Pattern(declared) = &violation.kind else {
+            return None;
+        };
+        let identifier = STATED_IDENTIFIERS.iter().find(|identifier| {
+            // Compared without the anchors a whole-value expression wraps it in, exactly as
+            // every clause of this service quotes one, so the table states the expression as
+            // the model declares it whichever form the walk reports.
+            identifier.member == violation.path
+                && unanchored(identifier.pattern) == unanchored(declared)
+        })?;
+        (identifier.stated)(&violation.path, declared)
+    })?;
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_owned(),
+        message,
+    })
+}
+
 /// Whether `violation` is one of the classes this service states WITHOUT a value: a
 /// `@pattern` miss, a violated numeric `@range` bound, a broken `@length` bound, a value
 /// outside an enumerated type's set, or a `@required` member the request did not carry at
@@ -418,6 +531,13 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
         return Some(stated);
     }
     if let Some(stated) = identity_empty_parameter_refusal(violations) {
+        return Some(stated);
+    }
+    // An identifier the request is ADDRESSED by, whose surface words a value outside the form
+    // its member declares as one sentence of its own ([`STATED_IDENTIFIERS`]): the call named
+    // nothing this service could resolve, so the identifier is reported rather than the first
+    // clause a walk collected.
+    if let Some(stated) = stated_identifier_refusal(violations) {
         return Some(stated);
     }
     if !violations.iter().any(withholds_value) {
@@ -629,6 +749,178 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
+    }
+
+    /// RULE: an identifier of [`STATED_IDENTIFIERS`] whose value is outside the form its
+    /// member declares is refused with that surface's own sentence — naming the identifier and,
+    /// where the sentence states them, the bounds read off that member's own expression — while
+    /// every other `@pattern` miss keeps the envelope quoting the expression.
+    ///
+    /// The rows differ along what the rule generalises over: which identifier broke, which
+    /// other member of the same request also broke, the member path's DEPTH, and whether the
+    /// expression reported is the one the identifier declares.
+    #[test]
+    fn a_stated_identifier_is_refused_in_its_surfaces_own_words() {
+        // The expressions this model declares for the two identifiers (source:
+        // `smithy_query(query="operation", operation="DeleteCapacityProviderSession,\
+        // GetDatasetGeneration")`).
+        let capacity_provider = "^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$";
+        let dataset = "^[a-zA-Z0-9_-]{1,110}$";
+        // The expression a dataset GENERATION id declares, which is a different member of the
+        // same requests and keeps the envelope.
+        let generation = "^[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10}$";
+        // (case, the violations the walk reported, the whole message they earn)
+        let rows: Vec<(&str, Vec<Violation>, String)> = vec![
+            (
+                "a malformed capacity provider id",
+                vec![violation(
+                    "capacityProviderId",
+                    ViolationKind::Pattern(capacity_provider.to_owned()),
+                    Some("not-an-id"),
+                )],
+                INVALID_CAPACITY_PROVIDER_ID.to_string(),
+            ),
+            (
+                "a capacity provider id below its length too",
+                vec![
+                    violation("capacityProviderId", ViolationKind::MinLength(12), Some("a-b")),
+                    violation(
+                        "capacityProviderId",
+                        ViolationKind::Pattern(capacity_provider.to_owned()),
+                        Some("a-b"),
+                    ),
+                ],
+                INVALID_CAPACITY_PROVIDER_ID.to_string(),
+            ),
+            (
+                "a malformed capacity provider id beside another member at fault",
+                vec![
+                    violation(
+                        "capacityProviderId",
+                        ViolationKind::Pattern(capacity_provider.to_owned()),
+                        Some("not-an-id"),
+                    ),
+                    violation("sessionId", ViolationKind::MinLength(1), Some("")),
+                ],
+                INVALID_CAPACITY_PROVIDER_ID.to_string(),
+            ),
+            (
+                "a malformed dataset id, whose bounds the expression states",
+                vec![violation(
+                    "datasetId",
+                    ViolationKind::Pattern(dataset.to_owned()),
+                    Some("not a dataset id"),
+                )],
+                "Specify a datasetId containing 1 to 110 letters, numbers, underscores, or \
+                 hyphens"
+                    .to_string(),
+            ),
+            (
+                "a dataset id reported WITHOUT the anchors it is declared with",
+                vec![violation(
+                    "datasetId",
+                    ViolationKind::Pattern("[a-zA-Z0-9_-]{1,110}".to_owned()),
+                    Some("not a dataset id"),
+                )],
+                "Specify a datasetId containing 1 to 110 letters, numbers, underscores, or \
+                 hyphens"
+                    .to_string(),
+            ),
+            (
+                "the generation id of the same request, another member",
+                vec![violation(
+                    "generationId",
+                    ViolationKind::Pattern(generation.to_owned()),
+                    Some("not-a-generation"),
+                )],
+                format!(
+                    "1 validation error detected: Value at 'generationId' failed to satisfy \
+                     constraint: Member must satisfy regular expression pattern: {}",
+                    unanchored(generation)
+                ),
+            ),
+            (
+                "a member of that name nested under another member",
+                vec![violation(
+                    "records.1.member.datasetId",
+                    ViolationKind::Pattern(dataset.to_owned()),
+                    Some("not a dataset id"),
+                )],
+                format!(
+                    "1 validation error detected: Value at 'records.1.member.datasetId' failed \
+                     to satisfy constraint: Member must satisfy regular expression pattern: {}",
+                    unanchored(dataset)
+                ),
+            ),
+            (
+                "a member of that name declaring another expression",
+                vec![violation(
+                    "datasetId",
+                    ViolationKind::Pattern("^[0-9]{10}$".to_owned()),
+                    Some("not a dataset id"),
+                )],
+                "1 validation error detected: Value at 'datasetId' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: [0-9]{10}"
+                    .to_string(),
+            ),
+            (
+                "that identifier below a length bound alone, which is another class",
+                vec![violation("capacityProviderId", ViolationKind::MinLength(12), Some("a-b"))],
+                "1 validation error detected: Value at 'capacityProviderId' failed to satisfy \
+                 constraint: Member must have length greater than or equal to 12"
+                    .to_string(),
+            ),
+        ];
+        for (case, violations, expected) in rows {
+            let stated = refused(&Refusal::Invalid(violations))
+                .unwrap_or_else(|| panic!("case {case:?}: expected a reworded refusal"));
+            assert_eq!(
+                stated.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+            assert_eq!(
+                stated.code, VALIDATION_EXCEPTION,
+                "case {case:?}: expected {VALIDATION_EXCEPTION}, got {:?}",
+                stated.code
+            );
+        }
+    }
+
+    /// RULE: the bounds a stated identifier's sentence carries are READ OFF the expression that
+    /// member declares, and an expression stating no repetition leaves the envelope.
+    ///
+    /// The rows span the forms a whole-value expression bounds a length by — a class repeated
+    /// between two bounds, an expression whose repetition is not its last term, one repeated an
+    /// exact number of times, and one with no repetition at all.
+    #[test]
+    fn the_stated_bounds_are_the_expressions_own() {
+        // (case, the expression, the bounds a sentence states)
+        let rows = [
+            ("the dataset identifier's own", "^[a-zA-Z0-9_-]{1,110}$", Some((1, 110))),
+            ("another class between other bounds", "^[a-z]{3,64}$", Some((3, 64))),
+            (
+                "a repetition followed by another term",
+                "^[a-zA-Z][a-zA-Z0-9_]{0,47}-[a-zA-Z0-9]{10}$",
+                None,
+            ),
+            ("an exact repetition, which states one number", "^[0-9]{12}$", None),
+            ("no repetition at all", "^[a-zA-Z0-9]+$", None),
+        ];
+        for (case, pattern, expected) in rows {
+            let read = declared_repetition(pattern);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?} from {pattern:?}, got {read:?}"
+            );
+        }
+        let stated = admitted_characters_refusal("datasetId", "^[a-zA-Z0-9_-]{3,64}$");
+        assert_eq!(
+            stated.as_deref(),
+            Some("Specify a datasetId containing 3 to 64 letters, numbers, underscores, or hyphens"),
+            "case \"bounds the model could declare instead\": expected the expression's own \
+             bounds, got {stated:?}"
+        );
     }
 
     /// RULE: a member whose absence this service reports as a missing FIELD is stated as

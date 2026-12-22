@@ -38,7 +38,8 @@
 //!
 //! ## Errors
 //!
-//! * `ValidationException` (HTTP 400) — `nextToken` is not a token this listing issued.
+//! * `ValidationException` (HTTP 400) — `nextToken` is not a token this listing can resume,
+//!   worded as this surface words one ([`crate::state::RECOMMENDATION_PAGE_TOKEN_MESSAGE`]).
 //! * `InternalServerException` (HTTP 500) — the shared engine does not carry this service's
 //!   state.
 //! * `AccessDeniedException` (HTTP 403), `ThrottlingException` (HTTP 429).
@@ -217,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(crate::state::decode_next_token(&page_kind, token).ok_or_else(
                 || {
                     ListRecommendationsErrorModeled::ValidationException(ValidationException {
-                        message: "nextToken is not a token this operation issued".to_string(),
+                        message: crate::state::RECOMMENDATION_PAGE_TOKEN_MESSAGE.to_string(),
                         reason: "CannotParse".to_string(),
                         field_list: None,
                     })

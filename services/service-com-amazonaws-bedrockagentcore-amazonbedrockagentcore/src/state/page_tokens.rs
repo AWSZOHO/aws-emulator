@@ -32,7 +32,9 @@
 //!   the decoder's own reason for it, and one that decoded but resumes nothing with
 //!   [`EVALUATION_PAGE_TOKEN_MESSAGE`];
 //! * the PAYMENTS surface's listings — `ValidationException` with
-//!   [`PAYMENT_PAGE_TOKEN_MESSAGE`].
+//!   [`PAYMENT_PAGE_TOKEN_MESSAGE`];
+//! * the RECOMMENDATION surface's listing — `ValidationException` with
+//!   [`RECOMMENDATION_PAGE_TOKEN_MESSAGE`].
 //!
 //! An operation whose model declares no `InvalidInputException` cannot answer one, so the
 //! class is the one its own model carries; the sentence is the one its surface publishes.
@@ -66,6 +68,15 @@ pub const EVALUATION_PAGE_TOKEN_MESSAGE: &str =
 /// a precondition of its data layer rather than naming the member.
 pub const PAYMENT_PAGE_TOKEN_MESSAGE: &str =
     "The request failed a data-layer precondition. Please check your input parameters.";
+
+/// The sentence the RECOMMENDATION surface's listing refuses an unusable `nextToken` with,
+/// carried by the `ValidationException` it models — the only class it declares for a refused
+/// value.
+///
+/// Fixed text naming the member and nothing else: a token's PROVENANCE is not disclosed, so a
+/// token this listing never issued and one it issued for another selection are the same
+/// answer to the caller.
+pub const RECOMMENDATION_PAGE_TOKEN_MESSAGE: &str = "Invalid nextToken";
 
 /// The sentence a session's EVENTS listing refuses a `nextToken` it DID issue, but for
 /// another metadata filter, with: a page token carries the criteria it was computed over, so

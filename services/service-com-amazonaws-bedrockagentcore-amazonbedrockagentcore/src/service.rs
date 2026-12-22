@@ -60,6 +60,11 @@ use service_common::front_door;
 /// boundary cannot report states it with the same words.
 pub(crate) mod validation;
 
+/// The request-DESERIALIZATION layer this service puts in FRONT of that wording: a body value
+/// the modelled member it is bound to cannot be read from never became an input at all, so it
+/// is refused as a coercion failure rather than as a constraint violation.
+mod unreadable_values;
+
 /// The modelled constraints that boundary cannot reach — a map's KEY, and a leaf inside a
 /// map entry's VALUE — which the handlers whose input declares such a map apply themselves.
 pub(crate) mod map_entry_constraints;
@@ -356,6 +361,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // DESERIALIZATION precedes everything else this seam decides: a body value the
+        // modelled member it is bound to cannot be read from never becomes an input, so no
+        // constraint of it was reached and no handler could run. Asked for every modelled
+        // operation, because the rule belongs to the protocol rather than to one of them; a
+        // request it has nothing to say about falls through to the routes below exactly as
+        // before ([`unreadable_values`]).
+        if unreadable_values::refuses(self.definition(), req) {
+            return Some(&unreadable_values::UNREADABLE_VALUES as &dyn ErasedOperation);
+        }
         // The three event-stream operations the generated routing table cannot serve: each
         // output member targets a `@streaming` union, so the generated shim declines the
         // request and this seam — which the router consults FIRST — hands it to the
