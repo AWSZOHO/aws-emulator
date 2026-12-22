@@ -33,6 +33,15 @@ use super::phonemes::{self, Phoneme, SILENCE_VISEME};
 use super::ssml;
 use super::SpeechMark;
 
+/// One word on its way to the audio: the WORD it is said as, and the phonemes it is said
+/// with.
+///
+/// The two travel together from the moment a token is read, because both end up in the
+/// stream: the phonemes as the waveform, the word as what the stream says it is speaking
+/// ([`Utterance::spoken`]). A sound with no word behind it — a `<phoneme>` whose element
+/// held no text — carries the empty word and is heard all the same.
+type SpokenWord = (String, Vec<&'static Phoneme>);
+
 /// How a stretch of speech is shaped: everything `<prosody>` and its neighbours set.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Prosody {
@@ -80,6 +89,16 @@ pub struct Utterance {
     /// Every speech mark of the utterance — `sentence`, `word`, `viseme` and `ssml` —
     /// in stream order. A request takes the types it asked for.
     pub marks: Vec<SpeechMark>,
+    /// The WORDS this utterance is spoken as, each with the stretch of the utterance it
+    /// is spoken over.
+    ///
+    /// Not the stretches of `Text` the `word` marks cover: what is SAID, after a lexicon
+    /// substitution, a `<say-as>` reading or a written number has been read out — so a
+    /// text whose `<alias>` replaces one grapheme by three words is three spoken words
+    /// here, exactly as writing those three words out would be. The audio carries this
+    /// list ([`super::spoken_pcm`]), which is why it is a property of the utterance rather
+    /// than of one encoding.
+    pub spoken: Vec<::service_common::spoken_audio::SpokenWord>,
 }
 
 impl Utterance {
@@ -273,6 +292,8 @@ struct Builder<'a> {
     last_word_end: usize,
     /// Whether a word gap is owed before the next word.
     gap_owed: bool,
+    /// The words spoken so far, with their times ([`Utterance::spoken`]).
+    spoken: Vec<::service_common::spoken_audio::SpokenWord>,
 }
 
 impl<'a> Builder<'a> {
@@ -286,6 +307,7 @@ impl<'a> Builder<'a> {
             sentence: None,
             last_word_end: 0,
             gap_owed: false,
+            spoken: Vec::new(),
         }
     }
 
@@ -309,6 +331,7 @@ impl<'a> Builder<'a> {
         Utterance {
             segments: self.segments,
             marks: self.marks,
+            spoken: self.spoken,
         }
     }
 
@@ -375,7 +398,7 @@ impl<'a> Builder<'a> {
             // speaking it would have taken.
             let hidden: f32 = words
                 .iter()
-                .flatten()
+                .flat_map(|(_, sound)| sound)
                 .map(|phoneme| f32::from(phoneme.duration_ms))
                 .sum();
             self.pause(hidden / prosody.rate.max(0.1));
@@ -404,27 +427,53 @@ impl<'a> Builder<'a> {
             });
             self.last_word_end = end;
         }
-        for (position, word) in words.iter().enumerate() {
+        self.speak_sounds(&words, prosody);
+        self.gap_owed = true;
+    }
+
+    /// Produce each word of `words` in turn, with the gap between two of them, and record
+    /// WHAT was said and WHEN ([`Utterance::spoken`]).
+    ///
+    /// The one place a planned word becomes audio, so the words the audio carries and the
+    /// phonemes it is made of cannot disagree about where a word sits in the utterance.
+    fn speak_sounds(&mut self, words: &[SpokenWord], prosody: Prosody) {
+        for (position, (text, sound)) in words.iter().enumerate() {
             if position > 0 {
                 self.pause(WORD_GAP_MS / prosody.rate.max(0.1));
             }
-            for phoneme in word {
+            let began = self.time_ms;
+            for phoneme in sound {
                 self.push_phoneme(phoneme, prosody);
             }
+            if self.time_ms <= began {
+                continue;
+            }
+            match (text.is_empty(), self.spoken.last_mut()) {
+                // A sound CONTINUING the word before it — one of the several the figure of
+                // a written number is read with — so that word lasts over this sound too.
+                (true, Some(last)) => last.end_ms = self.time_ms as u64,
+                (true, None) => {}
+                (false, _) => self.spoken.push(::service_common::spoken_audio::SpokenWord {
+                    text: text.clone(),
+                    start_ms: began as u64,
+                    end_ms: self.time_ms as u64,
+                }),
+            }
         }
-        self.gap_owed = true;
     }
 
     /// The words one token is spoken as: the lexicons first, then the reading
     /// `<say-as>` asks for, then the spelling rules.
-    fn words_of(&self, token: &str, say_as: Option<SayAs>) -> Vec<Vec<&'static Phoneme>> {
+    fn words_of(&self, token: &str, say_as: Option<SayAs>) -> Vec<SpokenWord> {
         if let Some(replacement) = self.lexicons.replacement_for(token) {
             return match replacement {
-                // The pronunciation is spoken as given.
-                Replacement::Pronunciation(spoken) => vec![spoken.clone()],
+                // The pronunciation is spoken as given, and what is SAID is still the
+                // token the lexeme matched: a `<phoneme>` changes how a word sounds, not
+                // which word it is.
+                Replacement::Pronunciation(spoken) => vec![(token.to_string(), spoken.clone())],
                 // An alias is other TEXT, so it is read the way text is read — which is
                 // what makes an alias of several words take longer to speak than the
-                // grapheme it replaces.
+                // grapheme it replaces, and what makes those words the words spoken.
                 Replacement::Alias(alias) => read_words(alias),
             };
         }
@@ -635,7 +684,9 @@ impl<'a> Builder<'a> {
         match &frame.capture {
             Some(Capture::Pronunciation { spelling, alphabet }) => {
                 match phonemes::from_phonetic(spelling, alphabet) {
-                    Some(spoken) => self.speak_phonemes(spoken, span, frame.prosody),
+                    Some(spoken) => {
+                        self.speak_phonemes(&frame.collected, spoken, span, frame.prosody)
+                    }
                     // A pronunciation this service cannot read is not a reason to drop
                     // the content: the text inside is spoken instead.
                     None => self.speak_collected(frame, span),
@@ -666,14 +717,14 @@ impl<'a> Builder<'a> {
         if collected.is_empty() {
             return;
         }
-        let words: Vec<Vec<&'static Phoneme>> = collected
+        let words: Vec<SpokenWord> = collected
             .split_whitespace()
             .flat_map(|token| self.words_of(token, frame.say_as))
             .collect();
         if frame.say_as == Some(SayAs::Expletive) {
             let hidden: f32 = words
                 .iter()
-                .flatten()
+                .flat_map(|(_, sound)| sound)
                 .map(|phoneme| f32::from(phoneme.duration_ms))
                 .sum();
             self.pause(hidden / frame.prosody.rate.max(0.1));
@@ -682,25 +733,26 @@ impl<'a> Builder<'a> {
         self.speak_words(words, span, frame.prosody);
     }
 
-    /// Speak one pronunciation as one word.
+    /// Speak one pronunciation as one word, said as the text the element holds.
     fn speak_phonemes(
         &mut self,
+        said: &str,
         spoken: Vec<&'static Phoneme>,
         span: Option<(usize, usize)>,
         prosody: Prosody,
     ) {
-        self.speak_words(vec![spoken], span, prosody);
+        self.speak_words(vec![(said.trim().to_string(), spoken)], span, prosody);
     }
 
     /// Speak a sequence of words that were not tokenised out of the text itself — the
     /// content of a `<sub>`, a `<phoneme>` or a `<say-as>` — under one word mark.
     fn speak_words(
         &mut self,
-        words: Vec<Vec<&'static Phoneme>>,
+        words: Vec<SpokenWord>,
         span: Option<(usize, usize)>,
         prosody: Prosody,
     ) {
-        if words.iter().all(|word| word.is_empty()) {
+        if words.iter().all(|(_, sound)| sound.is_empty()) {
             return;
         }
         if self.gap_owed {
@@ -724,14 +776,7 @@ impl<'a> Builder<'a> {
             });
             self.last_word_end = end;
         }
-        for (position, word) in words.iter().enumerate() {
-            if position > 0 {
-                self.pause(WORD_GAP_MS / prosody.rate.max(0.1));
-            }
-            for phoneme in word {
-                self.push_phoneme(phoneme, prosody);
-            }
-        }
+        self.speak_sounds(&words, prosody);
         self.gap_owed = true;
     }
 }
@@ -931,30 +976,57 @@ fn spoken_character(ch: char) -> Option<String> {
 
 /// Read a stretch of text as words: each whitespace-separated token by the spelling
 /// rules, with a number read as a number.
-fn read_words(text: &str) -> Vec<Vec<&'static Phoneme>> {
+fn read_words(text: &str) -> Vec<SpokenWord> {
     text.split_whitespace()
         .flat_map(read_number_or_words)
         .collect()
 }
 
 /// Read one token: a number as a number, anything else by the spelling rules.
-fn read_number_or_words(token: &str) -> Vec<Vec<&'static Phoneme>> {
+fn read_number_or_words(token: &str) -> Vec<SpokenWord> {
     let trimmed: String = token
         .chars()
         .filter(|ch| is_token_character(*ch) || *ch == '.')
         .collect();
     if trimmed.chars().any(|ch| ch.is_ascii_digit()) {
-        return number_words(&trimmed)
+        // A written number is SAID as its words and WRITTEN as the number: a transcript of
+        // this audio carries the figure, not the words it was read with, so the whole
+        // token is ONE spoken word here — the continuation entries behind it carry no word
+        // of their own, which is what spreads it over every sound it is read with
+        // ([`Builder::speak_sounds`]).
+        let words = number_words(&trimmed);
+        let sounds = words
             .iter()
             .map(|word| phonemes::pronounce(word))
-            .filter(|spoken| !spoken.is_empty())
+            .filter(|sound| !sound.is_empty());
+        return sounds
+            .enumerate()
+            .map(|(index, sound)| {
+                let said = if index == 0 {
+                    said_as(&trimmed)
+                } else {
+                    String::new()
+                };
+                (said, sound)
+            })
             .collect();
     }
     let spoken = phonemes::pronounce(&trimmed);
     if spoken.is_empty() {
         return Vec::new();
     }
-    vec![spoken]
+    vec![(said_as(&trimmed), spoken)]
+}
+
+/// The WORD a token is said as, for the list of spoken words the audio carries: the token
+/// without the sentence punctuation around it, which is no part of the word itself.
+fn said_as(token: &str) -> String {
+    let said = token.trim_matches('.');
+    if said.is_empty() {
+        token.to_string()
+    } else {
+        said.to_string()
+    }
 }
 
 /// The words a token carrying digits is read as: the digit runs as numbers, the letter
@@ -1101,7 +1173,7 @@ pub fn cardinal_words(value: u64) -> Vec<String> {
 }
 
 /// The words a position in a sequence is read as.
-fn ordinal_words(token: &str) -> Vec<Vec<&'static Phoneme>> {
+fn ordinal_words(token: &str) -> Vec<SpokenWord> {
     let digits: String = token.chars().filter(|ch| ch.is_ascii_digit()).collect();
     let Ok(value) = digits.parse::<u64>() else {
         return read_number_or_words(token);
@@ -1111,9 +1183,12 @@ fn ordinal_words(token: &str) -> Vec<Vec<&'static Phoneme>> {
         words.push(ordinal_form(&last));
     }
     words
-        .iter()
-        .map(|word| phonemes::pronounce(word))
-        .filter(|spoken| !spoken.is_empty())
+        .into_iter()
+        .map(|word| {
+            let sound = phonemes::pronounce(&word);
+            (word, sound)
+        })
+        .filter(|(_, sound)| !sound.is_empty())
         .collect()
 }
 

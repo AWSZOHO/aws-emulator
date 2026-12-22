@@ -713,6 +713,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the request declared no rate of its own
             // (see [`crate::state::determined_media_sample_rate`]).
             media_sample_rate: media_resolution.sample_rate,
+            // The speech that same read recovered from the stored audio's samples, which
+            // is what this job's transcript document serves once the clock completes it
+            // (see [`crate::state::speech_in_media`]).
+            speech: media_resolution.speech,
             // What automatic language identification determined is part of
             // processing the media, so it is filled in when the job completes —
             // nothing is identified for a job that is still queued or in progress.

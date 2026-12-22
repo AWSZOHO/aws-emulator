@@ -4,8 +4,8 @@
 //!
 //! It lives beside the job families' own output documents ([`super::jobs`]) because it is
 //! the same rule for the same reason: a location this service REPORTS serves what the
-//! answer would have carried, and what a transcription that produced no words carries is
-//! an empty result with every member present — never invented speech (see
+//! answer would have carried, and what the answer carries is the speech recovered from the
+//! audio — the words the samples held, never invented ones (see
 //! [`super::transcript_document`]).
 //!
 //! Everything else about the synchronous path — what the audio declares about itself, what

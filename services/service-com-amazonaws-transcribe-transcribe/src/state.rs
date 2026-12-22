@@ -39,10 +39,12 @@
 //! WITH [`MAX_REGIONS`], the cap on how many Regions hold records of it at all.
 //!
 //! WHAT THIS EMULATES, AND WHAT IT DOES NOT: the job RECORD — its name, its
-//! settings, its status, its timestamps and the location its output is written to.
-//! No audio is transcribed, and nothing invents transcript content: no
-//! word, sentiment or summary of a call appears anywhere, because no engine produced
-//! one. The LOCATION a finished job reports is nonetheless one this emulator SERVES:
+//! settings, its status, its timestamps and the location its output is written to —
+//! and the SPEECH its media carries. Nothing invents transcript content: no
+//! sentiment or summary of a call appears anywhere, because no engine produced
+//! one, and no word appears that the audio the job was pointed at did not carry (see
+//! [`speech_in_media`], which reads the words out of the stored samples themselves).
+//! The LOCATION a finished job reports is one this emulator SERVES:
 //! the output document is stored at the reported
 //! `Transcript.TranscriptFileUri` / `Transcript.RedactedTranscriptFileUri` /
 //! `SubtitlesOutput.SubtitleFileUris`, in this emulator's own object store over the
@@ -55,11 +57,13 @@
 //! object for a location in a bucket the REQUEST named, which the caller addresses with
 //! its own credentials (see [`report_transcription_job_locations`]). What that
 //! document holds is the envelope the service itself
-//! owns (the job, the account, the status) with an EMPTY transcript and no caption,
-//! because no engine read the audio: a transcription that produced no words, never
-//! invented speech ([`transcript_document`], [`subtitle_document`]) — with every member
-//! of a result PRESENT and empty rather than absent, so a client that walks one finds a
-//! list it can read to its end. The write that stores one states its ADDRESS and its
+//! owns (the job, the account, the status) around the words its media carried — one item
+//! per token and one segment per utterance ([`transcript_document`]) — and no caption,
+//! because nothing segments captions yet ([`subtitle_document`]); a job whose media
+//! carried no speech this service could read serves every member of a result PRESENT and
+//! empty rather than absent, so a client that walks one finds a list it can read to its
+//! end and no word is invented for audio that held none. The write that stores one states
+//! its ADDRESS and its
 //! BYTES and nothing else — no media type and no checksum algorithm of this service's
 //! choosing — so the object store records its own default for each and a read of the
 //! document reports those ([`store_job_outputs`], [`s3_client`]).
@@ -207,6 +211,8 @@ mod language_identification;
 pub use language_identification::*;
 mod media_audio;
 pub use media_audio::*;
+mod recovered_speech;
+pub use recovered_speech::*;
 mod sync_audio;
 pub use sync_audio::*;
 
@@ -791,6 +797,19 @@ pub const VOCABULARY_TRANSITION_DELAY: Duration = Duration::from_millis(500);
 /// constraint traits cannot express this narrowing: the handler is where a request in
 /// any other language is refused.
 pub const MEDICAL_LANGUAGE_CODE: &str = "en-US";
+
+/// Why a MEDICAL TRANSCRIPTION job in any other language is refused: "US English (en-US)
+/// is the only valid value for medical transcription jobs. Any other value you enter for
+/// language code results in a BadRequestException error" (model doc for
+/// `StartMedicalTranscriptionJobRequest$LanguageCode`).
+///
+/// The service's own sentence for that error class, reproduced as it words it: fixed text
+/// throughout, naming neither the code the request sent nor the one it had to send, so a
+/// client matching the refusal reads what the service says. The sibling medical resources
+/// word their own refusal of the same member differently and keep their own sentences.
+pub const MEDICAL_LANGUAGE_UNSUPPORTED: &str =
+    "Medical transcription isn't supported in this language. Check the list of supported \
+     languages and try your request again.";
 
 /// How many distinct Regions one resource family keeps records for.
 ///

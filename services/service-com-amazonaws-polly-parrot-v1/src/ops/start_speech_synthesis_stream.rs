@@ -694,6 +694,10 @@ fn chunk_of_runs(
     budget: usize,
 ) -> Result<Option<(Vec<u8>, usize)>, ChunkFailure> {
     let mut samples: Vec<f32> = Vec::new();
+    // Where each run begins in the chunk, with the words it speaks: a chunk carries the
+    // runs one after another, so each run's words are written into its own samples (see
+    // [`super::synthesize_speech::spoken_pcm`], which writes the one-run case).
+    let mut spoken: Vec<(usize, Vec<::service_common::spoken_audio::SpokenWord>)> = Vec::new();
     for (joined, text_type) in runs {
         // The next run cannot be planned, let alone rendered, unless the session can
         // still carry a whole utterance of it: `render::max_samples` is the most one
@@ -708,15 +712,28 @@ fn chunk_of_runs(
         }
         let utterance =
             plan::plan(joined, text_type, lexicons).map_err(|_| ChunkFailure::InvalidSsml)?;
+        spoken.push((samples.len(), utterance.spoken.clone()));
         samples.extend(render::render(&utterance, sample_rate, timbre));
     }
     if samples.is_empty() {
         return Ok(None);
     }
-    let chunk =
+    let mut chunk =
         encoded_chunk(output_format, sample_rate, &samples).ok_or(ChunkFailure::Encoding)?;
+    if output_format == SAMPLE_CARRYING_FORMAT {
+        for (at, words) in &spoken {
+            let Some(stream) = chunk.get_mut(at * 2..) else {
+                continue;
+            };
+            ::service_common::spoken_audio::write_into_pcm16le(stream, words);
+        }
+    }
     Ok(Some((chunk, samples.len())))
 }
+
+/// The one `OutputFormat` whose stream carries the samples themselves, and so the words
+/// written into them ([`super::synthesize_speech::spoken_pcm`], which states why).
+const SAMPLE_CARRYING_FORMAT: &str = "pcm";
 
 /// The most seconds of audio one stream produces.
 ///

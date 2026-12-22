@@ -25775,6 +25775,7 @@ dependencies = [
  "bytes",
  "chrono",
  "chrono-tz",
+ "crc32fast",
  "cron",
  "csv",
  "fancy-regex 0.16.2",

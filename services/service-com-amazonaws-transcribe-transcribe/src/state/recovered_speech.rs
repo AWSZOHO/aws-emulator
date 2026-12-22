@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The SPEECH a job's media holds: the words read out of the stored audio, and the
+//! transcript document a finished job serves for them.
+//!
+//! THE RULE: a transcription job's output document holds the speech of the media it
+//! processed — `Transcript$TranscriptFileUri` is "The Amazon S3 location of your
+//! transcript. You can use this URI to access or download your transcript"
+//! (`smithy_query(query="doc", shape="Transcript", member="TranscriptFileUri")`, and
+//! `MedicalTranscript$TranscriptFileUri` says the same of its own) — so a job that
+//! completed over media carrying words serves those words, one item per token, rather than
+//! an empty result.
+//!
+//! WHERE THE WORDS COME FROM: the stored object's own SAMPLES. The audio an emulated
+//! workflow transcribes is audio this emulator SPOKE, and a stream of its speech carries
+//! what it is saying in the least significant bit of each sample
+//! ([`::service_common::spoken_audio`], which lays that frame out once for the service that
+//! writes it and this one that reads it). The read here is therefore a read of the MEDIA:
+//! the bytes fetched from the object store are decoded as the container declares them
+//! ([`speech_in_media`]) and the frames in those samples are recovered and checked. Media
+//! carrying no such frame — a recording made elsewhere, a lossy encoding that did not keep
+//! the samples, a container this service does not decode — yields no word, which is a
+//! transcription that recovered nothing rather than an invented one.
+//!
+//! WHAT IS RECOVERED AND WHAT IS NOT: the words, their order and the stretch of audio each
+//! is spoken over, because the samples carry exactly those. No speaker is told apart, no
+//! entity is identified and no word is redacted here; those are layers over this word
+//! stream, and each belongs to the member of the request that asks for it.
+
+/// How many samples of one media object are examined for speech.
+///
+/// CHOSEN to match the bounded prefix a job start already reads of a stored object
+/// ([`super::MEDIA_HEADER_BYTES`]), which holds at most this many 16-bit samples: the work
+/// and the memory one recovery costs are then fixed whether the media reached it as that
+/// ranged read or as a blob carried in the request, and neither is decided by what a
+/// container's own header DECLARES its length to be — only by the samples the bytes in
+/// hand really hold. At 16 kHz it is about half a minute of speech.
+pub const MAX_EXAMINED_SAMPLES: usize = (super::MEDIA_HEADER_BYTES / 2) as usize;
+
+/// The speech the media bytes `bytes` carry, in the order the audio holds it — empty for
+/// media carrying none.
+///
+/// `bytes` is the bounded prefix of the stored object the start already read
+/// ([`super::MEDIA_HEADER_BYTES`]), so the words recovered are those spoken in that prefix
+/// and the work one start does stays fixed however large the media is. Only LINEAR PCM
+/// samples carry a frame at all, so only the container that stores them untouched is
+/// decoded: a RIFF/WAVE file of single-channel signed 16-bit samples, read with the
+/// maintained `hound` decoder rather than by taking the chunks apart here. A truncated
+/// prefix is read as far as it goes — each frame is self-delimiting, so the utterances
+/// inside the prefix are recovered whole and a frame the prefix cut through is refused by
+/// its own checksum.
+///
+/// What is read and held is bounded by the BYTES IN HAND and by
+/// [`MAX_EXAMINED_SAMPLES`], never by the length the container declares for itself: a
+/// header stating a data chunk of any size is a caller's claim about an object, so the
+/// buffer is reserved for what could actually be decoded out of this slice and the decode
+/// stops there.
+pub fn speech_in_media(bytes: &[u8]) -> Vec<SpokenUtterance> {
+    let Ok(reader) = ::hound::WavReader::new(::std::io::Cursor::new(bytes)) else {
+        return Vec::new();
+    };
+    let spec = reader.spec();
+    if spec.channels != 1
+        || spec.bits_per_sample != 16
+        || spec.sample_format != ::hound::SampleFormat::Int
+    {
+        return Vec::new();
+    }
+    let examined = ::std::cmp::min(bytes.len() / 2, MAX_EXAMINED_SAMPLES);
+    let mut samples: Vec<i16> = Vec::with_capacity(examined);
+    samples.extend(
+        reader
+            .into_samples::<i16>()
+            .take(examined)
+            .map_while(::std::result::Result::ok),
+    );
+    ::service_common::spoken_audio::spoken_utterances(&samples, spec.sample_rate)
+}
+
+/// One utterance of the speech a job's media carries ([`::service_common::spoken_audio`]).
+pub use ::service_common::spoken_audio::{SpokenUtterance, SpokenWord};
+
+/// The text of `speech`: every word it carries, in audio order, separated by single
+/// spaces — what `results.transcripts[0].transcript` holds.
+pub fn transcript_text(speech: &[SpokenUtterance]) -> String {
+    speech
+        .iter()
+        .flat_map(|utterance| utterance.words.iter().map(|word| word.text.as_str()))
+        .collect::<Vec<&str>>()
+        .join(" ")
+}
+
+/// The confidence an item is reported with.
+///
+/// The recovery is EXACT or it does not happen: a frame is accepted only once its own
+/// checksum agrees with the samples it was read from ([`speech_in_media`]), so a word that
+/// reached the transcript is the word that was spoken and nothing was guessed about it.
+const ITEM_CONFIDENCE: &str = "1.0";
+
+/// The `type` of an item standing for a spoken word, as a transcript document spells it
+/// beside `punctuation` (recorded behaviour: the document's schema is not modelled).
+const PRONUNCIATION_ITEM: &str = "pronunciation";
+
+/// The `results` of the transcript document a finished job serves over `speech`.
+///
+/// Three members, every one of them PRESENT whether or not a word was recovered, so a
+/// client that walks one finds a list it can read to its end:
+///
+/// * `transcripts` — the one transcript of the job, holding the whole spoken text
+///   ([`transcript_text`]);
+/// * `items` — one entry per token, in audio order, each carrying the word and the stretch
+///   of audio it is spoken over; the times are seconds from the start of the media, which
+///   is what the samples the word was read out of say about it;
+/// * `audio_segments` — the segmentation over those items: one segment per UTTERANCE in the
+///   media, carrying its own text, its stretch and the ids of the items inside it, so a
+///   recording spliced together from several utterances reports them as the segments they
+///   are.
+pub fn transcript_results(speech: &[SpokenUtterance]) -> ::serde_json::Value {
+    let mut items = Vec::new();
+    let mut segments = Vec::new();
+    for (index, utterance) in speech.iter().enumerate() {
+        let first = items.len();
+        for word in &utterance.words {
+            items.push(::serde_json::json!({
+                "id": items.len(),
+                "type": PRONUNCIATION_ITEM,
+                "alternatives": [{"confidence": ITEM_CONFIDENCE, "content": word.text}],
+                "start_time": seconds(word.start_ms),
+                "end_time": seconds(word.end_ms),
+            }));
+        }
+        segments.push(::serde_json::json!({
+            "id": index,
+            "transcript": utterance
+                .words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<&str>>()
+                .join(" "),
+            "start_time": seconds(utterance.start_ms),
+            "end_time": seconds(utterance.end_ms()),
+            "items": (first..items.len()).collect::<Vec<usize>>(),
+        }));
+    }
+    ::serde_json::json!({
+        "transcripts": [{"transcript": transcript_text(speech)}],
+        "items": items,
+        "audio_segments": segments,
+    })
+}
+
+/// A millisecond instant of the media as a transcript document reports one: seconds, as a
+/// string, at the millisecond resolution the samples were timed at.
+fn seconds(milliseconds: u64) -> String {
+    format!("{:.3}", milliseconds as f64 / 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A single-channel 16-bit RIFF/WAVE file of `samples` at `rate`, as a caller uploads
+    /// one.
+    fn wave(samples: &[i16], rate: u32) -> Vec<u8> {
+        let spec = ::hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: ::hound::SampleFormat::Int,
+        };
+        let mut file = ::std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = ::hound::WavWriter::new(&mut file, spec).expect("the writer opens");
+            for sample in samples {
+                writer.write_sample(*sample).expect("a sample is written");
+            }
+            writer.finalize().expect("the file is finalised");
+        }
+        file.into_inner()
+    }
+
+    /// The samples of a stream of `count` samples carrying `words`, as the speaking
+    /// service emits one.
+    fn spoken(words: &[&str], count: usize) -> Vec<i16> {
+        let mut pcm: Vec<u8> = (0..count)
+            .flat_map(|index| (((index as f32 * 0.05).sin() * 9_000.0) as i16).to_le_bytes())
+            .collect();
+        let spoken: Vec<SpokenWord> = words
+            .iter()
+            .enumerate()
+            .map(|(index, text)| SpokenWord {
+                text: (*text).to_string(),
+                start_ms: index as u64 * 400,
+                end_ms: index as u64 * 400 + 350,
+            })
+            .collect();
+        assert!(
+            ::service_common::spoken_audio::write_into_pcm16le(&mut pcm, &spoken),
+            "the fixture stream has room for the words"
+        );
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair))
+            .collect()
+    }
+
+    /// RULE: the words of the media are the words of the transcript, and media carrying
+    /// none transcribes to nothing.
+    #[test]
+    fn the_transcript_holds_the_words_the_media_carries() {
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            ("one word", vec!["metformin"]),
+            (
+                "a dictated sentence",
+                vec![
+                    "Patient",
+                    "takes",
+                    "metformin",
+                    "500",
+                    "milligrams",
+                    "twice",
+                    "daily",
+                ],
+            ),
+            ("no speech", vec![]),
+        ];
+        for (case, words) in cases {
+            let samples = if words.is_empty() {
+                (0..60_000)
+                    .map(|index| ((index as f32 * 0.05).sin() * 9_000.0) as i16)
+                    .collect()
+            } else {
+                spoken(&words, 60_000)
+            };
+            let recovered = speech_in_media(&wave(&samples, 16_000));
+            let text = transcript_text(&recovered);
+            assert_eq!(
+                text,
+                words.join(" "),
+                "case {case:?}: expected the spoken words, got {text:?}"
+            );
+            let results = transcript_results(&recovered);
+            assert_eq!(
+                results["transcripts"][0]["transcript"].as_str(),
+                Some(text.as_str()),
+                "case {case:?}: the document carries the same text, got {results}"
+            );
+            let items = results["items"].as_array().expect("items is a list");
+            assert_eq!(
+                items.len(),
+                words.len(),
+                "case {case:?}: expected one item a word, got {items:?}"
+            );
+            for (item, word) in items.iter().zip(&words) {
+                assert_eq!(
+                    item["alternatives"][0]["content"].as_str(),
+                    Some(*word),
+                    "case {case:?}: expected the item to carry {word:?}, got {item}"
+                );
+                assert_eq!(
+                    item["type"].as_str(),
+                    Some(PRONUNCIATION_ITEM),
+                    "case {case:?}: a spoken word is a pronunciation item, got {item}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the item times are the stretch of audio each word is spoken over, and the
+    /// segments cover the items they hold.
+    #[test]
+    fn the_items_are_timed_by_the_audio_they_were_read_from() {
+        let samples = spoken(&["Patient", "takes", "metformin"], 60_000);
+        let recovered = speech_in_media(&wave(&samples, 16_000));
+        let results = transcript_results(&recovered);
+        let items = results["items"].as_array().expect("items is a list");
+        for (index, item) in items.iter().enumerate() {
+            let start = item["start_time"]
+                .as_str()
+                .and_then(|value| value.parse::<f64>().ok())
+                .expect("a pronunciation item is timed");
+            let end = item["end_time"]
+                .as_str()
+                .and_then(|value| value.parse::<f64>().ok())
+                .expect("a pronunciation item is timed");
+            assert!(
+                end > start,
+                "item {index}: expected a stretch of audio, got {start} to {end}"
+            );
+            assert!(
+                (start - index as f64 * 0.4).abs() < 1e-6,
+                "item {index}: expected it 0.4 s apart, got {start}"
+            );
+        }
+        let segments = results["audio_segments"]
+            .as_array()
+            .expect("audio_segments is a list");
+        assert_eq!(
+            segments.len(),
+            1,
+            "one utterance is one segment, got {segments:?}"
+        );
+        assert_eq!(
+            segments[0]["items"].as_array().map(Vec::len),
+            Some(items.len()),
+            "the segment holds every item of its utterance, got {}",
+            segments[0]
+        );
+    }
+
+    /// RULE: only a container that keeps the samples carries words, and nothing else is
+    /// read as speech.
+    #[test]
+    fn media_that_keeps_no_samples_carries_no_word() {
+        let samples = spoken(&["metformin", "twice", "daily"], 60_000);
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("not a container at all", b"not audio at all".to_vec()),
+            ("an empty object", Vec::new()),
+            (
+                "a stereo file, whose samples are two streams",
+                {
+                    let spec = ::hound::WavSpec {
+                        channels: 2,
+                        sample_rate: 16_000,
+                        bits_per_sample: 16,
+                        sample_format: ::hound::SampleFormat::Int,
+                    };
+                    let mut file = ::std::io::Cursor::new(Vec::new());
+                    {
+                        let mut writer =
+                            ::hound::WavWriter::new(&mut file, spec).expect("the writer opens");
+                        for sample in &samples {
+                            writer.write_sample(*sample).expect("left");
+                            writer.write_sample(*sample).expect("right");
+                        }
+                        writer.finalize().expect("finalised");
+                    }
+                    file.into_inner()
+                },
+            ),
+        ];
+        for (case, bytes) in cases {
+            let recovered = speech_in_media(&bytes);
+            assert!(
+                recovered.is_empty(),
+                "case {case:?}: expected no speech, got {recovered:?}"
+            );
+        }
+        // The same samples in the container that does keep them DO carry the words, so the
+        // cases above fail for what they are and not because nothing was written.
+        assert_eq!(
+            transcript_text(&speech_in_media(&wave(&samples, 16_000))),
+            "metformin twice daily",
+            "the single-channel file carries the words"
+        );
+    }
+
+    /// RULE: a container's own DECLARATION of its length is a claim about an object, not a
+    /// measurement of it: what is read, and what is held while reading, comes from the
+    /// bytes in hand ([`MAX_EXAMINED_SAMPLES`]), so a file declaring a stream of gigabytes
+    /// nobody uploaded yields the words of the samples that are there — and no word, and
+    /// nothing sized from the declaration, where there are none.
+    #[test]
+    fn a_declared_length_decides_neither_what_is_read_nor_what_is_held() {
+        let spoken_samples = spoken(&["metformin", "twice", "daily"], 60_000);
+        // A length of gigabytes, written over the length the data chunk declares for
+        // itself — the four bytes behind its own `data` tag. Even, so it is a whole number
+        // of this file's own two-byte samples and the claim is one the container could
+        // make.
+        let huge = (u32::MAX - 1).to_le_bytes();
+        let declaring_gigabytes = |mut file: Vec<u8>| {
+            let data_at = file
+                .windows(4)
+                .position(|window| window == b"data")
+                .expect("the fixture carries a data chunk");
+            file[data_at + 4..data_at + 8].copy_from_slice(&huge);
+            file
+        };
+        for (case, file, expected) in [
+            (
+                "a file of real speech declaring gigabytes of it",
+                declaring_gigabytes(wave(&spoken_samples, 16_000)),
+                "metformin twice daily",
+            ),
+            (
+                "a file of no samples at all declaring gigabytes of them",
+                declaring_gigabytes(wave(&[], 16_000)),
+                "",
+            ),
+        ] {
+            // Whatever the declaration says, the read is of this slice: it answers with
+            // the words of the samples the slice holds, and never with a stream the
+            // declaration promised.
+            let words = transcript_text(&speech_in_media(&file));
+            assert_eq!(
+                words, expected,
+                "case {case:?}: expected the words the bytes in hand carry, got {words:?}"
+            );
+        }
+        // The same file with the length it really has carries its words, so the rows above
+        // are read for what their bytes hold rather than failing for how they were built.
+        assert_eq!(
+            transcript_text(&speech_in_media(&wave(&spoken_samples, 16_000))),
+            "metformin twice daily",
+            "a file that declares the stream it holds carries its words"
+        );
+    }
+}

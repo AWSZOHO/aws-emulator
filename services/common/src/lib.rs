@@ -1113,6 +1113,11 @@ pub mod mime_parse_bounds;
 /// are answered with — the one reading every resolver this emulator serves answers such a name
 /// from.
 pub mod public_dns_standard;
+/// The WORDS a stream of this emulator's own speech carries, written into the samples the
+/// speaking service emits and read back out of them by the service that TRANSCRIBES a
+/// stored recording — the one place that frame is laid out, since the two services meet in
+/// the audio and nowhere else.
+pub mod spoken_audio;
 /// The ONE reading of whether a resource-based policy document grants PUBLIC access — a
 /// grant to a principal nobody named — for every service that refuses such a document or
 /// reports a policy's reach.

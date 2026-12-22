@@ -391,18 +391,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // also states why an answer that is not S3 reporting an absent object
         // refuses nothing). This family identifies no language — the model admits one
         // `LanguageCode` for it — so nothing here reads what the media evidences about
-        // its language.
-        // The media address resolved to no object of the store, so the refusal states
-        // that it names no media file — one sentence however that address fails.
-        if crate::state::resolve_media_objects(
+        // its language. What its SAMPLES carry IS read: this family's transcript is the
+        // same document the transcription families serve, so a finished job of it serves
+        // the speech its media holds (see [`crate::state::speech_in_media`]).
+        let media_resolution = crate::state::resolve_media_objects(
             ctx,
             &region,
             &[input.media.media_file_uri.as_deref().unwrap_or_default()],
         )
-        .await
-        .verdict
-            == crate::state::MediaVerdict::Absent
-        {
+        .await;
+        // The media address resolved to no object of the store, so the refusal states
+        // that it names no media file — one sentence however that address fails.
+        if media_resolution.verdict == crate::state::MediaVerdict::Absent {
             return Err(bad_request(crate::state::URI_NAMES_NO_OBJECT));
         }
 
@@ -496,6 +496,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // processing from the moment it is started.
             status: crate::state::STATUS_IN_PROGRESS.to_string(),
             media: input.media,
+            // The speech the read above recovered from the stored audio's samples, which
+            // is what this job's transcript serves once the clock completes it (see
+            // [`crate::state::speech_in_media`]).
+            speech: media_resolution.speech,
             output_bucket_name: input.output_bucket_name,
             output_encryption_kms_key_id: input.output_encryption_kms_key_id,
             kms_encryption_context: input.kms_encryption_context,

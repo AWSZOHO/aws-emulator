@@ -140,6 +140,9 @@ sha2 = { workspace = true }
 # `posix_shell_text_filters`: the digest the `md5sum` member of that same family answers
 # with, from the maintained implementation of the algorithm.
 md-5 = "0.10"
+# `spoken_audio`: the CRC-32 a frame of words written into a stream of speech is checked
+# by, from the maintained implementation of that checksum rather than a table here.
+crc32fast = "1"
 # ... and the lowercase hexadecimal those utilities write that digest as, from the maintained
 # encoder this workspace already encodes one with rather than a loop here.
 hex = { workspace = true }

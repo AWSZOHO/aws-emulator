@@ -9,12 +9,14 @@
 //! `FailureReason` when the media it was pointed at contradicts the `MediaFormat` the
 //! request declared (see [`crate::state::media_failure_reason`]).
 //!
-//! NOTHING IS TRANSCRIBED: no audio is transcribed and no personal health information
-//! is identified, so the `MedicalTranscript.TranscriptFileUri` a completed job reports
-//! names a location holding a transcript with no words in it (see
-//! [`crate::state::MedicalTranscriptionJobRecord`] and
-//! [`crate::state::store_job_outputs`]). The job RECORD is what this
-//! emulates.
+//! THE TRANSCRIPT IS THE SPEECH THE MEDIA CARRIES: the words the stored audio holds are
+//! read out of its own samples when the job is started (see
+//! [`crate::state::speech_in_media`]) and the `MedicalTranscript.TranscriptFileUri` a
+//! completed job reports names a location holding them, one item per token and one audio
+//! segment per utterance (see [`crate::state::MedicalTranscriptionJobRecord`] and
+//! [`crate::state::store_job_outputs`]). Media this service can recover no speech from
+//! transcribes to an empty result rather than an invented one, and no personal health
+//! information is identified: nothing classifies a word here.
 //!
 //! The rules the model's own constraint traits cannot express — a `Media.MediaFileUri`
 //! that must name an object this emulator's own Amazon S3 holds (see
@@ -297,13 +299,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Any other value you enter for language code results in a BadRequestException
         // error." The member targets the service-wide `LanguageCode` enum, so the
         // model's own constraint traits cannot express that narrowing: this is where a
-        // request in any other language is refused.
+        // request in any other language is refused. The sentence is the service's own for
+        // this refusal — fixed text, naming neither the code the request sent nor the one
+        // it had to send.
         if input.language_code != crate::state::MEDICAL_LANGUAGE_CODE {
-            return Err(bad_request(&format!(
-                "{code} is the only valid LanguageCode for a medical transcription job. \
-                 Correct your request and try again.",
-                code = crate::state::MEDICAL_LANGUAGE_CODE,
-            )));
+            return Err(bad_request(crate::state::MEDICAL_LANGUAGE_UNSUPPORTED));
         }
 
         // The co-dependencies `MedicalTranscriptionSetting` documents between a
@@ -515,6 +515,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // above: what a finished job reports where the request declared no rate of
             // its own (see [`crate::state::determined_media_sample_rate`]).
             media_sample_rate: media_resolution.sample_rate,
+            // The speech that same read recovered from the stored audio's samples, which
+            // is what this job's transcript document serves once the clock completes it
+            // (see [`crate::state::speech_in_media`]).
+            speech: media_resolution.speech,
             output_bucket_name: input.output_bucket_name,
             output_key: input.output_key,
             output_encryption_kms_key_id: input.output_encryption_kms_key_id,

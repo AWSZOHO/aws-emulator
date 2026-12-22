@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The WORDS a stream of this emulator's own speech carries, written into the stream
+//! itself and read back out of it.
+//!
+//! This emulator SPEAKS: a text-to-speech service renders an utterance into samples from
+//! the phonemes of the text it was handed. Another service LISTENS: a transcription
+//! reports the words of the media it was pointed at. The two meet in the AUDIO and nowhere
+//! else — the listener holds no name, id, request or state of the speaker's, and the media
+//! reaches it as bytes somebody uploaded into an object store, possibly cut up and spliced
+//! together on the way.
+//!
+//! So the speaker writes what it is saying into the samples it emits: one bit per sample,
+//! in the LEAST SIGNIFICANT BIT of each signed 16-bit sample. That is a change of one part
+//! in 32768 — below the quantisation step of the sample itself, so the waveform the
+//! synthesiser computed is heard exactly as it was computed — and it rides in the samples
+//! rather than beside them, so it survives everything that keeps the samples: a prefix cut
+//! out of the stream, a RIFF/WAVE header wrapped around it, two utterances spliced into
+//! one file.
+//!
+//! The listener reads those bits back out of the samples of the media it fetched, so the
+//! words it reports are a function of the AUDIO it was given and of nothing else. Media
+//! that carries no such stream — a recording made elsewhere, a lossy encoding that did not
+//! keep the samples — yields no word at all, which is a transcription holding nothing
+//! rather than an invented one.
+//!
+//! A frame is self-delimiting and self-checking: a sync word, the payload's length, a
+//! CRC-32 of the payload, then the payload. The reader SCANS for a sync word at every
+//! sample offset and accepts a frame only once its CRC agrees, so a stream spliced from
+//! several utterances yields one frame per utterance — in the order the audio holds
+//! them — and a stretch of audio that merely happens to spell a sync word yields nothing.
+
+/// One spoken WORD of an utterance: the word, and when it is spoken.
+///
+/// The times are milliseconds from the start of the utterance the word belongs to, which
+/// is what a speaker's own timeline measures them in; a reader shifts them by where in the
+/// media that utterance begins ([`spoken_utterances`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpokenWord {
+    /// The word, as the text it is spoken from spells it.
+    pub text: String,
+    /// When the word begins, in milliseconds.
+    pub start_ms: u64,
+    /// When it ends, in milliseconds.
+    pub end_ms: u64,
+}
+
+/// One UTTERANCE recovered from a stream: the words of one stretch of speech, with their
+/// times measured from the start of the whole stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpokenUtterance {
+    /// When this utterance begins in the stream, in milliseconds.
+    pub start_ms: u64,
+    /// Its words, in the order they are spoken, timed from the start of the stream.
+    pub words: Vec<SpokenWord>,
+}
+
+impl SpokenUtterance {
+    /// When the last word of this utterance ends, in milliseconds — the utterance's own
+    /// start for one holding no word.
+    pub fn end_ms(&self) -> u64 {
+        self.words
+            .iter()
+            .map(|word| word.end_ms)
+            .max()
+            .unwrap_or(self.start_ms)
+    }
+}
+
+/// The sync word a frame opens with: eight bytes, so a run of audio spelling one by
+/// chance is already unlikely before the CRC is checked.
+const SYNC: [u8; 8] = [0xa7, b'S', b'P', b'O', b'K', b'E', b'N', b'1'];
+
+/// The most payload bytes one frame may carry.
+///
+/// CHOSEN: it bounds what a reader materialises for ONE frame of a caller-supplied stream,
+/// whatever the bits of that stream spell. Three minutes of speech is a few thousand
+/// words, so this is room to spare for one utterance's own payload. What bounds the whole
+/// SCAN is a different thing and is not this: a candidate the reader rejects advances the
+/// scan past the bits it was read from ([`spoken_utterances`]), so every sample of a
+/// stream is examined a fixed number of times however many candidates it spells.
+pub const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+
+/// The largest time a frame may place a word at, in milliseconds: a day of audio.
+///
+/// CHOSEN as the bound of what could be a time at all rather than as a feature — the times
+/// come out of caller-supplied media, and no recording this emulator transcribes is a day
+/// long. A frame carrying one outside it is refused WHOLE ([`payload_words`]) rather than
+/// half-read, which is also what keeps every arithmetic on a word's times inside its own
+/// type.
+pub const MAX_WORD_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// How many bytes of header sit between the sync word and the payload: the payload's
+/// length and its CRC-32, four bytes each, most significant byte first.
+const HEADER_BYTES: usize = 8;
+
+/// The frame carrying `words`: the sync word, the payload's length, its CRC-32 and the
+/// payload itself.
+///
+/// Public so a speaker can ask how long its frame is before it decides whether the stream
+/// it is about to write has room for one ([`write_into_pcm16le`] answers that itself).
+#[must_use]
+pub fn frame(words: &[SpokenWord]) -> Vec<u8> {
+    let payload = payload_bytes(words);
+    let mut out = Vec::with_capacity(SYNC.len() + HEADER_BYTES + payload.len());
+    out.extend_from_slice(&SYNC);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(&crc32(&payload).to_be_bytes());
+    out.extend_from_slice(&payload);
+    out
+}
+
+/// The payload: the words and their times, as JSON — one maintained encoder for a
+/// structure two services read and write, rather than a layout spelled twice.
+fn payload_bytes(words: &[SpokenWord]) -> Vec<u8> {
+    let entries: Vec<::serde_json::Value> = words
+        .iter()
+        .map(|word| {
+            ::serde_json::json!({"w": word.text, "s": word.start_ms, "e": word.end_ms})
+        })
+        .collect();
+    ::serde_json::Value::Array(entries).to_string().into_bytes()
+}
+
+/// The words a payload carries, or `None` for bytes that are not one — a payload that is
+/// not the structure, and one whose times are not times (a word that ends before it
+/// begins, or one placed past [`MAX_WORD_MS`]).
+fn payload_words(payload: &[u8]) -> Option<Vec<SpokenWord>> {
+    let entries: Vec<::serde_json::Value> = ::serde_json::from_slice(payload).ok()?;
+    let mut words = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let text = entry.get("w")?.as_str()?.to_string();
+        let start_ms = entry.get("s")?.as_u64()?;
+        let end_ms = entry.get("e")?.as_u64()?;
+        if end_ms < start_ms || end_ms > MAX_WORD_MS {
+            return None;
+        }
+        words.push(SpokenWord {
+            text,
+            start_ms,
+            end_ms,
+        });
+    }
+    Some(words)
+}
+
+/// The CRC-32 of `payload`, from the maintained implementation of that checksum.
+fn crc32(payload: &[u8]) -> u32 {
+    let mut hasher = ::crc32fast::Hasher::new();
+    hasher.update(payload);
+    hasher.finalize()
+}
+
+/// Write `words` into the least significant bits of the signed 16-bit little-endian
+/// samples in `pcm`, and report whether they were written.
+///
+/// Nothing is written for an utterance with no word in it (there is nothing to say), nor
+/// into a stream with fewer samples than the frame has bits: a partial frame is one no
+/// reader would accept, so the samples are left exactly as the synthesiser computed them.
+/// Every other sample keeps its own value to within its last bit.
+pub fn write_into_pcm16le(pcm: &mut [u8], words: &[SpokenWord]) -> bool {
+    if words.is_empty() {
+        return false;
+    }
+    let frame = frame(words);
+    if frame.len() - SYNC.len() - HEADER_BYTES > MAX_PAYLOAD_BYTES || pcm.len() / 2 < frame.len() * 8
+    {
+        return false;
+    }
+    for (index, bit) in frame
+        .iter()
+        .flat_map(|byte| (0..8).rev().map(move |shift| (byte >> shift) & 1))
+        .enumerate()
+    {
+        // The low byte of a little-endian sample is the first of its two, so the sample's
+        // own least significant bit is bit 0 of the even-indexed byte.
+        let byte = &mut pcm[index * 2];
+        *byte = (*byte & !1) | bit;
+    }
+    true
+}
+
+/// The utterances the samples of `samples` carry, in the order the stream holds them —
+/// empty for audio carrying none.
+///
+/// `sample_rate` is the rate the stream's own container declares, which is what turns
+/// where a frame sits in the stream into when its utterance is spoken.
+///
+/// BOUNDED BY THE STREAM'S OWN LENGTH, whatever the bits of it spell. The samples are a
+/// caller's media, so every candidate sync word in them is a candidate a reader has to
+/// consider — and each one's bits are examined ONCE: the scan advances past the header it
+/// read and past the payload it read before it judges either, so a candidate that is not a
+/// frame (a length past [`MAX_PAYLOAD_BYTES`], a payload the stream is too short for, a
+/// checksum that disagrees, a payload that is not the structure) cannot make the samples
+/// behind it be read again. The work is therefore a fixed multiple of the sample count
+/// rather than that count times a frame's own ceiling, and the only allocation per
+/// candidate is the payload it declared, itself capped.
+///
+/// One consequence worth stating: a stretch of audio that spells a sync word by chance
+/// (one offset in 2^64) and then a plausible length is skipped past rather than
+/// re-examined, so a frame that began inside that stretch is not recovered. A reader that
+/// recovers no words reports none, which is what audio carrying none reports anyway.
+#[must_use]
+pub fn spoken_utterances(samples: &[i16], sample_rate: u32) -> Vec<SpokenUtterance> {
+    let rate = u64::from(sample_rate.max(1));
+    let mut found = Vec::new();
+    let mut at = 0usize;
+    // The scan reads a sync word at EVERY offset: a spliced stream begins its second
+    // utterance wherever the first one ended, which is no particular multiple of anything.
+    while let Some(start) = next_frame_start(samples, at) {
+        at = start + SYNC.len() * 8;
+        let Some(header) = bits_as_bytes(samples, at, HEADER_BYTES) else {
+            break;
+        };
+        // The frame's own header: the payload's length and its CRC-32, four bytes each,
+        // most significant byte first. Read as the eight bytes it is, so a header the
+        // stream is too short for cannot be read as one.
+        let [size_0, size_1, size_2, size_3, crc_0, crc_1, crc_2, crc_3] = header[..] else {
+            break;
+        };
+        let length = u32::from_be_bytes([size_0, size_1, size_2, size_3]) as usize;
+        let declared = u32::from_be_bytes([crc_0, crc_1, crc_2, crc_3]);
+        // Past the header, before anything is judged by it: the bits it was read from are
+        // examined, so the scan is past them whether or not a frame follows.
+        at += HEADER_BYTES * 8;
+        if length > MAX_PAYLOAD_BYTES {
+            continue;
+        }
+        let Some(payload) = bits_as_bytes(samples, at, length) else {
+            continue;
+        };
+        // ... and past the payload, for the same reason: reading it is what the samples it
+        // was read from pay for.
+        at += length * 8;
+        if crc32(&payload) != declared {
+            continue;
+        }
+        let Some(words) = payload_words(&payload) else {
+            continue;
+        };
+        // Where the frame sits in the stream is when its utterance is spoken, so the
+        // times the speaker measured from its own start are shifted onto the stream's
+        // timeline. Saturating, because the shift is a sum of two values a caller's media
+        // supplied one of ([`MAX_WORD_MS`] bounds the other).
+        let start_ms = (start as u64) * 1000 / rate;
+        found.push(SpokenUtterance {
+            start_ms,
+            words: words
+                .into_iter()
+                .map(|word| SpokenWord {
+                    text: word.text,
+                    start_ms: word.start_ms.saturating_add(start_ms),
+                    end_ms: word.end_ms.saturating_add(start_ms),
+                })
+                .collect(),
+        });
+    }
+    found
+}
+
+/// The sample index whose bit begins the next sync word at or after `from`, or `None`
+/// where the rest of the stream holds none.
+fn next_frame_start(samples: &[i16], from: usize) -> Option<usize> {
+    let wanted = u64::from_be_bytes(SYNC);
+    let mut window = 0u64;
+    for (index, sample) in samples.iter().enumerate().skip(from) {
+        window = (window << 1) | u64::from((*sample & 1) as u8);
+        if index + 1 >= from + SYNC.len() * 8 && window == wanted {
+            return Some(index + 1 - SYNC.len() * 8);
+        }
+    }
+    None
+}
+
+/// The `count` bytes the least significant bits of the samples from `at` spell, or `None`
+/// where the stream holds fewer samples than that.
+fn bits_as_bytes(samples: &[i16], at: usize, count: usize) -> Option<Vec<u8>> {
+    let end = at.checked_add(count.checked_mul(8)?)?;
+    let bits = samples.get(at..end)?;
+    Some(
+        bits.chunks(8)
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .fold(0u8, |byte, sample| (byte << 1) | (*sample & 1) as u8)
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The samples of `pcm`, read back as the signed 16-bit little-endian values they
+    /// carry — what a reader of the stream sees.
+    fn samples_of(pcm: &[u8]) -> Vec<i16> {
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair))
+            .collect()
+    }
+
+    /// A stream of `count` samples of a waveform, as a speaker's encoder would write one.
+    fn stream(count: usize) -> Vec<u8> {
+        (0..count)
+            .flat_map(|index| {
+                let sample = ((index as f32 * 0.07).sin() * 12_000.0) as i16;
+                sample.to_le_bytes()
+            })
+            .collect()
+    }
+
+    /// Words with a millisecond apiece, enough to fill one frame.
+    fn words(texts: &[&str]) -> Vec<SpokenWord> {
+        texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| SpokenWord {
+                text: (*text).to_string(),
+                start_ms: index as u64 * 300,
+                end_ms: index as u64 * 300 + 250,
+            })
+            .collect()
+    }
+
+    /// RULE: what the speaker wrote into a stream is what the reader recovers from it,
+    /// whatever the words and however many there are.
+    #[test]
+    fn a_stream_carries_back_the_words_written_into_it() {
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["Patient"],
+            vec!["Patient", "takes", "metformin", "500", "milligrams"],
+            vec!["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"],
+            // A word outside ASCII: the payload is UTF-8 and the times are numbers.
+            vec!["Grüße", "世界"],
+        ];
+        for case in cases {
+            let spoken = words(&case);
+            let mut pcm = stream(200_000);
+            assert!(
+                write_into_pcm16le(&mut pcm, &spoken),
+                "case {case:?}: the stream has room for the frame"
+            );
+            let recovered = spoken_utterances(&samples_of(&pcm), 16_000);
+            assert_eq!(
+                recovered.len(),
+                1,
+                "case {case:?}: expected one utterance, got {recovered:?}"
+            );
+            assert_eq!(
+                recovered[0].words, spoken,
+                "case {case:?}: expected {spoken:?}, got {:?}",
+                recovered[0].words
+            );
+        }
+    }
+
+    /// RULE: the words ride in the samples, so a stream spliced from several utterances
+    /// carries every one of them, in audio order and on the stream's own timeline.
+    #[test]
+    fn a_spliced_stream_carries_every_utterance_in_order() {
+        let first = words(&["Patient", "takes", "metformin"]);
+        let second = words(&["for", "type", "2", "diabetes"]);
+        let mut head = stream(48_000);
+        let mut tail = stream(48_000);
+        assert!(write_into_pcm16le(&mut head, &first), "the head is written");
+        assert!(write_into_pcm16le(&mut tail, &second), "the tail is written");
+        let mut spliced = head.clone();
+        spliced.extend_from_slice(&tail);
+        let recovered = spoken_utterances(&samples_of(&spliced), 16_000);
+        assert_eq!(
+            recovered.len(),
+            2,
+            "expected both utterances, got {recovered:?}"
+        );
+        let texts: Vec<&str> = recovered
+            .iter()
+            .flat_map(|utterance| utterance.words.iter().map(|word| word.text.as_str()))
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Patient",
+                "takes",
+                "metformin",
+                "for",
+                "type",
+                "2",
+                "diabetes"
+            ],
+            "expected the spliced order, got {texts:?}"
+        );
+        // 48000 samples at 16 kHz is three seconds in, so the second utterance's words
+        // are timed from there.
+        assert_eq!(
+            recovered[1].start_ms, 3_000,
+            "expected the second utterance three seconds in, got {}",
+            recovered[1].start_ms
+        );
+        assert_eq!(
+            recovered[1].words[0].start_ms, 3_000,
+            "expected its first word on the stream's timeline, got {:?}",
+            recovered[1].words[0]
+        );
+    }
+
+    /// RULE: audio nobody wrote words into carries none, and neither does a stream whose
+    /// samples were altered after they were written.
+    #[test]
+    fn audio_without_a_written_stream_carries_no_word() {
+        let plain = stream(80_000);
+        assert!(
+            spoken_utterances(&samples_of(&plain), 16_000).is_empty(),
+            "a plain waveform carries no word"
+        );
+        let mut written = stream(80_000);
+        assert!(
+            write_into_pcm16le(&mut written, &words(&["metformin", "twice", "daily"])),
+            "the stream is written"
+        );
+        let mut damaged = samples_of(&written);
+        // A lossy re-encoding keeps the sound and not the last bit of every sample: one
+        // flipped bit inside the payload is enough for the CRC to refuse the frame.
+        for sample in damaged.iter_mut().skip(200).take(64) {
+            *sample ^= 1;
+        }
+        assert!(
+            spoken_utterances(&damaged, 16_000).is_empty(),
+            "a damaged frame is refused rather than half-read"
+        );
+    }
+
+    /// Write `bytes` into the least significant bits of the samples of `pcm` from
+    /// `at_sample`, which is how a frame reaches a stream — here spelling whatever the row
+    /// wants a reader to find rather than a frame a speaker wrote.
+    fn write_bits(pcm: &mut [u8], at_sample: usize, bytes: &[u8]) {
+        for (index, bit) in bytes
+            .iter()
+            .flat_map(|byte| (0..8).rev().map(move |shift| (byte >> shift) & 1))
+            .enumerate()
+        {
+            let byte = &mut pcm[(at_sample + index) * 2];
+            *byte = (*byte & !1) | bit;
+        }
+    }
+
+    /// RULE: a frame whose payload is not a reading of the words — times that are not
+    /// times — is refused whole, so no word of it reaches a reader and no arithmetic on
+    /// those times leaves its own type.
+    #[test]
+    fn a_frame_whose_times_are_not_times_is_refused() {
+        let cases: Vec<(&str, Vec<SpokenWord>)> = vec![
+            (
+                "a word placed at the end of the number range",
+                vec![SpokenWord {
+                    text: "metformin".to_string(),
+                    start_ms: u64::MAX,
+                    end_ms: u64::MAX,
+                }],
+            ),
+            (
+                "a word placed past any recording's length",
+                vec![SpokenWord {
+                    text: "metformin".to_string(),
+                    start_ms: MAX_WORD_MS,
+                    end_ms: MAX_WORD_MS + 1,
+                }],
+            ),
+            (
+                "a word that ends before it begins",
+                vec![SpokenWord {
+                    text: "metformin".to_string(),
+                    start_ms: 500,
+                    end_ms: 100,
+                }],
+            ),
+        ];
+        for (case, spoken) in cases {
+            let mut pcm = stream(80_000);
+            assert!(
+                write_into_pcm16le(&mut pcm, &spoken),
+                "case {case:?}: the stream has room for the frame"
+            );
+            let recovered = spoken_utterances(&samples_of(&pcm), 16_000);
+            assert!(
+                recovered.is_empty(),
+                "case {case:?}: expected the frame refused, got {recovered:?}"
+            );
+        }
+        // The same frame with times a recording could have IS recovered, so the rows above
+        // are refused for their times and not for how they were written.
+        let mut pcm = stream(80_000);
+        assert!(
+            write_into_pcm16le(
+                &mut pcm,
+                &[SpokenWord {
+                    text: "metformin".to_string(),
+                    start_ms: 0,
+                    end_ms: MAX_WORD_MS,
+                }]
+            ),
+            "the stream has room for the frame"
+        );
+        assert_eq!(
+            spoken_utterances(&samples_of(&pcm), 16_000).len(),
+            1,
+            "a word timed inside a recording's own length is recovered"
+        );
+    }
+
+    /// RULE: a stream spelling a candidate frame at every turn carries no word and is
+    /// examined once over — each candidate's bits are read, judged and left behind, so the
+    /// reader cannot be made to read the same samples again by what a caller's media
+    /// spells.
+    #[test]
+    fn a_stream_of_candidate_frames_carries_no_word() {
+        let mut pcm = stream(200_000);
+        // A sync word, a payload length just inside the ceiling and a checksum that
+        // agrees with nothing — the shape that would cost the most to judge — repeated as
+        // densely as one fits.
+        let mut candidate = Vec::new();
+        candidate.extend_from_slice(&SYNC);
+        candidate.extend_from_slice(&(MAX_PAYLOAD_BYTES as u32 - 1).to_be_bytes());
+        candidate.extend_from_slice(&0u32.to_be_bytes());
+        let samples = pcm.len() / 2;
+        let step = candidate.len() * 8;
+        for at in (0..samples.saturating_sub(step)).step_by(step) {
+            write_bits(&mut pcm, at, &candidate);
+        }
+        let recovered = spoken_utterances(&samples_of(&pcm), 16_000);
+        assert!(
+            recovered.is_empty(),
+            "a stream of candidates carries no word, got {recovered:?}"
+        );
+    }
+
+    /// RULE: a stream with no room for a whole frame is left as the synthesiser computed
+    /// it, and an utterance with no word writes nothing.
+    #[test]
+    fn a_frame_is_written_only_where_it_fits_whole() {
+        let spoken = words(&["Patient", "takes", "metformin"]);
+        let too_short = frame(&spoken).len() * 8 - 1;
+        let mut pcm = stream(too_short);
+        let before = pcm.clone();
+        assert!(
+            !write_into_pcm16le(&mut pcm, &spoken),
+            "a stream of {too_short} samples has no room for the frame"
+        );
+        assert_eq!(pcm, before, "nothing is written into a stream too short");
+        let mut roomy = stream(too_short + 1);
+        let untouched = roomy.clone();
+        assert!(
+            !write_into_pcm16le(&mut roomy, &[]),
+            "an utterance with no word writes nothing"
+        );
+        assert_eq!(roomy, untouched, "and leaves every sample as it was");
+    }
+
+    /// RULE: writing the words changes no sample by more than its last bit, so the
+    /// waveform is heard as it was computed.
+    #[test]
+    fn writing_the_words_changes_only_the_last_bit() {
+        let mut pcm = stream(60_000);
+        let before = samples_of(&pcm);
+        assert!(
+            write_into_pcm16le(&mut pcm, &words(&["Patient", "takes", "metformin"])),
+            "the stream is written"
+        );
+        for (index, (after, original)) in samples_of(&pcm).iter().zip(&before).enumerate() {
+            let difference = (i32::from(*after) - i32::from(*original)).abs();
+            assert!(
+                difference <= 1,
+                "sample {index}: expected a change of at most one step, got {difference} \
+                 ({original} -> {after})"
+            );
+        }
+    }
+}

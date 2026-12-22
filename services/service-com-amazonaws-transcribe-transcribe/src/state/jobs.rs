@@ -86,6 +86,11 @@ pub struct TranscriptionJobRecord {
     /// `MediaSampleRateHertz` where the start declared no rate of its own
     /// ([`determined_media_sample_rate`]).
     pub media_sample_rate: Option<i32>,
+    /// The SPEECH the media this job was pointed at carries, recovered from the stored
+    /// object when the job was started ([`speech_in_media`]); empty where that media
+    /// carried none this service could read. What the transcript document a finished job
+    /// serves holds ([`transcript_document`]).
+    pub speech: Vec<SpokenUtterance>,
     /// `IdentifiedLanguageScore`, the confidence the single language this job
     /// identified was reported with; `None` until a job that asked for
     /// single-language identification completes, and for a job that named its own
@@ -316,10 +321,10 @@ impl TranscriptionJobRecord {
 /// request asked for, plus the lifecycle facts the service itself owns (status,
 /// timestamps and the location its transcript is written to).
 ///
-/// NOTHING IS TRANSCRIBED, exactly as for the non-medical family (see this module's
-/// header): the `MedicalTranscript.TranscriptFileUri` a completed job reports names a
-/// location holding a transcript with no words in it, and no PHI is identified. The job
-/// RECORD is what this emulates.
+/// The transcript IS the speech the media carries, exactly as for the non-medical family
+/// (see [`speech_in_media`]): the `MedicalTranscript.TranscriptFileUri` a completed job
+/// reports names a location holding the words its audio held. No PHI is identified —
+/// nothing classifies a word here.
 ///
 /// `StartMedicalTranscriptionJob` has no deferred-execution member of any kind
 /// (`smithy_query(query="operation", operation="StartMedicalTranscriptionJob")` lists
@@ -356,6 +361,11 @@ pub struct MedicalTranscriptionJobRecord {
     /// requests carry the member alike, so one determination answers for both
     /// ([`determined_media_sample_rate`]).
     pub media_sample_rate: Option<i32>,
+    /// The SPEECH the media this job was pointed at carries, recovered from the stored
+    /// object when the job was started, as [`TranscriptionJobRecord::speech`] is: the two
+    /// families serve the same transcript document, so one recovery answers for both
+    /// ([`speech_in_media`], [`transcript_document`]).
+    pub speech: Vec<SpokenUtterance>,
     /// `OutputBucketName`, a REQUIRED member of the start request: the bucket the
     /// reported transcript URI names, so this family has no service-managed branch as
     /// [`output_uri`] has.
@@ -518,6 +528,11 @@ pub struct MedicalScribeJobRecord {
     /// nothing queues such a job and nothing this emulator does can fail one.
     pub status: String,
     pub media: Media,
+    /// The SPEECH the media this job was pointed at carries, recovered from the stored
+    /// object when the job was started, as [`TranscriptionJobRecord::speech`] is: this
+    /// family's transcript is the same document the transcription families serve, so one
+    /// recovery answers for all of them ([`speech_in_media`], [`transcript_document`]).
+    pub speech: Vec<SpokenUtterance>,
     /// `OutputBucketName`, a REQUIRED member of the start request: the bucket both
     /// reported output URIs name.
     pub output_bucket_name: String,
@@ -697,9 +712,9 @@ pub const REDACTED_OUTPUT_PREFIX: &str = "redacted-";
 /// live, beside the unredacted one at `transcript_uri`.
 ///
 /// Reported AND served, exactly as the unredacted location is (see this module's
-/// header): nothing redacts a transcript nothing produced, so the document stored
-/// there is the same contentless transcript — at a location distinct from the
-/// unredacted one, as the model's two separate members require.
+/// header): nothing here identifies what a transcript would be redacted FOR, so the
+/// document stored there is the same transcript as the unredacted one — at a location
+/// distinct from the unredacted one, as the model's two separate members require.
 pub fn redacted_transcript_uri(transcript_uri: &str) -> String {
     match transcript_uri.rsplit_once('/') {
         Some((parent, file)) => format!("{parent}/{REDACTED_OUTPUT_PREFIX}{file}"),
@@ -952,11 +967,12 @@ where
 /// language the media evidences is read from ([`media_language_evidence`]), so a start
 /// that has to identify a language takes its evidence from the same read.
 ///
-/// The INPUT AUDIO is then read once more, for what the audio itself declares: the
-/// leading [`MEDIA_HEADER_BYTES`] of it are fetched and the sample rate is parsed out of
-/// the container's own header ([`media_audio_properties`]). Nothing decodes the audio and
-/// no sample is examined — the service reads the header's declaration, which is what lets
-/// a finished job report the rate of the media it processed rather than withhold it.
+/// The INPUT AUDIO is then read once more, for what the audio itself carries: the leading
+/// [`MEDIA_HEADER_BYTES`] of it are fetched, the sample rate is parsed out of the
+/// container's own header and the SPEECH in its samples is recovered
+/// ([`media_audio_properties`]) — which is what lets a finished job report the rate of the
+/// media it processed and serve the words that media holds rather than withhold either
+/// (see [`speech_in_media`]).
 pub async fn resolve_media_objects(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -971,6 +987,7 @@ pub async fn resolve_media_objects(
     let mut resolved = 0usize;
     let mut language: Option<String> = None;
     let mut sample_rate: Option<i32> = None;
+    let mut speech: Vec<SpokenUtterance> = Vec::new();
     for uri in uris {
         let Some((bucket, key)) = s3_object_address(uri) else {
             // A URI of the S3 scheme that addresses no object of it names no media file
@@ -995,7 +1012,9 @@ pub async fn resolve_media_objects(
                 // whose own header states the rate its audio is sampled at.
                 if resolved == 1 {
                     language = media_language_evidence(head.content_language(), uri);
-                    sample_rate = media_audio_properties(&client, bucket, key).await;
+                    let audio = media_audio_properties(&client, bucket, key).await;
+                    sample_rate = audio.sample_rate;
+                    speech = audio.speech;
                 }
             }
             Err(error) => {
@@ -1036,6 +1055,7 @@ pub async fn resolve_media_objects(
         // verdict is.
         language,
         sample_rate,
+        speech,
     }
 }
 
@@ -1114,21 +1134,22 @@ pub async fn resolve_output_bucket(
     }
 }
 
-/// What the AUDIO of the object `key` in `bucket` declares about itself: the sample rate
-/// its own container header states ([`media_sample_rate_of`]), or `None` for media that
-/// declares none this member can carry.
+/// What the AUDIO of the object `key` in `bucket` is: the sample rate its own container
+/// header declares ([`media_sample_rate_of`]) and the speech its samples carry
+/// ([`speech_in_media`]) — each left empty for media that holds none of it.
 ///
-/// A BOUNDED read: the leading [`MEDIA_HEADER_BYTES`] of the object, requested as a byte
-/// range, so what a start reads is fixed however large the stored media is and no media
-/// file is ever held whole. The object store having just answered that the object is
-/// there says nothing about this read succeeding — the range request may be refused, and
-/// a deployment with no object store to ask answers nothing at all — so a read that does
-/// not answer leaves the audio simply unknown and nothing is refused or guessed for it.
+/// A BOUNDED read, and ONE read for both: the leading [`MEDIA_HEADER_BYTES`] of the
+/// object, requested as a byte range, so what a start reads is fixed however large the
+/// stored media is and no media file is ever held whole. The object store having just
+/// answered that the object is there says nothing about this read succeeding — the range
+/// request may be refused, and a deployment with no object store to ask answers nothing at
+/// all — so a read that does not answer leaves the audio simply unknown and nothing is
+/// refused or guessed for it.
 async fn media_audio_properties(
     client: &::aws_sdk_s3::Client,
     bucket: &str,
     key: &str,
-) -> Option<i32> {
+) -> MediaAudio {
     let response = match client
         .get_object()
         .bucket(bucket)
@@ -1148,17 +1169,33 @@ async fn media_audio_properties(
                 "the header of the media object could not be read, so the sample rate of \
                  its audio stays undetermined"
             );
-            return None;
+            return MediaAudio::default();
         }
     };
-    let bytes = response.body.collect().await.ok()?.into_bytes();
-    media_sample_rate_of(&bytes)
+    let Ok(bytes) = response.body.collect().await.map(|body| body.into_bytes()) else {
+        return MediaAudio::default();
+    };
+    MediaAudio {
+        sample_rate: media_sample_rate_of(&bytes),
+        speech: speech_in_media(&bytes),
+    }
+}
+
+/// What ONE bounded read of a stored media object established about the audio in it: what
+/// its container declares, and what its samples carry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct MediaAudio {
+    /// The sample rate the container's own header states ([`media_sample_rate_of`]).
+    sample_rate: Option<i32>,
+    /// The speech the samples hold ([`speech_in_media`]).
+    speech: Vec<SpokenUtterance>,
 }
 
 /// What the object store's answer about a stored media object says about the LANGUAGE
 /// of the audio in it — `None` for media that evidences none.
 ///
-/// Nothing decodes the audio (see this module's header: nothing is transcribed), so
+/// Nothing decodes the audio for this (the words a job transcribes are read from the
+/// samples themselves, [`speech_in_media`], which says nothing about a language), so
 /// identification reads what the stored object itself states about its language, most
 /// authoritative first: the `Content-Language` the store holds for it
 /// ([`declared_language_tag`]), which is where stored content declares its natural
@@ -1191,6 +1228,11 @@ pub struct MediaResolution {
     /// `MediaSampleRateHertz` where the request declared no rate of its own
     /// ([`determined_media_sample_rate`]).
     pub sample_rate: Option<i32>,
+    /// The SPEECH the stored input audio carries, in the order the audio holds it
+    /// ([`speech_in_media`]); empty where that media carried none, or where its bytes
+    /// could not be read. What a finished job's transcript document serves
+    /// ([`transcript_document`]).
+    pub speech: Vec<SpokenUtterance>,
 }
 
 impl MediaResolution {
@@ -1202,6 +1244,7 @@ impl MediaResolution {
             verdict,
             language: None,
             sample_rate: None,
+            speech: Vec::new(),
         }
     }
 }
@@ -1342,8 +1385,8 @@ pub fn identified_language(
 /// the same order.
 ///
 /// `DurationInSeconds` is "the total time, in seconds, each identified language is
-/// spoken in your media" — a measurement of the media itself, which nothing here
-/// reads (see the module header: nothing is transcribed) — so each entry leaves that
+/// spoken in your media" — a measurement of how long each language is spoken for, which
+/// nothing here times — so each entry leaves that
 /// optional member ABSENT rather than reporting a duration nothing timed.
 pub fn identified_languages(
     language_options: Option<&[String]>,
@@ -1824,28 +1867,25 @@ pub(super) const WEBVTT_SIGNATURE: &str = "WEBVTT";
 /// member="TranscriptFileUri")`), and `MedicalTranscript$TranscriptFileUri` says the
 /// same of its own. It is JSON, as every output key this service names ends in `.json`.
 ///
-/// Its members are the facts the service itself owns: the job this is the output of,
-/// the account that ran it and the status it finished in. The transcribed text is EMPTY
-/// and both per-token structures hold nothing, because no engine read the audio (see the
-/// module header) — the document is the true envelope of a transcription that produced no
-/// words, not invented speech.
+/// Its envelope members are the facts the service itself owns: the job this is the output
+/// of, the account that ran it and the status it finished in. Its `results` are what the
+/// service recovered from the media the job processed — the spoken words, one item per
+/// token and one audio segment per utterance ([`transcript_results`], and
+/// [`speech_in_media`] for where those words come from).
 ///
-/// Every member of the `results` object a transcript document carries is nonetheless
-/// PRESENT: the breakdown of a result is `transcripts`, `items` — one entry per token —
-/// and `audio_segments`, the segmentation over those items, and a client walks them to
-/// read word timings, confidences and segments. A result with no words is each of them
-/// EMPTY and never an absent member: a reader that indexes one of them finds a list it
-/// can walk to its end rather than nothing at all.
-pub fn transcript_document(job_name: &str, status: &str) -> String {
+/// Every member of the `results` object is PRESENT whether or not a word was recovered:
+/// the breakdown of a result is `transcripts`, `items` — one entry per token — and
+/// `audio_segments`, the segmentation over those items, and a client walks them to read
+/// word timings and segments. A job whose media carried no speech this service could read
+/// serves each of them EMPTY and never an absent member: a reader that indexes one of them
+/// finds a list it can walk to its end rather than nothing at all, and no word is invented
+/// for audio that carried none.
+pub fn transcript_document(job_name: &str, status: &str, speech: &[SpokenUtterance]) -> String {
     ::serde_json::json!({
         "jobName": job_name,
         "accountId": ::engine::emulator_account_id(),
         "status": status,
-        "results": {
-            "transcripts": [{"transcript": ""}],
-            "items": [],
-            "audio_segments": [],
-        },
+        "results": transcript_results(speech),
     })
     .to_string()
 }
@@ -1888,9 +1928,15 @@ pub(super) fn output_object(uri: &str, body: String) -> Option<OutputObject> {
 }
 
 /// The object a reported transcript location serves: the transcript document of the job
-/// named `job_name` at the address `uri` names.
-pub(super) fn transcript_object(uri: &str, job_name: &str, status: &str) -> Option<OutputObject> {
-    output_object(uri, transcript_document(job_name, status))
+/// named `job_name`, holding the speech `speech` that job's media carried, at the address
+/// `uri` names.
+pub(super) fn transcript_object(
+    uri: &str,
+    job_name: &str,
+    status: &str,
+    speech: &[SpokenUtterance],
+) -> Option<OutputObject> {
+    output_object(uri, transcript_document(job_name, status, speech))
 }
 
 /// What a job family's record owes the output locations it REPORTS: the documents a
@@ -2189,7 +2235,7 @@ impl JobOutputs for TranscriptionJobRecord {
         ]
         .into_iter()
         .flatten()
-        .filter_map(|uri| transcript_object(uri, &self.name, &self.status))
+        .filter_map(|uri| transcript_object(uri, &self.name, &self.status, &self.speech))
         .collect();
         // "Your subtitle file is stored in the same location as your transcript. If you
         // specified both WebVTT and SubRip subtitle formats, two URIs are provided"
@@ -2219,7 +2265,7 @@ impl JobOutputs for MedicalTranscriptionJobRecord {
         self.transcript
             .as_ref()
             .and_then(|transcript| transcript.transcript_file_uri.as_deref())
-            .and_then(|uri| transcript_object(uri, &self.name, &self.status))
+            .and_then(|uri| transcript_object(uri, &self.name, &self.status, &self.speech))
             .into_iter()
             .collect()
     }
@@ -2232,8 +2278,8 @@ impl JobOutputs for MedicalTranscriptionJobRecord {
 impl JobOutputs for CallAnalyticsJobRecord {
     /// The Call Analytics output document of the call, at each location this job reports
     /// one at ([`transcript_outputs`]) — the REDACTED location included, which holds the
-    /// same document for the same reason its unredacted twin does: there is no word in it
-    /// to redact.
+    /// same document for the same reason its unredacted twin does: nothing redacts a
+    /// word here.
     ///
     /// This family's own document ([`call_analytics_document`]), not the
     /// batch-transcription envelope [`transcript_document`] builds: a family's reported
@@ -2266,7 +2312,7 @@ impl JobOutputs for MedicalScribeJobRecord {
             return Vec::new();
         };
         [
-            transcript_object(&output.transcript_file_uri, &self.name, &self.status),
+            transcript_object(&output.transcript_file_uri, &self.name, &self.status, &self.speech),
             output_object(&output.clinical_document_uri, clinical_document()),
         ]
         .into_iter()

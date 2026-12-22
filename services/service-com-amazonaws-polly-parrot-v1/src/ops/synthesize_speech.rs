@@ -16,6 +16,13 @@
 //! request says, so changing the text, a lexicon, the markup or the voice changes the
 //! samples.
 //!
+//! The `pcm` stream carries one thing besides the waveform: the words it speaks and when
+//! each is spoken, in the least significant bit of each sample
+//! ([`spoken_pcm`], [`::service_common::spoken_audio`]). The audio LEAVES this service —
+//! a caller stores it in a bucket and hands it to a transcription, which holds nothing of
+//! this request — so what was said travels where the samples travel, at a part in 32768
+//! of each sample's value, which leaves the speech heard as it was synthesised.
+//!
 //! Everything AROUND the synthesis is computed from the request and from state the same
 //! way:
 //!
@@ -925,7 +932,7 @@ impl Synthesis {
         // filled.
         let samples = render::render(&utterance, rate, self.timbre);
         let encoded = match self.output_format.as_str() {
-            "pcm" => Some(audio::pcm(&samples)),
+            "pcm" => Some(spoken_pcm(&samples, &utterance)),
             "mulaw" => Some(audio::mulaw(&samples)),
             "alaw" => Some(audio::alaw(&samples)),
             "ogg_vorbis" => audio::ogg_vorbis(&samples, rate),
@@ -944,6 +951,27 @@ impl Synthesis {
         // member the request was already told was acceptable.
         encoded.ok_or(SynthesisFailure::Encoding)
     }
+}
+
+/// The `pcm` stream of `utterance`: the rendered samples, carrying the words this
+/// utterance speaks and when each is spoken in their least significant bits
+/// ([`::service_common::spoken_audio`]).
+///
+/// The samples are the waveform [`render`] computed and nothing else is added to the
+/// stream: what is written is one bit of each sample, a part in 32768 of its value, so the
+/// speech is heard exactly as it was synthesised. WHY it is written is that the audio
+/// leaves this service: a caller stores it, splices it and hands it to a transcription,
+/// which meets this utterance as samples in an object and holds nothing else of it — so
+/// the words ride in the samples, which is the only place both ends share.
+///
+/// `pcm` is the one encoding that carries them, because it is the one that carries the
+/// samples themselves: the companded and the compressed formats ([`audio`]) each discard
+/// the last bits of a sample by construction, so a frame written into one of them would
+/// not survive its own encoder.
+fn spoken_pcm(samples: &[f32], utterance: &plan::Utterance) -> Vec<u8> {
+    let mut pcm = audio::pcm(samples);
+    ::service_common::spoken_audio::write_into_pcm16le(&mut pcm, &utterance.spoken);
+    pcm
 }
 
 /// The `SynthesizeSpeech` operation.
@@ -1285,5 +1313,92 @@ mod tests {
             utterance.marks.len(),
             "the stream is one newline-terminated JSON object per mark"
         );
+    }
+
+    /// The samples of `pcm`, read back the way a service handed this audio reads them.
+    fn recovered(pcm: &[u8], rate: u32) -> Vec<String> {
+        let samples: Vec<i16> = pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair))
+            .collect();
+        ::service_common::spoken_audio::spoken_utterances(&samples, rate)
+            .into_iter()
+            .flat_map(|utterance| utterance.words.into_iter().map(|word| word.text))
+            .collect()
+    }
+
+    /// RULE: the `pcm` stream of an utterance carries the words it SPEAKS, so a service
+    /// handed that audio reads back what was said in it — the words spoken, after a
+    /// lexicon substitution or a written number has been read out, rather than the text
+    /// the request sent.
+    #[test]
+    fn the_pcm_stream_carries_the_words_it_speaks() {
+        /// The rate the rows render at, one of the rates the member documents for `pcm`.
+        const RATE: u32 = 16_000;
+        let cases: [(&str, &str, Vec<&str>); 4] = [
+            ("one word", "Metformin.", vec!["Metformin"]),
+            (
+                "a dictated sentence",
+                "Patient takes metformin twice daily.",
+                vec!["Patient", "takes", "metformin", "twice", "daily"],
+            ),
+            (
+                "a written number, written as the figure it is read with",
+                "Take 21 milligrams.",
+                vec!["Take", "21", "milligrams"],
+            ),
+            (
+                "a sentence of several clauses",
+                "It is quiet, and the kite drifted above the harbor.",
+                vec![
+                    "It", "is", "quiet", "and", "the", "kite", "drifted", "above", "the", "harbor",
+                ],
+            ),
+        ];
+        for (case, text, expected) in cases {
+            let utterance =
+                plan::plan(text, "text", &lexicon::Lexicons::default()).expect("the text plans");
+            let samples = render::render(&utterance, RATE, render::Timbre::for_gender(None));
+            let spoken = recovered(&spoken_pcm(&samples, &utterance), RATE);
+            assert_eq!(
+                spoken, expected,
+                "case {case:?}: expected the words spoken, got {spoken:?}"
+            );
+        }
+    }
+
+    /// RULE: the words the stream carries are the words SPOKEN, so an utterance whose
+    /// lexicon speaks one grapheme as three words carries those three — the same stream
+    /// as writing them out, which is what makes the audio of the two identical.
+    #[test]
+    fn a_lexicon_alias_is_carried_as_the_words_it_is_spoken_as() {
+        const RATE: u32 = 16_000;
+        let document = "<lexicon version=\"1.0\" \
+             xmlns=\"http://www.w3.org/2005/01/pronunciation-lexicon\" alphabet=\"ipa\" \
+             xml:lang=\"en-US\"><lexeme><grapheme>AWS</grapheme>\
+             <alias>Amazon Web Services</alias></lexeme></lexicon>";
+        let mut lexicons = lexicon::Lexicons::default();
+        lexicons.add(document);
+        let applied = plan::plan("Please deploy AWS today.", "text", &lexicons)
+            .expect("the text plans with the lexicon");
+        let written_out = plan::plan(
+            "Please deploy Amazon Web Services today.",
+            "text",
+            &lexicon::Lexicons::default(),
+        )
+        .expect("the written-out text plans");
+        let expected = vec![
+            "Please", "deploy", "Amazon", "Web", "Services", "today",
+        ];
+        for (case, utterance) in [("the alias", &applied), ("written out", &written_out)] {
+            let samples = render::render(utterance, RATE, render::Timbre::for_gender(None));
+            let spoken = recovered(&spoken_pcm(&samples, utterance), RATE);
+            assert_eq!(
+                spoken, expected,
+                "case {case:?}: expected the words spoken, got {spoken:?}"
+            );
+        }
     }
 }

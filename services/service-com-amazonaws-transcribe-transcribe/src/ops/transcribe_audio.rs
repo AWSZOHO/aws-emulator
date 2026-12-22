@@ -14,13 +14,16 @@
 //! containers that library does not read ([`signature_format`]). Together they answer
 //! what `TranscribeAudioMetadata` reports "as detected by Amazon Transcribe": the
 //! `MediaFormat`, the `MediaSampleRateHertz`, the `NumberOfChannels` and how long the
-//! audio is. Nothing decodes the audio and no sample is examined.
+//! audio is. The WORDS come from the audio's own samples, read exactly as a job of this
+//! service reads them ([`crate::state::speech_in_media`]), so one file transcribes alike
+//! whichever path is asked.
 //!
-//! WHAT IS NOT INVENTED. No word of speech: the transcript is EMPTY, with every member
-//! of a result present, exactly as the document a finished job serves is
-//! ([`crate::state::transcript_document`]) and for the same reason — no engine read the
-//! audio, so a transcription that produced no words is what a caller is told. A member
-//! only decoding the audio could fill is left absent rather than guessed.
+//! WHAT IS NOT INVENTED. No word that the audio did not carry: the result holds the
+//! speech recovered from the samples and nothing else, with every member of a result
+//! present, exactly as the document a finished job serves does
+//! ([`crate::state::transcript_document`]) — so audio this service can recover no speech
+//! from answers an EMPTY transcript rather than an invented one. A member only decoding
+//! the audio could fill is left absent rather than guessed.
 //!
 //! WHAT IS REFUSED, AND WITH WHICH CODE. `BadRequestException$Reason` is "A code that
 //! identifies why the audio in your request was rejected. Currently, `TranscribeAudio`
@@ -502,9 +505,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             media_format: reported_media_format(&audio, &input.media),
             media_sample_rate_hertz: audio.sample_rate,
             // "The number of speakers identified in your audio. Present if you enabled
-            // ShowSpeakerLabels": the speakers this call's own transcript labels, which
-            // holds no item and therefore no speaker label — the same transcription that
-            // produced no words identified no speaker in it.
+            // ShowSpeakerLabels": nothing here partitions the word stream by speaker, so
+            // no speaker was identified in it and the count is none — reported, because
+            // the request asked for it, rather than a figure nothing counted.
             speakers_count: partitioning.then_some(0),
             // "The number of audio channels in your media. Present if you enabled
             // ChannelIdentification": the count the container header declares, absent for
@@ -519,16 +522,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Amazon Transcribe returns the redacted transcript in RedactedResults. If you
         // set RedactionOutput to redacted_and_unredacted, Amazon Transcribe also returns
         // the unredacted transcript in Results" — so which results are reported is the
-        // redaction the request asked for, and each of them is the empty result this
-        // service produces ([`empty_results`]).
+        // redaction the request asked for, and each of them carries the speech this
+        // service recovered from the audio ([`results_of`]; nothing redacts a word here,
+        // so the redacted half carries the same words).
         let redaction = input.content_redaction.as_ref();
         let both = redaction.is_some_and(|redaction| {
             redaction.redaction_output == crate::state::REDACTION_OUTPUT_REDACTED_AND_UNREDACTED
         });
+        let results = results_of(&audio.speech);
         let transcript = TranscriptResponse {
             metadata: Some(metadata.clone()),
-            results: (redaction.is_none() || both).then(empty_results),
-            redacted_results: redaction.map(|_| empty_results()),
+            results: (redaction.is_none() || both).then(|| results.clone()),
+            redacted_results: redaction.map(|_| results.clone()),
         };
 
         let Some(location) = output else {
@@ -553,7 +558,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`redacted_output_location`]); what the response reports is the unredacted
         // location where both were written, and the redacted one where that is the only
         // file.
-        let body = crate::state::sync_transcript_document(&metadata, &empty_results());
+        let body = crate::state::sync_transcript_document(&metadata, &results);
         let redacted = redaction.map(|_| redacted_output_location(&location));
         let mut objects = Vec::new();
         if redaction.is_none() || both {
@@ -699,6 +704,10 @@ struct Audio {
     channels: Option<i32>,
     /// How long the audio is, in seconds, as the container header declares it.
     duration_seconds: Option<f64>,
+    /// The SPEECH the samples of these bytes carry, in the order they hold it
+    /// ([`crate::state::speech_in_media`]); empty for audio carrying none this service
+    /// could read.
+    speech: Vec<crate::state::SpokenUtterance>,
     /// Whether the bytes read are the WHOLE audio: a bounded prefix of a larger object can
     /// only UNDER-state how long the audio is, so only a whole read can refuse one for
     /// being too short ([`audio_refusal`]).
@@ -722,6 +731,7 @@ fn audio_of(bytes: &[u8], whole: bool) -> Audio {
         media_format: container.format().map(str::to_string),
         unsupported_format: container == Container::Unsupported,
         sample_rate: crate::state::media_sample_rate_of(bytes),
+        speech: crate::state::speech_in_media(bytes),
         channels: properties.as_ref().and_then(|read| read.channels),
         duration_seconds: properties.and_then(|read| read.duration_seconds),
         whole,
@@ -1221,17 +1231,36 @@ fn unsupported_redaction_language_message() -> String {
     )
 }
 
-/// The empty result this operation answers with, with every member PRESENT.
+/// The result this operation answers with, with every member PRESENT.
 ///
 /// `TranscribeAudioResults$Transcript` is "The full text of your transcript" and `$Items`
-/// "The words and punctuation in your transcript": nothing read the audio, so the text is
-/// empty and the item list holds nothing — the true result of a transcription that produced
-/// no words, never invented speech (see this file's header). Present rather than absent, so
-/// a client that walks the items finds a list it can read to its end.
-fn empty_results() -> TranscribeAudioResults {
+/// "The words and punctuation in your transcript": both are the speech the audio carried
+/// ([`crate::state::speech_in_media`]), one item per word with the stretch of audio it is
+/// spoken over, so audio carrying no speech this service could read answers the empty text
+/// and an empty item list — never an invented word. Present rather than absent, so a
+/// client that walks the items finds a list it can read to its end.
+///
+/// The members of an item that name a LAYER over the word stream — the speaker and channel
+/// it is labelled with, the vocabulary filter it matched, the redactions over it — stay
+/// absent: nothing here partitions, filters or redacts, so no item claims one.
+fn results_of(speech: &[crate::state::SpokenUtterance]) -> TranscribeAudioResults {
+    let mut items = Vec::new();
+    for word in speech.iter().flat_map(|utterance| &utterance.words) {
+        items.push(SyncItem {
+            id: i32::try_from(items.len()).ok(),
+            content: Some(word.text.clone()),
+            start_time: Some(word.start_ms as f64 / 1000.0),
+            end_time: Some(word.end_ms as f64 / 1000.0),
+            language_code: None,
+            channel_label: None,
+            speaker_label: None,
+            vocabulary_filter_match: None,
+            redactions: None,
+        });
+    }
     TranscribeAudioResults {
-        transcript: Some(String::new()),
-        items: Some(Vec::new()),
+        transcript: Some(crate::state::transcript_text(speech)),
+        items: Some(items),
     }
 }
 
