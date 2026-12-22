@@ -38,6 +38,9 @@ mod alarms;
 /// and whose identifiers that service mints.
 mod appconfig;
 mod buckets;
+/// The `AWS::Kinesis::*` types, whose resources live in the Amazon Kinesis Data Streams
+/// service's store: the data stream itself and the consumers registered with it.
+mod data_streams;
 mod destinations;
 mod log_groups;
 mod log_streams;
@@ -241,6 +244,14 @@ pub const DECLARED_PROPERTIES: &[(&str, &[&str])] = &[
         appconfig::HOSTED_VERSION_DECLARED_PROPERTIES,
     ),
     (key_pairs::TYPE_NAME, key_pairs::DECLARED_PROPERTIES),
+    (
+        data_streams::STREAM_TYPE_NAME,
+        data_streams::STREAM_DECLARED_PROPERTIES,
+    ),
+    (
+        data_streams::CONSUMER_TYPE_NAME,
+        data_streams::CONSUMER_DECLARED_PROPERTIES,
+    ),
     (rest_apis::TYPE_NAME, rest_apis::DECLARED_PROPERTIES),
     (
         schedule_groups::TYPE_NAME,
@@ -629,6 +640,12 @@ impl NativeResources {
         if let Some(provider) = schedule_groups::ScheduleGroupProvider::for_engine(engine) {
             providers.push(Box::new(provider));
         }
+        if let Some(provider) = data_streams::StreamProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = data_streams::StreamConsumerProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
         Self {
             providers,
             roles: RolePermissions::for_engine(engine),
@@ -746,6 +763,14 @@ pub type ApiGatewayState =
 /// schedule of that service hangs under.
 pub type SchedulerState =
     ::service_com_amazonaws_scheduler_awschronosservice::state::ComAmazonawsSchedulerAwschronosserviceState;
+
+/// The Amazon Kinesis Data Streams store the resources of the `AWS::Kinesis::*` types live in
+/// — that service's OWN state struct, reached through the shared engine, so a data stream
+/// Cloud Control API provisions is the one `kinesis:DescribeStreamSummary` reports and
+/// `kinesis:PutRecord` writes to, and a consumer it registers is the one
+/// `kinesis:DescribeStreamConsumer` reports and `kinesis:SubscribeToShard` reads through.
+pub type KinesisState =
+    ::service_com_amazonaws_kinesis_kinesis_20131202::ComAmazonawsKinesisKinesis20131202State;
 
 /// The window `(after, limit)` names of an owning store keyed by its resources' own
 /// identifiers: the entries whose key sorts AFTER `after`, in key order, at most `limit`
@@ -972,6 +997,14 @@ mod tests {
             "expected the bucket provider, got {native:?}"
         );
         assert!(
+            native.provider("AWS::Kinesis::Stream").is_some(),
+            "expected the data stream provider, got {native:?}"
+        );
+        assert!(
+            native.provider("AWS::Kinesis::StreamConsumer").is_some(),
+            "expected the stream consumer provider, got {native:?}"
+        );
+        assert!(
             native.provider("AWS::IAM::ManagedPolicy").is_some(),
             "expected the managed policy provider, got {native:?}"
         );
@@ -993,7 +1026,7 @@ mod tests {
             native.provider("AWS::SecretsManager::Secret").is_some(),
             "expected the secret provider, got {native:?}"
         );
-        for unbacked in ["AWS::Kinesis::Stream", "AWS::DynamoDB::GlobalTable", "AWS::Logs"] {
+        for unbacked in ["AWS::DynamoDB::GlobalTable", "AWS::Logs"] {
             assert!(
                 native.provider(unbacked).is_none(),
                 "type {unbacked:?}: expected no provider, got one"

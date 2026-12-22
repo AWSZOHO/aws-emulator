@@ -147,7 +147,10 @@ async fn a_published_type_of_the_same_namespace_is_served() {
     // names — so what is asserted is the catalogue rather than the types one suite happens
     // to use. Every row is a type whose resources live in THIS service's own store.
     for (type_name, desired) in [
-        ("AWS::Kinesis::Stream", json!({ "StreamName": "published" })),
+        (
+            "AWS::Kinesis::Channel",
+            json!({ "ChannelName": "published" }),
+        ),
         ("AWS::Lambda::Alias", json!({ "Name": "published" })),
         ("Alexa::ASK::Skill", json!({ "Id": "published-skill" })),
     ] {

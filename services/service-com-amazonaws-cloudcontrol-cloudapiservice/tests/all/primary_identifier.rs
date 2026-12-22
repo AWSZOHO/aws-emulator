@@ -18,7 +18,7 @@ use super::emulator::{code, message, progress, text, Emulator};
 /// A type whose resources live in this service's own store and whose identifier a
 /// desired state may leave to the service, so a row about an ALLOCATED identifier is
 /// about the allocation rather than about one owning service.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// One row of the identifier table.
 struct Case {
@@ -251,7 +251,7 @@ async fn the_same_identifier_under_two_types_is_two_resources() {
 #[tokio::test]
 async fn an_identifier_is_accepted_at_the_modelled_bound_and_refused_past_it() {
     let emulator = Emulator::new();
-    const STREAM: &str = "AWS::Kinesis::Stream";
+    const STREAM: &str = "AWS::KinesisVideo::Stream";
 
     // The model gives `Identifier` a length of 1..1024, so both published bounds are
     // exercised, and then one character past the maximum. The creates are independent,

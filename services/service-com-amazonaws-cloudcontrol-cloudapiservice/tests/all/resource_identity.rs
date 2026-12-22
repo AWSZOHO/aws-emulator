@@ -51,7 +51,7 @@ struct Case {
 /// URL it assigns (`AWS::SQS::Queue`, `/properties/QueueUrl`), a name the desired state
 /// carries for a resource the owning service holds (`AWS::Logs::LogGroup`,
 /// `/properties/LogGroupName`), and a name for a resource this service's own store holds
-/// (`AWS::Kinesis::Stream`) — and along whether the type declares a second identifier for
+/// (`AWS::KinesisVideo::Stream`) — and along whether the type declares a second identifier for
 /// the same resource.
 fn rows() -> Vec<Case> {
     let account = engine::emulator_account_id();
@@ -82,8 +82,8 @@ fn rows() -> Vec<Case> {
         },
         Case {
             name: "a name the desired state carries, for a resource this service's store holds",
-            type_name: "AWS::Kinesis::Stream",
-            desired: json!({ "StreamName": "events", "ShardCount": 2 }),
+            type_name: "AWS::KinesisVideo::Stream",
+            desired: json!({ "StreamName": "events", "DataRetentionInHours": 2 }),
             property: "StreamName",
             identifier: "events".to_string(),
             secondary: None,
@@ -287,10 +287,10 @@ async fn a_delete_of_an_absent_resource_is_admitted_and_fails_on_its_own_token()
         ),
         (
             "a type whose resources live in this service's own store",
-            "AWS::Kinesis::Stream",
+            "AWS::KinesisVideo::Stream",
             "never-created-stream".to_string(),
             Diagnostic::Exact(
-                "Resource of type 'AWS::Kinesis::Stream' with identifier \
+                "Resource of type 'AWS::KinesisVideo::Stream' with identifier \
                  'never-created-stream' was not found."
                     .to_string(),
             ),
@@ -395,8 +395,8 @@ async fn a_delete_of_a_resource_created_moments_earlier_is_accepted() {
     let rows = [
         (
             "an identifier the desired state carries",
-            "AWS::Kinesis::Stream",
-            json!({ "StreamName": "round-trip-stream", "ShardCount": 1 }),
+            "AWS::KinesisVideo::Stream",
+            json!({ "StreamName": "round-trip-stream", "DataRetentionInHours": 1 }),
         ),
         (
             "an identifier the owning service assigns",

@@ -613,6 +613,10 @@ const IMMUTABLE_PUBLISHED_TYPES: &[&str] = &[
     "AWS::AppStream::AppBlock",
     "AWS::Bedrock::GuardrailVersion",
     "AWS::EC2::KeyPair",
+    // A consumer registered with an Amazon Kinesis data stream is registered, read, enumerated
+    // and deregistered — that service publishes nothing that changes a registration in place —
+    // so its provider declares no `update` handler.
+    "AWS::Kinesis::StreamConsumer",
     // Every property of a Lake Formation grant is part of the grant itself — the owning service
     // publishes `GrantPermissions` and `RevokePermissions` and nothing that changes one in place
     // — so its provider declares no `update` handler.

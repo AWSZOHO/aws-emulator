@@ -112,6 +112,14 @@ pub(crate) const SSM_SIGNING_NAME: &str = "ssm";
 /// `AWS::DynamoDB::Table` names.
 pub(crate) const DYNAMODB_SIGNING_NAME: &str = "dynamodb";
 
+/// The sigv4 signing name of the Amazon Kinesis Data Streams service, whose own store holds
+/// the data streams `AWS::Kinesis::Stream` names and the consumers registered with them.
+pub(crate) const KINESIS_SIGNING_NAME: &str = "kinesis";
+
+/// The `X-Amz-Target` prefix a client writes for that service: the local name of its Smithy
+/// service shape.
+pub(crate) const KINESIS_TARGET_PREFIX: &str = "Kinesis_20131202";
+
 /// The `X-Amz-Target` prefix a client writes for that service: the local name of its Smithy
 /// service shape. DynamoDB and DynamoDB Streams share one signing name, so this prefix is
 /// what tells the two apart.
@@ -776,6 +784,40 @@ impl Emulator {
             body,
         )
         .await
+    }
+
+    /// One emulator with the service that OWNS the `AWS::Kinesis::*` types mounted beside
+    /// this one: a data stream and the consumers registered with it live in the Amazon
+    /// Kinesis Data Streams service's own store.
+    pub(crate) fn with_kinesis() -> Self {
+        Self::mounted(|router, engine| {
+            router.register_service(
+                service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(engine),
+            );
+        })
+    }
+
+    /// One operation of the Amazon Kinesis Data Streams service — the OWNING service's own
+    /// API, the one a client uses when it is not going through Cloud Control API. That
+    /// service speaks `awsJson1_1`, as its model declares.
+    pub(crate) async fn kinesis(&self, operation: &str, body: Value) -> (u16, Value) {
+        self.post(
+            KINESIS_SIGNING_NAME,
+            "application/x-amz-json-1.1",
+            &format!("{KINESIS_TARGET_PREFIX}.{operation}"),
+            body,
+        )
+        .await
+    }
+
+    /// One operation of that service, required to succeed.
+    pub(crate) async fn kinesis_ok(&self, operation: &str, body: Value) -> Value {
+        let (status, decoded) = self.kinesis(operation, body).await;
+        assert_eq!(
+            status, 200,
+            "{operation}: expected HTTP 200, got {status} with body {decoded:?}"
+        );
+        decoded
     }
 
     /// One operation of the Amazon DynamoDB service, required to succeed.

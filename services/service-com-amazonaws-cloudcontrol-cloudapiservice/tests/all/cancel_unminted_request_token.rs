@@ -37,7 +37,7 @@ const NOT_FOUND_CODE: &str = "RequestTokenNotFoundException";
 
 /// A type whose resources live in this service's own store, so no owning service has to be
 /// mounted for a case to mint a request token.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// The desired state of the stream called `name`.
 fn stream(name: &str) -> Value {

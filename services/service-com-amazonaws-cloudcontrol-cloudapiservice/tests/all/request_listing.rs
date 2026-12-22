@@ -19,7 +19,7 @@ use super::emulator::{
 };
 
 /// The type most cases drive requests against.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// A second type, so a listing that reports requests of both is not one type's listing.
 const RULE: &str = "AWS::Events::Rule";

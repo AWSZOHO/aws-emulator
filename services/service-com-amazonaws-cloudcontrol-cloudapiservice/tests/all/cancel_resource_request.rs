@@ -30,7 +30,7 @@ use super::emulator::{
 
 /// A type whose resources live in this service's own store, so a case is about the request
 /// rather than about one owning service.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// The `StatusMessage` a canceled request explains its status with, as a client reads it.
 ///

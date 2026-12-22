@@ -65,6 +65,11 @@ service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
 # service's store, which is also where the ARN and the state a read reports come from
 # (`state::native::schedule_groups`).
 service-com-amazonaws-scheduler-awschronosservice = { workspace = true }
+# And for the `AWS::Kinesis::*` types: a data stream lives in the Amazon Kinesis Data Streams
+# service's store, and a registered consumer lives inside the stream it reads, so a stream this
+# service provisions is the one that service's own `DescribeStreamSummary` reports and a consumer
+# it registers is the one `DescribeStreamConsumer` reports (`state::native::data_streams`).
+service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 # The owning service of a resource type whose create does work of its own — it provisions
 # the resources a template declares and reports a lifecycle of its own — is reached through
 # that service's own API rather than through its store: an `AWS::CloudFormation::Stack` is

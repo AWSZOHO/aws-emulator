@@ -174,6 +174,32 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
         "AWS::EC2::KeyPair",
         &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
     ),
+    // The Amazon Kinesis Data Streams types. The data stream itself is created, read, changed in
+    // place, enumerated and removed through that service's own API — `CreateStream`,
+    // `DescribeStream`, the calls that change a live stream (`UpdateShardCount`,
+    // `UpdateStreamMode`, `IncreaseStreamRetentionPeriod`, `AddTagsToStream` and the rest),
+    // `DeleteStream` and `ListStreams` — and so is the delivery CHANNEL, whose own family is
+    // `CreateChannel`/`DescribeChannel`/`UpdateChannel`/`DeleteChannel`/`ListChannels`.
+    ("AWS::Kinesis::Stream", EVERY_HANDLER),
+    ("AWS::Kinesis::Channel", EVERY_HANDLER),
+    // The consumer registered with a data stream for enhanced fan-out: registered, read,
+    // enumerated and deregistered through `RegisterStreamConsumer`, `DescribeStreamConsumer`,
+    // `ListStreamConsumers` and `DeregisterStreamConsumer`. A registration IS the pair of a
+    // consumer name and the stream it is registered with, and the owning service publishes
+    // nothing that changes one in place, so its provider declares NO update handler.
+    (
+        "AWS::Kinesis::StreamConsumer",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
+    // The resource-based policy on a data stream or a registered consumer: written and
+    // rewritten by `PutResourcePolicy`, read by `GetResourcePolicy` and removed by
+    // `DeleteResourcePolicy`, so its provider answers create, read, update and delete — and the
+    // owning service publishes nothing that enumerates such policies, so it declares no list
+    // handler.
+    (
+        "AWS::Kinesis::ResourcePolicy",
+        &[handler::CREATE, handler::READ, handler::UPDATE, handler::DELETE],
+    ),
     // The AWS Lake Formation grant of Data Catalog permissions to a principal: granted, read,
     // enumerated and revoked. Every property of a grant is part of the grant itself — the owning
     // service publishes `GrantPermissions` and `RevokePermissions` and nothing that changes one
@@ -302,6 +328,14 @@ const DECLARED_REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
     (
         "AWS::CloudWatch::Alarm",
         &["ComparisonOperator", "EvaluationPeriods"],
+    ),
+    // `AWS::Kinesis::StreamConsumer`: a registration IS the pair of a consumer name and the
+    // stream it reads — the owning service's `RegisterStreamConsumer` declares `ConsumerName`
+    // and `StreamARN` required, and neither is something that service picks for a consumer —
+    // so a model carrying either alone describes no registration.
+    (
+        "AWS::Kinesis::StreamConsumer",
+        &["ConsumerName", "StreamARN"],
     ),
     // `AWS::Logs::LogStream`: a log stream is a stream INSIDE one log group, so the group it
     // belongs to is required; the stream's own name follows the generated-name rule.

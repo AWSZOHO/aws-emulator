@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::emulator::{code, descriptions, message, text, Emulator};
 
 /// The type whose listing the suite pages over.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// A second type, whose resources must never appear in the first type's listing.
 const RULE: &str = "AWS::Events::Rule";

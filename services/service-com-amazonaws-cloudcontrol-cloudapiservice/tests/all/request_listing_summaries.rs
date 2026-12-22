@@ -16,7 +16,7 @@
 //! The rows differ along what the rule generalises over: the operation (`CREATE`, `UPDATE`,
 //! `DELETE`), the status the request has reached (succeeded, failed, canceled, still
 //! running), whether the request left a resource model behind at all, and which store the
-//! type's resources live in — this service's own for `AWS::Kinesis::Stream`, and the owning
+//! type's resources live in — this service's own for `AWS::KinesisVideo::Stream`, and the owning
 //! service's for `AWS::SNS::Topic`, whose primary identifier that service assigns as an ARN.
 //!
 //! `request_listing` holds the order, the filter criteria and the paging of the same
@@ -32,7 +32,7 @@ use super::emulator::{
 
 /// A type whose resources live in this service's own store, so a case over it is about the
 /// request record alone.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// A type whose resources live in the OWNING service's store and whose registry schema
 /// points `primaryIdentifier` at the read-only ARN that service assigns

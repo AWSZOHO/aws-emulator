@@ -46,7 +46,7 @@ const BUCKET: &str = "AWS::S3::Bucket";
 
 /// A stream type, for a row that needs a second type whose handler states Cloud Control's
 /// generic sentence.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// A table type, whose own service's sentence for a resource it holds none of NAMES that
 /// resource.
@@ -1073,7 +1073,10 @@ async fn a_type_the_registry_does_not_hold_is_refused_before_anything_it_names_i
     // service answers for is created by that service's own call, which the suites about those
     // types drive with that service mounted.
     for (type_name, desired) in [
-        ("AWS::Kinesis::Stream", json!({ "StreamName": "registered" })),
+        (
+            "AWS::Kinesis::Channel",
+            json!({ "ChannelName": "registered" }),
+        ),
         ("AWS::Lambda::Alias", json!({ "Name": "registered" })),
         ("Alexa::ASK::Skill", json!({ "Id": "registered-skill" })),
     ] {

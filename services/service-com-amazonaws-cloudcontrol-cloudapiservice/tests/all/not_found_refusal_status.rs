@@ -34,7 +34,7 @@ const NOT_FOUND_STATUS: u16 = 400;
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
 /// A type whose resources live in this service's own store.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// A type whose primary identifier the caller supplies under another property name.
 const PARAMETER: &str = "AWS::SSM::Parameter";

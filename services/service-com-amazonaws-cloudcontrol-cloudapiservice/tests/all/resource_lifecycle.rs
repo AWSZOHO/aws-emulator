@@ -48,7 +48,7 @@ fn log_group_model(name: &str) -> Value {
 }
 
 /// A type whose model a case grows with a patch, kept apart from the lifecycle rows.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// A patch that changes nothing a case cares about, for the rows that are about
 /// something other than the patch.

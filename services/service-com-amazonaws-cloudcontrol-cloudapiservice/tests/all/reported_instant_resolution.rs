@@ -140,9 +140,9 @@ fn rows() -> [Row; 2] {
         },
         Row {
             case: "a stream whose model carries scalars alone",
-            type_name: "AWS::Kinesis::Stream",
-            desired: json!({ "StreamName": "instant-stream", "ShardCount": 1 }),
-            patch: json!([{ "op": "replace", "path": "/ShardCount", "value": 3 }]),
+            type_name: "AWS::KinesisVideo::Stream",
+            desired: json!({ "StreamName": "instant-stream", "DataRetentionInHours": 1 }),
+            patch: json!([{ "op": "replace", "path": "/DataRetentionInHours", "value": 3 }]),
         },
     ]
 }

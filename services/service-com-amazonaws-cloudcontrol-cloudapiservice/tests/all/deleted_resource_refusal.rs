@@ -40,7 +40,7 @@ const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
 /// The control for a type whose resources live in this service's own store and whose
 /// handler names the resource by the identifier the request carried.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// A type whose identifier the OWNING service assigns and whose handler also names the
 /// resource by the identifier the request carried, so the rendering above is not a global

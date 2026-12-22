@@ -15,7 +15,7 @@
 //! being through, which API changed or removed it, which resource TYPE of the owning
 //! service it is, and which properties the resource carries. `AWS::Logs::LogGroup` and
 //! `AWS::Logs::Destination` are the types with a provider behind them here, and
-//! `AWS::Kinesis::Stream` is the control for a type whose resources have nowhere else to
+//! `AWS::KinesisVideo::Stream` is the control for a type whose resources have nowhere else to
 //! live, so what is asserted is a rule about where a resource LIVES rather than about one
 //! type name.
 
@@ -44,7 +44,7 @@ const DESTINATION: &str = "AWS::Logs::Destination";
 
 /// The control: a type no provider of another service stands behind, whose resources live
 /// in this service's own store.
-const STREAM: &str = "AWS::Kinesis::Stream";
+const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// The model a read must report for the log group `name` under `retention`: its identity,
 /// the class every group carries, the read-only ARN the type's schema declares, the

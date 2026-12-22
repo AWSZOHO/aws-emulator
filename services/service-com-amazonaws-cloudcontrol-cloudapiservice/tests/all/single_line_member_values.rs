@@ -34,7 +34,7 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// A registered resource type whose resources live in this service's own store, so a row is
 /// about the member it carries rather than about an owning service.
-const TYPE_NAME: &str = "AWS::Kinesis::Stream";
+const TYPE_NAME: &str = "AWS::KinesisVideo::Stream";
 
 /// The expression `Identifier` and `HandlerNextToken` declare, as a clause quotes one: the
 /// model writes `^.+$` and a clause drops the anchors that make the match total
