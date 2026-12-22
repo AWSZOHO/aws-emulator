@@ -337,10 +337,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The socket a client may reach this load balancer at, and the name minted beside it.
         // `DNSName` is "the DNS name of the load balancer" — the one address a Classic client is
-        // ever handed — so what the modelled member carries is the address of that socket, while
-        // the minted name is kept beside it for the resolvers of this emulator and for
-        // `CanonicalHostedZoneName` ([`crate::state::LoadBalancerEndpoint`]). A create this
-        // request goes on to refuse drops the socket again with the record that holds it.
+        // ever handed — so what the modelled member carries NAMES this load balancer and leads
+        // to that socket: the minted name ahead of the socket's own port, with the name itself
+        // kept beside it for the resolvers of this emulator and for `CanonicalHostedZoneName`
+        // ([`crate::state::LoadBalancerEndpoint`]). A create this request goes on to refuse
+        // drops the socket again with the record that holds it.
         let endpoint = crate::state::open_load_balancer_endpoint(
             &*self.engine,
             ctx,

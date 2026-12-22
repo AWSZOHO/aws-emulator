@@ -831,9 +831,10 @@ impl Default for AttributeConfig {
 pub struct LoadBalancer {
     pub name: String,
     /// The value this load balancer PUBLISHES as its `DNSName`, composed once at create and
-    /// kept for the record's lifetime: the `host:port` of the socket opened for it, which is
-    /// the one address a client handed it can reach it at, and the name minted for it where
-    /// this emulator could open it no socket ([`LoadBalancerEndpoint`]).
+    /// kept for the record's lifetime: the name minted for it ahead of the port of the socket
+    /// opened for it, which NAMES this load balancer and is the one address a client handed it
+    /// can reach it at, and the name alone where this emulator could open it no socket
+    /// ([`LoadBalancerEndpoint`]).
     pub dns_name: String,
     /// The NAME Elastic Load Balancing's own form gives this load balancer
     /// ([`published_dns_name`]), kept beside the published address: what the resolvers of this
@@ -931,8 +932,10 @@ impl LoadBalancer {
     ///
     /// It is "the DNS name of the load balancer", a NAME a Route 53 alias record is pointed
     /// at, so it carries the name minted for this load balancer
-    /// ([`LoadBalancer::published_host`]) and never the `host:port` its own socket answers at:
-    /// an alias target carrying a colon is no name a zone can hold. Only a load balancer whose
+    /// ([`LoadBalancer::published_host`]) and never the address published beside it, which
+    /// carries the port of the load balancer's own socket
+    /// ([`LoadBalancer::dns_name`]): an alias target carrying a colon is no name a zone can
+    /// hold. Only a load balancer whose
     /// scheme gives it a public alias target
     /// — an internet-facing one — reports the member at all: for an `internal` load balancer
     /// Elastic Load Balancing reports no `CanonicalHostedZoneName`, and the member is left

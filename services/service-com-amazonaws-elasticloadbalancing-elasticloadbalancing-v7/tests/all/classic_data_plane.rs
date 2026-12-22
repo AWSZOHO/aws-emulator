@@ -62,9 +62,10 @@ use service_com_amazonaws_elasticloadbalancing_elasticloadbalancing_v7::state::H
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::wire::{
-    age_registrations, assert_published_address, call, dialled_authority, emulator_with_ec2,
-    emulator_with_ec2_served_at, kid_text, launch_backend, members, move_instance, param, parse,
-    published_name, serving_user_data, settle_ec2_transition, SERVED_BODY,
+    age_registrations, assert_published_address, assert_published_address_reaches, call,
+    dialled_authority, emulator_with_ec2, emulator_with_ec2_served_at, kid_text, launch_backend,
+    members, move_instance, param, parse, published_name, serving_user_data,
+    settle_ec2_transition, SERVED_BODY,
 };
 
 /// The region every call below is signed for, unless a row names another.
@@ -624,14 +625,11 @@ async fn the_published_address_is_this_load_balancers_own_socket_however_the_api
         };
         let dns =
             create_load_balancer(&router, REGION, NAME, None, "HTTP", &[NODE_ZONE]).await;
-        assert_published_address(case, &dns);
-        // The socket this load balancer was given is the very address it published: the core
-        // says where that socket is dialable, and that is what a client is handed.
+        // The socket this load balancer was given is what the address it published leads to:
+        // the core says where that socket is dialable, and the published value carries its
+        // port behind a host that names the interface it was bound on.
         let socket = dialled_authority(&engine, REGION, NAME);
-        assert_eq!(
-            dns, socket,
-            "case {case:?}: the published address must be this load balancer's own socket"
-        );
+        assert_published_address_reaches(case, &dns, &socket);
         // And it is served: a request carrying it as its host is answered out of that load
         // balancer's own state — nothing is registered yet, so what it answers is its own "no
         // instance to send this to".

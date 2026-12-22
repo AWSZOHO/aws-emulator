@@ -6,11 +6,15 @@
 //! names ONE resource and is served by it. For a Classic load balancer it is
 //! `CreateAccessPointOutput$DNSName` — "the DNS name of the load balancer", reported again on
 //! every `LoadBalancerDescription` — and what a client DOES with it is open a connection to it
-//! and carry it as the `Host` of its traffic, so the value is the one address that client can
-//! REACH the load balancer at: the `host:port` of the socket this emulator opened for it. The
-//! NAME minted beside it is what `CanonicalHostedZoneName` reports, where the scheme gives the
-//! load balancer an alias target at all, and it is that name — not the published address — that
-//! carries the fixed `internal-` text for the scheme whose nodes have only private addresses.
+//! and carry it as the `Host` of its traffic, so the value NAMES the load balancer and is the
+//! one address that client can REACH it at: the name minted for the load balancer, which
+//! carries the fixed `internal-` text for the scheme whose nodes have only private addresses,
+//! ahead of the port of the socket this emulator opened for it. The NAME alone, with no port,
+//! is what `CanonicalHostedZoneName` reports, where the scheme gives the load balancer an alias
+//! target at all.
+//!
+//! WHICH PART OF THE PUBLISHED VALUE CARRIES WHAT is the subject of
+//! `published_dns_name_names_its_load_balancer.rs`; the cases here read the value and USE it.
 //!
 //! So each case here reads the published value and then USES it the way a client does: it
 //! carries it verbatim as the `Host` of an unsigned request through the emulator's own front
@@ -36,8 +40,8 @@ use std::time::{Duration, Instant};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::wire::{
-    assert_published_address, assert_published_name, call, dialled_authority, emulator_with_engine,
-    front_door_status, kid_text, members, param, parse,
+    assert_published_address, assert_published_address_reaches, assert_published_name, call,
+    dialled_authority, emulator_with_engine, front_door_status, kid_text, members, param, parse,
 };
 
 /// The status a load balancer with no registered instance it may send the request to answers,
@@ -246,14 +250,11 @@ async fn every_load_balancer_publishes_an_address_of_its_own() {
     for row in ROWS {
         let case = row.what;
         let dns = create(&router, row).await;
-        assert_published_address(case, &dns);
-        // The socket this emulator opened for THIS load balancer, which is the very address the
-        // create published: the one address a client handed that value can reach it at.
+        // The socket this emulator opened for THIS load balancer, which is what the address
+        // the create published leads to: the one address a client handed that value can reach
+        // it at.
         let socket = dialled_authority(&engine, row.region, row.name);
-        assert_eq!(
-            dns, socket,
-            "case {case:?}: the published address must be this load balancer's own socket"
-        );
+        assert_published_address_reaches(case, &dns, &socket);
 
         // A client that carries the published value as its `Host` on a connection to that
         // socket reaches this load balancer: nothing is registered, so what it answers is its

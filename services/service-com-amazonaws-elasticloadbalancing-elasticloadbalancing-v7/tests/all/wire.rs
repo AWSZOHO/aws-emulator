@@ -565,13 +565,14 @@ pub(crate) fn dialled_authority(
 }
 
 /// RULE: a load balancer publishes, as its `DNSName`, the ONE address the client that was
-/// handed it can reach that load balancer at — so it carries no scheme and no path, is written
-/// in one case, and never sits in a zone AWS serves, which resolves nowhere near this process
-/// or, worse, at genuine AWS infrastructure. For a load balancer this emulator opened a socket
-/// for, that address is the socket's own `host:port` ([`dialled_authority`]'s question), whose
-/// host is the interface this emulator answers on; where no socket could be opened there is no
-/// address of this process to hand out, and the value is the dotted DNS name minted for the
-/// load balancer instead.
+/// handed it can reach that load balancer at, and that address NAMES the load balancer — so it
+/// carries no scheme and no path, is written in one case, and never sits in a zone AWS serves,
+/// which resolves nowhere near this process or, worse, at genuine AWS infrastructure. For a load
+/// balancer this emulator opened a socket for, that address is the name minted for it ahead of
+/// that socket's own port ([`dialled_authority`]'s question is the socket itself), and the name's
+/// zone is answered with the interface this emulator binds its listeners on; where no socket
+/// could be opened there is no port to lead a client to, and the value is the dotted DNS name
+/// alone.
 ///
 /// Asserted here, once, because every suite that reads a published address reads the same value:
 /// `DNSName` on the create and on every `DescribeLoadBalancers`. WHAT the NAME kept beside it is
@@ -596,8 +597,10 @@ pub(crate) fn assert_published_address(case: &str, published: &str) {
         );
     }
     match service_common::data_plane_addressing::addressed_port(Some(published)) {
-        // The address of this load balancer's OWN socket: a `host:port` whose host is the
-        // loopback interface the core binds its listeners on.
+        // The address of this load balancer's OWN socket: its port behind a host that leads to
+        // the interface the core binds its listeners on — the name minted for the load
+        // balancer, whose zone a resolver answers with that interface, or that interface
+        // itself where the bind names no zone the name could sit in.
         Some(port) => {
             let host = service_common::data_plane_addressing::host_only(published);
             assert!(
@@ -606,13 +609,11 @@ pub(crate) fn assert_published_address(case: &str, published: &str) {
                  got {published:?}"
             );
             assert!(
-                host.trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|address| address.is_loopback()),
+                service_common::data_plane_addressing::names_the_loopback_interface(host),
                 "case {case:?}: the published address names the interface this emulator binds \
                  its listeners on, got {published:?}"
             );
+            assert_dns_labels_or_address(case, host, published);
         }
         // No socket of its own: the dotted name minted for the load balancer, one DNS label
         // per part.
@@ -622,20 +623,55 @@ pub(crate) fn assert_published_address(case: &str, published: &str) {
                 labels.len() > 1,
                 "case {case:?}: a published name is a dotted host name, got {published:?}"
             );
-            for label in labels {
-                assert!(
-                    !label.is_empty()
-                        && label.len()
-                            <= service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH
-                        && label
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-                    "case {case:?}: every part of a published name is a DNS label, got \
-                     {label:?} in {published:?}"
-                );
-            }
+            assert_dns_labels_or_address(case, published, published);
         }
     }
+}
+
+/// Every part of `host` is a DNS label, for a host that is a NAME: an IP literal is the other
+/// spelling of the interface this emulator binds on and is left to the address parser.
+///
+/// `published` is the whole value the assertion is about, so a failure names it.
+fn assert_dns_labels_or_address(case: &str, host: &str, published: &str) {
+    let named = host.trim_start_matches('[').trim_end_matches(']');
+    if named.parse::<std::net::IpAddr>().is_ok() {
+        return;
+    }
+    for label in named.split('.') {
+        assert!(
+            !label.is_empty()
+                && label.len() <= service_common::data_plane_addressing::MAX_DNS_LABEL_LENGTH
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+            "case {case:?}: every part of a published name is a DNS label, got \
+             {label:?} in {published:?}"
+        );
+    }
+}
+
+/// RULE: the address a load balancer publishes leads a client to THAT load balancer's own
+/// socket: its port is the port the core says that socket is dialable at, and its host names the
+/// interface the socket was bound on — the name minted for the load balancer, whose zone a
+/// resolver answers with that interface, or the interface itself.
+///
+/// `published` is the value the create answered, `socket` the `host:port` the core says this
+/// load balancer's socket is dialable at ([`dialled_authority`]).
+pub(crate) fn assert_published_address_reaches(case: &str, published: &str, socket: &str) {
+    assert_published_address(case, published);
+    assert_eq!(
+        service_common::data_plane_addressing::addressed_port(Some(published)),
+        service_common::data_plane_addressing::addressed_port(Some(socket)),
+        "case {case:?}: the published address {published:?} must carry the port of this load \
+         balancer's own socket {socket:?}"
+    );
+    assert!(
+        service_common::data_plane_addressing::names_the_loopback_interface(
+            service_common::data_plane_addressing::host_only(published)
+        ),
+        "case {case:?}: the published address {published:?} must name the interface this load \
+         balancer's socket {socket:?} was bound on"
+    );
 }
 
 /// The NAME minted for one load balancer, read off this service's own store: the value kept
