@@ -8,14 +8,17 @@
 //! `smithy_query(query="doc",shape="ApplyPendingMaintenanceActionMessage",
 //! member="ResourceIdentifier")`) and answers from it alone — nothing about what else the store
 //! holds, or about how often the call is repeated, moves the answer. A value that resolves to no
-//! resource of this endpoint is judged as a PARAMETER VALUE: HTTP 400 with the Query API's
+//! resource of this endpoint is reported by what it ADDRESSES: a `cluster` ARN of this service
+//! naming a DB cluster this endpoint does not hold is reported as that absent resource (HTTP 404,
+//! the modelled `ResourceNotFoundFault`), while every other value is judged as a PARAMETER VALUE:
+//! HTTP 400 with the Query API's
 //! `InvalidParameterValue` and the message `Unknown resource: ` followed by the value the member
-//! carried, whole and in the caller's own spelling. A `db` or `cluster` ARN of this service
-//! addresses a resource that carries pending maintenance actions, and one naming a resource this
-//! endpoint does not hold is refused exactly that way too — whatever its Region, account or
-//! partition; the operation's modelled `ResourceNotFoundFault`
+//! carried, whole and in the caller's own spelling — a `db` ARN of this service naming an instance
+//! it does not hold included,
+//! whatever its Region, account or
+//! partition. The operation's modelled `ResourceNotFoundFault`
 //! (`smithy_query(query="operation",operation="ApplyPendingMaintenanceAction")` lists it at
-//! httpError 404, awsQueryError code `ResourceNotFoundFault`) is not what this path answers.
+//! httpError 404, awsQueryError code `ResourceNotFoundFault`) is what the cluster half answers.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources — the `db` instance ARN of the request's own Region and account that the recorded
@@ -35,8 +38,8 @@ use crate::db_instances::{
     call, emulator, expect_error, expect_ok, text, texts, wait_for_settle, REGION,
 };
 use crate::maintenance_action_absent_resource::{
-    apply, ACCOUNT, INVALID_PARAMETER_VALUE, RESOURCE_NOT_FOUND, RESOURCE_NOT_FOUND_FAULT,
-    UNKNOWN_RESOURCE,
+    apply, assert_reported, ACCOUNT, INVALID_PARAMETER_VALUE, RESOURCE_NOT_FOUND,
+    RESOURCE_NOT_FOUND_FAULT, UNKNOWN_RESOURCE,
 };
 
 /// The ARN resource types that ADDRESS a resource carrying pending maintenance actions: the DB
@@ -104,16 +107,19 @@ async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resour
     );
 }
 
-/// Assert whichever answer `resource` earns: the parameter refusal, whichever maintained
-/// resource `addressed` the value names — the sentence states the value and never that
-/// identifier.
+/// Assert whichever answer `resource` earns: the absent cluster it names when the value addresses
+/// one, and otherwise the parameter refusal, whichever maintained resource `addressed` names —
+/// that sentence states the value and never the identifier inside it.
+///
+/// The wording of both sentences is the rule's own suite's
+/// ([`crate::maintenance_action_absent_resource::assert_reported`]), so neither is restated here.
 async fn expect_reported(
     router: &MultiServiceRouter,
     case: &str,
     resource: &str,
     addressed: Option<&str>,
 ) {
-    expect_unknown_resource(router, case, resource).await;
+    assert_reported(router, case, resource, addressed).await;
     if let Some(identifier) = addressed {
         assert_ne!(
             resource, identifier,
@@ -142,16 +148,16 @@ async fn seed(router: &MultiServiceRouter) {
     wait_for_settle();
 }
 
-/// RULE: every value that resolves to nothing is refused as the value it carried,
-/// whatever resource type its ARN names and whatever surrounds that type.
+/// RULE: every value that resolves to nothing is answered from the value alone — as the absent
+/// cluster it addresses, or as the value it carried.
 #[tokio::test]
 async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone() {
     let router = emulator();
     seed(&router).await;
 
-    // One identifier, asked for under every resource type an RDS ARN can carry: the `db` and
-    // `cluster` types address a resource this operation acts on, and are refused for the value
-    // they carry exactly as the ten others are.
+    // One identifier, asked for under every resource type an RDS ARN can carry: the `cluster` type
+    // addresses the resource whose absence is reported as a resource, and the `db` type is refused
+    // for the value it carries exactly as the ten others are.
     for resource_type in RDS_ARN_RESOURCE_TYPES {
         let case = format!("an ARN of resource type {resource_type} naming nothing");
         let resource =

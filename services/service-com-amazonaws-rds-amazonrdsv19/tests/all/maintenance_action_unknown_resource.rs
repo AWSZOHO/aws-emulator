@@ -6,8 +6,8 @@
 //!
 //! RULE: a value that resolves to no resource of this endpoint is refused as a PARAMETER VALUE
 //! — `InvalidParameterValue` (HTTP 400) and
-//! `Unknown resource: ` followed by that value, whole — whatever form the value takes, an ARN
-//! that ADDRESSES a DB instance or a DB cluster of the request's own Region and account
+//! `Unknown resource: ` followed by that value, whole — whenever the value addresses no DB
+//! CLUSTER, an ARN that ADDRESSES a DB instance of the request's own Region and account
 //! included. It is an
 //! answer that creates nothing, and the SAME answer whether the account holds no resource at all
 //! or several.

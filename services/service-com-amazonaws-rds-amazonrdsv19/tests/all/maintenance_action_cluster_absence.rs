@@ -3,17 +3,18 @@
 //! How `ApplyPendingMaintenanceAction` reports a `ResourceIdentifier` that resolves to nothing,
 //! driven end to end over the awsQuery wire.
 //!
-//! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is judged as a
-//! parameter VALUE, whatever it addresses: `InvalidParameterValue` (HTTP 400) and
-//! `Unknown resource: ` followed by the value the member carried, WHOLE. That covers an ARN of
-//! this service whose resource type is a DB cluster's
-//! (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) or a DB instance's
-//! (`…:db:<identifier>`) and names one this service holds nothing under, an ARN of a resource
-//! type that carries no maintenance action, another vendor's ARN, and a value that is no ARN at
-//! all. The operation's modelled `ResourceNotFoundFault`
+//! RULE: a `ResourceIdentifier` that resolves to nothing is reported by what the value ADDRESSES.
+//! An ARN of this service whose resource type is a DB CLUSTER's
+//! (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) and that names a cluster this endpoint
+//! does not hold is reported as that absent resource: the modelled `ResourceNotFoundFault`
 //! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
 //! HTTP 404 with awsQuery code `ResourceNotFoundFault`, "The specified resource ID was not
-//! found.") is not what this path answers.
+//! found.") and `Resource not found: ` followed by the cluster identifier the ARN carries. Every
+//! other value is judged as the parameter VALUE it is: `InvalidParameterValue` (HTTP 400) and
+//! `Unknown resource: ` followed by the value the member carried, WHOLE — an ARN whose resource
+//! type is a DB instance's (`…:db:<identifier>`) and names one this service holds nothing under,
+//! an ARN of a resource type that carries no maintenance action, another vendor's ARN, and a value
+//! that is no ARN at all.
 //!
 //! The rows span what the rule generalises over: the resource type the value names, and — for
 //! the cluster half — the ARN's region, account and partition, the identifier's length at the
@@ -74,17 +75,18 @@ async fn seed(router: &MultiServiceRouter) {
     wait_for_settle();
 }
 
-/// RULE, the cluster and instance half: a value addressing a DB CLUSTER or a DB INSTANCE this
-/// service holds nothing under is refused as the parameter value it is, echoing that value whole.
+/// RULE, the cluster and instance half: a value addressing a DB CLUSTER this service holds nothing
+/// under is reported as that absent cluster, and one addressing a DB INSTANCE it holds nothing
+/// under as the parameter value it is, echoing that value whole.
 #[tokio::test]
-async fn a_maintained_resource_arn_that_names_nothing_is_refused_as_a_parameter_value() {
+async fn a_maintained_resource_arn_that_names_nothing_is_refused_by_what_it_addresses() {
     let router = emulator();
     seed(&router).await;
 
     let longest = identifier_of_length(MAX_IDENTIFIER_LEN);
     let past_the_bound = identifier_of_length(MAX_IDENTIFIER_LEN + 1);
-    // (case, the value the request carries, the identifier inside it, which the message must NOT
-    // shrink to)
+    // (case, the value the request carries, the identifier inside it: the cluster half's sentence
+    // names exactly it, the instance half's must NOT shrink to it)
     let rows: Vec<(&str, String, String)> = vec![
         (
             "a cluster ARN for a cluster that was never created",
@@ -198,10 +200,10 @@ async fn a_maintained_resource_arn_that_names_nothing_is_refused_as_a_parameter_
 }
 
 /// RULE, the other half: a value that addresses neither a DB cluster nor a DB instance is refused
-/// the same way, echoing the value whole — so the refusal above follows from the value resolving
-/// to nothing and not from what it addresses.
+/// as the parameter value it carries, echoing the value whole — so the absent-resource report
+/// above follows from the value ADDRESSING a cluster and not from it resolving to nothing.
 #[tokio::test]
-async fn a_value_that_addresses_no_maintained_resource_is_the_same_parameter_refusal() {
+async fn a_value_that_addresses_no_maintained_resource_is_a_parameter_refusal() {
     let router = emulator();
     seed(&router).await;
 

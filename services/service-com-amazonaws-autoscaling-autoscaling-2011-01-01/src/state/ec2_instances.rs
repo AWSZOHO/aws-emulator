@@ -820,6 +820,21 @@ pub struct HeldInstance {
     pub launched_at: SystemTime,
 }
 
+/// Whether `instance_id` READS as an Amazon EC2 instance id at all: the two forms Amazon EC2
+/// publishes, `i-` and eight or seventeen lowercase hexadecimal digits.
+///
+/// Amazon EC2's own reading of its id form
+/// ([`::service_com_amazonaws_ec2_amazonec2::state::instance_id_reads_as_one`]), asked here
+/// rather than written again, so Auto Scaling cannot disagree with the service that ISSUES
+/// the ids about what one looks like. The WEAKER of EC2's two readings — it carries no clause
+/// on the digits themselves — because the only distinction Auto Scaling draws is between a
+/// value it could not read as an id and one it read and resolved to no instance of the
+/// account ([`super::attached_instances::AttachRefusal`]).
+#[must_use]
+pub fn reads_as_an_instance_id(instance_id: &str) -> bool {
+    ec2::instance_id_reads_as_one(instance_id)
+}
+
 /// What the account's own Amazon EC2 store holds for each of `instance_ids`, keyed by
 /// instance id — an id the store holds nothing for is simply absent from the answer.
 ///

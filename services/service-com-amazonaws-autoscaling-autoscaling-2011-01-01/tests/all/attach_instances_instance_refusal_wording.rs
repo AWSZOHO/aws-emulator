@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two refusals `AttachInstances` states about an INSTANCE a request named: one in a zone
-//! the group is not configured for, and one the account holds nothing for.
+//! The three refusals `AttachInstances` states about an INSTANCE a request named: one in a zone
+//! the group is not configured for, one the account holds nothing for, and one the request
+//! spelled as no instance id at all.
 //!
 //! The rules under test, each one sentence with fixed text and variable parts read off the
 //! request and off what this service and Amazon EC2 hold:
@@ -12,19 +13,20 @@
 //!   in the message, however many zones the group is configured with and whichever way it
 //!   states them (`AvailabilityZones` or `VPCZoneIdentifier`, both of which leave the group
 //!   holding the zones it reports);
-//! * an id the account holds no instance for is refused with Auto Scaling's own fixed text,
-//!   naming the id the request carried — not the sentence Amazon EC2 states for an id of its
-//!   own that resolves to nothing.
+//! * an id the service READ and the account holds no instance under is refused as the invalid
+//!   INSTANCE it names, and a value that does not read as an instance id at all is refused as
+//!   the invalid instance ID it is — two faults, two sentences, each naming the value the
+//!   request carried.
 //!
 //! The first table's rows differ along how many zones the group is configured with and how it
 //! states them, so nothing in the sentence can be keyed to a one-zone group; the zone list
 //! each row expects is read back from the group itself, so the message is asserted against
 //! STORED state rather than against what the row sent. The second table's rows differ along
-//! the id form (the seventeen-character form and the legacy eight-character one), how many ids
-//! one call names, where the unknown one sits among them, and whether an attachable instance
-//! is named beside it. Each table also carries a row the service must ACCEPT, so no row can
-//! pass by refusing everything, and both close by reading the group back: nothing a refusal
-//! named was attached.
+//! the id form (the seventeen-character form, the legacy eight-character one, and four values
+//! outside both), how many ids one call names, where the offending one sits among them, and
+//! whether an attachable instance is named beside it. Each table also carries a row the service
+//! must ACCEPT, so no row can pass by refusing everything, and both close by reading the group
+//! back: nothing a refusal named was attached.
 //!
 //! Every row is driven over the wire — awsQuery for Auto Scaling, ec2Query for Amazon EC2 —
 //! against the services on ONE engine. Nothing here waits for a span: every wait looks AGAIN
@@ -332,21 +334,38 @@ async fn a_zone_mismatch_states_the_groups_whole_zone_list() {
     }
 }
 
-/// One row of the unknown-id table: the ids one call names, and which of them the refusal has
-/// to name.
+/// One row of the unresolvable-id table: the ids one call names, which of them the refusal has
+/// to name, and which of the two sentences it states.
 struct UnknownRow {
     case: &'static str,
     /// The ids the call names, `None` standing for the attachable instance the suite holds —
-    /// a row that names it proves the unknown id is what the refusal reports.
+    /// a row that names it proves the offending id is what the refusal reports.
     ids: Vec<Option<&'static str>>,
     /// The id the refusal names: the first one the account holds nothing for.
     reported: &'static str,
+    /// Whether the reported value READS as an Amazon EC2 instance id — `i-` and eight or
+    /// seventeen lowercase hexadecimal digits, the two forms Amazon EC2 publishes. An id the
+    /// service read and resolved to nothing is stated as an invalid INSTANCE; a value outside
+    /// those forms is stated as an invalid instance ID.
+    reads_as_an_id: bool,
 }
 
-/// An id the account holds no instance for is refused with Auto Scaling's own fixed text,
-/// naming the id the request carried.
+impl UnknownRow {
+    /// The whole message this row's refusal has to carry.
+    fn expected(&self) -> String {
+        if self.reads_as_an_id {
+            format!("Instance [{}] is invalid.", self.reported)
+        } else {
+            format!("Invalid Instance ID(s): [{}] specified", self.reported)
+        }
+    }
+}
+
+/// An id the account holds no instance for is refused as the invalid instance it names, and a
+/// value that is no instance id at all as the invalid instance id it is — each naming the
+/// value the request carried.
 #[tokio::test]
-async fn an_id_the_account_holds_nothing_for_states_auto_scalings_own_text() {
+async fn an_unresolvable_id_states_auto_scalings_own_text() {
     let (router, engine) = emulator();
     let subnets = seed_subnets(&engine, 1);
     let home = subnets.first().expect("one seeded subnet").clone();
@@ -359,6 +378,14 @@ async fn an_id_the_account_holds_nothing_for_states_auto_scalings_own_text() {
     const LONG_FORM: &str = "i-0123456789abcdef0";
     const OTHER_LONG_FORM: &str = "i-0fedcba9876543210";
     const LEGACY_FORM: &str = "i-1a2b3c4d";
+
+    // Values OUTSIDE both published forms, which no instance can be held under: an id of the
+    // long form whose last digit is a tab, one clipped a digit short of it, one carrying a
+    // character outside hexadecimal, and a bare identifier with no `i-` prefix at all.
+    const TABBED: &str = "i-0a1b2c3d4e5f6a7\t";
+    const CLIPPED: &str = "i-0a1b2c3d4e5f6a";
+    const NOT_HEXADECIMAL: &str = "i-0123456789abcdeg0";
+    const UNPREFIXED: &str = "0123456789abcdef0";
 
     // The row the service must ACCEPT, and the instance the mixed rows name beside an unknown
     // id: a running instance of the group's own zone.
@@ -377,31 +404,67 @@ async fn an_id_the_account_holds_nothing_for_states_auto_scalings_own_text() {
             case: "one id of the seventeen-character form",
             ids: vec![Some(LONG_FORM)],
             reported: LONG_FORM,
+            reads_as_an_id: true,
         },
         UnknownRow {
             case: "one id of the legacy eight-character form",
             ids: vec![Some(LEGACY_FORM)],
             reported: LEGACY_FORM,
+            reads_as_an_id: true,
         },
         UnknownRow {
             case: "one unknown id named twice",
             ids: vec![Some(OTHER_LONG_FORM), Some(OTHER_LONG_FORM)],
             reported: OTHER_LONG_FORM,
+            reads_as_an_id: true,
         },
         UnknownRow {
             case: "two unknown ids",
             ids: vec![Some(OTHER_LONG_FORM), Some(LEGACY_FORM)],
             reported: OTHER_LONG_FORM,
+            reads_as_an_id: true,
         },
         UnknownRow {
             case: "an attachable instance named before an unknown id",
             ids: vec![None, Some(LONG_FORM)],
             reported: LONG_FORM,
+            reads_as_an_id: true,
         },
         UnknownRow {
             case: "an unknown id named before an attachable instance",
             ids: vec![Some(LEGACY_FORM), None],
             reported: LEGACY_FORM,
+            reads_as_an_id: true,
+        },
+        UnknownRow {
+            case: "an id of the long form ending in a tab",
+            ids: vec![Some(TABBED)],
+            reported: TABBED,
+            reads_as_an_id: false,
+        },
+        UnknownRow {
+            case: "an id clipped a digit short of the long form",
+            ids: vec![Some(CLIPPED)],
+            reported: CLIPPED,
+            reads_as_an_id: false,
+        },
+        UnknownRow {
+            case: "an id carrying a character outside hexadecimal",
+            ids: vec![Some(NOT_HEXADECIMAL)],
+            reported: NOT_HEXADECIMAL,
+            reads_as_an_id: false,
+        },
+        UnknownRow {
+            case: "a bare identifier with no instance prefix",
+            ids: vec![Some(UNPREFIXED)],
+            reported: UNPREFIXED,
+            reads_as_an_id: false,
+        },
+        UnknownRow {
+            case: "an attachable instance named before a value that is no id",
+            ids: vec![None, Some(CLIPPED)],
+            reported: CLIPPED,
+            reads_as_an_id: false,
         },
     ];
 
@@ -418,7 +481,7 @@ async fn an_id_the_account_holds_nothing_for_states_auto_scalings_own_text() {
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with {body:?}"
         );
-        let expected = format!("Invalid Instance ID(s): [{}] specified", row.reported);
+        let expected = row.expected();
         let (code, message) = refusal(&body);
         assert_eq!(
             code, VALIDATION_ERROR,

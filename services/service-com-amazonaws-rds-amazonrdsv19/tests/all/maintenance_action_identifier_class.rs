@@ -3,38 +3,35 @@
 //! Which error CLASS `ApplyPendingMaintenanceAction` answers an unresolvable
 //! `ResourceIdentifier` with, driven end to end over the awsQuery wire.
 //!
-//! RULE: an unresolvable `ResourceIdentifier` is judged as a PARAMETER VALUE, whatever it
-//! addresses: HTTP 400 with
-//! the Query API's `InvalidParameterValue` and the fixed text `Unknown resource: ` followed by the
-//! value the member carried, WHOLE. An ARN of this service whose resource type
-//! is a DB instance's (`db`) or a DB cluster's (`cluster`) — the resources this call acts on —
-//! reads exactly as an ARN of a type that carries no maintenance action, another
-//! vendor's ARN or a value that is no ARN at all; the operation's modelled
-//! `ResourceNotFoundFault`
-//! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
-//! httpError 404 with awsQueryError code `ResourceNotFoundFault`) is not what this path answers.
+//! RULE: an unresolvable `ResourceIdentifier` is reported by what the value ADDRESSES: an ARN
+//! whose resource type is a DB CLUSTER's (`cluster`) and that names a cluster this endpoint does
+//! not hold is reported as that absent resource (HTTP 404, the modelled `ResourceNotFoundFault`
+//! and `Resource not found: ` followed by the cluster identifier —
+//! `smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists that fault
+//! at httpError 404 with awsQueryError code `ResourceNotFoundFault`), while every other value is
+//! judged as a PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the
+//! fixed text `Unknown resource: ` followed by the value the member carried, WHOLE. So an ARN
+//! whose resource type is a DB instance's (`db`) reads exactly as an ARN of a type that carries no
+//! maintenance action, another vendor's ARN or a value that is no ARN at all.
 //!
 //! The rows differ along what the rule generalises over: the ARN resource type (`db`, `cluster`
 //! and the types that carry no maintenance action), the partition, region and account the ARN
 //! names, the form of the value (an ARN, a bare identifier, a value that is no identifier at
 //! all), and whether the account holds a resource of that kind at all. The contrast is the
 //! stored resources' own ARNs, which are SERVED — so the rows above are about the value and not
-//! about the call.
+//! about the call. The sentence each half carries is read from the suite that owns the rule
+//! (`all/maintenance_action_absent_resource.rs`), so it is stated in exactly one place.
 
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_cluster_subject_operations::{cluster_arn, create_available_cluster};
-use crate::db_instances::{call, emulator, expect_error, expect_ok, text, wait_for_settle, REGION};
+use crate::db_instances::{call, emulator, expect_ok, text, wait_for_settle, REGION};
+// The suite that owns the rule owns the wording of both sentences; this one asserts through it so
+// neither is restated here.
+use crate::maintenance_action_absent_resource::assert_reported;
 
 /// The canonical account id every generated emulator presents.
 const ACCOUNT: &str = "000000000000";
-
-/// The code and the fixed half of each sentence, written out here rather than read off the
-/// crate under test.
-const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
-const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
-const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
-const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
 /// The DB instance and the DB cluster this suite stands up, so every row below is answered for
 /// the value it carries rather than because the account holds nothing of that kind.
@@ -62,9 +59,9 @@ async fn apply(router: &MultiServiceRouter, resource: &str) -> (u16, String) {
 }
 
 /// RULE: every unresolvable value — whatever resource its ARN addresses, whatever resource type
-/// it names, and whether it is an ARN at all — is refused as the value it carried at HTTP 400.
+/// it names, and whether it is an ARN at all — is refused by the sentence its form earns.
 #[tokio::test]
-async fn an_unresolvable_identifier_is_refused_as_the_value_it_carried() {
+async fn an_unresolvable_identifier_is_refused_by_what_it_addresses() {
     let router = emulator();
     create_available_cluster(&router, STORED_CLUSTER, "aurora-postgresql", &[]).await;
     expect_ok(
@@ -138,38 +135,7 @@ async fn an_unresolvable_identifier_is_refused_as_the_value_it_carried() {
     ];
 
     for (case, resource, inner) in &rows {
-        let answered = apply(&router, resource).await;
-        let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
-        let message = text(&body, "Message");
-        let expected = format!("{UNKNOWN_RESOURCE}{resource}");
-        assert_eq!(
-            message, expected,
-            "case {case:?}: expected {expected:?}, got {message:?}"
-        );
-        if let Some(inner) = inner {
-            assert_ne!(
-                message,
-                format!("{UNKNOWN_RESOURCE}{inner}"),
-                "case {case:?}: expected the whole value and not the identifier {inner:?}, \
-                 got {message:?}"
-            );
-            assert_ne!(
-                message,
-                format!("{RESOURCE_NOT_FOUND}{inner}"),
-                "case {case:?}: expected the parameter refusal and not the not-found \
-                 sentence, got {message:?}"
-            );
-        }
-        assert!(
-            !body.contains(RESOURCE_NOT_FOUND_FAULT),
-            "case {case:?}: expected the parameter refusal and not the modelled not-found \
-             fault, got {body}"
-        );
-        assert_eq!(
-            text(&body, "Type"),
-            "Sender",
-            "case {case:?}: expected a Sender fault, got {body}"
-        );
+        assert_reported(&router, case, resource, *inner).await;
     }
 
     // The contrast: each stored resource's own ARN is served with its own pending-action

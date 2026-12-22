@@ -7,13 +7,15 @@
 //! request:
 //!
 //! * `ApplyPendingMaintenanceAction` acts on the resource its `ResourceIdentifier` names, and
-//!   refuses a value that names none as the parameter VALUE it is: the Query API's
+//!   answers a value that names none by what that value ADDRESSES: an ARN of this service whose
+//!   resource type is a DB CLUSTER's (`cluster`) is reported as the absent RESOURCE it names — the
+//!   modelled `ResourceNotFoundFault` (HTTP 404) with the fixed text `Resource not found: `
+//!   followed by the cluster identifier the ARN carries — while every other value is refused as the
+//!   parameter VALUE it is: the Query API's
 //!   `InvalidParameterValue` (HTTP 400) with the fixed text
 //!   `Unknown resource: ` followed by the value the member carried, WHOLE. That covers an ARN of
-//!   this service whose resource type is a DB cluster's (`cluster`) or a DB instance's (`db`) —
-//!   the resources that carry pending maintenance actions — as well as an ARN of another resource
-//!   type or vendor and a value that is no ARN at all; the modelled `ResourceNotFoundFault`
-//!   (HTTP 404) is not what this path answers.
+//!   this service whose resource type is a DB instance's (`db`) as well as an ARN of another
+//!   resource type or vendor and a value that is no ARN at all.
 //!   The identifier RESOLVES when it is the ARN a DB cluster or a DB instance of the request's
 //!   region reports for itself, which is what the rows below vary: the resource kind, the ARN's
 //!   account, region and resource type, and a value that is no ARN at all.
@@ -46,14 +48,15 @@ const ACCOUNT: &str = "000000000000";
 /// The code an identifier that resolves to no resource of this endpoint is refused with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
-/// The code the operation's modelled not-found fault would render with, which this path does NOT
-/// answer: every row asserts the refusal is not it.
+/// The code the operation's modelled not-found fault renders with, which an ARN addressing an
+/// absent DB CLUSTER earns and no other value does: every other row asserts the refusal is not it.
 const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
 
 /// The fixed text each refusal carries, written out here rather than read from the code
 /// under test: the wording is part of what this suite pins, so a drift away from it must
 /// fail.
 const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
+const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
 /// What an identifier that resolves to nothing earns — the status, the code and the whole
 /// sentence — so each row's assertion is the requirement in full.
@@ -76,8 +79,18 @@ fn unknown_resource(value: &str) -> Refusal {
     }
 }
 
-/// The same refusal, named for the rows about a value that ADDRESSES a maintained resource this
-/// endpoint does not hold: it is refused for the value it carried, not reported as the resource.
+/// The answer an ARN addressing a DB CLUSTER this endpoint does not hold earns: the modelled
+/// not-found fault, naming the cluster the ARN addresses.
+fn absent_cluster(identifier: &str) -> Refusal {
+    Refusal {
+        status: 404,
+        code: RESOURCE_NOT_FOUND_FAULT,
+        message: format!("{RESOURCE_NOT_FOUND}{identifier}"),
+    }
+}
+
+/// The refusal a value that ADDRESSES a DB INSTANCE this endpoint does not hold earns: it is
+/// refused for the value it carried, not reported as the resource.
 fn resource_refused_for_its_value(value: &str) -> Refusal {
     unknown_resource(value)
 }
@@ -136,7 +149,7 @@ async fn apply(
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_unknown_maintenance_action_resource_is_refused_as_a_parameter_value() {
+async fn an_unknown_maintenance_action_resource_is_refused_by_what_it_addresses() {
     let router = emulator();
 
     // One cluster and one instance that DO resolve, so every row below fails for the
@@ -149,8 +162,8 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_a_parameter_value(
     // publish, so no row can pass on one pairing being special — and the last row carries an
     // action AWS does not publish, which pins that the identifier is decided FIRST. The rows
     // differ along the resource TYPE the identifier names, along the ARN's account and region,
-    // and along whether the value is an ARN of this service at all: none of that moves the
-    // answer, so every row carries the same refusal over its own value.
+    // and along whether the value is an ARN of this service at all: only the resource type moves
+    // the answer, so every row carries the one its own value earns.
     //
     // (case, the identifier, ApplyAction, OptInType, what it earns)
     let rows: Vec<(&str, String, &str, &str, Refusal)> = vec![
@@ -166,7 +179,7 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_a_parameter_value(
             cluster_arn("emu-maint-guard-absent-cluster"),
             "db-upgrade",
             "next-maintenance",
-            resource_refused_for_its_value(&cluster_arn("emu-maint-guard-absent-cluster")),
+            absent_cluster("emu-maint-guard-absent-cluster"),
         ),
         (
             "a value that is no ARN at all",
@@ -180,9 +193,7 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_a_parameter_value(
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-maint-guard-instance"),
             "hardware-maintenance",
             "immediate",
-            resource_refused_for_its_value(&format!(
-                "arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-maint-guard-instance"
-            )),
+            absent_cluster("emu-maint-guard-instance"),
         ),
         (
             "a DB snapshot ARN, which carries no maintenance action",
@@ -216,9 +227,7 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_a_parameter_value(
             "arn:aws:rds:eu-west-1:000000000000:cluster:emu-maint-guard-cluster".to_string(),
             "db-upgrade",
             "immediate",
-            resource_refused_for_its_value(
-                "arn:aws:rds:eu-west-1:000000000000:cluster:emu-maint-guard-cluster",
-            ),
+            absent_cluster("emu-maint-guard-cluster"),
         ),
         (
             "another service's ARN",
@@ -264,7 +273,7 @@ async fn an_unknown_maintenance_action_resource_is_refused_as_a_parameter_value(
             "case {case:?}: expected the error envelope to carry a RequestId, got {body}"
         );
         assert!(
-            !body.contains(RESOURCE_NOT_FOUND_FAULT),
+            refusal.code == RESOURCE_NOT_FOUND_FAULT || !body.contains(RESOURCE_NOT_FOUND_FAULT),
             "case {case:?}: expected the parameter refusal and not the modelled not-found \
              fault, got {body}"
         );

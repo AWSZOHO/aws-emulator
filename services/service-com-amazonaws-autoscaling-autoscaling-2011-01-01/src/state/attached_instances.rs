@@ -29,6 +29,10 @@
 //! reports is the number of instances it took, so a call that could take only some of them
 //! has no capacity to report.
 //!
+//! A value the request carried that is no instance id at all is a fault of its own, stated in
+//! its own sentence: reading an id and resolving it to no instance of the account is not the
+//! same as being handed a value that never was an id ([`AttachRefusal`]).
+//!
 //! "If there are target groups attached to your Auto Scaling group, the instances are also
 //! registered with the target groups" (same documentation), which falls out of the group
 //! HOLDING them — the registrations a group's attachments owe are recomputed from its
@@ -61,6 +65,9 @@ const ATTACH_REASON: &str = "a user request explicitly attached instances to the
 /// belongs to.
 #[derive(Debug)]
 pub enum AttachRefusal {
+    /// The value the request carried is no instance id at all — it does not READ as one
+    /// ([`ec2_instances::reads_as_an_instance_id`]) — so nothing was ever looked up under it.
+    MalformedInstanceId(String),
     /// The account's own Amazon EC2 store holds no instance under that id, so there is
     /// nothing to attach and no instance the group could report.
     UnknownInstance(String),
@@ -112,14 +119,20 @@ impl AttachRefusal {
     #[must_use]
     pub fn message(&self, group_name: &str) -> String {
         match self {
-            // THIS service's own fixed text for an id it could resolve to no instance of the
-            // account: the refusal names the id(s) it cannot take, bracketed, and states that
-            // the request specified an invalid instance id. Amazon EC2 resolved the id, but the
-            // refusal is Auto Scaling's, so its own wording is what a caller reads — and tooling
-            // matches on that wording to tell a malformed or unresolvable id from an instance
-            // that is merely in the wrong state.
-            Self::UnknownInstance(instance_id) => {
+            // A value that is no instance id: the refusal names the id(s) the request spelled,
+            // bracketed, and states that what it specified is not an instance id. THIS is the
+            // sentence for a value the service could not read, which is a different fault from
+            // an id it read and resolved to nothing below — tooling matches on the two
+            // wordings to tell them apart.
+            Self::MalformedInstanceId(instance_id) => {
                 format!("Invalid Instance ID(s): [{instance_id}] specified")
+            }
+            // An id the service READ and the account holds no instance under: the refusal
+            // names that id, bracketed, and states that the instance it names is not one this
+            // call can be made about. Amazon EC2 resolved the id to nothing, but the refusal is
+            // Auto Scaling's, so its own wording is what a caller reads.
+            Self::UnknownInstance(instance_id) => {
+                format!("Instance [{instance_id}] is invalid.")
             }
             Self::NotRunning { instance_id, state } => format!(
                 "Instance {instance_id} is in {state} state, not in {} state, and cannot be \
@@ -237,7 +250,15 @@ impl AutoScalingState {
         let held = ec2_instances::held(engine, &wanted);
         for instance_id in &wanted {
             let Some(instance) = held.get(instance_id) else {
-                return Err(AttachRefusal::UnknownInstance(instance_id.clone()));
+                // Two faults, two sentences: a value that does not even READ as an instance id
+                // was never an id to look up, while one that reads as an id and resolves to
+                // nothing names an instance the account does not hold. A value outside the id
+                // form can only land here, since no instance is held under one.
+                return Err(if ec2_instances::reads_as_an_instance_id(instance_id) {
+                    AttachRefusal::UnknownInstance(instance_id.clone())
+                } else {
+                    AttachRefusal::MalformedInstanceId(instance_id.clone())
+                });
             };
             if instance.state != ec2_instances::running_state() {
                 return Err(AttachRefusal::NotRunning {

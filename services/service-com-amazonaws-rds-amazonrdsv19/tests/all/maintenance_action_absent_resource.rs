@@ -3,22 +3,23 @@
 //! What `ApplyPendingMaintenanceAction` answers a `ResourceIdentifier` that names no resource of
 //! the account.
 //!
-//! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is judged as a
-//! PARAMETER VALUE, whatever it addresses: HTTP 400 with the Query API's
-//! `InvalidParameterValue` and the fixed text `Unknown resource: ` followed by the value the
-//! member carried, WHOLE and in the caller's own spelling. The operation's modelled
-//! `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is reported by what
+//! the value ADDRESSES. An ARN naming a DB CLUSTER this endpoint does not hold is reported as that
+//! absent resource: the modelled `ResourceNotFoundFault` (`smithy_query(query="operation",
 //! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
-//! `ResourceNotFoundFault`, "The specified resource ID was not found") is bound to the operation
-//! and is NOT what this path answers: the parameter is refused before any resource is reported
-//! missing, so an ARN of a DB instance or a DB cluster the account does not hold reads the same
-//! as a value that is no ARN at all.
+//! `ResourceNotFoundFault`, "The specified resource ID was not found") and the fixed text
+//! `Resource not found: ` followed by the cluster identifier the ARN carries. EVERY OTHER value is
+//! judged as a PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the fixed
+//! text `Unknown resource: ` followed by the value the member carried, WHOLE and in the caller's
+//! own spelling — an ARN of a DB instance the account does not hold, an ARN of a resource type that
+//! carries no maintenance action, another vendor's ARN and a value that is no ARN at all alike,
+//! since none of them addresses a resource whose absence there would be to report.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources, over the fields AROUND that type (partition, Region, account, the length and case of
 //! the identifier) and over the forms that are no ARN of this service at all. Every row asserts
-//! both halves of the sentence — that it echoes the value whole, and that it is neither the bare
-//! identifier an ARN carries nor the not-found fault's own wording. The second test holds the
+//! both halves of the sentence it earns — for a parameter value, that it echoes the value whole and
+//! never shrinks to the bare identifier an ARN carries. The second test holds the
 //! value fixed and varies everything AROUND the call: what
 //! the store holds, how often the call is repeated, and whether a resolving value is still served
 //! afterwards.
@@ -52,11 +53,35 @@ pub(crate) const ACCOUNT: &str = "000000000000";
 pub(crate) const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 pub(crate) const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
 
-/// The modelled fault and the sentence this path does NOT answer, written out here for the same
-/// reason: the model lists that fault at HTTP 404 with the awsQuery code `ResourceNotFoundFault`,
-/// and every row below asserts the refusal is not it.
+/// The modelled fault an ARN naming an absent DB CLUSTER is reported as, and its sentence, written
+/// out here for the same reason: the model lists that fault at HTTP 404 with the awsQuery code
+/// `ResourceNotFoundFault`.
 pub(crate) const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
 pub(crate) const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
+
+/// The ARN resource type a DB CLUSTER is spelled under, the one type whose absence this operation
+/// reports as an absent RESOURCE.
+pub(crate) const DB_CLUSTER_RESOURCE_TYPE: &str = "cluster";
+
+/// The DB CLUSTER an ARN of this service ADDRESSES, when the value is one: the identifier spelled
+/// after the `cluster` resource type, and `None` for every other value.
+///
+/// Read HERE off the value — the fields of an ARN as this service mints them — rather than taken
+/// from the crate under test, so what a row expects is this suite's own reading.
+pub(crate) fn addressed_cluster(value: &str) -> Option<&str> {
+    let fields: Vec<&str> = value.splitn(6, ':').collect();
+    let [prefix, partition, service, _region, account, resource] = fields.as_slice() else {
+        return None;
+    };
+    if *prefix != "arn" || !partition.starts_with("aws") || *service != "rds" {
+        return None;
+    }
+    if account.is_empty() || !account.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let (resource_type, identifier) = resource.split_once(':')?;
+    (resource_type == DB_CLUSTER_RESOURCE_TYPE && !identifier.is_empty()).then_some(identifier)
+}
 
 /// The ARN resource types that ADDRESS a resource carrying pending maintenance actions: the DB
 /// instance's and the DB cluster's, the two resources this operation applies an action to.
@@ -81,11 +106,12 @@ const RDS_ARN_RESOURCE_TYPES: [&str; 12] = [
     "snapshot",
 ];
 
-/// Assert that `resource` is refused as the parameter value it is, and answer the body it was
-/// refused with.
+/// Assert that `resource` is refused as its own FORM earns, and answer the body it was refused
+/// with: an ARN addressing a DB cluster this endpoint does not hold as that absent resource, every
+/// other value as the parameter value it carries.
 ///
 /// `identifier` is the resource identifier the value carries inside it, when it is an ARN: the
-/// sentence must NOT shrink to it, and must not be the modelled not-found fault's either.
+/// parameter sentence must NOT shrink to it, while the absent-resource sentence is exactly it.
 pub(crate) async fn assert_reported(
     router: &MultiServiceRouter,
     case: &str,
@@ -93,6 +119,33 @@ pub(crate) async fn assert_reported(
     identifier: Option<&str>,
 ) -> String {
     let answered = apply(router, resource).await;
+    if let Some(cluster) = addressed_cluster(resource) {
+        let body = expect_error(case, answered, 404, RESOURCE_NOT_FOUND_FAULT);
+        let message = text(&body, "Message");
+        assert_eq!(
+            message,
+            format!("{RESOURCE_NOT_FOUND}{cluster}"),
+            "case {case:?}: expected the absent cluster {cluster:?} to be named, got {message:?}"
+        );
+        if let Some(identifier) = identifier {
+            assert_eq!(
+                cluster, identifier,
+                "case {case:?}: expected {resource:?} to address the cluster {identifier:?}"
+            );
+        }
+        assert_ne!(
+            message,
+            format!("{UNKNOWN_RESOURCE}{resource}"),
+            "case {case:?}: expected the absent-resource sentence and not the parameter one, \
+             got {message:?}"
+        );
+        let fault_type = text(&body, "Type");
+        assert_eq!(
+            fault_type, "Sender",
+            "case {case:?}: expected a Sender fault, got {fault_type:?} in {body}"
+        );
+        return body;
+    }
     let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
     let message = text(&body, "Message");
     assert_eq!(
@@ -204,7 +257,7 @@ async fn seed(router: &MultiServiceRouter) {
 
 /// RULE: see the module docs.
 #[tokio::test]
-async fn an_identifier_that_names_no_resource_is_refused_as_a_parameter_value() {
+async fn an_identifier_that_names_no_resource_is_refused_by_what_it_addresses() {
     let router = emulator();
     seed(&router).await;
 
