@@ -458,22 +458,23 @@ impl EvaluationBudget {
 /// away ("the length, in seconds, used each time the metric specified in MetricName is
 /// evaluated", `PutMetricAlarmInput$Period`) — so the span is the alarm's period, capped here.
 /// The CAP is THIS EMULATOR'S OWN COMPRESSION of that cadence, the sibling of
-/// [`WRITE_EVALUATION_DELAY_SECS`]: the shortest cadence an alarm may be evaluated on at all
-/// ("Valid values are 10, 20, 30, and any multiple of 60.", `PutMetricAlarmInput$Period`), so an
-/// alarm of any longer period holds a forced state for those seconds rather than for its own
-/// minutes or hours — which is what the operation documents, "often within seconds", and what a
-/// client RE-ARMING an alarm through a force needs: the transition back into the state its series
-/// decides is the one it then watches for, and a minute of standing in the forced state is a
-/// minute in which nothing of the chain behind that transition happens.
+/// [`WRITE_EVALUATION_DELAY_SECS`]: the REGULAR-RESOLUTION cadence, the shortest period an alarm
+/// over an ordinary metric is evaluated on ("Valid values are 10, 20, 30, and any multiple of
+/// 60. […] If the alarm is based on a high-resolution metric, you can specify 10, 20 or 30",
+/// `PutMetricAlarmInput$Period`), so an alarm of any longer period holds a forced state for that
+/// one minute rather than for its own hours or days, while an alarm of a high-resolution period
+/// holds it for its own shorter cadence.
 ///
-/// It is nevertheless long enough for a CLIENT DRIVING A SCENARIO through forced states: a forced
-/// state is an input to every alarm whose rule READS this one ("The alarms specified in a
-/// composite alarm's rule expression can include metric alarms", `PutCompositeAlarm`), so it has
-/// to outlive the client's own round trips — the watch it keeps on the parent to see that the
-/// rule does NOT hold yet, and the force it then puts on the next child — which is why it is the
-/// shortest EVALUATION cadence rather than the sub-second window every other transition of this
-/// store's clock owes.
-const FORCED_STATE_SECS: f64 = 10.0;
+/// The cap is the EVALUATION cadence rather than the sub-second window every other transition of
+/// this store's clock owes, because a forced state is an input to every alarm whose rule READS
+/// this one ("The alarms specified in a composite alarm's rule expression can include metric
+/// alarms", `PutCompositeAlarm`), and so it has to outlive the round trips of A CLIENT DRIVING A
+/// SCENARIO through forced states: the watch such a client keeps on the parent to see that the
+/// rule does NOT hold yet, and the force it then puts on the next child, happen in the span the
+/// first child's force stands for — a span shorter than that cadence takes the first child back
+/// before the client has driven the second, and the rule is then never evaluated over the states
+/// the client drove it to.
+const FORCED_STATE_SECS: f64 = 60.0;
 
 /// How one evaluated window's datapoint stands against the alarm's threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3475,13 +3476,12 @@ mod tests {
     /// alarm that names no period of its own (one evaluated over a query array, where the period
     /// belongs to each query).
     ///
-    /// The rule: the span is SECONDS, as the operation documents ("metric alarms returns to their
-    /// actual state quickly, often within seconds", `SetAlarmState`) — never zero, so a caller
-    /// reading straight after the force still sees the state it forced, and never the alarm's own
-    /// minutes or hours, so a client that re-arms an alarm through a force watches for the next
-    /// transition rather than for that alarm's whole cadence to pass.
+    /// The rule: the span is the alarm's OWN cadence, held to the regular-resolution one
+    /// ([`FORCED_STATE_SECS`]) — never zero, so a caller reading straight after the force still
+    /// sees the state it forced, and never the alarm's own hours or days, so a client watching
+    /// for the transition back does not wait out that whole cadence.
     #[test]
-    fn a_forced_state_stands_for_seconds_whatever_the_alarms_own_cadence() {
+    fn a_forced_state_stands_for_the_alarms_own_cadence_held_to_the_regular_one() {
         let store = State::default();
         let now = 1_700_000_000.0;
         for (case, period) in [
@@ -3508,8 +3508,8 @@ mod tests {
             });
             assert_eq!(
                 span, expected,
-                "case {case:?}: expected the alarm's own cadence held to the shortest one an \
-                 alarm may be evaluated on, got {span}"
+                "case {case:?}: expected the alarm's own cadence held to the regular-resolution \
+                 one, got {span}"
             );
         }
     }
