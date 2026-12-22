@@ -111,7 +111,7 @@ pub enum GetWorkloadAccessTokenForUserIdErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     UnauthorizedException(UnauthorizedException),
-    ValidationException(ValidationException),
+    ValidationException(ValidationRefusal),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -178,10 +178,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // WHOSE identity it is decides next: a workload identity is created through the
         // control plane and is unique within one account, so a name that account does not
-        // hold is not the caller's and no token is minted for it.
-        match crate::state::workload_identity_held_by_caller(&*self.engine, &input.workload_name) {
-            Some(true) => {}
-            Some(false) => {
+        // hold is not the caller's and no token is minted for it — and an identity the
+        // SERVICE minted for a resource of its own is the service's to obtain a token under,
+        // which this caller is not, so that one is refused as an identity no caller may name.
+        match crate::state::workload_identity_standing(&*self.engine, &input.workload_name) {
+            Some(crate::state::WorkloadIdentityStanding::TheCallers) => {}
+            Some(crate::state::WorkloadIdentityStanding::NotTheCallers) => {
                 return Err(
                     GetWorkloadAccessTokenForUserIdErrorModeled::AccessDeniedException(
                         AccessDeniedException {
@@ -189,6 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 crate::state::WORKLOAD_IDENTITY_NOT_THE_CALLERS.to_string(),
                             ),
                         },
+                    )
+                    .into(),
+                )
+            }
+            Some(crate::state::WorkloadIdentityStanding::LinkedToService) => {
+                return Err(
+                    GetWorkloadAccessTokenForUserIdErrorModeled::ValidationException(
+                        ValidationRefusal::unclassified(
+                            crate::state::WORKLOAD_IDENTITY_LINKED_TO_SERVICE,
+                        ),
                     )
                     .into(),
                 )

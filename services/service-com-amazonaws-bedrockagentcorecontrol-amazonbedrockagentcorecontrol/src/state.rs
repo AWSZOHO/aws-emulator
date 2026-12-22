@@ -1749,6 +1749,16 @@ pub struct WorkloadIdentityRecord {
     /// list; what the identity then holds is no URL at all rather than an
     /// unknown list, which is why the stored value is a list and not an option.
     pub allowed_resource_oauth2_return_urls: Vec<String>,
+    /// Whether this identity was minted BY the service for a resource of this
+    /// account — by `materialise_workload_identity`, which an agent runtime's, a
+    /// gateway's and a payment manager's create each run — rather than by a
+    /// caller's own `CreateWorkloadIdentity`.
+    ///
+    /// Such an identity is the SERVICE's, not the caller's: the resource it was
+    /// minted for is what runs under it, so the identity plane mints no access
+    /// token for it on a caller's behalf. An identity a caller created itself
+    /// carries `false` and is mintable by that caller.
+    pub service_linked: bool,
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,

@@ -258,6 +258,9 @@ pub(crate) fn create_workload_identity(
             name: name.to_string(),
             workload_identity_arn: service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::state::workload_identity_arn(region, name),
             allowed_resource_oauth2_return_urls: Vec::new(),
+            // A caller's own create, so the identity is the caller's to obtain a token under
+            // rather than one the service minted for a resource of its own.
+            service_linked: false,
             tags: std::collections::BTreeMap::new(),
             created_at: now,
             updated_at: now,

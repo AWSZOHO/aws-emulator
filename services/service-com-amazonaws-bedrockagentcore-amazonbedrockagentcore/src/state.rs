@@ -163,8 +163,8 @@ pub use workload_identity_tokens::*;
 mod identity_token_signing;
 pub use identity_token_signing::*;
 
-/// Whether the WORKLOAD IDENTITY a call names is one the caller's account holds:
-/// [`workload_identity_held_by_caller`], the gate every mint of this plane takes before it
+/// Whether the WORKLOAD IDENTITY a call names is one the CALLER may obtain a token under:
+/// [`workload_identity_standing`], the gate every mint of this plane takes before it
 /// reads anything the request presents.
 mod workload_identities;
 pub use workload_identities::*;

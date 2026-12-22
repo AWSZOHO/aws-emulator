@@ -251,6 +251,100 @@ fn verified_claims(case: &str, proof: &str) -> Value {
     Value::Object(verified.claims)
 }
 
+/// RULE: the `paymentInstrumentId` is a PARAMETER of the payment this call makes rather than
+/// the resource it addresses, so an id that resolves to no instrument under the manager the
+/// payment is made for is refused as input this operation's rules do not admit —
+/// `ValidationException`, HTTP 400 — whatever the reason it resolves to nothing, while a
+/// SESSION the manager owns none of is the absent resource the payment would have been made in
+/// and stays the modelled 404.
+#[tokio::test]
+async fn an_instrument_this_manager_holds_none_of_is_invalid_input() {
+    let fixture = payments().await;
+    // A second manager with an instrument of its own: an id that exists, under somebody else.
+    let other = payments().await;
+    let crypto = json!({"cryptoX402": {"version": "1", "payload": x402_requirement("exact")}});
+
+    // (case, the instrument the request names, the status and code it is owed)
+    let rows: Vec<(&str, String, u16, &str)> = vec![
+        (
+            "an id of the minted form nothing ever created",
+            GHOST_INSTRUMENT.to_string(),
+            400,
+            "ValidationException",
+        ),
+        (
+            "an instrument created under another manager",
+            other.instrument.clone(),
+            400,
+            "ValidationException",
+        ),
+        (
+            "the instrument this manager holds",
+            fixture.instrument.clone(),
+            200,
+            "",
+        ),
+    ];
+
+    for (case, instrument, expected_status, expected_code) in rows {
+        let (status, answered) = process_payment(
+            &fixture.router,
+            json!({
+                "paymentManagerArn": fixture.manager,
+                "paymentSessionId": fixture.session,
+                "paymentInstrumentId": instrument,
+                "paymentType": "CRYPTO_X402",
+                "paymentInput": crypto.clone(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {answered}"
+        );
+        if expected_code.is_empty() {
+            continue;
+        }
+        assert_eq!(
+            error_code(&answered),
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {answered}"
+        );
+        let expected = format!("Payment instrument not found: {instrument} for the given user and manager.");
+        assert_eq!(
+            message_of(&answered),
+            expected,
+            "case {case:?}: expected {expected:?}, got {answered}"
+        );
+    }
+
+    // The SESSION is the resource the payment is made in, so a session this manager owns none
+    // of is still answered as absent — which is what makes the 400 above about the input and
+    // not about everything a call names.
+    let (status, refused) = process_payment(
+        &fixture.router,
+        json!({
+            "paymentManagerArn": fixture.manager,
+            "paymentSessionId": GHOST_SESSION,
+            "paymentInstrumentId": fixture.instrument,
+            "paymentType": "CRYPTO_X402",
+            "paymentInput": crypto,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "case \"a session the manager does not own\": expected HTTP 404, got {status} with \
+         {refused}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "ResourceNotFoundException",
+        "case \"a session the manager does not own\": expected ResourceNotFoundException, got \
+         {refused}"
+    );
+}
+
 /// RULE: a payment is answered with a proof computed from the request and the records this
 /// plane holds — the minted id, the members the request named, the one modelled status and the
 /// rail's own artefact, whose signed proof names the payment it is of.
@@ -555,8 +649,8 @@ async fn a_request_the_rules_do_not_admit_is_refused() {
             GHOST_INSTRUMENT,
             "CRYPTO_X402",
             crypto.clone(),
-            404,
-            "ResourceNotFoundException",
+            400,
+            "ValidationException",
             format!(
                 "Payment instrument not found: {GHOST_INSTRUMENT} for the given user and manager."
             ),

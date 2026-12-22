@@ -12,7 +12,10 @@
 //!
 //! The identity is minted 1:1 with the resource and named by the resource's own identifier,
 //! which is the name [`workload_identity_arn`] ends the ARN in, so the name a later caller
-//! reads out of that ARN is the name the directory holds it under.
+//! reads out of that ARN is the name the directory holds it under. It is the SERVICE's
+//! identity rather than the caller's — the resource is what runs under it — so the record is
+//! written LINKED to the service, which is what the identity plane's token mints read before
+//! they mint anything under it.
 //!
 //! The store this writes into grows by at most one record per resource created, so it stays
 //! bounded by the resource families' own ceilings ([`MAX_AGENT_RUNTIMES`], [`MAX_GATEWAYS`],
@@ -43,6 +46,11 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 // An identity minted for a resource holds no return URL of its own: only a
                 // create or an update of the identity itself supplies one.
                 allowed_resource_oauth2_return_urls: Vec::new(),
+                // The SERVICE minted this identity for a resource it is creating, and
+                // that resource is what runs under it, so the identity is linked to the
+                // service: the identity plane mints no access token for it on a caller's
+                // behalf.
+                service_linked: true,
                 // The tags a create carries are the RESOURCE's, which that resource's own
                 // record holds; this identity is tagged by nothing until the tag plane
                 // writes on it.

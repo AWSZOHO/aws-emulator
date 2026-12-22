@@ -199,8 +199,10 @@ fn denied(message: String) -> ProcessPaymentError {
     .into()
 }
 
-/// The modelled refusal of a call naming a session or an instrument this manager holds none
-/// of, worded by the plane's own sentence for the resource that did not resolve.
+/// The modelled refusal of a call naming a payment SESSION this manager owns none of, worded
+/// by the plane's own sentence for the resource that did not resolve: the session is the
+/// resource the payment is made in, so a session this manager holds none of is absent rather
+/// than invalid.
 fn not_found(message: String) -> ProcessPaymentError {
     ProcessPaymentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
@@ -212,9 +214,10 @@ fn not_found(message: String) -> ProcessPaymentError {
 ///
 /// The body carries `message` alone ([`ValidationRefusal::unclassified`]): every member of the
 /// request is well formed by the time this handler runs — what is refused holds BETWEEN two of
-/// them (the payment type against the input union and against the instrument id) or inside the
-/// `Document` the rail's payload is carried as, which the validating walk does not describe —
-/// so there is no member-level failure for `reason` to classify or for `fieldList` to name.
+/// them (the payment type against the input union and against the instrument id, the instrument
+/// id against the instruments this manager holds) or inside the `Document` the rail's payload
+/// is carried as, which the validating walk does not describe — so there is no member-level
+/// failure for `reason` to classify or for `fieldList` to name.
 fn validation(message: String) -> ProcessPaymentError {
     ProcessPaymentErrorModeled::ValidationException(ValidationRefusal::unclassified(message)).into()
 }
@@ -315,8 +318,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .ok_or_else(|| {
                         // The plane's ONE instrument-level sentence
                         // ([`crate::state::payment_instrument_not_found`]), so a payment and a
-                        // balance read cannot word the same condition differently.
-                        not_found(crate::state::payment_instrument_not_found(
+                        // balance read cannot word the same condition differently. The
+                        // instrument is a PARAMETER of the payment this call makes rather
+                        // than the resource it addresses, so an id that names none of this
+                        // manager's instruments is input this operation's rules do not admit
+                        // — the modelled 400 — and not an absent resource.
+                        validation(crate::state::payment_instrument_not_found(
                             &input.payment_instrument_id,
                         ))
                     })?;

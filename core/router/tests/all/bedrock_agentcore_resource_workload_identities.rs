@@ -5,11 +5,16 @@
 //!
 //! RULE: a create that reports a `workloadIdentityDetails` MINTS that workload identity in the
 //! account's workload-identity directory, under the resource's own identifier — so the
-//! directory's own reads (`GetWorkloadIdentity`, `ListWorkloadIdentities`) answer for it and the
-//! AgentCore identity plane, which resolves a `workloadName` against that directory before it
-//! mints anything, issues a workload access token for it to any principal whose identity-based
-//! policies allow `bedrock-agentcore:GetWorkloadAccessToken` on the identity's ARN — including
-//! a policy scoped to the resource-name prefix the identifier begins with — and to no other.
+//! directory's own reads (`GetWorkloadIdentity`, `ListWorkloadIdentities`) answer for it. That
+//! identity is the SERVICE's, since the resource it was minted for is what runs under it, so
+//! the AgentCore identity plane — which resolves a `workloadName` against that directory before
+//! it mints anything — refuses a CALLER naming it with the modelled `ValidationException`
+//! (HTTP 400), while it issues a workload access token for an identity the caller created
+//! itself to any principal whose identity-based policies allow
+//! `bedrock-agentcore:GetWorkloadAccessToken` on that identity's ARN — including a policy
+//! scoped to the resource-name prefix the identifier begins with — and to no other. IAM takes
+//! its decision FIRST, so a principal whose documents do not reach the identity is refused
+//! `AccessDeniedException` whichever kind of identity it named.
 //!
 //! Three crates have to agree for this rule to hold — the control plane mints the resource and
 //! its identity, IAM and STS hold the principal and its documents, and the AgentCore data plane
@@ -66,6 +71,14 @@ const ACCEPTED: u16 = 202;
 /// operation="GetWorkloadAccessToken": `AccessDeniedException`, `@httpError` 403).
 const ACCESS_DENIED: &str = "AccessDeniedException";
 const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The refusal a mint named for an identity that is linked to a SERVICE carries (source: the
+/// same query: `ValidationException`, `@httpError` 400). Its sentence is fixed text carrying
+/// no part of the request.
+const LINKED_TO_SERVICE: &str = "ValidationException";
+const LINKED_TO_SERVICE_STATUS: u16 = 400;
+const LINKED_TO_SERVICE_MESSAGE: &str =
+    "WorkloadIdentity is linked to a service and cannot retrieve an access token by the caller.";
 
 /// Far more pages than the rows here create identities for, so the listing walk ends on the
 /// listing's own last page rather than on this bound.
@@ -295,7 +308,8 @@ async fn listed_identities(router: &MultiServiceRouter) -> BTreeMap<String, Stri
 
 /// Every create that reports a workload identity has that identity in the account's
 /// directory: the read of it answers the very ARN the create reported, the listing carries
-/// it, and the identity plane mints a token for it.
+/// it, and the identity plane refuses a caller the token for it, because the resource the
+/// service minted it for is what runs under it.
 #[tokio::test]
 async fn a_create_that_reports_a_workload_identity_materialises_it() {
     let router = build_router();
@@ -356,7 +370,8 @@ async fn a_create_that_reports_a_workload_identity_materialises_it() {
         );
 
         // And the identity plane, which resolves a `workloadName` against that directory,
-        // mints a token for it.
+        // refuses the caller a token under it: the identity is linked to the service that
+        // minted it for this resource, so only that service obtains its access token.
         let minted = agentcore(
             &router,
             AMBIENT_KEY,
@@ -366,12 +381,19 @@ async fn a_create_that_reports_a_workload_identity_materialises_it() {
         )
         .await;
         assert_eq!(
-            minted.status, 200,
-            "case {case:?}: a token for the identity {identifier:?} must be minted, got {minted:?}"
+            (minted.status, minted.error_code().as_str()),
+            (LINKED_TO_SERVICE_STATUS, LINKED_TO_SERVICE),
+            "case {case:?}: a token for the service-linked identity {identifier:?} must be \
+             refused {LINKED_TO_SERVICE_STATUS} {LINKED_TO_SERVICE}, got {minted:?}"
+        );
+        assert_eq!(
+            minted.message(),
+            LINKED_TO_SERVICE_MESSAGE,
+            "case {case:?}: expected {LINKED_TO_SERVICE_MESSAGE:?}, got {minted:?}"
         );
         assert!(
-            !minted.text("workloadAccessToken").is_empty(),
-            "case {case:?}: the mint must report a token, got {minted:?}"
+            minted.text("workloadAccessToken").is_empty(),
+            "case {case:?}: a refused mint must hand out no token, got {minted:?}"
         );
     }
 
@@ -424,17 +446,18 @@ fn base_policy_statements(name_prefix: &str) -> Vec<Value> {
     )]
 }
 
-/// A workload access token is minted for the manager's own identity to a principal the base
-/// policy allows it for, and refused — with IAM's own sentence — to every principal whose
-/// documents do not reach that identity.
+/// A workload access token is minted for a SIBLING identity under the manager's name prefix to
+/// a principal the base policy allows it for, and refused — with IAM's own sentence — to every
+/// principal whose documents do not reach that identity; the manager's OWN identity, under the
+/// same prefix and the same grant, is refused as an identity linked to the service.
 #[tokio::test]
 async fn the_base_policys_prefix_scope_decides_who_may_obtain_the_managers_token() {
     let router = build_router();
     let role_arn = create_execution_role(&router).await;
 
-    // Two managers, so one base policy's prefix covers the first manager's identity and not
-    // the second's: both identities exist, so the decision is about the GRANT and not about
-    // what the account holds.
+    // Two managers, so one base policy's prefix covers the first manager's identities and not
+    // the second's: both exist, so the decision is about the GRANT and not about what the
+    // account holds.
     let mut identifiers = Vec::new();
     for name in ["managerone", "managertwo"] {
         let created = agentcore(
@@ -457,6 +480,23 @@ async fn the_base_policys_prefix_scope_decides_who_may_obtain_the_managers_token
         identifiers.push(identifier);
     }
     let (mine, other) = (identifiers[0].clone(), identifiers[1].clone());
+
+    // The identity the workload itself obtains a token under: one the CALLER created, under
+    // the manager's name prefix, so the same base policy covers it. The manager's own
+    // identity is the service's, so what the grant decides is shown on this sibling.
+    let sibling = "managerone-worker".to_string();
+    let created = agentcore(
+        &router,
+        AMBIENT_KEY,
+        "POST",
+        "/identities/CreateWorkloadIdentity",
+        &json!({"name": sibling}),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "setup: CreateWorkloadIdentity({sibling:?}) must answer 201, got {created:?}"
+    );
 
     let rows = vec![
         Grant {
@@ -489,7 +529,7 @@ async fn the_base_policys_prefix_scope_decides_who_may_obtain_the_managers_token
                 statements.push(statement(
                     "Deny",
                     &[TOKEN_ACTION],
-                    &[identity_arn(&mine)],
+                    &[identity_arn(&sibling)],
                 ));
                 statements
             }),
@@ -503,6 +543,7 @@ async fn the_base_policys_prefix_scope_decides_who_may_obtain_the_managers_token
         },
     ];
 
+    let mut permitted_key = None;
     for row in rows {
         let case = row.case;
         create_role(&router, case, row.role_name).await;
@@ -518,7 +559,7 @@ async fn the_base_policys_prefix_scope_decides_who_may_obtain_the_managers_token
             &key,
             "POST",
             TOKEN_ROUTE,
-            &json!({"workloadName": mine}),
+            &json!({"workloadName": sibling}),
         )
         .await;
         if row.served {
@@ -531,6 +572,7 @@ async fn the_base_policys_prefix_scope_decides_who_may_obtain_the_managers_token
                 !answer.text("workloadAccessToken").is_empty(),
                 "case {case:?}: the mint must report a token, got {answer:?}"
             );
+            permitted_key.get_or_insert(key);
         } else {
             assert_eq!(
                 (answer.status, answer.error_code().as_str()),
@@ -541,15 +583,41 @@ async fn the_base_policys_prefix_scope_decides_who_may_obtain_the_managers_token
             assert!(
                 answer.message().contains(&session_arn(row.role_name))
                     && answer.message().contains(TOKEN_ACTION)
-                    && answer.message().contains(&identity_arn(&mine)),
+                    && answer.message().contains(&identity_arn(&sibling)),
                 "case {case:?}: IAM's refusal names the principal, the action and the resource, \
                  got {answer:?}"
             );
         }
     }
 
-    // The same base policy reaches only the identity its prefix covers: the principal it
-    // serves for the first manager is refused the second manager's token.
+    // The grant that serves the sibling covers the manager's OWN identity too — both are under
+    // the prefix — and that one is still refused: it is the identity the service minted for the
+    // manager, so no caller obtains its token, however wide the grant.
+    let permitted_key = permitted_key.expect("a row the base policy serves");
+    let answer = agentcore(
+        &router,
+        &permitted_key,
+        "POST",
+        TOKEN_ROUTE,
+        &json!({"workloadName": mine}),
+    )
+    .await;
+    assert_eq!(
+        (answer.status, answer.error_code().as_str()),
+        (LINKED_TO_SERVICE_STATUS, LINKED_TO_SERVICE),
+        "case \"the manager's own identity under the grant that covers it\": expected \
+         {LINKED_TO_SERVICE_STATUS} {LINKED_TO_SERVICE}, got {answer:?}"
+    );
+    assert_eq!(
+        answer.message(),
+        LINKED_TO_SERVICE_MESSAGE,
+        "case \"the manager's own identity under the grant that covers it\": expected \
+         {LINKED_TO_SERVICE_MESSAGE:?}, got {answer:?}"
+    );
+
+    // The same base policy reaches only the identities its prefix covers: the principal it
+    // serves under the first manager's prefix is refused the second manager's identity by IAM,
+    // before anything about that identity is read.
     create_role(&router, "the base policy across managers", "payments-prefix-only").await;
     let document = json!({
         "Version": "2012-10-17",

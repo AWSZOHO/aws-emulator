@@ -202,6 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             allowed_resource_oauth2_return_urls: input
                 .allowed_resource_oauth2_return_urls
                 .unwrap_or_default(),
+            // A caller created this identity for itself, so it is the caller's to
+            // obtain a workload access token under: only an identity the service
+            // minted for one of its own resources is linked to the service.
+            service_linked: false,
             tags: crate::state::sorted_map(input.tags),
             created_at: now,
             updated_at: now,

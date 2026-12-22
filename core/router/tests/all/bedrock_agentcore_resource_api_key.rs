@@ -146,6 +146,9 @@ fn hold_workload_identity(engine: &engine::InMemoryEngine, name: &str) {
             name: name.to_string(),
             workload_identity_arn: control::state::workload_identity_arn(REGION, name),
             allowed_resource_oauth2_return_urls: Vec::new(),
+            // A caller's own identity, not one the service minted for a resource of its own:
+            // a service-linked identity mints no token for a caller.
+            service_linked: false,
             tags: std::collections::BTreeMap::new(),
             created_at: now,
             updated_at: now,

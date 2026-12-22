@@ -11,11 +11,12 @@
 //! 1. whether the CALLER may obtain a token for the identity it named, from the IAM policies
 //!    in force on the principal the request signed with ([`crate::state::authorize`]) —
 //!    `AccessDeniedException` when it may not;
-//! 2. whether that workload identity is one the caller's ACCOUNT holds
-//!    ([`crate::state::workload_identity_held_by_caller`]) — `AccessDeniedException` (403)
-//!    when it is not, decided before anything the request PRESENTS is read, because an
-//!    identity that is not the caller's is a permanent authorization failure and no fresher
-//!    token would change it;
+//! 2. what that workload identity is to the caller
+//!    ([`crate::state::workload_identity_standing`]) — `AccessDeniedException` (403) for a
+//!    name the caller's ACCOUNT does not hold, and `ValidationException` (400) for one the
+//!    service minted for a resource of its own, which only the service obtains a token
+//!    under; both decided before anything the request PRESENTS is read, because neither is
+//!    something a fresher token would change;
 //! 3. whether the presented user token is one this plane accepts
 //!    ([`crate::state::user_of_presented_token`]) — `UnauthorizedException` when it is not,
 //!    which is the class the model documents for a JWT bearer token that is invalid. The
@@ -119,7 +120,7 @@ pub enum GetWorkloadAccessTokenForJWTErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     UnauthorizedException(UnauthorizedException),
-    ValidationException(ValidationException),
+    ValidationException(ValidationRefusal),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -186,10 +187,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // WHOSE identity it is decides next, before anything the request PRESENTS is read:
         // a workload identity is created through the control plane and is unique within one
         // account, so a name that account does not hold is not the caller's — a permanent
-        // authorization failure, not something a fresher token would fix.
-        match crate::state::workload_identity_held_by_caller(&*self.engine, &input.workload_name) {
-            Some(true) => {}
-            Some(false) => {
+        // authorization failure, not something a fresher token would fix. An identity the
+        // SERVICE minted for a resource of its own is the service's to obtain a token under,
+        // which this caller is not, so that one is refused as an identity no caller may name.
+        match crate::state::workload_identity_standing(&*self.engine, &input.workload_name) {
+            Some(crate::state::WorkloadIdentityStanding::TheCallers) => {}
+            Some(crate::state::WorkloadIdentityStanding::NotTheCallers) => {
                 return Err(
                     GetWorkloadAccessTokenForJWTErrorModeled::AccessDeniedException(
                         AccessDeniedException {
@@ -197,6 +200,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 crate::state::WORKLOAD_IDENTITY_NOT_THE_CALLERS.to_string(),
                             ),
                         },
+                    )
+                    .into(),
+                )
+            }
+            Some(crate::state::WorkloadIdentityStanding::LinkedToService) => {
+                return Err(
+                    GetWorkloadAccessTokenForJWTErrorModeled::ValidationException(
+                        ValidationRefusal::unclassified(
+                            crate::state::WORKLOAD_IDENTITY_LINKED_TO_SERVICE,
+                        ),
                     )
                     .into(),
                 )
