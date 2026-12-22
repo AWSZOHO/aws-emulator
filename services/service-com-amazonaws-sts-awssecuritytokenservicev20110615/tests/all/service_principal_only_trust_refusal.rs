@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What an `AssumeRole` against a role whose trust policy admits ONLY SERVICE PRINCIPALS says.
+//!
+//! RULE: a role whose trust policy grants the assume to service principals alone names no
+//! identity of the account, so an `AssumeRole` signed by one of the account's own identities is
+//! refused with HTTP 403 `AccessDenied` whose message is the ONE sentence naming the principal
+//! that signed — the ARN `GetCallerIdentity` reports for the signing credential — the action it
+//! asked to perform and the role ARN the request addressed, and NOTHING after that sentence: no
+//! deny reason, no authorization id, no console address of the decision and no other pointer at
+//! it. This service states WHAT it refused and never WHY, so the refusal of this class carries
+//! the sentence alone whichever service the document names, however the `Service` element is
+//! spelled and whichever class of the account's credentials signed.
+//!
+//! The rows differ along what the rule generalises over: WHICH service the trust policy names,
+//! WHICH form the `Service` element takes (a bare string, a one-element array, an array of
+//! several), HOW MANY statements name a service, WHICH actions those statements grant beside the
+//! assume, how the DNS-style name is CASED, and WHICH credential class signs the refused request
+//! (an IAM user's own long-term key, a session of a role). Each row is paired with the POSITIVE
+//! CONTROL of the SAME document once the caller's own principal is written into it, which is
+//! served — so each refusal is about the document admitting no identity and about nothing else
+//! the rows differ in.
+//!
+//! IAM is mounted beside this service on the one shared engine, as the router mounts them: every
+//! role and every trust policy is written through IAM's own operations, so each decision reads
+//! what those calls stored.
+
+use super::sts_sessions::{
+    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, iam_fixture, member,
+    LONG_TERM_KEY,
+};
+
+/// The access key id the setup calls are made with: the account's own credential, which no
+/// identity-based document bounds.
+const ACCOUNT_KEY: &str = "AKIDEMULATORSERVICE1";
+
+/// The action every row asks to perform, the grant one row writes beside it, and the session
+/// name the refused requests ask for.
+const ASSUME: &str = "sts:AssumeRole";
+const TAG_SESSION: &str = "sts:TagSession";
+const SESSION_NAME: &str = "service-trust-probe";
+
+/// The session name the caller role is itself assumed under.
+const CALLER_SESSION: &str = "service-trust-caller";
+
+/// The role a row signed by a session assumes FROM.
+const CALLER_ROLE: &str = "ServiceTrustCaller";
+
+/// The service principals the rows name.
+///
+/// SOURCE: `iam::state::trust_policy_principals::REGIONLESS_SERVICE_PRINCIPALS`, the principals
+/// AWS publishes without a Region — so each of these is a `Service` value IAM's own writes
+/// accept, rather than one its trust-policy reading refuses. WHICH of them a document names is
+/// exactly what the rule generalises over: none of them is an identity of the account.
+const EC2: &str = "ec2.amazonaws.com";
+const S3: &str = "s3.amazonaws.com";
+const ECS_TASKS: &str = "ecs-tasks.amazonaws.com";
+const EVENTS: &str = "events.amazonaws.com";
+const API_GATEWAY: &str = "apigateway.amazonaws.com";
+const GLUE: &str = "glue.amazonaws.com";
+const KMS: &str = "kms.amazonaws.com";
+
+/// One statement granting `actions` to the principal object `principal`.
+fn statement(principal: &str, actions: &[&str]) -> String {
+    let actions = actions
+        .iter()
+        .map(|action| format!("\"{action}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"Effect\":\"Allow\",\"Principal\":{principal},\"Action\":[{actions}]}}")
+}
+
+/// A trust policy holding `statements`.
+fn document(statements: &[String]) -> String {
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{}]}}",
+        statements.join(",")
+    )
+}
+
+/// The `Principal` object naming `service` as a bare STRING, the form the model's own
+/// `CreateRole` example writes.
+fn service_string(service: &str) -> String {
+    format!("{{\"Service\":\"{service}\"}}")
+}
+
+/// The `Principal` object naming `services` as an ARRAY, the other form the policy language
+/// admits for a principal type's value.
+fn service_array(services: &[&str]) -> String {
+    let services = services
+        .iter()
+        .map(|service| format!("\"{service}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"Service\":[{services}]}}")
+}
+
+/// The `Principal` object naming an identity of the account by ARN: what the positive control
+/// writes into the row's document beside the services it already names.
+fn aws_principal(arn: &str) -> String {
+    format!("{{\"AWS\":\"{arn}\"}}")
+}
+
+/// Which credential signs a row's refused assume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Signer {
+    /// An IAM user's own long-term access key, which no identity-based document bounds.
+    LongTermKey,
+    /// A session of a role of this account, so the class of the credential is the other one a
+    /// caller of this service presents.
+    RoleSession,
+}
+
+/// One row: the service-principal-only statements the role's trust policy carries, and who
+/// signs the assume it refuses.
+struct Row {
+    case: &'static str,
+    statements: Vec<String>,
+    signer: Signer,
+}
+
+/// RULE: see the module docs.
+#[tokio::test]
+async fn an_assume_of_a_service_principal_only_trust_states_its_sentence_alone() {
+    let (router, _engine) = emulator_with_iam();
+    let setup = "the caller a session-signed row assumes from";
+    let account = emulator_account();
+
+    // The CALLER of the session-signed rows: a role this account's own principals may assume.
+    let created = iam_fixture(
+        &router,
+        ACCOUNT_KEY,
+        setup,
+        "CreateRole",
+        &[
+            ("RoleName", CALLER_ROLE.to_string()),
+            (
+                "AssumeRolePolicyDocument",
+                document(&[statement(
+                    &aws_principal(&format!("arn:aws:iam::{account}:root")),
+                    &[ASSUME],
+                )]),
+            ),
+        ],
+    )
+    .await;
+    let caller_role_arn = member(setup, &created, "Arn");
+    let (status, body) = call(
+        &router,
+        LONG_TERM_KEY,
+        "AssumeRole",
+        &[
+            ("RoleArn", caller_role_arn.clone()),
+            ("RoleSessionName", CALLER_SESSION.to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {setup:?}: assuming {CALLER_ROLE} must succeed, got {status}: {body}"
+    );
+    let session_key = member(setup, &body, "AccessKeyId");
+    let session_arn = member(setup, &body, "Arn");
+
+    // The identity the account's own long-term key speaks for, READ BACK from this emulator
+    // rather than written down here: the refusal names the ARN `GetCallerIdentity` reports for
+    // the signing credential, so that read is where the expected sentence gets it.
+    let (status, identity) = call(&router, LONG_TERM_KEY, "GetCallerIdentity", &[]).await;
+    assert_eq!(
+        status, 200,
+        "case {setup:?}: GetCallerIdentity must answer, got {status}: {identity}"
+    );
+    let user_arn = member(setup, &identity, "Arn");
+
+    let rows: Vec<Row> = vec![
+        // The recorded case: one statement naming one service as a bare string.
+        Row {
+            case: "one service principal written as a bare string",
+            statements: vec![statement(&service_string(EC2), &[ASSUME])],
+            signer: Signer::LongTermKey,
+        },
+        // ... the same shape for ANOTHER service, signed by a session of a role: neither which
+        // service is named nor which class of credential asked changes the wording.
+        Row {
+            case: "another service principal, assumed by a session of a role",
+            statements: vec![statement(&service_string(S3), &[ASSUME])],
+            signer: Signer::RoleSession,
+        },
+        // The other FORM the principal type's value takes: a one-element array.
+        Row {
+            case: "a service principal written as a one-element array",
+            statements: vec![statement(&service_array(&[ECS_TASKS]), &[ASSUME])],
+            signer: Signer::LongTermKey,
+        },
+        // ... and an array of SEVERAL services: more services admitted is no identity admitted.
+        Row {
+            case: "several service principals in one array",
+            statements: vec![statement(&service_array(&[EVENTS, API_GATEWAY]), &[ASSUME])],
+            signer: Signer::LongTermKey,
+        },
+        // TWO statements, each naming its own service: the count of statements does not change
+        // what the document admits either.
+        Row {
+            case: "two statements, each naming its own service principal",
+            statements: vec![
+                statement(&service_string(GLUE), &[ASSUME]),
+                statement(&service_string(API_GATEWAY), &[ASSUME]),
+            ],
+            signer: Signer::RoleSession,
+        },
+        // The DNS-style name spelled in another case, which addresses the same service.
+        Row {
+            case: "a service principal spelled in another case",
+            statements: vec![statement(&service_string("EC2.AmazonAWS.com"), &[ASSUME])],
+            signer: Signer::LongTermKey,
+        },
+        // The service granted the session-tag action BESIDE the assume: a second grant to the
+        // same non-identity principal is still nothing this caller holds.
+        Row {
+            case: "a service principal granted the session-tag action beside the assume",
+            statements: vec![statement(&service_string(KMS), &[ASSUME, TAG_SESSION])],
+            signer: Signer::LongTermKey,
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let Row {
+            case,
+            statements,
+            signer,
+        } = row;
+        let (signing_key, principal) = match signer {
+            Signer::LongTermKey => (LONG_TERM_KEY, user_arn.as_str()),
+            Signer::RoleSession => (session_key.as_str(), session_arn.as_str()),
+        };
+        // The principal the POSITIVE CONTROL writes into the row's own document: the identity
+        // that signs it — a user by its own ARN, a session by the ARN of the role it is a
+        // session of, which is how a trust policy names the identity behind a session.
+        let admitted = match signer {
+            Signer::LongTermKey => user_arn.clone(),
+            Signer::RoleSession => caller_role_arn.clone(),
+        };
+
+        let role_name = format!("ServiceTrustTarget{index}");
+        let created = iam_fixture(
+            &router,
+            ACCOUNT_KEY,
+            case,
+            "CreateRole",
+            &[
+                ("RoleName", role_name.clone()),
+                ("AssumeRolePolicyDocument", document(&statements)),
+            ],
+        )
+        .await;
+        let role_arn = member(case, &created, "Arn");
+
+        let (status, body) = call(
+            &router,
+            signing_key,
+            "AssumeRole",
+            &[
+                ("RoleArn", role_arn.clone()),
+                ("RoleSessionName", SESSION_NAME.to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "case {case:?}: a trust policy admitting only a service must refuse this caller, got \
+             {status}: {body}"
+        );
+        assert_eq!(
+            element(&body, "Code").as_deref(),
+            Some("AccessDenied"),
+            "case {case:?}: expected the AccessDenied code, got {body}"
+        );
+        assert!(
+            element(&body, "AccessKeyId").is_none(),
+            "case {case:?}: a refused assume must mint nothing, got {body}"
+        );
+        let message = member(case, &body, "Message");
+        let sentence = format!(
+            "User: {principal} is not authorized to perform: {ASSUME} on resource: {role_arn}"
+        );
+        assert_eq!(
+            message,
+            denial_sentence_alone(&sentence, &message),
+            "case {case:?}: expected the refusal to be the sentence {sentence:?} and nothing \
+             after it, got {message:?}"
+        );
+
+        // The POSITIVE CONTROL: the row's own document with the caller's principal written in
+        // beside the services it already names is served, so the refusal above is about the
+        // document admitting no identity.
+        let mut admitting = statements.clone();
+        admitting.push(statement(&aws_principal(&admitted), &[ASSUME]));
+        iam_fixture(
+            &router,
+            ACCOUNT_KEY,
+            case,
+            "UpdateAssumeRolePolicy",
+            &[
+                ("RoleName", role_name),
+                ("PolicyDocument", document(&admitting)),
+            ],
+        )
+        .await;
+        let (status, body) = call(
+            &router,
+            signing_key,
+            "AssumeRole",
+            &[
+                ("RoleArn", role_arn.clone()),
+                ("RoleSessionName", SESSION_NAME.to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the same document naming this caller must be served, got {status}: \
+             {body}"
+        );
+        assert!(
+            element(&body, "AccessKeyId").is_some_and(|key| !key.is_empty()),
+            "case {case:?}: the served assume must mint a credential, got {body}"
+        );
+    }
+}
