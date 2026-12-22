@@ -891,3 +891,117 @@ async fn every_exhausted_type_refusal_names_the_parameter_value() {
         );
     }
 }
+
+/// A request that switches every character type off selected nothing to draw from, so it is
+/// refused `InvalidRequestException` with the sentence Secrets Manager words for an empty
+/// selection — whatever ELSE the request carries. The refusal is about the selection being
+/// empty rather than about one member being out of range, so it is settled before the length
+/// and the per-type requirement are judged: a request that would otherwise be refused for a
+/// length too short to carry every required type, or for a type left without a character, is
+/// still refused for the empty selection.
+///
+/// The rows hold the four `Exclude…` type switches on and vary everything the request can
+/// still say: the length (absent, each bound the model publishes for `PasswordLength`
+/// — 1 and 4096 — and lengths between them), whether each included type is required
+/// (absent, true, false), whether the space is included, and the form of
+/// `ExcludeCharacters` (absent, empty, the space, characters no type contributes, and the
+/// whole default alphabet).
+#[tokio::test]
+async fn the_empty_selection_refusal_is_settled_before_every_other_constraint() {
+    let every_character = format!("{UPPERCASE}{LOWERCASE}{NUMBERS}{PUNCTUATION}");
+    // Each row is the four type switches plus the members named here.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            // The shortest length the model allows (PasswordLength @range 1..4096) with
+            // every type required: the too-short refusal would fire if the empty
+            // selection were not settled first.
+            "the-shortest-length-with-every-type-required",
+            json!({"PasswordLength": 1, "RequireEachIncludedType": true}),
+        ),
+        (
+            "the-shortest-length-with-no-type-required",
+            json!({"PasswordLength": 1, "RequireEachIncludedType": false}),
+        ),
+        (
+            "the-shortest-length-with-the-requirement-left-unsaid",
+            json!({"PasswordLength": 1}),
+        ),
+        (
+            // The longest length the model allows.
+            "the-longest-length-with-every-type-required",
+            json!({"PasswordLength": 4096, "RequireEachIncludedType": true}),
+        ),
+        (
+            "the-longest-length-with-the-space-included",
+            json!({"PasswordLength": 4096, "IncludeSpace": true}),
+        ),
+        (
+            "the-default-length-named-explicitly",
+            json!({"PasswordLength": DEFAULT_PASSWORD_LENGTH}),
+        ),
+        (
+            "a-length-between-the-bounds-with-no-type-required",
+            json!({"PasswordLength": 2048, "RequireEachIncludedType": false}),
+        ),
+        (
+            // Nothing but the type switches: the length defaults to 32.
+            "no-other-member-at-all",
+            json!({}),
+        ),
+        (
+            "an-empty-exclusion-string",
+            json!({"PasswordLength": 12, "ExcludeCharacters": ""}),
+        ),
+        (
+            // The space, which would have been the one character a selection could hold.
+            "the-space-excluded-by-name-while-it-is-included",
+            json!({"IncludeSpace": true, "ExcludeCharacters": SPACE}),
+        ),
+        (
+            // Characters no character type of this operation contributes: they narrow
+            // nothing, and they do not make the refusal one about a parameter VALUE.
+            "characters-outside-the-alphabet-excluded-by-name",
+            json!({"PasswordLength": 64, "ExcludeCharacters": "\t\u{00e9}\u{4e2d}"}),
+        ),
+        (
+            // Every character of the default alphabet named as well: the types were
+            // already off, so it is still the selection that was never made.
+            "the-whole-alphabet-also-excluded-by-name",
+            json!({
+                "PasswordLength": 10,
+                "RequireEachIncludedType": true,
+                "ExcludeCharacters": &every_character,
+            }),
+        ),
+    ];
+
+    let router = emulator();
+
+    for (case, members) in rows {
+        let mut request = json!({
+            "ExcludeUppercase": true,
+            "ExcludeLowercase": true,
+            "ExcludeNumbers": true,
+            "ExcludePunctuation": true,
+        });
+        let object = request
+            .as_object_mut()
+            .expect("the request under construction is a JSON object");
+        for (member, value) in members
+            .as_object()
+            .expect("every row names its members as a JSON object")
+        {
+            object.insert(member.clone(), value.clone());
+        }
+
+        let (code, message) = err(&router, "GetRandomPassword", request, case).await;
+        assert_eq!(
+            code, "InvalidRequestException",
+            "case {case:?}: expected InvalidRequestException, got {code} with {message:?}"
+        );
+        assert_eq!(
+            message, ALL_CHARACTERS_EXCLUDED_MESSAGE,
+            "case {case:?}: expected {ALL_CHARACTERS_EXCLUDED_MESSAGE:?}, got {message:?}"
+        );
+    }
+}
