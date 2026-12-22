@@ -174,6 +174,17 @@ const SETUP_KEY_ID: &str = "AKIDTEST";
 /// the appropriate role for the token" (`GetCredentialsForIdentity`'s own documentation).
 const COGNITO_IDENTITY_PROVIDER: &str = "cognito-identity.amazonaws.com";
 
+/// The public login provider the pool below federates, whose login is an opaque credential of
+/// that provider's own ("when using `graph.facebook.com` and `www.amazon.com`, supply the
+/// `access_token` returned from the provider's authflow", `GetOpenIdTokenInput$Logins`). What
+/// makes an exchange the AUTHENTICATED one is that a provider authenticated the identity, so
+/// the authenticated flow below is reached through a login of this provider.
+const PUBLIC_PROVIDER: &str = "graph.facebook.com";
+
+/// The login that provider's authflow handed the client, which the pool indexes against the
+/// identity it federates.
+const PUBLIC_PROVIDER_LOGIN: &str = "xsvc-cognito-kms-facebook-access-token";
+
 /// Which exchange a vend is, which is what the pool resolves its role from: "Logins should
 /// not be specified when trying to get credentials for an unauthenticated identity"
 /// (`GetCredentialsForIdentityInput$Logins`), so a vend presenting a login is the
@@ -370,7 +381,8 @@ fn create_pool_role(
     body[start..end].to_string()
 }
 
-/// `cognito-identity:CreateIdentityPool`, answering the pool's id.
+/// `cognito-identity:CreateIdentityPool` for a pool that admits the guest flow and federates
+/// the public provider the authenticated flow signs in through, answering the pool's id.
 fn create_identity_pool(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
@@ -381,7 +393,11 @@ fn create_identity_pool(
         runtime,
         as_setup("cognito-identity"),
         "AWSCognitoIdentityService.CreateIdentityPool",
-        &json!({ "IdentityPoolName": pool_name, "AllowUnauthenticatedIdentities": true }),
+        &json!({
+            "IdentityPoolName": pool_name,
+            "AllowUnauthenticatedIdentities": true,
+            "SupportedLoginProviders": {PUBLIC_PROVIDER: "0123456789"},
+        }),
     );
     assert_eq!(
         pool.status,
@@ -443,12 +459,16 @@ fn vend_session(
     pool_id: &str,
     flow: Flow,
 ) -> String {
+    let mut resolve = json!({ "IdentityPoolId": pool_id });
+    if let Some(logins) = provider_logins(flow) {
+        resolve["Logins"] = logins;
+    }
     let identity = rpc(
         router,
         runtime,
         Signing::Anonymous,
         "AWSCognitoIdentityService.GetId",
-        &json!({ "IdentityPoolId": pool_id }),
+        &resolve,
     );
     assert_eq!(
         identity.status,
@@ -463,14 +483,21 @@ fn vend_session(
         .to_string();
 
     // The login an AUTHENTICATED exchange presents: a token this service itself minted FOR
-    // THIS identity, handed over under this service's own provider name. The guest exchange
-    // presents none at all, which is what makes it the unauthenticated one.
+    // THIS identity, handed over under this service's own provider name. What makes the
+    // exchange the authenticated one is the PROVIDER that authenticated the identity, which
+    // that token's own issuance recorded; the guest exchange presents no login at all and its
+    // identity was authenticated by nobody.
     let mut request = json!({ "IdentityId": &identity_id });
     if flow == Flow::Authenticated {
         let mut logins = serde_json::Map::new();
         logins.insert(
             COGNITO_IDENTITY_PROVIDER.to_string(),
-            Value::String(open_id_token(router, runtime, &identity_id)),
+            Value::String(open_id_token(
+                router,
+                runtime,
+                &identity_id,
+                provider_logins(flow),
+            )),
         );
         request["Logins"] = Value::Object(logins);
     }
@@ -514,20 +541,36 @@ fn vend_session(
     access_key_id
 }
 
+/// The `Logins` map an identity of `flow` is reached through: the public provider's own login
+/// for the authenticated flow, and none at all for the guest.
+fn provider_logins(flow: Flow) -> Option<Value> {
+    match flow {
+        Flow::Guest => None,
+        Flow::Authenticated => Some(json!({ PUBLIC_PROVIDER: PUBLIC_PROVIDER_LOGIN })),
+    }
+}
+
 /// An unsigned `cognito-identity:GetOpenIdToken`, answering the OpenID Connect token this
 /// service issued for `identity_id` — the value an authenticated exchange presents as its
-/// login under this service's own provider name.
+/// login under this service's own provider name. The logins the identity was federated
+/// through are presented with it, so the issuance records what authenticated the identity the
+/// token names.
 fn open_id_token(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     identity_id: &str,
+    logins: Option<Value>,
 ) -> String {
+    let mut request = json!({ "IdentityId": identity_id });
+    if let Some(logins) = logins {
+        request["Logins"] = logins;
+    }
     let issued = rpc(
         router,
         runtime,
         Signing::Anonymous,
         "AWSCognitoIdentityService.GetOpenIdToken",
-        &json!({ "IdentityId": identity_id }),
+        &request,
     );
     assert_eq!(
         issued.status,

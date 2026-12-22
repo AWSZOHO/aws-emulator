@@ -40,7 +40,7 @@
 
 use std::collections::HashMap;
 
-use super::{names_cognito_user_pool, IdentityPool, COGNITO_IDENTITY_LOGIN_PROVIDER};
+use super::{names_cognito_identity_provider, names_cognito_user_pool, IdentityPool};
 
 /// The provider names AWS publishes for a login a PUBLIC provider issued: "the available
 /// provider names for `Logins` are as follows: Facebook: `graph.facebook.com`; Amazon
@@ -100,7 +100,7 @@ impl IdentityPool {
         if self.names_developer_provider(provider_name) {
             return true;
         }
-        provider_name != COGNITO_IDENTITY_LOGIN_PROVIDER
+        !names_cognito_identity_provider(provider_name)
             && !names_public_login_provider(provider_name)
             && !self.names_federated_provider(provider_name)
     }

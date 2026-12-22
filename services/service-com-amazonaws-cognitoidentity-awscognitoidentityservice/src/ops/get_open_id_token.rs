@@ -263,8 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
     ) -> Result<GetOpenIdTokenOutput, GetOpenIdTokenError> {
         // "This is a public API. You do not need any credentials to call this API" (this
         // operation's own doc), so no principal is resolved and no identity-based policy is
-        // consulted: `ctx` carries nothing this handler needs.
-        let _ = ctx;
+        // consulted: what `ctx` is read for is the ENDPOINT this call reached, which is the
+        // issuer the token it mints names ([`crate::state::published_token_issuer`]) and the
+        // address its holder fetches this issuer's key set at.
+        let issuer =
+            crate::state::published_token_issuer(ctx.parts(), ctx.endpoint().as_str());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetOpenIdTokenErrorModeled::InternalErrorException(
                 InternalErrorException {
@@ -442,6 +445,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
                 .into())
             }
         };
+        // The identity this mint is FOR: the one the request named, unless this call's own
+        // join absorbed it into the identity that already holds the logins presented — the
+        // guest a sign-in replaces — in which case the token, and the `IdentityId` answered
+        // beside it, are that identity's ([`crate::state::PresentedLoginsLink::answered_for`]).
+        let identity_id = link.answered_for(&input.identity_id);
         // What the mint would leave the identity linked to: the providers presented and the
         // ones a join brings over with the identity it absorbs.
         let mut linked_after: Vec<String> = providers.clone();
@@ -465,14 +473,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
             )
             .into());
         }
-        if store.identity_providers_would_overflow(&input.identity_id, &linked_after) {
+        if store.identity_providers_would_overflow(&identity_id, &linked_after) {
             return Err(GetOpenIdTokenErrorModeled::TooManyRequestsException(
                 TooManyRequestsException {
                     message: Some(format!(
                         "The maximum number of linked login providers ({}) for the identity \
-                         '{}' has been reached.",
-                        crate::state::MAX_LOGIN_PROVIDERS_PER_IDENTITY,
-                        input.identity_id
+                         '{identity_id}' has been reached.",
+                        crate::state::MAX_LOGIN_PROVIDERS_PER_IDENTITY
                     )),
                 },
             )
@@ -485,7 +492,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // are counted on it once
         // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::merge_identity_into`]).
         for merged_away in &link.merged_away {
-            store.merge_identity_into(&identity_pool_id, merged_away, &input.identity_id, now);
+            store.merge_identity_into(&identity_pool_id, merged_away, &identity_id, now);
         }
 
         // "You can optionally add additional logins for the identity. Supplying multiple
@@ -494,7 +501,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // had not been linked to before is a change to the identity stamped with the instant
         // it happened — the implicit link, stated once for every operation that makes one
         // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::link_presented_logins`]).
-        store.link_presented_logins(&identity_pool_id, &input.identity_id, &logins, now);
+        store.link_presented_logins(&identity_pool_id, &identity_id, &logins, now);
 
         let expiration = now + TOKEN_VALIDITY;
         // What AUTHENTICATED this identity, as the token's `amr` claim names it
@@ -510,8 +517,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // failure of this service, not a token.
         let Some(token) = crate::state::open_id_token(
             &identity_pool_id,
-            &input.identity_id,
+            &identity_id,
             &authenticated_by,
+            &issuer,
             now,
             expiration,
         ) else {
@@ -535,7 +543,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         // map.
         let mapped_tags = store.requested_session_tags(&identity_pool_id, &logins);
         let issued = crate::state::IssuedOpenIdToken {
-            identity_id: input.identity_id.clone(),
+            identity_id: identity_id.clone(),
             identity_pool_id,
             issued_at: now,
             expiration,
@@ -551,7 +559,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
         crate::state::record_issued_web_identity(&*self.engine, &token, &issued, now);
 
         Ok(GetOpenIdTokenOutput {
-            identity_id: Some(input.identity_id),
+            identity_id: Some(identity_id),
             token: Some(token),
         })
     }

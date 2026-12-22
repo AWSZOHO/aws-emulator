@@ -236,10 +236,11 @@ fn rows() -> Vec<Row> {
             case: "no login at all",
             login: Login::None,
             token_methods: &[UNAUTHENTICATED],
-            // The issuance recorded no authenticating provider, so redeeming the token
-            // names what the exchange does know: a token of this service, presented under
-            // its own provider name.
-            published_methods: &[AUTHENTICATED, COGNITO_PROVIDER],
+            // The issuance recorded no authenticating provider, so the identity it names is
+            // an unauthenticated one and redeeming its token says exactly that: presenting a
+            // token the pool itself minted back as a login promotes nothing, whichever
+            // provider name it is handed over under.
+            published_methods: &[UNAUTHENTICATED],
         },
     ]
 }
@@ -297,12 +298,15 @@ async fn a_vend_is_decided_on_the_methods_the_redeemed_token_was_issued_with() {
             &role_name,
             Some(amr_scoped_trust_policy(&pool_id, scoped_to)),
         );
+        // BOTH pool roles are this one scoped role, so which of the two flows an exchange is
+        // in does not decide which role it resolves: what admits or refuses the assume is
+        // the trust policy's own `amr` clause, which is what this table is about.
         emulator
             .ok(
                 "SetIdentityPoolRoles",
                 &json!({
                     "IdentityPoolId": &pool_id,
-                    "Roles": {"authenticated": &role_arn},
+                    "Roles": {"authenticated": &role_arn, "unauthenticated": &role_arn},
                 }),
             )
             .await;

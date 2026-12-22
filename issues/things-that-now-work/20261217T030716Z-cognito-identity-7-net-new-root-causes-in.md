@@ -21,6 +21,8 @@ Issue-Commit: 3788fd3a40633bb321950c4849a397654842048a
 
 > _Note: this issue was identified against the code base at commit `3788fd3a40633bb321950c4849a397654842048a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution note: causes 1, 2, 3, 4, 6 and 7 are fixed and their replay keys pass. Cause 5 (`Credentials.AccessKeyId` is not an `ASIA…` key id) is NOT fixed here and its key — `cognito-identity.get-credentials-for-identity-once-its-user-pool-provider-is-removed-rejected` — still fails: the key id is minted by the read-only credential store (`vendor/server/src/aws_credentials.rs`, which prefixes `EMULATOR` deliberately, with `CredentialKind` sealed in `vendor/server/src/credential_store.rs`), so no service crate can mint one of that class. That cause is owned by the open issue `20261125T014344Z-cognito-identity-getcredentialsforidentity-vends-a-credentials-accesskeyid-that.md`, which is filed for this same shared minting path._
+
 ## Operation
 GetCredentialsForIdentity
 

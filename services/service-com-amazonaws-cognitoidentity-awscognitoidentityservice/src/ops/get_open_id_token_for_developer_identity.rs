@@ -930,6 +930,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             &input.identity_pool_id,
             &identity_id,
             &authenticated_by,
+            &crate::state::published_token_issuer(ctx.parts(), ctx.endpoint().as_str()),
             now,
             expiration,
         ) else {

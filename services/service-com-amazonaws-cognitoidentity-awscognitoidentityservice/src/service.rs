@@ -258,6 +258,23 @@ pub fn emulated_service(
     EmulatedService::new(engine)
 }
 
+/// Which document of THIS service's token issuer `uri` addresses, and `None` for every other
+/// path.
+///
+/// The issuer this service publishes is a BARE issuer URL
+/// ([`crate::state::published_token_issuer`]) — this emulator's own endpoint, with no path of
+/// its own — so its documents are published at the well-known paths directly under that
+/// endpoint, which is where a verifier holding one of this service's tokens looks for them.
+/// The paths themselves, and the reading of a request target that may arrive in either form,
+/// are the shared ones every OIDC issuer this emulator serves uses
+/// ([`::service_common::openid_discovery`]).
+fn published_document_route(
+    uri: &str,
+) -> Option<::service_common::openid_discovery::WellKnownDocument> {
+    let path = ::service_common::openid_discovery::request_path(uri)?.strip_prefix('/')?;
+    ::service_common::openid_discovery::WellKnownDocument::at_path(path)
+}
+
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
@@ -292,6 +309,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // name is its own, so the claim needs no further discriminator.
         routes_to_signing_name(parts, self.entry.identity().signing_name())
             || unsigned_target_names_shape(parts, self.entry.identity().shape_id())
+            // The two documents this service's TOKEN ISSUER publishes are fetched by whatever
+            // relying party holds a token it minted: anonymously, with no credential scope and
+            // no `X-Amz-Target` to name this service by, at the endpoint the token's own `iss`
+            // claim announces ([`crate::state::published_token_issuer`]). A GET of exactly
+            // those paths is therefore claimed here, so each document resolves where a minted
+            // token says it is instead of reaching no service at all.
+            || (parts.method == http::Method::GET
+                && published_document_route(&parts.uri.to_string()).is_some())
     }
 
     fn override_operation(
@@ -353,8 +378,38 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // The two documents this service's token issuer publishes are not in its model: its
+        // JSON Web Key Set, which every verifier of a minted token fetches to check that
+        // token's signature under the key its `kid` names, and its OpenID Connect discovery
+        // document, which a relying party reads the issuer and the location of that key set
+        // from. Both carry only PUBLIC values and are served unauthenticated, which is what
+        // this seam gives: the router consults it before it authenticates anything, so an
+        // anonymous GET reaches each document the way it does at a real issuer.
+        //
+        // A pure READ: the keys are the ones this process already holds, nothing is generated
+        // here and nothing is written.
+        if req.method() != "GET" {
+            return None;
+        }
+        let document = published_document_route(req.uri())?;
+        let rendered = match document {
+            ::service_common::openid_discovery::WellKnownDocument::KeySet => {
+                crate::state::token_signing::token_key_set()
+            }
+            // The discovery document names its issuer and the key set under it, which is the
+            // prefix THIS request dereferenced the document at: a provider states the prefix
+            // its document was fetched under as that document's own issuer, and a relying
+            // party checks that identity before it reads anything else.
+            ::service_common::openid_discovery::WellKnownDocument::OpenIdConfiguration => {
+                crate::state::openid_configuration(&crate::state::issuer_addressed_at(
+                    ::service_common::data_plane_addressing::addressed_authority(
+                        req.uri(),
+                        req.headers().get(::http::header::HOST.as_str()),
+                    ),
+                ))
+            }
+        };
+        ::service_common::openid_discovery::json_response(200, &rendered.to_string())
     }
 
     fn override_framework_error(

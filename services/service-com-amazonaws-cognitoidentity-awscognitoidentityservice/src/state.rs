@@ -45,6 +45,11 @@ pub mod pool_configuration;
 /// with, or another token of the same sign-in — and the one class a federation admits.
 pub mod presented_token_class;
 
+/// The ISSUER this service publishes for the tokens it mints: the URL a token's `iss` claim
+/// names, the discovery document published under it, and the reading that recognises it.
+pub mod published_issuer;
+pub use published_issuer::*;
+
 /// The RESOLUTION every instant this service reports is reported at.
 pub mod reported_instants;
 pub use reported_instants::*;
@@ -745,7 +750,7 @@ impl IdentityPool {
         provider_name: &str,
         token: &str,
     ) -> Option<LoginProviderRefusal> {
-        if provider_name == COGNITO_IDENTITY_LOGIN_PROVIDER
+        if names_cognito_identity_provider(provider_name)
             || self.names_developer_provider(provider_name)
         {
             return None;
@@ -785,7 +790,7 @@ impl IdentityPool {
         presented
             .into_iter()
             .find(|(provider_name, token)| {
-                provider_name.as_str() == COGNITO_IDENTITY_LOGIN_PROVIDER
+                names_cognito_identity_provider(provider_name)
                     && minted_token_claims(token).is_some()
             })
             .map(|_| LoginProviderRefusal::CognitoTokenUnderAnotherProvider)
@@ -1109,7 +1114,7 @@ impl PoolLoginTrust {
         presented.sort();
         presented
             .into_iter()
-            .find(|provider_name| provider_name.as_str() != COGNITO_IDENTITY_LOGIN_PROVIDER)
+            .find(|provider_name| !names_cognito_identity_provider(provider_name))
             .map(|_| LoginProviderRefusal::NoIdentityProviders)
     }
 
@@ -1614,7 +1619,7 @@ fn names_the_same_issuer(provider_name: &str, claimed: &str) -> bool {
 /// here is: the signature needs the issuer's published verification key, which this emulator
 /// makes no outbound connection to fetch.
 fn federates_its_own_issuer(provider_name: &str, token: &str) -> bool {
-    if provider_name == COGNITO_IDENTITY_LOGIN_PROVIDER {
+    if names_cognito_identity_provider(provider_name) {
         return false;
     }
     if names_cognito_user_pool(login_provider_issuer(provider_name)) {
@@ -2513,12 +2518,18 @@ impl IdentityAccessRefusal {
 /// which forgets the oldest issuances to stay inside it.
 pub const MAX_OUTSTANDING_OPEN_ID_TOKENS: usize = 10_000;
 
-/// The issuer every OpenID Connect token this service mints names in its `iss` claim.
+/// The issuer AWS DOCUMENTS for the OpenID Connect tokens this service mints.
 /// Amazon Cognito Identity's OIDC tokens are issued by
 /// `https://cognito-identity.amazonaws.com`, which is also the principal an IAM role's
 /// trust policy names to let an identity pool's users assume it
 /// (`AssumeRoleWithWebIdentity$RoleArn`: "The trust policies of these roles must accept
 /// the cognito-identity.amazonaws.com service principal").
+///
+/// A host of this form resolves nowhere near this process, and a token's `iss` is the address
+/// its holder DEREFERENCES the issuer's documents at, so a minted token names the endpoint of
+/// this emulator the mint was served at instead ([`published_token_issuer`]); this value is
+/// the issuer such a caller is answered where it reached no endpoint of this emulator's own,
+/// and both spellings name this one issuer ([`is_published_token_issuer`]).
 pub const OIDC_TOKEN_ISSUER: &str = "https://cognito-identity.amazonaws.com";
 
 /// The Cognito Identity service principal, which an issued token names among the
@@ -2682,9 +2693,7 @@ fn unresolved_login_token_refusal(token: &str) -> LoginTokenRefusal {
         .ok()
         .and_then(|read| read.claim_str(ISSUER_CLAIM).map(ToString::to_string));
     match claimed_issuer {
-        Some(issuer) if names_the_same_issuer(COGNITO_IDENTITY_LOGIN_PROVIDER, &issuer) => {
-            LoginTokenRefusal::Unverifiable
-        }
+        Some(issuer) if is_published_token_issuer(&issuer) => LoginTokenRefusal::Unverifiable,
         _ => LoginTokenRefusal::NotACognitoToken,
     }
 }
@@ -3230,7 +3239,11 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
         logins: &HashMap<String, String>,
         now: SystemTime,
     ) -> Option<LoginTokenRefusal> {
-        let token = logins.get(COGNITO_IDENTITY_LOGIN_PROVIDER)?;
+        let mut presented: Vec<(&String, &String)> = logins.iter().collect();
+        presented.sort();
+        let (_, token) = presented
+            .into_iter()
+            .find(|(provider, _)| names_cognito_identity_provider(provider))?;
         self.refuse_presented_token(identity_id, token, now)
     }
 
@@ -3256,12 +3269,20 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
         // against. An identity this service holds no record of is reported as the missing
         // resource it is before this is reached, so there is no pool to compare for one and
         // the token is answered as the login of another identity that it is.
-        let addressed_pool = self
-            .identities
-            .get(identity_id)
-            .map(|identity| identity.identity_pool_id.as_str());
-        if addressed_pool.is_some_and(|pool| pool != issued.identity_pool_id) {
+        let addressed = self.identities.get(identity_id);
+        if addressed.is_some_and(|identity| identity.identity_pool_id != issued.identity_pool_id) {
             return Some(LoginTokenRefusal::AnotherPool);
+        }
+        // WHICH fault the caller is told about follows what the identity NAMED is. An identity
+        // a login has been linked to is reached THROUGH a login of it, so a map naming none of
+        // its logins is answered for the login list it sent
+        // ([`LoginTokenRefusal::AnotherIdentity`], [`UNMATCHED_LOGINS_MESSAGE`]). An
+        // unauthenticated (guest) identity has no login to name ([`Identity::has_been_linked`]),
+        // so there is no login list to be incomplete: the one thing wrong with the request is
+        // the value it presented — a token of this pool that is no token of this identity, and
+        // so no Cognito token for this call ([`NOT_A_COGNITO_TOKEN_MESSAGE`]).
+        if addressed.is_some_and(|identity| !identity.has_been_linked()) {
+            return Some(LoginTokenRefusal::NotACognitoToken);
         }
         Some(LoginTokenRefusal::AnotherIdentity)
     }
@@ -3285,7 +3306,7 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
         presented.sort();
         let mut proven: Vec<String> = Vec::new();
         for (provider, login) in presented {
-            let named = if provider.as_str() == COGNITO_IDENTITY_LOGIN_PROVIDER {
+            let named = if names_cognito_identity_provider(provider) {
                 self.resolve_login_token(login, now)
                     .ok()
                     .map(|issued| issued.identity_id.clone())
@@ -3467,27 +3488,63 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
         logins: &HashMap<String, String>,
         now: SystemTime,
     ) -> Vec<String> {
+        let mut methods = authentication_methods(&self.exchange_authentication_providers(logins, now));
+        methods.sort();
+        methods.dedup();
+        methods
+    }
+
+    /// Whether an exchange presenting `logins` is an AUTHENTICATED one: an identity provider
+    /// authenticated the user it is made for.
+    ///
+    /// What authenticated the identity is what the LOGINS say
+    /// ([`Self::exchange_authentication_providers`]), so a map presenting no login at all and a
+    /// map whose only entry is a token this service minted for an UNAUTHENTICATED identity are
+    /// both unauthenticated exchanges: such a token is the credential a guest's own basic flow
+    /// handed back, and presenting it back states exactly what its issuance recorded — no
+    /// provider. It is this answer that decides which of the pool's two roles a vend assumes
+    /// ([`IdentityPoolRoles::role_for`]) and what the session it mints is scoped to
+    /// ([`vended_session_scope`]).
+    pub fn exchange_is_authenticated(
+        &self,
+        logins: &HashMap<String, String>,
+        now: SystemTime,
+    ) -> bool {
+        !self
+            .exchange_authentication_providers(logins, now)
+            .is_empty()
+    }
+
+    /// The methods the presented logins themselves name, each once and in a stable order:
+    /// what [`Self::exchange_authentication_methods`] states the exchange was performed under
+    /// and what [`Self::exchange_is_authenticated`] reads the flow off (see those).
+    ///
+    /// An entry made under this service's own provider name carries a token this service
+    /// MINTED, so what it names is what that token's issuance recorded — and a token whose
+    /// issuance recorded NO provider names none, which is what keeps a guest's own token from
+    /// promoting the identity it was minted for. A value under that name that no issuance of
+    /// this service resolves is left to name the login it was presented as, as an entry of any
+    /// other provider does ([`login_methods`]).
+    fn exchange_authentication_providers(
+        &self,
+        logins: &HashMap<String, String>,
+        now: SystemTime,
+    ) -> Vec<String> {
         let mut presented: Vec<(&String, &String)> = logins.iter().collect();
         presented.sort();
         let mut providers: Vec<String> = Vec::new();
         for (provider, login) in presented {
-            let recorded = (provider.as_str() == COGNITO_IDENTITY_LOGIN_PROVIDER)
+            let recorded = names_cognito_identity_provider(provider)
                 .then(|| self.resolve_login_token(login, now).ok())
-                .flatten()
-                .map(|issued| issued.authenticated_by.clone())
-                .unwrap_or_default();
-            if recorded.is_empty() {
-                providers.extend(login_methods(&[(provider.clone(), login.clone())]));
-            } else {
-                providers.extend(recorded);
+                .flatten();
+            match recorded {
+                Some(issued) => providers.extend(issued.authenticated_by.clone()),
+                None => providers.extend(login_methods(&[(provider.clone(), login.clone())])),
             }
         }
         providers.sort();
         providers.dedup();
-        let mut methods = authentication_methods(&providers);
-        methods.sort();
-        methods.dedup();
-        methods
+        providers
     }
 
     /// Mint an `IdentityPoolId` in `region` that no stored pool already uses.
@@ -3861,9 +3918,11 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 /// names the issuing call presented).
 ///
 /// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
-/// carries and NOTHING ELSE: the service's own `iss`, the identity pool as the audience, the
-/// identity as the subject, the `amr` authentication-methods reference
-/// ([`authentication_methods`]) and the validity window (`iat`, `exp`).
+/// carries and NOTHING ELSE: `issuer` as `iss` — the issuer this service publishes to the
+/// caller of the mint ([`published_token_issuer`]), which is where that caller dereferences
+/// the discovery document and the key set the token's signature is checked against — the
+/// identity pool as the audience, the identity as the subject, the `amr` authentication-methods
+/// reference ([`authentication_methods`]) and the validity window (`iat`, `exp`).
 ///
 /// A vended token is the issuer's signed STATEMENT about the identity it was minted for, so
 /// what it states is exactly what the issuer asserts: a registered claim this issuer does not
@@ -3882,6 +3941,7 @@ pub fn open_id_token(
     identity_pool_id: &str,
     identity_id: &str,
     authenticated_by: &[String],
+    issuer: &str,
     issued_at: SystemTime,
     expiration: SystemTime,
 ) -> Option<String> {
@@ -3890,7 +3950,7 @@ pub fn open_id_token(
         .map(|method| ::serde_json::Value::from(method.as_str()))
         .collect();
     let claims = ::serde_json::json!({
-        "iss": OIDC_TOKEN_ISSUER,
+        "iss": issuer,
         "aud": identity_pool_id,
         "sub": identity_id,
         "amr": amr,
@@ -3933,7 +3993,9 @@ pub fn base64_url(bytes: &[u8]) -> String {
 /// refuses too. Nothing is granted on it.
 fn minted_token_claims(token: &str) -> Option<::serde_json::Map<String, ::serde_json::Value>> {
     let read = ::service_common::jwt::read_unsecured(token).ok()?;
-    (read.claim_str(ISSUER_CLAIM) == Some(OIDC_TOKEN_ISSUER)).then_some(read.claims)
+    read.claim_str(ISSUER_CLAIM)
+        .is_some_and(is_published_token_issuer)
+        .then_some(read.claims)
 }
 
 /// The claim naming the instant a token's validity window closes (RFC 7519 §4.1.4).
@@ -4831,6 +4893,12 @@ pub fn record_issued_web_identity<Eng: Send + Sync + 'static>(
     registry.lock().record(
         token.to_string(),
         ::service_common::web_identity_tokens::IssuedWebIdentity {
+            // The issuer this record names is the one the REDEEMER resolves a provider for,
+            // and what every account resolves for a token of an identity pool is this
+            // service's own name rather than an address of this process
+            // ([`OIDC_TOKEN_ISSUER`], the service principal a role's trust policy grants the
+            // assume to). WHERE a verifier dereferences the issuer's documents is the other
+            // half, and it is the token's own `iss` ([`published_token_issuer`]).
             issuer: OIDC_TOKEN_ISSUER.to_string(),
             audience: issued.identity_pool_id.clone(),
             subject: issued.identity_id.clone(),
@@ -4854,129 +4922,4 @@ pub fn record_issued_web_identity<Eng: Send + Sync + 'static>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A stored pool carrying only what a delete reads, under `identity_pool_id`.
-    fn stored_pool(identity_pool_id: &str) -> IdentityPool {
-        IdentityPool {
-            identity_pool_id: identity_pool_id.to_string(),
-            identity_pool_name: "bounded".to_string(),
-            allow_unauthenticated_identities: true,
-            allow_classic_flow: None,
-            supported_login_providers: None,
-            developer_provider_name: None,
-            open_id_connect_provider_arns: None,
-            cognito_identity_providers: None,
-            saml_provider_arns: None,
-            identity_pool_tags: None,
-            creation_date: SystemTime::UNIX_EPOCH,
-            last_modified_date: SystemTime::UNIX_EPOCH,
-        }
-    }
-
-    /// Store `count` identities of `identity_pool_id`, as a mint of each would.
-    fn mint_identities(
-        store: &mut ComAmazonawsCognitoidentityAwscognitoidentityserviceState,
-        identity_pool_id: &str,
-        count: usize,
-    ) -> Vec<String> {
-        let now = SystemTime::UNIX_EPOCH;
-        let mut minted = Vec::new();
-        for index in 0..count {
-            let identity_id = format!("us-east-1:{identity_pool_id}-{index}");
-            store.identities.insert(
-                identity_id.clone(),
-                Identity {
-                    identity_id: identity_id.clone(),
-                    identity_pool_id: identity_pool_id.to_string(),
-                    logins: Vec::new(),
-                    disabled: false,
-                    merged_away: false,
-                    merged_into: None,
-                    creation_date: now,
-                    last_modified_date: now,
-                },
-            );
-            store
-                .identities_by_pool
-                .entry(identity_pool_id.to_string())
-                .or_default()
-                .push(identity_id.clone());
-            minted.push(identity_id);
-        }
-        minted
-    }
-
-    /// The records a pool delete orphans are kept so an identity-scoped call can report the
-    /// POOL that is missing, and that retention is BOUNDED: the delete releases the per-pool
-    /// ceiling the records were counted against, so the queue never holds more than
-    /// [`MAX_ORPHANED_IDENTITY_RECORDS`] of them and the oldest go first — however many
-    /// pools a caller creates, fills and deletes.
-    #[test]
-    fn the_records_a_pool_delete_orphans_are_kept_within_one_ceiling() {
-        // Rows differ along how the orphans arrive: in one delete at the ceiling, in one
-        // past it, and spread over several deletes that pass it together.
-        // (case, the identities each successive pool is filled with)
-        let cases: [(&str, &[usize]); 4] = [
-            ("one pool exactly at the ceiling", &[MAX_ORPHANED_IDENTITY_RECORDS]),
-            (
-                "one pool one past the ceiling",
-                &[MAX_ORPHANED_IDENTITY_RECORDS + 1],
-            ),
-            (
-                "two pools passing the ceiling together",
-                &[MAX_ORPHANED_IDENTITY_RECORDS - 1, 2],
-            ),
-            (
-                "many small pools, each created, filled and deleted",
-                &[7; 16],
-            ),
-        ];
-
-        for (case, pool_sizes) in cases {
-            let mut store = ComAmazonawsCognitoidentityAwscognitoidentityserviceState::default();
-            let mut orphaned_in_order: Vec<String> = Vec::new();
-            for (index, count) in pool_sizes.iter().enumerate() {
-                let identity_pool_id = format!("pool{index}");
-                store
-                    .identity_pools
-                    .insert(identity_pool_id.clone(), stored_pool(&identity_pool_id));
-                orphaned_in_order.extend(mint_identities(&mut store, &identity_pool_id, *count));
-                assert!(
-                    store.delete_identity_pool(&identity_pool_id),
-                    "case {case:?}: the pool must be deleted, not reported missing"
-                );
-            }
-
-            let kept = orphaned_in_order.len().min(MAX_ORPHANED_IDENTITY_RECORDS);
-            assert_eq!(
-                store.identities.len(),
-                kept,
-                "case {case:?}: expected {kept} identity records kept, got {}",
-                store.identities.len()
-            );
-            assert_eq!(
-                store.orphaned_identities.len(),
-                kept,
-                "case {case:?}: expected the queue to hold {kept} entries, got {}",
-                store.orphaned_identities.len()
-            );
-            // The oldest orphans are the ones given up, so the records kept are the LAST
-            // `kept` to be orphaned — which is what makes a call about a recently deleted
-            // pool report that pool.
-            for identity_id in &orphaned_in_order[orphaned_in_order.len() - kept..] {
-                assert!(
-                    store.identities.contains_key(identity_id),
-                    "case {case:?}: {identity_id} was orphaned last and must be kept"
-                );
-            }
-            for identity_id in &orphaned_in_order[..orphaned_in_order.len() - kept] {
-                assert!(
-                    !store.identities.contains_key(identity_id),
-                    "case {case:?}: {identity_id} was orphaned first and must be given up"
-                );
-            }
-        }
-    }
-}
+mod tests;

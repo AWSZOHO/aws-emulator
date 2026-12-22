@@ -14,6 +14,13 @@
 //!   side that was absorbed resolving to it from then on
 //!   ([`super::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::merge_identity_into`]).
 //!   No third identity is minted, since both sides already exist.
+//! * The identity that stands for the account is the one the presented logins ALREADY resolve
+//!   to, so an identity NAMED beside them that holds none of them — the guest identity a
+//!   client held before it signed in — is joined into the identity that holds the login, and
+//!   the call is answered for that one: "Note that the IdentityId returned may not match the
+//!   one passed on input" (`GetOpenIdTokenResponse$IdentityId`, this service's model). The
+//!   identity named stands where a presented login resolves it, and where the logins resolve
+//!   no identity at all.
 //! * An identity holds at most ONE user of a provider — a provider's user is one federated
 //!   person and an identity stands for one account — so a join that would leave the surviving
 //!   identity holding two users of one provider cannot be made
@@ -69,9 +76,10 @@ impl PresentedLoginsRefusal {
 /// written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PresentedLoginsLink {
-    /// The identity that stands for the account: the one the request NAMED, or the one the
-    /// first presented entry resolves to. `None` where the request names no identity and no
-    /// presented login resolves one — the call that MINTS an identity.
+    /// The identity that stands for the account: the one the presented logins resolve to, or
+    /// the one the request NAMED where they resolve none or resolve it. `None` where the
+    /// request names no identity and no presented login resolves one — the call that MINTS an
+    /// identity.
     pub identity_id: Option<String>,
     /// The identities the account is reached through TODAY that this call joins into
     /// [`Self::identity_id`], in the stable order the entries that resolved them were
@@ -83,6 +91,29 @@ pub struct PresentedLoginsLink {
     /// emulator's own ceiling on an identity's providers over the whole of what the call would
     /// leave linked.
     pub absorbed_providers: Vec<String>,
+}
+
+impl PresentedLoginsLink {
+    /// The identity a call that NAMED `named` is answered for, and writes its logins against:
+    /// the identity that stands for the account where THIS call joined the named one into it,
+    /// and `named` itself otherwise.
+    ///
+    /// A call is answered for the identity it named — that identity is the account, whatever
+    /// else the pool holds, and a record an earlier merge left behind still answers for itself
+    /// ([`super::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::canonical_identity`]
+    /// redirects the pool's login INDEX, not the identity a caller addressed). The one call
+    /// that answers another identity is the one whose own join absorbed the identity named,
+    /// which is the guest a sign-in replaces: "Note that the IdentityId returned may not match
+    /// the one passed on input" (`GetOpenIdTokenResponse$IdentityId`, this service's model).
+    #[must_use]
+    pub fn answered_for(&self, named: &str) -> String {
+        match &self.identity_id {
+            Some(standing) if self.merged_away.iter().any(|joined| joined == named) => {
+                standing.clone()
+            }
+            _ => named.to_string(),
+        }
+    }
 }
 
 impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
@@ -102,7 +133,7 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
         provider: &str,
         login: &str,
     ) -> Option<String> {
-        if provider == COGNITO_IDENTITY_LOGIN_PROVIDER {
+        if names_cognito_identity_provider(provider) {
             return None;
         }
         self.linked_identity(identity_pool_id, provider, login)
@@ -129,11 +160,12 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
     ///
     /// `named_identity` is the `IdentityId` the request addressed, for an operation that takes
     /// one (`GetOpenIdToken`, `GetCredentialsForIdentity`), and `None` for the one that
-    /// resolves the account from the logins alone (`GetId`). The identity named is the one the
-    /// call is answered for, so it is the identity the others are joined INTO; every caller has
-    /// already decided that a login of it was presented, which is what authorizes the call for
-    /// that identity in the first place
-    /// ([`Self::refuse_login_authorized_call`]).
+    /// resolves the account from the logins alone (`GetId`). Every caller has already decided
+    /// that a login of the identity named was presented, or that the identity is a guest no
+    /// login has ever reached, which is what authorizes the call for it in the first place
+    /// ([`Self::refuse_login_authorized_call`]); WHICH of the identities reached stands for the
+    /// account afterwards is decided here (see the module docs), and that is the identity the
+    /// call is answered for.
     pub fn presented_logins_link(
         &self,
         pool: &IdentityPool,
@@ -159,21 +191,50 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
             }
         }
 
-        let standing_for = named_identity
-            .map(|named| self.canonical_identity(named))
-            .or_else(|| resolved.first().cloned());
+        let named = named_identity.map(|named| self.canonical_identity(named));
+        // WHICH identity stands for the account. A login the pool has indexed names the
+        // identity it was indexed against, so an identity named beside it that holds NO login
+        // of its own — a guest, the identity a client was given before it signed in — is a
+        // second record of that one account: the identity holding the login is the one that
+        // stands, and the guest is joined into it, which is why the call answers an identity
+        // other than the one it was given ("Note that the IdentityId returned may not match the
+        // one passed on input", `GetOpenIdTokenResponse$IdentityId`, this service's model).
+        //
+        // An identity the pool HAS indexed a login against stands for itself: it is an account
+        // of its own, so the identities the presented logins also reach are joined into IT, and
+        // so does the identity named by a call whose logins reach no identity at all, which is
+        // the call that links a newcomer to the identity it named.
+        let absorbed_guest = named.as_ref().is_some_and(|named| {
+            !resolved.contains(named)
+                && self
+                    .pool_logins_of_identity(&pool.identity_pool_id, named)
+                    .is_empty()
+        });
+        let standing_for = match (&named, resolved.first()) {
+            (Some(_), Some(holder)) if absorbed_guest => Some(holder.clone()),
+            (Some(named), _) => Some(named.clone()),
+            (None, first) => first.cloned(),
+        };
         let Some(standing_for) = standing_for else {
             // No identity is named and no presented login resolves one: there is nothing to
             // join and nothing to conflict with — the call mints the account.
             return Ok(PresentedLoginsLink::default());
         };
 
+        // Every identity the account is reached through today: the ones the presented logins
+        // resolve, in the order their entries were considered, and the guest the call named,
+        // which the identity holding its logins absorbs.
+        let mut reached: Vec<String> = resolved.clone();
+        if let Some(named) = named.filter(|named| absorbed_guest && !reached.contains(named)) {
+            reached.push(named);
+        }
+
         let mut held = self.providers_held(pool, &standing_for);
         let mut link = PresentedLoginsLink {
             identity_id: Some(standing_for.clone()),
             ..PresentedLoginsLink::default()
         };
-        for joined in resolved.iter().filter(|resolved| **resolved != standing_for) {
+        for joined in reached.iter().filter(|reached| **reached != standing_for) {
             let its = self.providers_held(pool, joined);
             // Both sides are identities the pool HOLDS, so a provider they both hold a user of
             // is two users of it on one identity: the join is the one this pair cannot be made
@@ -215,7 +276,7 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
     pub fn indexable_presented_logins(logins: &HashMap<String, String>) -> Vec<(String, String)> {
         let mut indexable: Vec<(String, String)> = logins
             .iter()
-            .filter(|(provider, _)| provider.as_str() != COGNITO_IDENTITY_LOGIN_PROVIDER)
+            .filter(|(provider, _)| !names_cognito_identity_provider(provider))
             .map(|(provider, login)| (provider.clone(), login.clone()))
             .collect();
         indexable.sort();

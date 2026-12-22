@@ -44,7 +44,7 @@ use std::collections::HashMap;
 
 use super::{
     custom_role_arn_is_supported, IdentityPool, IdentityPoolRoles,
-    COGNITO_IDENTITY_LOGIN_PROVIDER, CUSTOM_ROLE_ARN_UNSUPPORTED_MESSAGE,
+    names_cognito_identity_provider, CUSTOM_ROLE_ARN_UNSUPPORTED_MESSAGE,
     NOT_A_COGNITO_TOKEN_MESSAGE,
 };
 
@@ -93,9 +93,14 @@ pub fn refuse_custom_role_arn(
     if custom_role_arn_is_supported(pool, roles, logins) {
         return None;
     }
-    Some(if logins.contains_key(COGNITO_IDENTITY_LOGIN_PROVIDER) {
-        CustomRoleArnRefusal::NoProviderToken
-    } else {
-        CustomRoleArnRefusal::Unsupported
-    })
+    Some(
+        if logins
+            .keys()
+            .any(|provider_name| names_cognito_identity_provider(provider_name))
+        {
+            CustomRoleArnRefusal::NoProviderToken
+        } else {
+            CustomRoleArnRefusal::Unsupported
+        },
+    )
 }

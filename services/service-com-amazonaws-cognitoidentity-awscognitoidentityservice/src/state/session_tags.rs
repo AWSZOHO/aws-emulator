@@ -124,7 +124,7 @@ impl ComAmazonawsCognitoidentityAwscognitoidentityserviceState {
                 })
                 .collect();
         }
-        if provider != COGNITO_IDENTITY_LOGIN_PROVIDER {
+        if !names_cognito_identity_provider(provider) {
             return Vec::new();
         }
         self.open_id_tokens

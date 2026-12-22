@@ -537,7 +537,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
                 )
                 .into());
             }
-            let providers: Vec<String> = logins.keys().cloned().collect();
+            // WHAT AUTHENTICATED the identity this exchange is made for, which is what makes
+            // it an authenticated or an unauthenticated one: a `Logins` entry made under this
+            // service's own provider name carries a token THIS pool minted, and what
+            // authenticated the identity the token names is what that token's own issuance
+            // recorded — nothing at all for a token minted for a guest, whose `amr` names the
+            // unauthenticated method alone. So presenting such a token back does not promote
+            // the identity: the flow it stands for is the flow its issuance was made in
+            // ([`crate::state::ComAmazonawsCognitoidentityAwscognitoidentityserviceState::exchange_is_authenticated`]).
+            let authenticated = store.exchange_is_authenticated(&logins, now);
             // The logins this exchange presents name ONE account — the identity it is made
             // for — so an identity the pool ALSO reaches through one of them is joined into
             // it, and the combination no single identity can hold is refused with the
@@ -560,6 +568,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
                     )
                 }
             };
+            // The identity this exchange is FOR: the one the request named, unless this
+            // call's own join absorbed it into the identity that already holds the logins
+            // presented — the guest a sign-in replaces — in which case the session, and the
+            // `IdentityId` answered beside it, are that identity's
+            // ([`crate::state::PresentedLoginsLink::answered_for`]).
+            let vended_for = link.answered_for(&input.identity_id);
             // The stores the implicit link grows carry THIS emulator's own ceilings
             // (`crate::state`), read over what the link would leave stored and checked here,
             // before anything is vended or written. The operation models no limit error, so an
@@ -584,14 +598,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
             linked_after.extend(link.absorbed_providers.iter().cloned());
             linked_after.sort();
             linked_after.dedup();
-            if store.identity_providers_would_overflow(&input.identity_id, &linked_after) {
+            if store.identity_providers_would_overflow(&vended_for, &linked_after) {
                 return Err(GetCredentialsForIdentityErrorModeled::TooManyRequestsException(
                     TooManyRequestsException {
                         message: Some(format!(
                             "The maximum number of linked login providers ({}) for the identity \
-                             '{}' has been reached.",
-                            crate::state::MAX_LOGIN_PROVIDERS_PER_IDENTITY,
-                            input.identity_id
+                             '{vended_for}' has been reached.",
+                            crate::state::MAX_LOGIN_PROVIDERS_PER_IDENTITY
                         )),
                     },
                 )
@@ -718,7 +731,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
                             .and_then(|configured| configured.role_for(true))
                             .map(ToString::to_string),
                         MappedRole::Unmapped => configured
-                            .and_then(|configured| configured.role_for(!providers.is_empty()))
+                            .and_then(|configured| configured.role_for(authenticated))
                             .map(ToString::to_string),
                     }
                 }
@@ -740,7 +753,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
                 methods,
                 role_arn,
                 requested_tags,
-                unauthenticated: logins.is_empty(),
+                unauthenticated: !authenticated,
+                vended_for,
             }
         };
 
@@ -764,7 +778,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
         // cannot name two different identities.
         let web_identity = crate::state::vended_web_identity(
             &resolved.identity_pool_id,
-            &input.identity_id,
+            &resolved.vended_for,
             &resolved.methods,
         );
         // The assume this vend makes is a TAGGED one where the pool maps principal tags for
@@ -840,7 +854,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
                 role: &role,
                 session: &vended,
                 identity_pool_id: &resolved.identity_pool_id,
-                identity_id: &input.identity_id,
+                identity_id: &resolved.vended_for,
                 // The Region the vend was served in is the POOL's own, which its
                 // `REGION:GUID` id carries: `GetCredentialsForIdentity` is modelled
                 // `@optionalAuth` and a client calls it with no credential scope at
@@ -878,13 +892,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
                     store.merge_identity_into(
                         &resolved.identity_pool_id,
                         merged_away,
-                        &input.identity_id,
+                        &resolved.vended_for,
                         now,
                     );
                 }
                 store.link_presented_logins(
                     &resolved.identity_pool_id,
-                    &input.identity_id,
+                    &resolved.vended_for,
                     &logins,
                     now,
                 );
@@ -892,7 +906,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
         }
 
         Ok(GetCredentialsForIdentityOutput {
-            identity_id: Some(input.identity_id.clone()),
+            identity_id: Some(resolved.vended_for.clone()),
             credentials: Some(Credentials {
                 access_key_id: Some(vended.access_key_id),
                 secret_key: Some(vended.secret_key),
@@ -920,8 +934,14 @@ struct ResolvedVend {
     /// The session tags the assume asks to attach, in tag-key order: the principal tags the
     /// pool maps for the providers the presented logins were made under.
     requested_tags: Vec<(String, String)>,
-    /// Whether the exchange presented NO login at all, which is what makes it the
-    /// unauthenticated — guest — flow: the one this service scopes the session it vends
-    /// down ([`crate::state::vended_session_scope`]).
+    /// Whether the exchange was made in the UNAUTHENTICATED — guest — flow: the one this
+    /// service scopes the session it vends down
+    /// ([`crate::state::vended_session_scope`]). It is what AUTHENTICATED the identity that
+    /// decides it, so an exchange presenting a token this pool minted for a guest is a guest
+    /// exchange too.
     unauthenticated: bool,
+    /// The identity the session is vended FOR, which the exchange is answered with: the
+    /// identity the request named, and the one that absorbed it where this call's own join did
+    /// ([`crate::state::PresentedLoginsLink::answered_for`]).
+    vended_for: String,
 }

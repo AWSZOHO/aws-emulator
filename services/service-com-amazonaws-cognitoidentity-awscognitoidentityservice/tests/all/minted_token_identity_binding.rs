@@ -232,25 +232,30 @@ async fn a_minted_token_is_a_login_of_the_identity_it_was_minted_for_and_of_no_o
             Mint::Developer("backend-user-there"),
         ),
     ];
-    let mut tokens: Vec<(&str, &str, String, String)> = Vec::new();
+    let mut tokens: Vec<(&str, &str, String, String, bool)> = Vec::new();
     for (case, pool_id, how) in &minted {
         let (identity_id, token) =
             mint(&emulator, case, pool_id, developer_provider, how).await;
-        tokens.push((case, pool_id, identity_id, token));
+        // Whether a login has ever been LINKED to the identity, which is what decides the
+        // sentence a refusal below carries: an anonymous identity is reached by its id alone.
+        let linked = !matches!(how, Mint::Anonymous);
+        tokens.push((case, pool_id, identity_id, token, linked));
     }
 
     // ANOTHER identity's token is refused for it — every pair of the table, which spans
     // two identities of one pool as well as two of different pools. Which sentence the
-    // refusal carries follows the pool the token is read against: a token of the addressed
-    // pool is a token of it that does not match the identity, and a token of any other pool
-    // is no token of the addressed pool at all.
-    for (identity_case, identity_pool, identity_id, _) in &tokens {
-        for (token_case, token_pool, token_identity, token) in &tokens {
+    // refusal carries follows what the request named: a token of ANOTHER pool is no token of
+    // the addressed pool at all, and a token of the addressed pool is a token of it that does
+    // not match the identity — reported as the incomplete login LIST it is for an identity a
+    // login has been linked to, and as the token it is not for an identity no login has ever
+    // reached, which has no login list to be incomplete.
+    for (identity_case, identity_pool, identity_id, _, linked) in &tokens {
+        for (token_case, token_pool, token_identity, token, _) in &tokens {
             if token_identity == identity_id {
                 continue;
             }
             let case = format!("{identity_case:?} presenting the token of {token_case:?}");
-            let expected = if token_pool == identity_pool {
+            let expected = if token_pool == identity_pool && *linked {
                 UNMATCHED_LOGINS_MESSAGE
             } else {
                 NOT_A_COGNITO_TOKEN_MESSAGE
@@ -264,7 +269,7 @@ async fn a_minted_token_is_a_login_of_the_identity_it_was_minted_for_and_of_no_o
     // The refusals cost the tokens nothing: each is still the login of its own identity, so
     // its OWN token is exchanged for every identity, whichever way it was minted and
     // whichever pool it belongs to.
-    for (case, _, identity_id, token) in &tokens {
+    for (case, _, identity_id, token, _) in &tokens {
         let logins = json!({COGNITO_IDENTITY_PROVIDER: token});
         let (status, body) = exchange(&emulator, identity_id, &logins).await;
         assert_served(
