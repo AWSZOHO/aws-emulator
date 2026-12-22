@@ -79,7 +79,10 @@
 //! * `StartTime` (TStamp) — The start time in UTC of the scheduled actions to retrieve. Only
 //!   active scheduled actions that have invocations after this time are retrieved.
 //! * `TargetActionType` (ScheduledActionTypeValues, one of: PauseCluster | ResizeCluster |
-//!   ResumeCluster) — The type of the scheduled actions to retrieve.
+//!   ResumeCluster, and RestoreFromClusterSnapshot | DeleteCluster |
+//!   ModifyClusterParameterGroup | CreateCluster from `smithy-model/local-additions.json`,
+//!   this crate's overlay model — see `smithy-model/LOCAL-ADDITIONS.md`) — The type of the
+//!   scheduled actions to retrieve.
 //!
 //! ## Output
 //!

@@ -145,6 +145,62 @@
       }
     },
     "com.amazonaws.redshift#RevisionTarget": { "type": "structure", "members": {} },
+    "com.amazonaws.redshift#DescribeScheduledActionsMessage": {
+      "type": "structure",
+      "members": {
+        "ScheduledActionName": { "target": "com.amazonaws.redshift#String" },
+        "TargetActionType": { "target": "com.amazonaws.redshift#ScheduledActionTypeValues" },
+        "StartTime": { "target": "com.amazonaws.redshift#TStamp" },
+        "EndTime": { "target": "com.amazonaws.redshift#TStamp" },
+        "Active": { "target": "com.amazonaws.redshift#BooleanOptional" },
+        "Filters": { "target": "com.amazonaws.redshift#ScheduledActionFilterList" },
+        "Marker": { "target": "com.amazonaws.redshift#String" },
+        "MaxRecords": { "target": "com.amazonaws.redshift#IntegerOptional" }
+      }
+    },
+    "com.amazonaws.redshift#ScheduledActionTypeValues": {
+      "type": "enum",
+      "members": {
+        "RESIZE_CLUSTER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ResizeCluster" }
+        },
+        "PAUSE_CLUSTER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PauseCluster" }
+        },
+        "RESUME_CLUSTER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ResumeCluster" }
+        },
+        "RESTORE_FROM_CLUSTER_SNAPSHOT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RestoreFromClusterSnapshot" }
+        },
+        "DELETE_CLUSTER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DeleteCluster" }
+        },
+        "MODIFY_CLUSTER_PARAMETER_GROUP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ModifyClusterParameterGroup" }
+        },
+        "CREATE_CLUSTER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CreateCluster" }
+        }
+      }
+    },
+    "com.amazonaws.redshift#ScheduledActionFilterList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.redshift#ScheduledActionFilter",
+        "traits": { "smithy.api#xmlName": "ScheduledActionFilter" }
+      }
+    },
+    "com.amazonaws.redshift#ScheduledActionFilter": { "type": "structure", "members": {} },
+    "com.amazonaws.redshift#BooleanOptional": { "type": "boolean" },
+    "com.amazonaws.redshift#IntegerOptional": { "type": "integer" },
     "com.amazonaws.redshift#String": {
       "type": "string",
       "traits": { "smithy.api#length": { "min": 0, "max": 2147483647 } }

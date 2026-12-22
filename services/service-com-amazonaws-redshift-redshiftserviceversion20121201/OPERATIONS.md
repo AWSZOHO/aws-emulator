@@ -583,7 +583,7 @@ contents — read that shape in the model above when you need its own members.
 ## DescribeScheduledActions
 
 - **Traits:** @paginated(inputToken=Marker, outputToken=Marker, items=ScheduledActions)
-- **Input:** `ScheduledActionName` (string, len 0..2147483647), `TargetActionType` (ScheduledActionTypeValues, one of: PauseCluster | ResizeCluster | ResumeCluster), `StartTime` (timestamp), `EndTime` (timestamp), `Active` (boolean), `Filters` (list<ScheduledActionFilter>), `Marker` (string, len 0..2147483647), `MaxRecords` (integer)
+- **Input:** `ScheduledActionName` (string, len 0..2147483647), `TargetActionType` (ScheduledActionTypeValues, one of: PauseCluster | ResizeCluster | ResumeCluster, and RestoreFromClusterSnapshot | DeleteCluster | ModifyClusterParameterGroup | CreateCluster from `smithy-model/local-additions.json`), `StartTime` (timestamp), `EndTime` (timestamp), `Active` (boolean), `Filters` (list<ScheduledActionFilter>), `Marker` (string, len 0..2147483647), `MaxRecords` (integer)
 - **Output:** `Marker` (string, len 0..2147483647), `ScheduledActions` (list<ScheduledAction>)
 - **Errors:** `ScheduledActionNotFoundFault (HTTP 400)`, `UnauthorizedOperation (HTTP 400)`
 

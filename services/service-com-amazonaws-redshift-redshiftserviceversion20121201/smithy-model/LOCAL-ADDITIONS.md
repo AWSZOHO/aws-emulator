@@ -139,3 +139,48 @@ pins this overlay against the snapshot the same way.
 `tests/all/logging_status_reported_members.rs` pins the member on the wire, over a
 table of bucket-policy forms and destinations, and pins this overlay against the
 snapshot the same way.
+
+## `ScheduledActionTypeValues`' wider value set
+
+- **What AWS does**: `DescribeScheduledActions` admits seven values at
+  `TargetActionType` — a request naming one AWS accepts but the snapshot does not
+  declare is SERVED, narrowing the list to the actions of that type, which is an
+  empty page when the account holds none. A request naming a value outside the
+  type is refused with the constraint clause `Member must satisfy enum value set:
+  [PauseCluster, RestoreFromClusterSnapshot, ResizeCluster, ResumeCluster,
+  DeleteCluster, ModifyClusterParameterGroup, CreateCluster]` — the service's own
+  statement of the values that type admits.
+- **What the snapshot declares**:
+  `com.amazonaws.redshift#ScheduledActionTypeValues` with `ResizeCluster`,
+  `PauseCluster` and `ResumeCluster` only — one value per member of
+  `ScheduledActionType`, the union a scheduled action's own target action is — so
+  a read filtered by any of the other four would be refused as a value outside the
+  type, and the refusal of any other value would state a set short of what the
+  service admits.
+- **Where it is declared**: `src/ops/types/describe_scheduled_actions_types.rs`,
+  whose `DescribeScheduledActionsInput` is the one type this request is read into
+  and the schema the boundary walk validates it against. It names
+  `local-additions.json` as the model it is generated from, which restates the
+  eight modelled members — with their own targets, so every scalar's type and the
+  filter list's item element name are captured exactly as the snapshot spells them
+  — and declares the type with the four values beside the snapshot's three. The
+  value catalogue the input is validated against is
+  `ADMITTED_SCHEDULED_ACTION_TYPES`, beside the declaration.
+- **What else is in the overlay**: only the shapes those members target, and only
+  as much of each as codegen reads — `BooleanOptional` and `IntegerOptional` as
+  the scalars they are, `ScheduledActionFilterList` with its item target and
+  `@xmlName`, and `ScheduledActionFilter` as a structure whose members are
+  resolved through the Rust field's type. `ScheduledActionType`, the union a
+  scheduled action's target action is, is a different shape and stays declared
+  from the snapshot: it carries one member per operation the SCHEDULER runs, which
+  is the three, not the seven a read may filter by.
+- **Where the ORDER comes from**: `src/service/stated_enum_value_sets.rs`, where
+  every value-set order of this service lives. The order a refusal lists a set in
+  is not a property of the model, so it is not in the overlay.
+
+`tests/all/published_enum_value_sets.rs` pins both halves: every admitted value on
+the wire, served and narrowing the list rather than refused; the order the refusal
+of a value outside the type lists the whole set in; and this overlay against the
+snapshot, where every value the snapshot declares must stay admitted and exactly
+four may be added. If the snapshot is ever refreshed with them, that suite fails —
+and the local declaration should then give way to the modelled shape.

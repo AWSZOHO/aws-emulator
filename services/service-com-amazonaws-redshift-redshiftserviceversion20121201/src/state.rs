@@ -1402,9 +1402,12 @@ pub enum ClusterNotFoundWording {
     /// registration pair, `RegisterNamespace` and `DeregisterNamespace`, answer,
     /// and what `PauseCluster` is recorded answering.
     IdentifierCannotBeFound,
-    /// `The cluster <ClusterIdentifier> was not found.` — what the reserved-node
-    /// exchange operations answer (reached through
-    /// [`exchange_cluster_not_found_message`]).
+    /// `The cluster <ClusterIdentifier> was not found.` — what the operations
+    /// that PLAN work from a source answer: the reserved-node exchange operations
+    /// (reached through [`exchange_cluster_not_found_message`]) and
+    /// `DescribeNodeConfigurationOptions`, the same family that words a missing
+    /// snapshot with
+    /// [`ClusterSnapshotNotFoundWording::SnapshotNotFoundThenIdentifier`].
     TheClusterWasNotFound,
     /// `The specified cluster identifier can't be found.` — what the endpoint
     /// AUTHORIZATION operations (`AuthorizeEndpointAccess`,

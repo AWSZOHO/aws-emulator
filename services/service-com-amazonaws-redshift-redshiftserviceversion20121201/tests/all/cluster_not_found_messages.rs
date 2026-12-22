@@ -23,7 +23,8 @@
 //! rotation, a table restore, a snapshot-schedule change, the partner
 //! integration and custom domain association families,
 //! including the two that name their cluster through a member other than
-//! `ClusterIdentifier`)
+//! `ClusterIdentifier`, and the two that PLAN work from a source rather than act
+//! on the cluster)
 //! and the identifier (its spelling, both documented length bounds, its case,
 //! one character off a stored name, and a cluster this account created and then
 //! deleted).
@@ -55,6 +56,8 @@ enum Wording {
     /// `Cluster '<ClusterIdentifier>' not found.` — the same sentence as
     /// [`Wording::IdentifierThenNotFound`] with the identifier SINGLE-QUOTED.
     QuotedIdentifierThenNotFound,
+    /// `The cluster <ClusterIdentifier> was not found.`
+    TheClusterWasNotFound,
 }
 
 /// The message `wording` words about `cluster_identifier`.
@@ -67,6 +70,9 @@ fn sentence(wording: Wording, cluster_identifier: &str) -> String {
         }
         Wording::QuotedIdentifierThenNotFound => {
             format!("Cluster '{cluster_identifier}' not found.")
+        }
+        Wording::TheClusterWasNotFound => {
+            format!("The cluster {cluster_identifier} was not found.")
         }
     }
 }
@@ -215,6 +221,15 @@ fn namespace_change(identifier: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// The operations that PLAN work from a source rather than act on the cluster
+/// itself name the action they are planning, and nothing else about the cluster.
+fn node_configuration_options(identifier: &str) -> Vec<(String, String)> {
+    vec![
+        pair("ClusterIdentifier", identifier),
+        pair("ActionType", "resize-cluster"),
+    ]
+}
+
 /// Every operation this suite holds to the rule, with the sentence each one
 /// answers.
 fn operations() -> Vec<OperationCase> {
@@ -348,6 +363,16 @@ fn operations() -> Vec<OperationCase> {
             "DeleteCluster",
             delete_cluster as Request,
             Wording::IdentifierThenNotFound,
+        ),
+        (
+            "DescribeNodeConfigurationOptions",
+            node_configuration_options as Request,
+            Wording::TheClusterWasNotFound,
+        ),
+        (
+            "GetReservedNodeExchangeConfigurationOptions",
+            node_configuration_options as Request,
+            Wording::TheClusterWasNotFound,
         ),
     ]
 }

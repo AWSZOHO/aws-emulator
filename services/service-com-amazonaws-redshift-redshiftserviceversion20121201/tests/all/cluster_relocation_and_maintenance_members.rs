@@ -501,8 +501,13 @@ fn the_overlay_restates_the_snapshots_cluster_shape() {
 
     // Every OTHER shape the overlay restates keeps the snapshot's type, and a
     // list keeps the item target and `@xmlName` the awsQuery writer reads off it.
+    // `Cluster` is excluded because it is the shape this test is ABOUT, and
+    // `ScheduledActionTypeValues` because the overlay widens its value set on
+    // purpose — the service admits more values than the snapshot declares, which
+    // `crate::published_enum_value_sets` pins against the snapshot instead.
     for (name, restated) in overlay.iter().filter(|(name, _)| {
         *name != "com.amazonaws.redshift#Cluster"
+            && *name != "com.amazonaws.redshift#ScheduledActionTypeValues"
     }) {
         let declared = snapshot
             .get(name)

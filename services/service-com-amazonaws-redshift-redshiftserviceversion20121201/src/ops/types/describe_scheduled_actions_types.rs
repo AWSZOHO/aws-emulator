@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-redshift-redshiftserviceversion20121201.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshift#DescribeScheduledActionsMessage")]
+// `TargetActionType` names a `ScheduledActionTypeValues`, whose value set on the
+// wire is wider than the model snapshot declares, so THIS input is declared from
+// the overlay model beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`).
+// Everything else about the declaration — the member list, the targets, the
+// schema the boundary walk validates against — is generated exactly as it is for
+// a shape declared from the snapshot.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.redshift#DescribeScheduledActionsMessage",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeScheduledActionsInput {
     pub scheduled_action_name: Option<String>,
@@ -23,6 +32,25 @@ pub struct DescribeScheduledActionsInput {
     pub marker: Option<String>,
     pub max_records: Option<i32>,
 }
+
+/// The `ScheduledActionTypeValues` a request may name, which is what the schema
+/// above validates `TargetActionType` against.
+///
+/// Source: the `ScheduledActionTypeValues` declaration in
+/// `smithy-model/local-additions.json`, this crate's overlay model (see
+/// `smithy-model/LOCAL-ADDITIONS.md`) — the snapshot declares only the three the
+/// scheduler's own `ScheduledActionType` carries a member for. Written in the
+/// order the overlay declares them; the order a REFUSAL lists them in is this
+/// service's own and lives in `crate::service::stated_enum_value_sets`.
+pub const ADMITTED_SCHEDULED_ACTION_TYPES: &[&str] = &[
+    "ResizeCluster",
+    "PauseCluster",
+    "ResumeCluster",
+    "RestoreFromClusterSnapshot",
+    "DeleteCluster",
+    "ModifyClusterParameterGroup",
+    "CreateCluster",
+];
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#ScheduledActionFilter")]
 #[derive(Debug, Clone, Default)]

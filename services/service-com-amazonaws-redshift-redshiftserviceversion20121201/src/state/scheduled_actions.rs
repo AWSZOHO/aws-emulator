@@ -298,9 +298,12 @@ pub const SCHEDULED_ACTION_FILTER_IAM_ROLE: &str = "iam-role";
 /// are named by, in the order the `ScheduledActionType` shape declares its
 /// members.
 ///
-/// Source: `smithy_query(query="shape", shape="ScheduledActionTypeValues")` —
-/// `ResizeCluster`, `PauseCluster`, `ResumeCluster` — which is the same set
-/// `ScheduledActionType` carries one member per.
+/// Source: `smithy_query(query="shape", shape="ScheduledActionType")` — the union
+/// a target action IS carries one member per operation the scheduler runs:
+/// `ResizeCluster`, `PauseCluster`, `ResumeCluster`. A READ may filter by a wider
+/// set of types (`crate::ops::types::ADMITTED_SCHEDULED_ACTION_TYPES`); these are
+/// the ones a stored action can trigger, so a filter naming any other selects
+/// nothing.
 pub const SCHEDULED_ACTION_TARGETS: [&str; 3] = ["ResizeCluster", "PauseCluster", "ResumeCluster"];
 
 /// Which operation a `TargetAction` triggers and which cluster it names, or

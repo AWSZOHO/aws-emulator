@@ -20,7 +20,10 @@
 //! order, and a type this service pins no order of is stated as the model
 //! declares it.
 
-use crate::ops::types::SOURCE_TYPE_VALUES;
+use crate::ops::types::{
+    ACTION_TYPE_VALUES, ADMITTED_SCHEDULED_ACTION_TYPES, DATA_SHARE_STATUS_FOR_PRODUCER_VALUES,
+    SOURCE_TYPE_VALUES, USAGE_LIMIT_BREACH_ACTION_VALUES,
+};
 use service_common::validation_message::{in_stated_enum_order, StatedEnumValueSets};
 use smithy_server_runtime::Refusal;
 
@@ -36,13 +39,68 @@ const SOURCE_TYPE_STATED: &[&str] = &[
     "cluster",
 ];
 
+/// `com.amazonaws.redshift#ScheduledActionTypeValues`' seven values in the order
+/// this service STATES them.
+///
+/// The SET is wider than the model snapshot declares and is carried by this
+/// crate's overlay model (`ADMITTED_SCHEDULED_ACTION_TYPES`, see
+/// `smithy-model/LOCAL-ADDITIONS.md`); the order here is this service's own, and
+/// is neither that declaration order nor a sort of it.
+const SCHEDULED_ACTION_TYPE_STATED: &[&str] = &[
+    "PauseCluster",
+    "RestoreFromClusterSnapshot",
+    "ResizeCluster",
+    "ResumeCluster",
+    "DeleteCluster",
+    "ModifyClusterParameterGroup",
+    "CreateCluster",
+];
+
+/// `com.amazonaws.redshift#ActionType`'s three values in the order this service
+/// STATES them, which is neither the model's declaration order
+/// (`smithy_query(query="shape", shape="ActionType")` reports `restore-cluster`,
+/// `recommend-node-config`, `resize-cluster`) nor a sort of it.
+const ACTION_TYPE_STATED: &[&str] = &["resize-cluster", "restore-cluster", "recommend-node-config"];
+
+/// `com.amazonaws.redshift#DataShareStatusForProducer`'s five values in the order
+/// this service STATES them, which is neither the model's declaration order
+/// (`smithy_query(query="shape", shape="DataShareStatusForProducer")` reports
+/// `AUTHORIZED` ahead of `PENDING_AUTHORIZATION`) nor a sort of it.
+const DATA_SHARE_STATUS_FOR_PRODUCER_STATED: &[&str] = &[
+    "ACTIVE",
+    "PENDING_AUTHORIZATION",
+    "AUTHORIZED",
+    "DEAUTHORIZED",
+    "REJECTED",
+];
+
+/// `com.amazonaws.redshift#UsageLimitBreachAction`'s three values in the order
+/// this service STATES them, which is neither the model's declaration order
+/// (`smithy_query(query="shape", shape="UsageLimitBreachAction")` reports `log`,
+/// `emit-metric`, `disable`) nor a sort of it.
+const USAGE_LIMIT_BREACH_ACTION_STATED: &[&str] = &["log", "disable", "emit-metric"];
+
 /// Every enumerated type this service publishes an order for.
 ///
 /// One row per type whose stated order is known to differ from the order it
 /// reaches a clause in; a value set absent from this table is stated as the model
 /// declares it, because this service has shown no other order for it.
-const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> =
-    &[(SOURCE_TYPE_VALUES, SOURCE_TYPE_STATED)];
+const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[
+    (SOURCE_TYPE_VALUES, SOURCE_TYPE_STATED),
+    (
+        ADMITTED_SCHEDULED_ACTION_TYPES,
+        SCHEDULED_ACTION_TYPE_STATED,
+    ),
+    (ACTION_TYPE_VALUES, ACTION_TYPE_STATED),
+    (
+        DATA_SHARE_STATUS_FOR_PRODUCER_VALUES,
+        DATA_SHARE_STATUS_FOR_PRODUCER_STATED,
+    ),
+    (
+        USAGE_LIMIT_BREACH_ACTION_VALUES,
+        USAGE_LIMIT_BREACH_ACTION_STATED,
+    ),
+];
 
 /// `refusal` with every enum value set stated in the order this service lists it
 /// ([`STATED_ENUM_VALUE_SETS`]); every other violation, every set no order is
