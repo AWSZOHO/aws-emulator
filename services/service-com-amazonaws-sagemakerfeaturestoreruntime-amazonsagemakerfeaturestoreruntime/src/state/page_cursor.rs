@@ -32,10 +32,16 @@
 //! group names nothing in that group's listing and does not decode, exactly as a token
 //! this service never issued does not. Both are refused the one way a cursor can be
 //! refused ([`INVALID_TOKEN_MESSAGE`]), so a token is never a cross-group read primitive.
+//! The group is bound as the GROUP and not as the name it answers to ([`ListingScope`]):
+//! a name is only lent to a feature group, so a token minted while one group held the name
+//! is a cursor of no listing once the name has moved on to a group created later.
 
 use ::sha2::{Digest, Sha256};
 
 use super::{FeatureGroupStore, StoredRecord};
+
+/// Which feature group of a name a listing belonged to, as the shared directory mints it.
+type FeatureGroupIncarnation = ::service_common::feature_store_groups::FeatureGroupIncarnation;
 
 /// The modelled maximum length of a `ListRecords` page token.
 ///
@@ -88,6 +94,43 @@ const _: () = assert!(
         && KEY_LENGTH + 6 + 3 * DIGEST_LENGTH + MAX_PREFIX_BYTES <= MAX_PAYLOAD_BYTES
 );
 
+/// The listing a page token is a position in: ONE feature group's ordered store.
+///
+/// A feature group's NAME is not that listing. A name is only ever LENT to a group, so the
+/// name a token was minted under can belong to a feature group created later, which holds
+/// none of the records the token names and whose listing the cursor names no position in.
+/// So the scope carries WHICH feature group of that name the listing belonged to
+/// ([`FeatureGroupIncarnation`]) beside the name itself — the canonical name every spelling
+/// the modelled `FeatureGroupNameOrArn` admits resolves to, so the two spellings of one
+/// group resume one listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListingScope<'a> {
+    /// The feature group's own name, as its definition records it.
+    name: &'a str,
+    /// Which feature group of that name the listing belonged to.
+    incarnation: FeatureGroupIncarnation,
+}
+
+impl<'a> ListingScope<'a> {
+    /// The listing of the feature group `name` names in its `incarnation`.
+    pub fn new(name: &'a str, incarnation: FeatureGroupIncarnation) -> Self {
+        Self { name, incarnation }
+    }
+
+    /// The digest that binds a token to this listing and no other.
+    ///
+    /// A digest rather than the scope itself, so one bounded field carries a scope of any
+    /// length and the payload's arithmetic stays the arithmetic asserted above — and so no
+    /// character a name may hold can be read as a field separator. The incarnation is
+    /// rendered as decimal digits ahead of the name, so the pair has one reading whatever
+    /// the name is.
+    fn digest(&self) -> String {
+        ::hex::encode(Sha256::digest(
+            format!("{}:{}", self.incarnation, self.name).as_bytes(),
+        ))
+    }
+}
+
 /// Where a page of record identifiers resumes.
 ///
 /// Built by the store itself ([`FeatureGroupStore::page_identifiers`]) and read back from
@@ -132,9 +175,9 @@ impl PageCursor {
     /// server state, and — because the only unbounded field is cut to [`MAX_PREFIX_BYTES`] —
     /// never longer than [`MAX_NEXT_TOKEN_LENGTH`], whatever the identifier it resumes at
     /// and whatever the listing it belongs to is called.
-    pub fn encode(&self, scope: &str) -> String {
+    pub fn encode(&self, scope: ListingScope<'_>) -> String {
         let key = page_token_key();
-        let scope = scope_digest(scope);
+        let scope = scope.digest();
         let payload = match &self.truncated {
             None => format!("{key:016x}:{scope}:{WHOLE_FORM}:{}", self.resume_at),
             Some(truncated) => format!(
@@ -152,17 +195,15 @@ impl PageCursor {
     ///
     /// The scope is part of what a token has to match, so a cursor issued for one feature
     /// group yields nothing when it arrives on another: a page token is a position in the
-    /// store of the group that issued it and names no position in any other.
-    pub fn decode(token: &str, scope: &str) -> Option<Self> {
+    /// store of the group that issued it and names no position in any other, a feature
+    /// group created later under the same name included.
+    pub fn decode(token: &str, scope: ListingScope<'_>) -> Option<Self> {
         if token.len() > MAX_NEXT_TOKEN_LENGTH {
             return None;
         }
         let payload = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-        let fields = payload.strip_prefix(&format!(
-            "{:016x}:{}:",
-            page_token_key(),
-            scope_digest(scope)
-        ))?;
+        let fields =
+            payload.strip_prefix(&format!("{:016x}:{}:", page_token_key(), scope.digest()))?;
         match fields.split_once(':')? {
             (WHOLE_FORM, identifier) => Some(Self {
                 resume_at: identifier.to_owned(),
@@ -317,15 +358,6 @@ fn listable(record: &StoredRecord, include_soft_deleted: bool) -> bool {
 /// maintained SHA-256 implementation.
 fn identifier_digest(identifier: &str) -> String {
     ::hex::encode(Sha256::digest(identifier.as_bytes()))
-}
-
-/// The digest that binds a token to the listing it was issued for.
-///
-/// A digest rather than the scope itself, so one bounded field carries a scope of any
-/// length and the payload's arithmetic stays the arithmetic asserted above — and so no
-/// character a scope may hold can be read as a field separator.
-fn scope_digest(scope: &str) -> String {
-    ::hex::encode(Sha256::digest(scope.as_bytes()))
 }
 
 /// Whether one field of a decoded payload is a digest this module could have written.

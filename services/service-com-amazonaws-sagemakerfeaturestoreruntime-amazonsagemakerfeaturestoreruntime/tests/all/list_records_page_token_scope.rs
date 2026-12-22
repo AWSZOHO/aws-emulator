@@ -3,12 +3,14 @@
 //! What `ListRecords` does with a `NextToken`, and which listing a token belongs to.
 //!
 //! RULE: a `NextToken` is a cursor of the ONE listing that issued it — the feature group
-//! the page was listed from — so a token that is not a cursor of the listing it arrives on
-//! names no page: a token the service never issued and a token issued for another feature
-//! group are alike refused with HTTP 400, the modelled `ValidationError` error code and
-//! the message `Invalid pagination token`, while a token that IS a cursor of this listing
-//! resumes it with exactly the records the earlier page did not return, however the group
-//! is spelled and whatever page size the resuming call asks for.
+//! the page was listed from, that GROUP and not the name it answers to — so a token that is
+//! not a cursor of the listing it arrives on names no page: a token the service never
+//! issued, a token issued for another feature group and a token issued for the feature
+//! group that held this name before it was deleted and lent again are alike refused with
+//! HTTP 400, the modelled `ValidationError` error code and the message
+//! `Invalid pagination token`, while a token that IS a cursor of this listing resumes it
+//! with exactly the records the earlier page did not return, however the group is spelled
+//! and whatever page size the resuming call asks for.
 //!
 //! Every case goes through the real front door — the multi-service router, the restJson1
 //! protocol, the modelled constraint validation — so what is asserted is the wire
@@ -80,6 +82,16 @@ impl Emulator {
                 default_ttl_seconds: None,
                 creation_failed: false,
             });
+    }
+
+    /// Delete a feature group the way the control plane's `DeleteFeatureGroup` does: by
+    /// forgetting its registration, which frees the name for a feature group created
+    /// afterwards — a different group, minted as a new incarnation.
+    fn delete_feature_group(&self, name: &str) {
+        self.engine
+            .state::<FeatureGroupDirectory>()
+            .lock()
+            .forget(name);
     }
 
     async fn send(&self, method: &str, uri: &str, body: Option<Value>) -> (u16, Value) {
@@ -575,4 +587,181 @@ async fn a_token_resumes_the_listing_that_issued_it_whatever_the_spelling_and_pa
             );
         }
     }
+}
+
+/// The one feature group name the recreation cases lend out, delete and lend again.
+const LENT_NAME: &str = "orders";
+
+/// One row of the recreation table: what the first feature group of the name held and how
+/// much of it the page that minted the token returned, beside what the feature group
+/// created AFTERWARDS under that same name holds and how the stale token is replayed.
+struct Recreated {
+    case: &'static str,
+    /// The identifiers the first feature group of the name held.
+    before: Vec<String>,
+    /// How many of them the page that minted the token returned.
+    first_page_size: u64,
+    /// The identifiers the feature group created later under that name holds.
+    after: Vec<String>,
+    /// How the successor group is spelled when the stale token is replayed against it.
+    resumed_as: Spelling,
+    /// The page size that replay asks for.
+    resume_page_size: Option<u64>,
+}
+
+#[tokio::test]
+async fn a_token_of_a_deleted_group_resumes_no_listing_of_a_later_group_of_the_same_name() {
+    // The rows differ along what the rule generalises over: where the successor group's
+    // records sort against the identifier the stale cursor names (below it, above it,
+    // exactly the same identifiers, none at all), the form the cursor travels in (its
+    // identifier whole, or leading characters plus digests), the spelling the stale token
+    // is replayed under, and the page size the replay asks for.
+    let rows = vec![
+        Recreated {
+            case: "the successor holds one record below the cursor",
+            before: short_identifiers(100, 5),
+            first_page_size: 2,
+            after: short_identifiers(100, 1),
+            resumed_as: Spelling::Name,
+            resume_page_size: None,
+        },
+        Recreated {
+            case: "the successor holds the very identifiers the first group held",
+            before: short_identifiers(100, 4),
+            first_page_size: 1,
+            after: short_identifiers(100, 4),
+            resumed_as: Spelling::Arn,
+            resume_page_size: Some(2),
+        },
+        Recreated {
+            case: "the successor holds records only above the cursor",
+            before: short_identifiers(100, 4),
+            first_page_size: 2,
+            after: short_identifiers(900, 3),
+            resumed_as: Spelling::Name,
+            resume_page_size: Some(1),
+        },
+        Recreated {
+            case: "the successor holds no record at all",
+            before: short_identifiers(100, 3),
+            first_page_size: 1,
+            after: Vec::new(),
+            resumed_as: Spelling::Arn,
+            resume_page_size: Some(100),
+        },
+        Recreated {
+            case: "the cursor too long to carry its identifier whole",
+            before: long_identifiers(5_000, 3),
+            first_page_size: 1,
+            after: long_identifiers(5_000, 1),
+            resumed_as: Spelling::Name,
+            resume_page_size: Some(100),
+        },
+        Recreated {
+            case: "the cursor too long, the successor named by its ARN",
+            before: long_identifiers(5_000, 3),
+            first_page_size: 2,
+            after: long_identifiers(5_000, 3),
+            resumed_as: Spelling::Arn,
+            resume_page_size: None,
+        },
+    ];
+
+    for row in &rows {
+        let Recreated {
+            case,
+            before,
+            first_page_size,
+            after,
+            resumed_as,
+            resume_page_size,
+        } = row;
+        let emulator = Emulator::new();
+        emulator.seed(LENT_NAME, before).await;
+        let (_, token) = emulator
+            .page(LENT_NAME, Some(*first_page_size), None, case)
+            .await;
+        let token = token.unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a page of {first_page_size} of {} identifiers must leave a \
+                 NextToken, got none",
+                before.len()
+            )
+        });
+
+        // The name is handed back and lent again: a feature group created afterwards under
+        // it is another feature group, holding none of the first one's records.
+        emulator.delete_feature_group(LENT_NAME);
+        emulator.seed(LENT_NAME, after).await;
+
+        let (status, body) = emulator
+            .list_records(&resumed_as.of(LENT_NAME), *resume_page_size, Some(&token))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 for a token issued for the feature group that \
+             held this name before, got {status} with {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, VALIDATION_ERROR,
+            "case {case:?}: expected the modelled {VALIDATION_ERROR} error code, got \
+             {code:?} with {body}"
+        );
+        let actual = message(&body);
+        assert_eq!(
+            actual, INVALID_TOKEN,
+            "case {case:?}: expected the message {INVALID_TOKEN:?}, got {actual:?}"
+        );
+
+        // The successor group's own listing is whole: started afresh and paged through its
+        // OWN tokens, it serves every record it holds — including the ones a listing
+        // resumed at the stale cursor would have stepped over.
+        let mut listed = emulator.page_through(LENT_NAME, Some(1), None, case).await;
+        listed.sort();
+        let mut expected = after.clone();
+        expected.sort();
+        assert_eq!(
+            listed.len(),
+            expected.len(),
+            "case {case:?}: expected the successor group's {} identifiers, got {}",
+            expected.len(),
+            listed.len()
+        );
+        assert!(
+            listed == expected,
+            "case {case:?}: expected the successor group's own identifiers, got {} of \
+             lengths {:?}",
+            listed.len(),
+            listed.iter().map(String::len).collect::<Vec<usize>>()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_token_resumes_its_listing_when_the_group_s_definition_is_recorded_again() {
+    let case = "the definition registered again for the same feature group";
+    let emulator = Emulator::new();
+    let written = short_identifiers(100, 5);
+    emulator.seed(LENT_NAME, &written).await;
+    let (first, token) = emulator.page(LENT_NAME, Some(2), None, case).await;
+    let token = token.expect("a page of two of five identifiers leaves a NextToken");
+
+    // The control plane describing the SAME feature group afresh is not a new feature
+    // group: the name was never free, so the group's records — and the cursor into their
+    // listing — stand.
+    emulator.create_feature_group(LENT_NAME);
+
+    let rest = emulator
+        .page_through(LENT_NAME, Some(2), Some(token), case)
+        .await;
+    let mut ascending = written.clone();
+    ascending.sort();
+    let mut both = first.clone();
+    both.extend(rest.clone());
+    assert_eq!(
+        both, ascending,
+        "case {case:?}: expected the token to resume the listing of the group it was \
+         issued for, got first page {first:?} then {rest:?}"
+    );
 }
