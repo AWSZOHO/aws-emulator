@@ -112,6 +112,7 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         SNS_TOPIC_POLICY | SNS_TOPIC_INLINE_POLICY => Some(Provisioner::SnsTopicPolicy),
         SNS_SUBSCRIPTION => Some(Provisioner::SnsSubscription),
         FIS_EXPERIMENT_TEMPLATE => Some(Provisioner::FisExperimentTemplate),
+        FIS_TARGET_ACCOUNT_CONFIGURATION => Some(Provisioner::FisTargetAccountConfiguration),
         WAF_REGIONAL_IP_SET => Some(Provisioner::WafRegionalIpSet),
         WAFV2_WEB_ACL => Some(Provisioner::Wafv2WebAcl),
         WAFV2_RULE_GROUP => Some(Provisioner::Wafv2RuleGroup),

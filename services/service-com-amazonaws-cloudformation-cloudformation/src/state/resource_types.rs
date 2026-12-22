@@ -108,6 +108,7 @@ use super::provisioner::neptune_relational::{
     NEPTUNE_DB_SUBNET_GROUP, NEPTUNE_GLOBAL_CLUSTER,
 };
 use super::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CELLS_FILTER;
+use super::provisioner::fis_target_account_configurations::FIS_TARGET_ACCOUNT_CONFIGURATION;
 use super::provisioner::inspectorv2_resources::{
     INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION, INSPECTORV2_FILTER,
 };
@@ -1036,8 +1037,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Events::EventBus",
     "AWS::Events::EventBusPolicy",
     "AWS::Events::Rule",
-    // AWS Fault Injection Service
+    // AWS Fault Injection Service: the experiment template, and the configuration one target
+    // account takes part in a multi-account experiment under
+    // (`super::provisioner::fis_target_account_configurations`).
     "AWS::FIS::ExperimentTemplate",
+    FIS_TARGET_ACCOUNT_CONFIGURATION,
     // Amazon FSx
     "AWS::FSx::FileSystem",
     // Amazon GameLift Servers. The custom game server BUILD and the Realtime SCRIPT a

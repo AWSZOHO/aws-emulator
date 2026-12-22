@@ -662,6 +662,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "Firehose",
         SdkDiagnostic::Attempts,
     ),
+    // AWS Fault Injection Service's SDK names it `Fis` — that model's own
+    // `awsService.cloudFormationName` (`smithy_query(query="service_info")` on that service's
+    // model: `sdkId: "fis"`, `cloudFormationName: Fis`), which is the signing name with its
+    // initial capitalised and is also the middle segment of the type names of its resources.
+    // The shape is the ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::FIS::ExperimentTemplate` whose declared action names an `actionId` that service's
+    // action catalogue does not hold carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__fis.deploy-fis-experiment-\
+    // template-invalid-action-id-rejected-rollback`, whose reason reads `Resource handler
+    // returned message: "<the service's sentence> (Service: Fis, Status Code: 404, Request ID:
+    // …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: NotFound)`). Both resource
+    // types this emulator provisions over this signing name are that service's
+    // ([`crate::state::provisioner::application_services::create_experiment_template`] and
+    // [`crate::state::provisioner::fis_target_account_configurations`]).
+    (
+        crate::state::provisioner::FIS_SIGNING_NAME,
+        "Fis",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon GameLift Servers' SDK names it `GameLift` — that model's own `sdkId`, which is
     // also the `cloudFormationName` its resource types are spelled with
     // (`smithy_query(query="service_info")` on that service's model). The shape is the
@@ -3628,3 +3647,86 @@ const UNAUTHORIZED_STATUS: u16 = 403;
 /// the class this code falls in ([`handler_error_code`]) is that same one, so what the envelope
 /// reports and what the diagnostic names stay one decision.
 const UNAUTHORIZED_CODE: &str = "AccessDeniedException";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every service this table names reports a refused call as the SDK of that service
+    /// raises it: the service's own sentence, then the diagnostic naming that service, the
+    /// refusal's HTTP status and the call's own request id. The rows differ along the status
+    /// and the class of the refusal, which is what decides how many attempts the SDK made.
+    ///
+    /// The envelope is read off the composed message rather than off a second literal of the
+    /// format, so the test fails on a service the table forgets rather than on a wording it
+    /// re-states: the request id is per call and is checked for presence, not for a value.
+    #[test]
+    fn a_refused_call_is_reported_as_its_sdk_raises_it() {
+        // (the signing name, the name its SDK reports the service under, the status, the
+        // error code, the attempts that code's class makes).
+        let cases: &[(&str, &str, u16, &str, u32)] = &[
+            // AWS FIS answers `ResourceNotFoundException` (404) for an experiment template or
+            // an action its own catalogue does not hold, `ValidationException` (400) for input
+            // outside its constraints, `ConflictException` (409) for a configuration that
+            // exists and `ServiceQuotaExceededException` (402) for an exhausted quota — the
+            // four errors its create operations model.
+            (
+                crate::state::provisioner::FIS_SIGNING_NAME,
+                "Fis",
+                404,
+                "ResourceNotFoundException",
+                SDK_SINGLE_ATTEMPT,
+            ),
+            (
+                crate::state::provisioner::FIS_SIGNING_NAME,
+                "Fis",
+                400,
+                "ValidationException",
+                SDK_SINGLE_ATTEMPT,
+            ),
+            (
+                crate::state::provisioner::FIS_SIGNING_NAME,
+                "Fis",
+                409,
+                "ConflictException",
+                SDK_SINGLE_ATTEMPT,
+            ),
+            (
+                crate::state::provisioner::FIS_SIGNING_NAME,
+                "Fis",
+                402,
+                "ServiceQuotaExceededException",
+                SDK_RETRIED_ATTEMPTS,
+            ),
+            // Two services of the same shape, so the rule is read over more than one entry of
+            // the table.
+            ("lambda", "Lambda", 404, "ResourceNotFoundException", SDK_SINGLE_ATTEMPT),
+            ("events", "EventBridge", 400, "ValidationException", SDK_SINGLE_ATTEMPT),
+        ];
+        for (signing_name, sdk_service, status, code, attempts) in cases {
+            let sentence = "the service's own sentence.";
+            let reported = sdk_message(signing_name, *status, code, sentence);
+            let opening = format!("{sentence} (Service: {sdk_service}, Status Code: {status}, Request ID: ");
+            assert!(
+                reported.starts_with(&opening),
+                "case {signing_name:?}/{code:?}: expected the report to open {opening:?}, got \
+                 {reported:?}"
+            );
+            let closing = format!(") (SDK Attempt Count: {attempts})");
+            assert!(
+                reported.ends_with(&closing),
+                "case {signing_name:?}/{code:?}: expected the report to close {closing:?}, got \
+                 {reported:?}"
+            );
+            let request_id = reported
+                .strip_prefix(opening.as_str())
+                .and_then(|rest| rest.strip_suffix(closing.as_str()))
+                .unwrap_or_default();
+            assert!(
+                !request_id.is_empty(),
+                "case {signing_name:?}/{code:?}: expected the diagnostic to carry a request \
+                 id, got {reported:?}"
+            );
+        }
+    }
+}

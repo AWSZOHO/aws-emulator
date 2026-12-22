@@ -1964,6 +1964,16 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         crate::state::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CELLS_FILTER => {
             crate::state::provisioner::lake_formation_data_cells_filters::DATA_CELLS_FILTER_ADDRESS
         }
+        // An `AWS::FIS::TargetAccountConfiguration` is `<ExperimentTemplateId>|<AccountId>`: a
+        // target account configuration is a resource OF an experiment template, which
+        // `CreateTargetAccountConfiguration`, `GetTargetAccountConfiguration`,
+        // `UpdateTargetAccountConfiguration` and `DeleteTargetAccountConfiguration` each bind
+        // as the labels of
+        // `/experimentTemplates/{experimentTemplateId}/targetAccountConfigurations/{accountId}`,
+        // and AWS FIS mints no identifier for one.
+        crate::state::provisioner::fis_target_account_configurations::FIS_TARGET_ACCOUNT_CONFIGURATION => {
+            crate::state::provisioner::fis_target_account_configurations::TARGET_ACCOUNT_CONFIGURATION_IDENTITY
+        }
         // An `AWS::EC2::ClientVpnAuthorizationRule` is named by the endpoint it is on, the
         // network it grants access to and the group it grants that network to: Amazon EC2
         // mints no identifier for an authorization rule, every call on one naming it by those

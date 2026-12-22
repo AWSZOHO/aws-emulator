@@ -260,6 +260,11 @@ impl Provisioner {
             Self::FisExperimentTemplate => {
                 delete_experiment_template(ctx, region, physical_resource_id).await
             }
+            // Addressed by the pair FIS keys one by, which the declaration carries and which
+            // are this resource's physical id.
+            Self::FisTargetAccountConfiguration => {
+                delete_fis_target_account_configuration(ctx, region, resource).await
+            }
             Self::WafRegionalIpSet => delete_ip_set(ctx, region, physical_resource_id).await,
             // WAF addresses an entity by the triple its create fixed — the declared name
             // and scope and the id that service assigned — so the delete takes the whole

@@ -1055,6 +1055,13 @@ pub(super) enum Provisioner {
     /// `Subscription` list an `AWS::SNS::Topic` may declare.
     SnsSubscription,
     FisExperimentTemplate,
+    /// `AWS::FIS::TargetAccountConfiguration`: the configuration ONE target account is
+    /// included in a multi-account experiment under, which
+    /// `CreateTargetAccountConfiguration` adds to the experiment template its declaration
+    /// names and `DeleteTargetAccountConfiguration` removes. FIS mints no identifier for one,
+    /// every call about one addressing it by the template and the account together, so that
+    /// PAIR is the resource's identity ([`fis_target_account_configurations`]).
+    FisTargetAccountConfiguration,
     WafRegionalIpSet,
     Wafv2WebAcl,
     Wafv2RuleGroup,
@@ -3077,6 +3084,15 @@ pub(in crate::state) mod lake_formation_permissions;
 /// service's state because the type's own NAME and the properties its identity IS live here,
 /// beside the arms that provision it.
 pub(in crate::state) mod lake_formation_data_cells_filters;
+/// The AWS Fault Injection Service TARGET ACCOUNT CONFIGURATION arms: the per-account
+/// configuration an `AWS::FIS::TargetAccountConfiguration` declares on one of the experiment
+/// templates [`application_services`] creates, created in the service that owns it so a
+/// client's own `GetTargetAccountConfiguration` and `ListTargetAccountConfigurations` on that
+/// template read the configuration back. Visible to the rest of this service's state because
+/// the type's own NAME and the properties its identity IS live here, beside the arms that
+/// provision it.
+pub(in crate::state) mod fis_target_account_configurations;
+use fis_target_account_configurations::*;
 mod data_and_storage;
 /// The in-place CHANGE of an `AWS::KinesisFirehose::DeliveryStream`, beside the create and
 /// delete arms [`data_and_storage`] holds for the same owning service: applying a changed
@@ -3994,6 +4010,12 @@ pub(in crate::state) use application_services::WAFV2_SIGNING_NAME;
 /// by it ([`super::provisioning::sdk_diagnostics`]), so the name the calls are made under and
 /// the name that table is keyed by are read in ONE place.
 pub(in crate::state) use application_services::ECS_SIGNING_NAME;
+
+/// AWS Fault Injection Service's own signing name, visible to the rest of this service's state
+/// for the same reason the two above are: the SDK diagnostic a provider of one of its types
+/// quotes is keyed by it ([`super::provisioning::sdk_diagnostics`]), so the name the calls are
+/// made under and the name that table is keyed by are read in ONE place.
+pub(in crate::state) use application_services::FIS_SIGNING_NAME;
 
 /// The STATIC-WEBSITE configuration an `AWS::S3::Bucket` declares, read by the per-type
 /// provider's UPDATE half beside this catalogue ([`super::provisioning::s3_bucket`]): the

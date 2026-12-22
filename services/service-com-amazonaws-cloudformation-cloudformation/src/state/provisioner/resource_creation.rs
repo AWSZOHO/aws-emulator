@@ -303,6 +303,13 @@ impl Provisioner {
             Self::FisExperimentTemplate => {
                 create_experiment_template(ctx, region, resource, propagated).await
             }
+            // A target account configuration publishes no `Tags` property — FIS holds tags on
+            // the experiment template, not on one account's configuration of it — so no tags
+            // are propagated to one, and the two values that address it travel as the labels
+            // of the create's own URI ([`fis_target_account_configurations`]).
+            Self::FisTargetAccountConfiguration => {
+                create_fis_target_account_configuration(ctx, region, resource).await
+            }
             // `AWS::WAFRegional::IPSet` publishes `Name` and `IPSetDescriptors` and no
             // `Tags`: the type is not taggable, so no tags are propagated to it.
             Self::WafRegionalIpSet => create_ip_set(ctx, region, resource).await,

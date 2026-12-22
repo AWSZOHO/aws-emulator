@@ -24,10 +24,16 @@
 //! stack deletes the templates it created, an update keeps the id of a resource it still
 //! declares and deletes the one it drops, and a declaration FIS REFUSES leaves the stack
 //! `CREATE_FAILED` naming the resource rather than publishing an id nothing minted.
+//!
+//! Two more of that service's resources are held to the same rule here: the reason a refused
+//! resource reports, which carries the whole SDK exception of the refused call (the service's
+//! own sentence and the diagnostic naming the service, the status and the call's request id),
+//! and the `AWS::FIS::TargetAccountConfiguration` a multi-account experiment is deployed with,
+//! whose create, in-place update and delete all reach FIS.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -940,5 +946,560 @@ async fn a_declaration_fis_refuses_fails_the_stack() {
     assert_eq!(
         count, 0,
         "case {case:?}: expected FIS to hold no experiment template, got {listed}"
+    );
+}
+
+/// How long a poll below keeps looking before giving up. Generous: what it waits on is a
+/// transition the emulator's own clock owes, not a measurement of how fast the host runs.
+const POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The stack's status once its deployment has SETTLED, with the body it was read from —
+/// looked for again until no operation is in progress or until [`POLL_DEADLINE`] passes.
+///
+/// The transition out of an `…_IN_PROGRESS` status falls due on the emulator's own clock, so
+/// a reader waits for the STATUS rather than for a span.
+async fn settled_stack(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack_name: &str,
+) -> (String, String) {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, body) =
+            cloudformation(router, "DescribeStacks", &[("StackName", stack_name)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body {body}"
+        );
+        let reported = xml_text(&body, "StackStatus").unwrap_or_default();
+        if !reported.ends_with("_IN_PROGRESS") {
+            return (reported, body);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the stack to settle within {POLL_DEADLINE:?}, \
+             it still reports {reported:?}"
+        );
+        // Hand the runtime back, so anything the emulator is doing beside this task makes
+        // progress between attempts rather than only when this one happens to block.
+        ::tokio::task::yield_now().await;
+    }
+}
+
+/// FIS's answer for one of its resources, looked for again until the answer's status is
+/// `wanted` or until [`POLL_DEADLINE`] passes — the same wait on a CONDITION, for the half of
+/// a stack's deletion that happens in the service that owns the resource.
+async fn fis_until(
+    router: &MultiServiceRouter,
+    case: &str,
+    uri: &str,
+    wanted: u16,
+) -> Value {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, answer) = fis(router, "GET", uri, None).await;
+        if status == wanted {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected FIS to answer {wanted} for {uri:?} within \
+             {POLL_DEADLINE:?}, it answers {status} with {answer}"
+        );
+        ::tokio::task::yield_now().await;
+    }
+}
+
+/// Every `ResourceStatusReason` the stack's events carry.
+async fn event_reasons(router: &MultiServiceRouter, case: &str, stack_name: &str) -> Vec<String> {
+    let (status, body) =
+        cloudformation(router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeStackEvents, got {status} with {body}"
+    );
+    xml_texts(&body, "ResourceStatusReason")
+}
+
+/// The quoted MESSAGE and the `HandlerErrorCode` class of a reason worded as CloudFormation
+/// words a resource provider's answer — `Resource handler returned message: "<message>"
+/// (RequestToken: <token>, HandlerErrorCode: <class>)` — or `None` for a reason of any other
+/// shape.
+///
+/// This is the envelope a client parses, so it is read here exactly as one does: the message
+/// is everything between the quotes, and the token is required to be there but is a per-call
+/// value nothing asserts on.
+fn provider_reason(reason: &str) -> Option<(String, String)> {
+    let rest = reason.strip_prefix("Resource handler returned message: \"")?;
+    let (message, tail) = rest.rsplit_once("\" (RequestToken: ")?;
+    let (token, class) = tail
+        .strip_suffix(')')?
+        .split_once(", HandlerErrorCode: ")?;
+    (!token.is_empty()).then(|| (message.to_string(), class.to_string()))
+}
+
+/// One row of the refusal table: a declaration FIS refuses, and what the failed resource's
+/// reason has to carry.
+struct Refused {
+    case: &'static str,
+    stack_name: &'static str,
+    /// The experiment template's properties, as the declaration states them.
+    properties: Value,
+    /// The sentence FIS words for the refusal, where this suite knows it; `None` where the
+    /// sentence is that service's own to word and only the diagnostic is under test.
+    sentence: Option<String>,
+    /// The HTTP status FIS answers the refusal with, which the diagnostic states.
+    status: u16,
+    /// The `HandlerErrorCode` class the refusal's own code falls in.
+    class: &'static str,
+}
+
+fn refused_rows(role_arn: &str) -> Vec<Refused> {
+    // An `actionId` outside the catalogue FIS publishes: that service answers
+    // `ResourceNotFoundException` (HTTP 404), wording the KEY of the offending action, so the
+    // two rows below differ in that key and therefore in the sentence the reason quotes.
+    let unknown_action = |key: &str| {
+        json!({
+            "Description": "an experiment with an unknown action",
+            "RoleArn": role_arn,
+            "StopConditions": [{"Source": "none"}],
+            "Targets": {},
+            "Actions": {key: {"ActionId": "aws:fis:not-a-published-action"}}
+        })
+    };
+    vec![
+        Refused {
+            case: "an actionId the catalogue does not publish, action key 'wait'",
+            stack_name: "fis-unknown-action-wait",
+            properties: unknown_action("wait"),
+            sentence: Some("Invalid actionId in action 'wait'.".to_string()),
+            status: 404,
+            class: "NotFound",
+        },
+        Refused {
+            case: "an actionId the catalogue does not publish, action key 'stopThem'",
+            stack_name: "fis-unknown-action-stop",
+            properties: unknown_action("stopThem"),
+            sentence: Some("Invalid actionId in action 'stopThem'.".to_string()),
+            status: 404,
+            class: "NotFound",
+        },
+        // A `roleArn` shorter than that model's own `@length(min: 20)`: FIS answers
+        // `ValidationException` (HTTP 400), which is a refusal of the REQUEST — so the row
+        // differs from the two above in the status the diagnostic states and in the class the
+        // envelope closes with.
+        Refused {
+            case: "a roleArn shorter than the modelled minimum",
+            stack_name: "fis-short-role",
+            properties: json!({
+                "Description": "an experiment with a malformed role",
+                "RoleArn": "arn:aws:iam::0:r",
+                "StopConditions": [{"Source": "none"}],
+                "Targets": {},
+                "Actions": {"waitAction": {
+                    "ActionId": "aws:fis:wait",
+                    "Parameters": {"duration": WAIT_DURATION}
+                }}
+            }),
+            sentence: None,
+            status: 400,
+            class: "InvalidRequest",
+        },
+    ]
+}
+
+/// The reason CloudFormation records for a resource whose handler's downstream call was
+/// refused carries the FULL SDK exception: the called service's own sentence, then the
+/// diagnostic its SDK appends — the service, the refusal's HTTP status and the call's own
+/// request id — inside the provider envelope, so a client reading the reason can recover
+/// which service refused the call and with what status.
+#[tokio::test]
+async fn a_refused_resource_reports_the_whole_sdk_exception() {
+    let router = build_router();
+    let role_arn = execution_role(&router, "fis-refusal-reasons").await;
+
+    for row in refused_rows(&role_arn) {
+        let case = row.case;
+        let template = json!({
+            "Resources": {
+                "FisTemplate": {
+                    "Type": "AWS::FIS::ExperimentTemplate",
+                    "Properties": row.properties
+                }
+            }
+        })
+        .to_string();
+        let body = create_and_settle(&router, case, row.stack_name, &template, &[]).await;
+        assert_eq!(
+            xml_text(&body, "StackStatus").as_deref(),
+            Some("ROLLBACK_COMPLETE"),
+            "case {case:?}: expected the refused resource to roll the stack back, got {body}"
+        );
+
+        let reasons = event_reasons(&router, case, row.stack_name).await;
+        let quoted: Vec<(String, String)> =
+            reasons.iter().filter_map(|r| provider_reason(r)).collect();
+        let (message, class) = quoted.first().unwrap_or_else(|| {
+            panic!("case {case:?}: no provider-quoted reason among {reasons:?}")
+        });
+        assert_eq!(
+            class, row.class,
+            "case {case:?}: expected the envelope to close with the class {:?}, got {class:?}",
+            row.class
+        );
+        // The diagnostic the SDK of AWS FIS appends: the service as its own model's
+        // `cloudFormationName` spells it, the status of the refused answer, and the id of the
+        // call — a per-call value, so its presence is what is asserted.
+        let opening = format!(" (Service: Fis, Status Code: {}, Request ID: ", row.status);
+        let (sentence, diagnostic) = message
+            .split_once(&opening)
+            .unwrap_or_else(|| panic!("case {case:?}: expected {opening:?} in {message:?}"));
+        if let Some(expected) = &row.sentence {
+            assert_eq!(
+                sentence, expected,
+                "case {case:?}: expected the service's own sentence {expected:?}, got \
+                 {sentence:?}"
+            );
+        } else {
+            assert!(
+                !sentence.is_empty(),
+                "case {case:?}: expected the service's own sentence before the diagnostic, got \
+                 {message:?}"
+            );
+        }
+        // A refusal of this class is raised on the first attempt, so the SDK reports one.
+        let closing = ") (SDK Attempt Count: 1)";
+        let request_id = diagnostic.strip_suffix(closing).unwrap_or_else(|| {
+            panic!("case {case:?}: expected the diagnostic to close {closing:?}, got {message:?}")
+        });
+        assert!(
+            !request_id.is_empty(),
+            "case {case:?}: expected the diagnostic to carry a request id, got {message:?}"
+        );
+    }
+}
+
+/// The account ids and the descriptions the target-account rows below declare. Each account
+/// id is a twelve-digit figure, which is what an AWS account number is and what the role ARN
+/// of a target account configuration has to name.
+const TARGET_ACCOUNTS: &[(&str, Option<&str>)] = &[
+    ("111111111111", Some("the first target account")),
+    ("222222222222", None),
+    ("333333333333", Some("the third target account")),
+];
+
+/// The role ARN a target account configuration declares for `account_id`: a role OF that
+/// account, which is the agreement FIS holds the two members to.
+fn target_role_arn(account_id: &str) -> String {
+    format!("arn:aws:iam::{account_id}:role/fis-target-account")
+}
+
+/// The physical id CloudFormation gives a resource whose primary identifier is composite: the
+/// parts joined with the one separator this service joins them with, which for this type is
+/// the experiment template and then the target account.
+fn target_account_configuration_id(experiment_template_id: &str, account_id: &str) -> String {
+    format!("{experiment_template_id}|{account_id}")
+}
+
+/// A stack declaring an `AWS::FIS::TargetAccountConfiguration` deploys it IN AWS FIS: the
+/// configuration is readable there through that service's own read and listing, the stack
+/// publishes the pair FIS addresses one by as the resource's identity, and deleting the stack
+/// takes the configuration away again.
+///
+/// The rows differ along what the rule generalises over: how many accounts one template is
+/// configured for, whether the optional description is declared, and the account each
+/// configuration is for.
+#[tokio::test]
+async fn a_declared_target_account_configuration_is_created_in_fis() {
+    let router = build_router();
+    let role_arn = execution_role(&router, "fis-target-accounts").await;
+    let case = "three target accounts on one multi-account experiment template";
+    let stack_name = "fis-target-account-stack";
+
+    let mut resources = serde_json::Map::new();
+    let mut outputs = serde_json::Map::new();
+    resources.insert(
+        "Experiment".to_string(),
+        json!({
+            "Type": "AWS::FIS::ExperimentTemplate",
+            "Properties": {
+                "Description": "a multi-account experiment",
+                "RoleArn": role_arn,
+                "StopConditions": [{"Source": "none"}],
+                "Targets": {},
+                "ExperimentOptions": {"AccountTargeting": "multi-account"},
+                "Actions": {"waitAction": {
+                    "ActionId": "aws:fis:wait",
+                    "Parameters": {"duration": WAIT_DURATION}
+                }}
+            }
+        }),
+    );
+    outputs.insert(
+        "TemplateId".to_string(),
+        json!({"Value": {"Ref": "Experiment"}}),
+    );
+    for (index, (account_id, description)) in TARGET_ACCOUNTS.iter().enumerate() {
+        let logical_id = format!("TargetAccount{index}");
+        let mut properties = serde_json::Map::new();
+        properties.insert("AccountId".to_string(), json!(account_id));
+        properties.insert(
+            "ExperimentTemplateId".to_string(),
+            json!({"Ref": "Experiment"}),
+        );
+        properties.insert("RoleArn".to_string(), json!(target_role_arn(account_id)));
+        if let Some(description) = description {
+            properties.insert("Description".to_string(), json!(description));
+        }
+        resources.insert(
+            logical_id.clone(),
+            json!({
+                "Type": "AWS::FIS::TargetAccountConfiguration",
+                "Properties": Value::Object(properties)
+            }),
+        );
+        outputs.insert(
+            format!("Configured{index}"),
+            json!({"Value": {"Ref": logical_id}}),
+        );
+    }
+    let template = json!({
+        "Resources": Value::Object(resources),
+        "Outputs": Value::Object(outputs)
+    })
+    .to_string();
+
+    let body = create_and_settle(&router, case, stack_name, &template, &[]).await;
+    assert_eq!(
+        xml_text(&body, "StackStatus").as_deref(),
+        Some("CREATE_COMPLETE"),
+        "case {case:?}: expected the stack to complete, got {body}"
+    );
+    let published = outputs_of(&body);
+    let template_id = published
+        .get("TemplateId")
+        .unwrap_or_else(|| panic!("case {case:?}: no TemplateId output in {body}"))
+        .clone();
+
+    for (index, (account_id, description)) in TARGET_ACCOUNTS.iter().enumerate() {
+        let case = format!("{case} [{account_id}]");
+        // `Ref` of this type returns the pair FIS addresses one by, joined — the type
+        // declares no name of its own and that service mints no identifier for one.
+        assert_eq!(
+            published.get(&format!("Configured{index}")).map(String::as_str),
+            Some(target_account_configuration_id(&template_id, account_id).as_str()),
+            "case {case:?}: expected the published identity to be the pair FIS keys one by, \
+             got {body}"
+        );
+
+        // FIS itself holds the configuration, with the role and the description the
+        // declaration stated.
+        let (status, reported) = fis(
+            &router,
+            "GET",
+            &format!("/experimentTemplates/{template_id}/targetAccountConfigurations/{account_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected FIS to hold the configuration the stack created, \
+             got {status} with {reported}"
+        );
+        let configured = &reported["targetAccountConfiguration"];
+        assert_eq!(
+            configured["accountId"].as_str(),
+            Some(*account_id),
+            "case {case:?}: expected FIS to report the declared account, got {reported}"
+        );
+        assert_eq!(
+            configured["roleArn"].as_str(),
+            Some(target_role_arn(account_id).as_str()),
+            "case {case:?}: expected FIS to report the declared role, got {reported}"
+        );
+        assert_eq!(
+            configured["description"].as_str(),
+            *description,
+            "case {case:?}: expected the declared description, got {reported}"
+        );
+    }
+
+    // ...and that service's own listing of the template's configurations reports every one of
+    // them, which is the read a multi-account workflow walks.
+    let (status, listed) = fis(
+        &router,
+        "GET",
+        &format!("/experimentTemplates/{template_id}/targetAccountConfigurations"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected ListTargetAccountConfigurations to answer, \
+         got {status} with {listed}"
+    );
+    let mut reported_accounts: Vec<String> = listed["targetAccountConfigurations"]
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry["accountId"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    reported_accounts.sort();
+    let expected_accounts: Vec<String> = TARGET_ACCOUNTS
+        .iter()
+        .map(|(account_id, _)| (*account_id).to_string())
+        .collect();
+    assert_eq!(
+        reported_accounts, expected_accounts,
+        "case {case:?}: expected FIS to list every configuration the stack created, got {listed}"
+    );
+
+    // Deleting the stack takes every one of them away again.
+    let (status, body) = cloudformation(&router, "DeleteStack", &[("StackName", stack_name)]).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with body {body}"
+    );
+    for (account_id, _) in TARGET_ACCOUNTS {
+        let answer = fis_until(
+            &router,
+            case,
+            &format!("/experimentTemplates/{template_id}/targetAccountConfigurations/{account_id}"),
+            404,
+        )
+        .await;
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected ResourceNotFoundException for {account_id}, got {answer}"
+        );
+    }
+    let answer = fis_until(
+        &router,
+        case,
+        &format!("/experimentTemplates/{template_id}"),
+        404,
+    )
+    .await;
+    assert_eq!(
+        answer["__type"].as_str(),
+        Some("ResourceNotFoundException"),
+        "case {case:?}: expected the experiment template to be gone from FIS too, got {answer}"
+    );
+}
+
+/// A changed `RoleArn` or `Description` is applied to the configuration the stack already has,
+/// through the one FIS call that changes one that exists — the pair that addresses it is
+/// untouched, so the resource is not replaced.
+#[tokio::test]
+async fn a_changed_target_account_configuration_is_updated_in_place() {
+    let router = build_router();
+    let role_arn = execution_role(&router, "fis-target-account-update").await;
+    let case = "a changed role and description on one target account";
+    let stack_name = "fis-target-account-update";
+    let account_id = "444444444444";
+    let configuration = |role: &str, description: &str| {
+        json!({
+            "Resources": {
+                "Experiment": {
+                    "Type": "AWS::FIS::ExperimentTemplate",
+                    "Properties": {
+                        "Description": "a multi-account experiment",
+                        "RoleArn": role_arn,
+                        "StopConditions": [{"Source": "none"}],
+                        "Targets": {},
+                        "ExperimentOptions": {"AccountTargeting": "multi-account"},
+                        "Actions": {"waitAction": {
+                            "ActionId": "aws:fis:wait",
+                            "Parameters": {"duration": WAIT_DURATION}
+                        }}
+                    }
+                },
+                "TargetAccount": {
+                    "Type": "AWS::FIS::TargetAccountConfiguration",
+                    "Properties": {
+                        "AccountId": account_id,
+                        "ExperimentTemplateId": {"Ref": "Experiment"},
+                        "RoleArn": role,
+                        "Description": description
+                    }
+                }
+            },
+            "Outputs": {
+                "TemplateId": {"Value": {"Ref": "Experiment"}},
+                "Configured": {"Value": {"Ref": "TargetAccount"}}
+            }
+        })
+        .to_string()
+    };
+    let first_role = format!("arn:aws:iam::{account_id}:role/fis-target-first");
+    let second_role = format!("arn:aws:iam::{account_id}:role/fis-target-second");
+
+    let body = create_and_settle(
+        &router,
+        case,
+        stack_name,
+        &configuration(&first_role, "the first description"),
+        &[],
+    )
+    .await;
+    let published = outputs_of(&body);
+    let template_id = published
+        .get("TemplateId")
+        .unwrap_or_else(|| panic!("case {case:?}: no TemplateId output in {body}"))
+        .clone();
+    let identity = published
+        .get("Configured")
+        .unwrap_or_else(|| panic!("case {case:?}: no Configured output in {body}"))
+        .clone();
+
+    let (status, body) = cloudformation(
+        &router,
+        "UpdateStack",
+        &[
+            ("StackName", stack_name),
+            (
+                "TemplateBody",
+                configuration(&second_role, "the second description").as_str(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with body {body}"
+    );
+    let (reported_status, body) = settled_stack(&router, case, stack_name).await;
+    assert_eq!(
+        reported_status, "UPDATE_COMPLETE",
+        "case {case:?}: expected the update to complete, got {body}"
+    );
+    // The resource is the same one: its identity is the pair the declaration still states.
+    assert_eq!(
+        outputs_of(&body).get("Configured").map(String::as_str),
+        Some(identity.as_str()),
+        "case {case:?}: expected the configuration to keep its identity, got {body}"
+    );
+
+    let reported = fis_until(
+        &router,
+        case,
+        &format!("/experimentTemplates/{template_id}/targetAccountConfigurations/{account_id}"),
+        200,
+    )
+    .await;
+    let configured = &reported["targetAccountConfiguration"];
+    assert_eq!(
+        configured["roleArn"].as_str(),
+        Some(second_role.as_str()),
+        "case {case:?}: expected the changed role to be applied in FIS, got {reported}"
+    );
+    assert_eq!(
+        configured["description"].as_str(),
+        Some("the second description"),
+        "case {case:?}: expected the changed description to be applied in FIS, got {reported}"
     );
 }

@@ -273,6 +273,17 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: crate::state::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CELLS_FILTER,
         required: crate::state::provisioner::lake_formation_data_cells_filters::DATA_CELLS_FILTER_ADDRESS,
     },
+    // `AWS::FIS::TargetAccountConfiguration`: a configuration is a resource OF an experiment
+    // template for ONE account, so the template and the account that address it and the role
+    // AWS FIS assumes in that account are each published "Required: Yes" and are the members
+    // `CreateTargetAccountConfiguration` declares required, and the type declares no name
+    // CloudFormation could generate. Its `Description` is not one of them: the type publishes
+    // it "Required: No", so a declaration that omits it reaches FIS and creates a
+    // configuration with none.
+    RequiredProperties {
+        resource_type: crate::state::provisioner::fis_target_account_configurations::FIS_TARGET_ACCOUNT_CONFIGURATION,
+        required: crate::state::provisioner::fis_target_account_configurations::TARGET_ACCOUNT_CONFIGURATION_REQUIRED,
+    },
     // `AWS::IoT::Authorizer`: the authorizer IS the function that authorizes, so
     // `AuthorizerFunctionArn` is published "Required: Yes" and is the member
     // `CreateAuthorizer` declares required beside the name.

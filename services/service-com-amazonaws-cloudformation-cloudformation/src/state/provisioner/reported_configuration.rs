@@ -289,6 +289,11 @@ impl Provisioner {
             Self::FisExperimentTemplate => {
                 describe_experiment_template(ctx, region, physical_resource_id).await
             }
+            // Its own read of the target account configuration, by the pair that addresses one
+            // — which is also what the delete addresses it by.
+            Self::FisTargetAccountConfiguration => {
+                describe_fis_target_account_configuration(ctx, region, resource).await
+            }
             Self::WafRegionalIpSet => describe_ip_set(ctx, region, physical_resource_id).await,
             // Read back by the same triple the delete addresses the entity by.
             Self::Wafv2WebAcl => {

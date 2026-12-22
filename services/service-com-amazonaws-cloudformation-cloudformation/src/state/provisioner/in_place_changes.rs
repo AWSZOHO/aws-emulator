@@ -319,6 +319,15 @@ impl Provisioner {
             // changed declaration of one is applied to the subscription the stack created
             // rather than dropped ([`update_subscription`]).
             Self::SnsSubscription => update_subscription(ctx, region, resource, declared).await,
+            // `UpdateTargetAccountConfiguration` takes exactly the two members the create
+            // does, so a changed role or description is applied to the configuration the
+            // stack created rather than dropped
+            // ([`fis_target_account_configurations::update_fis_target_account_configuration`]).
+            Self::FisTargetAccountConfiguration => {
+                update_fis_target_account_configuration(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             // A topic's properties ARE its attributes, and SNS has one call that writes an
             // attribute of a live topic, so a changed declaration is applied to the topic
             // the stack created — under the ARN its `Ref` resolves to — rather than

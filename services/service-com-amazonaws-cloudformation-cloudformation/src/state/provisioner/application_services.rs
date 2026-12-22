@@ -3634,7 +3634,7 @@ pub(super) async fn describe_model_package_group(
 /// `DeleteExperimentTemplate` is `DELETE /experimentTemplates/{id}`
 /// (`smithy_query(query="operation", operation="CreateExperimentTemplate,\
 /// DeleteExperimentTemplate")` on that service's model).
-pub(super) const FIS_SIGNING_NAME: &str = "fis";
+pub(in crate::state) const FIS_SIGNING_NAME: &str = "fis";
 
 /// The URI `CreateExperimentTemplate` is bound to.
 pub(super) const FIS_EXPERIMENT_TEMPLATES_URI: &str = "/experimentTemplates";
