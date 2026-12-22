@@ -86,3 +86,31 @@ Model support (services/service-com-amazonaws-mgn-applicationmigrationservice/sm
 4. Cause 2: call DescribeSourceServers() and DescribeSourceServers(filters={'isArchived': False}), ListConnectors() and ListApplications(). The emulator answers 200 pages; AWS answers HTTP 400 UninitializedAccountException 'Account not initialized' for every call shape. Confirm ListNetworkMigrationDefinitions() still succeeds — it is not gated and must stay that way.
 5. Cause 3: call UpdateApplication(applicationID='app-00000000000000000', name='unreachable') and DeleteLaunchConfigurationTemplate(launchConfigurationTemplateID='lct-00000000000000000'). The emulator answers 404 ResourceNotFoundException; AWS answers HTTP 400 UninitializedAccountException 'Account not initialized', because the account precondition is evaluated before the resource lookup.
 6. Re-replay mgn.account-initialization-gate-rejected, mgn.create-connector-invalid-ssm-instance-id-pattern-rejected, mgn.native-replication-agent-protocol-skipped and mgn.update-application-fields-persist after the fix; ALL THREE causes must be closed before submitting, and the wire-corpus issues that report the gate refusing an INITIALIZED account must stay fixed (the gate must follow account state, not a constant).
+
+## Resolution (all three causes closed by one root cause: the gate's STATE source)
+
+The handler-level work causes 1, 2 and 3 describe was already in the tree and did not change: every
+create reads the gate before it mints anything (`create_application.rs`, `create_wave.rs`,
+`create_connector.rs`), every gated listing and read reads it ahead of its filter and page handling
+so the refusal holds for every call shape (`list_applications.rs`, `list_connectors.rs`,
+`describe_source_servers.rs`), and every id-bearing handler reads it ahead of its own lookup, so the
+account precondition outranks the per-resource not-found (`update_application.rs`,
+`delete_launch_configuration_template.rs`). An operation whose model declares no
+`UninitializedAccountException` — `ListNetworkMigrationDefinitions` among them — stays ungated.
+
+What was wrong was the STATE the gate reads: `InitializedAccounts::default()` seeded the set with the
+account this emulator presents credentials for, so that account was initialized from the moment the
+store came up, whatever had or had not been called — the gate was hardcoded open for it. It now
+comes up holding NO account: an account is initialized for this service only once `InitializeService`
+has concluded for it, which is what the model and the service's documentation make that operation
+for, so a store holding no application, no source server and no connector holds no onboarding
+either. `InitializeService` remains the sole writer and still answers the modelled `ValidationException`
+for an onboarding it could not establish, so the gate follows account state in both directions.
+
+Tests: a new suite `tests/all/only_the_onboarding_call_records_an_onboarding.rs` reads the RECORD out
+of the store after each kind of call (an un-gated operation served, five gated calls refused, a create
+the front end refuses on a member value), asserting that none of them onboards the account and that
+the onboarding call is what turns the same probe into the operation's own answer;
+`onboarding_is_recorded_not_assumed.rs` now reads a store nothing has called as onboarding no account
+at all. The suites whose PRECONDITION was the old default make the client's own `InitializeService`
+call first; no assertion in them was weakened.

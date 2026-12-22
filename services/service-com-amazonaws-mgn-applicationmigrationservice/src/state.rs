@@ -4,12 +4,11 @@
 //!
 //! mgn is account-scoped: `InitializeService` initializes the account a request acts
 //! on, and an operation acting on an account this service is not initialized in refuses
-//! with `UninitializedAccountException` (HTTP 400). The account this emulator SERVES — the
-//! one it presents credentials for, which every request it answers is signed for — is
-//! onboarded for this service from the moment the store comes up; every OTHER account, the
-//! linked-account path an `accountID` member addresses included, is onboarded only by an
-//! `InitializeService` CONCLUDED for it, so what the gate answers that account is derived
-//! from the onboardings this store records (see [`InitializedAccounts`]). That record and the
+//! with `UninitializedAccountException` (HTTP 400). EVERY account — the one this emulator
+//! presents credentials for and the linked-account path an `accountID` member addresses
+//! alike — is onboarded only by an `InitializeService` CONCLUDED for it, so what the gate
+//! answers is derived from the onboardings this store records and from nothing else (see
+//! [`InitializedAccounts`]). That record and the
 //! application records live in ONE store here, so every handler reads and writes the same
 //! state.
 
@@ -376,25 +375,23 @@ pub const NETWORK_MIGRATION_EXECUTION_QUOTA: usize = 1_000;
 /// account-gated operation reads consults
 /// ([`ComAmazonawsMgnApplicationmigrationserviceState::is_initialized`]).
 ///
-/// Its DEFAULT holds exactly ONE account: the one this emulator SERVES
-/// (`engine::emulator_account_id`). Initializing Application Migration Service in an account
-/// is a thing done ONCE for an account, before the migration work that account is used for
-/// — it creates the IAM resources the service's own machinery runs under (see
-/// [`establish_account_initialization`]) — so the account whose credentials this emulator
-/// presents, the account its whole migration surface is served for, comes up onboarded: a
-/// client acting on it is answered by each operation's own contract rather than being told
-/// to onboard the account it is already being served as.
-///
-/// Every account this emulator does NOT serve starts outside the set and is in exactly the
-/// position the modelled exception describes, so for such an account what opens the gate
-/// is a RECORDED onboarding and never the contents a store came up with.
+/// Its DEFAULT holds NO account at all. Initializing Application Migration Service in an
+/// account is a thing a client does ONCE for an account, before the migration work that
+/// account is used for — it creates the IAM resources the service's own machinery runs under
+/// (see [`establish_account_initialization`]) — and nothing but that initialization makes an
+/// account initialized. A store that has had no call therefore holds no onboarding of ANY
+/// account, including the one this emulator presents credentials for: a store holding no
+/// application, no source server and no connector holds no onboarding either, exactly as a
+/// fresh account holds none, so every account is in the position the modelled exception
+/// describes until an onboarding is recorded for it.
 ///
 /// `InitializeService` is the sole writer: it establishes what an initialized account
 /// holds in the account's IAM ([`establish_account_initialization`]), answers the modelled
 /// failure when it could not, records the caller's account, and is
 /// idempotent — the record being a set membership, recording an account already in the set
 /// changes nothing. An onboarding that could not be established therefore still answers
-/// the modelled failure, and records nothing.
+/// the modelled failure, and records nothing. So what opens the gate for any account is a
+/// RECORDED onboarding and never the contents a store came up with.
 ///
 /// An account OTHER than the one the caller's credentials speak for — the linked-account
 /// path an operation's `accountID` member addresses — is never put in the set by a call
@@ -405,18 +402,10 @@ pub const NETWORK_MIGRATION_EXECUTION_QUOTA: usize = 1_000;
 ///
 /// A set of account ids and nothing more, with the four operations this crate makes of it:
 /// [`Self::contains`], [`Self::insert`], [`Self::remove`] and [`Self::len`]. It is not a
-/// [`HashSet`] a caller can empty wholesale: nothing but [`Self::default`] and a recorded
-/// initialization puts an account in it, and nothing but [`Self::remove`] takes one back
-/// out.
-#[derive(Debug)]
+/// [`HashSet`] a caller can empty wholesale: nothing but a recorded initialization puts an
+/// account in it, and nothing but [`Self::remove`] takes one back out.
+#[derive(Debug, Default)]
 pub struct InitializedAccounts(HashSet<String>);
-
-impl Default for InitializedAccounts {
-    /// The account this emulator serves, and no other. See the type's own docs.
-    fn default() -> Self {
-        Self(HashSet::from([::engine::emulator_account_id().to_string()]))
-    }
-}
 
 impl InitializedAccounts {
     /// Whether this set holds `account_id`.
@@ -434,8 +423,7 @@ impl InitializedAccounts {
     ///
     /// Nothing in this service's API removes an account's initialization — AWS publishes no
     /// such operation — so this serves a caller that has to put an account this store holds
-    /// an onboarding of back in the position every account this emulator does not serve
-    /// starts in.
+    /// an onboarding of back in the position every account starts in.
     pub fn remove(&mut self, account_id: &str) -> bool {
         self.0.remove(account_id)
     }
@@ -569,10 +557,10 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// Whether the account `account_id` names is initialized for this service — the gate
     /// every operation whose model declares `UninitializedAccountException` reads.
     ///
-    /// The set it reads holds the account this emulator serves, which comes up onboarded,
-    /// and every account a concluded `InitializeService` recorded an onboarding for — so an
-    /// account an `accountID` member names, which this emulator presents no credentials for,
-    /// is refused, and so is one whose record was taken back out. See [`InitializedAccounts`].
+    /// The set it reads holds every account a concluded `InitializeService` recorded an
+    /// onboarding for, and no other — so an account nothing has onboarded is refused,
+    /// whether it is the one the request was signed for or one an `accountID` member names,
+    /// and so is one whose record was taken back out. See [`InitializedAccounts`].
     pub fn is_initialized(&self, account_id: &str) -> bool {
         self.initialized_accounts.contains(account_id)
     }
@@ -2538,27 +2526,24 @@ mod account_gate_tests {
         ]
     }
 
-    /// RULE: the gate holds the account this emulator SERVES, which comes up onboarded, plus
-    /// every account an onboarding was recorded for — so a store that has just come up
-    /// answers the gate `true` for the served account and `false` for every linked account,
-    /// recording one opens the gate for that account alone, and taking a record back out
-    /// closes it again.
+    /// RULE: the gate holds every account an onboarding was recorded for and NO other — so a
+    /// store that has just come up answers the gate `false` for every account, the one this
+    /// emulator's own credentials speak for included, recording one opens the gate for that
+    /// account alone, and taking a record back out closes it again.
     #[test]
-    fn the_gate_holds_the_served_account_and_the_accounts_an_onboarding_recorded() {
+    fn the_gate_holds_the_accounts_an_onboarding_recorded_and_no_other() {
         let served = ::engine::emulator_account_id().to_string();
         let fresh = ComAmazonawsMgnApplicationmigrationserviceState::default();
         assert_eq!(
             fresh.initialized_accounts.len(),
-            1,
-            "a store that has just come up holds the served account alone, got {} account(s)",
+            0,
+            "a store that has just come up holds no onboarding at all, got {} account(s)",
             fresh.initialized_accounts.len()
         );
-        assert!(
-            fresh.is_initialized(&served),
-            "case \"the account this emulator serves\": a store that has just come up must \
-             answer the gate true, got false"
-        );
-        for (case, account) in linked_account_forms() {
+        for (case, account) in linked_account_forms()
+            .into_iter()
+            .chain([("the account this emulator serves", served.clone())])
+        {
             assert!(
                 !fresh.is_initialized(&account),
                 "case {case:?}: an account nothing has onboarded must answer the gate false, \
@@ -2566,7 +2551,10 @@ mod account_gate_tests {
             );
         }
 
-        for (recorded_case, recorded) in linked_account_forms() {
+        for (recorded_case, recorded) in linked_account_forms()
+            .into_iter()
+            .chain([("the account this emulator serves", served.clone())])
+        {
             let mut store = ComAmazonawsMgnApplicationmigrationserviceState::default();
             assert!(
                 store.initialize_account(&recorded),
@@ -2576,7 +2564,7 @@ mod account_gate_tests {
                 .into_iter()
                 .chain([("the account this emulator serves", served.clone())])
             {
-                let expected = account == recorded || account == served;
+                let expected = account == recorded;
                 assert_eq!(
                     store.is_initialized(&account),
                     expected,
@@ -2646,8 +2634,8 @@ mod account_gate_tests {
     #[test]
     fn the_account_keyspace_is_bounded() {
         let mut store = ComAmazonawsMgnApplicationmigrationserviceState::default();
-        // The store comes up holding the served account, so the bound is reached by the
-        // onboardings that fill the rest of the keyspace.
+        // The store comes up holding no onboarding, so the bound is reached by the
+        // onboardings that fill the keyspace.
         for index in 0..ACCOUNT_QUOTA - store.initialized_accounts.len() {
             let account = format!("{:012}", index + 1);
             assert!(

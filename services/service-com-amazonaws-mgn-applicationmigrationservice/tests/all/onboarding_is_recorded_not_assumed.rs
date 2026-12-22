@@ -4,13 +4,12 @@
 //!
 //! THE RULE UNDER TEST: whether an account is initialized for this service is DERIVED from the
 //! onboardings this store holds and from nothing else. A store that has had no call holds the
-//! onboarding of the account this emulator SERVES — the one it presents credentials for — and
-//! of no other, so every operation whose model declares `UninitializedAccountException` answers
-//! the served account by its own contract, and refuses an account the caller cannot onboard —
-//! the linked-account path an `accountID` member addresses — with HTTP 400, that shape in both
+//! onboarding of NO account — not even the one this emulator presents credentials for — so
+//! every operation whose model declares `UninitializedAccountException` refuses every account
+//! until an onboarding is recorded for it, with HTTP 400, that shape in both
 //! the `x-amzn-errortype` header and the body's `__type`, and this service's fixed sentence
-//! `Account not initialized`. Taking the served account's record back OUT puts it in exactly
-//! that position, and `InitializeService` records it again. The refusal is decided AFTER the
+//! `Account not initialized`. `InitializeService` records it, and taking the record back OUT
+//! puts the account back where it started. The refusal is decided AFTER the
 //! front end's own value validation (a member outside its modelled pattern is still the value
 //! refusal) and BEFORE any resource lookup (a well-formed id the account holds nothing under is
 //! answered about the ACCOUNT, not with the not-found refusal), and a refused call mints
@@ -19,10 +18,11 @@
 //!
 //! What this suite adds to its siblings: they establish the un-onboarded precondition by taking
 //! a record back OUT of the store (`Mgn::withdraw_initialization`), so none of them reads what a
-//! store that has had no call at all answers — which is the first test below, about both the
-//! account such a store onboards and the accounts it does not. The whole gated surface, the
+//! store that has had no call at all answers — which is the first test below, about the
+//! account such a store is asked about by the signature and about one an `accountID` names
+//! alike. The whole gated surface, the
 //! linked-account path and the refusal's framing stay where they live
-//! (`account_gate_needs_onboarding.rs`, `served_account_is_onboarded_from_the_start.rs`,
+//! (`account_gate_needs_onboarding.rs`, `account_gate_serves_the_served_account.rs`,
 //! `initialization_refusal_on_the_wire.rs`).
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate (two
@@ -177,91 +177,71 @@ fn listed_ids(listing: &Value, member: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// RULE: on an emulator nothing has called, a gated entry point answers the account this
-/// emulator SERVES by the operation's own contract and never the account refusal, and answers
-/// an account the caller cannot onboard — the linked-account path — with the modelled refusal:
-/// the status, the shape in both the header and the body, and the fixed sentence.
+/// RULE: on an emulator nothing has called, EVERY gated entry point answers the account
+/// refusal — for the account the request is signed for and for an account an `accountID`
+/// member names alike: the status, the shape in both the header and the body, and the fixed
+/// sentence. Nothing but a recorded onboarding opens the gate.
 #[tokio::test]
-async fn a_store_nothing_has_called_onboards_the_served_account_and_no_other() {
-    for account in [None, Some(EMULATOR_ACCOUNT)] {
+async fn a_store_nothing_has_called_onboards_no_account_at_all() {
+    for account in [None, Some(EMULATOR_ACCOUNT), Some(OTHER_ACCOUNT)] {
         for call in gated_calls(account) {
+            if account == Some(OTHER_ACCOUNT) && !call.addresses_an_account {
+                // Only an operation whose model carries an `accountID` member can be asked
+                // about an account other than the one the request is signed for.
+                continue;
+            }
             // A fresh emulator per row, with NOTHING called on it and nothing written into its
             // store: the rule is about what a store with no recorded call answers.
             let mgn = Mgn::new();
-            let (status, answer) = mgn.call(call.operation, &call.body).await;
+            let (status, error_type, answer) = mgn
+                .call_reporting_error_type(call.operation, &call.body)
+                .await;
             assert_eq!(
-                status, call.onboarded_status,
-                "case {:?} (accountID {account:?}): the account this emulator serves must be \
-                 answered {}, got {status} with {answer:?}",
-                call.case, call.onboarded_status
+                (status, error_code(&answer)),
+                (UNINITIALIZED_STATUS, UNINITIALIZED),
+                "case {:?} (accountID {account:?}): an account nothing has onboarded must be \
+                 refused about the account, got {status} with {answer:?}",
+                call.case
             );
-            assert_ne!(
-                error_code(&answer),
-                UNINITIALIZED,
-                "case {:?} (accountID {account:?}): the account this emulator serves must never \
-                 be told it is uninitialized, got {answer:?}",
+            assert_eq!(
+                error_type.as_deref(),
+                Some(UNINITIALIZED),
+                "case {:?} (accountID {account:?}): the header must name the bare shape \
+                 {UNINITIALIZED:?}, got {error_type:?}",
+                call.case
+            );
+            assert_eq!(
+                answer["message"].as_str(),
+                Some(UNINITIALIZED_MESSAGE),
+                "case {:?} (accountID {account:?}): expected the fixed sentence \
+                 {UNINITIALIZED_MESSAGE:?}, got {:?}",
+                call.case,
+                answer["message"]
+            );
+
+            // The un-gated operation models no such error, so the same emulator answers it: the
+            // refusal above is the missing record's doing rather than a store that answers
+            // nothing.
+            let (status, _, ungated) = mgn.call_http("POST", UNGATED_PATH, Some(&json!({}))).await;
+            assert_eq!(
+                (status, ungated["items"].as_array().is_some()),
+                (200, true),
+                "case {:?}: an un-gated operation must answer its own items list on the same \
+                 emulator, got {status} with {ungated:?}",
                 call.case
             );
         }
     }
-
-    // The linked-account path: an account this emulator presents no credentials for, named by
-    // the operations whose model carries an `accountID` member.
-    for call in gated_calls(Some(OTHER_ACCOUNT)) {
-        if !call.addresses_an_account {
-            continue;
-        }
-        let mgn = Mgn::new();
-        let (status, error_type, answer) = mgn
-            .call_reporting_error_type(call.operation, &call.body)
-            .await;
-        assert_eq!(
-            (status, error_code(&answer)),
-            (UNINITIALIZED_STATUS, UNINITIALIZED),
-            "case {:?} (accountID {OTHER_ACCOUNT}): an account nothing has onboarded must be \
-             refused about the account, got {status} with {answer:?}",
-            call.case
-        );
-        assert_eq!(
-            error_type.as_deref(),
-            Some(UNINITIALIZED),
-            "case {:?} (accountID {OTHER_ACCOUNT}): the header must name the bare shape \
-             {UNINITIALIZED:?}, got {error_type:?}",
-            call.case
-        );
-        assert_eq!(
-            answer["message"].as_str(),
-            Some(UNINITIALIZED_MESSAGE),
-            "case {:?} (accountID {OTHER_ACCOUNT}): expected the fixed sentence \
-             {UNINITIALIZED_MESSAGE:?}, got {:?}",
-            call.case,
-            answer["message"]
-        );
-
-        // The un-gated operation models no such error, so the same emulator answers it: the
-        // refusal above is the missing record's doing rather than a store that answers
-        // nothing.
-        let (status, _, ungated) = mgn.call_http("POST", UNGATED_PATH, Some(&json!({}))).await;
-        assert_eq!(
-            (status, ungated["items"].as_array().is_some()),
-            (200, true),
-            "case {:?}: an un-gated operation must answer its own items list on the same \
-             emulator, got {status} with {ungated:?}",
-            call.case
-        );
-    }
 }
 
-/// RULE: the onboarding RECORD is what decides, for the served account too — taking it back out
-/// puts that account in the position every account this emulator does not serve starts in, and
-/// the `InitializeService` call a client makes records it again, so every request refused
-/// meanwhile is then answered by the operation's OWN contract: the created record, the items
-/// list, or the per-resource not-found for an id nothing holds.
+/// RULE: the onboarding RECORD is what decides — while the store holds none the call is
+/// refused about the account, and the `InitializeService` call a client makes records one, so
+/// every request refused meanwhile is then answered by the operation's OWN contract: the
+/// created record, the items list, or the per-resource not-found for an id nothing holds.
 #[tokio::test]
 async fn the_onboarding_record_is_what_opens_every_gated_entry_point() {
     for call in gated_calls(None) {
         let mgn = Mgn::new();
-        mgn.withdraw_initialization();
         let (status, refused) = mgn.call(call.operation, &call.body).await;
         assert_eq!(
             (status, error_code(&refused)),
@@ -293,7 +273,6 @@ async fn the_onboarding_record_is_what_opens_every_gated_entry_point() {
 #[tokio::test]
 async fn a_refused_call_mints_nothing() {
     let mgn = Mgn::new();
-    mgn.withdraw_initialization();
     for call in gated_calls(None) {
         let (status, answer) = mgn.call(call.operation, &call.body).await;
         assert_eq!(
@@ -341,8 +320,8 @@ async fn a_malformed_member_is_the_value_refusal_ahead_of_the_gate() {
     ] {
         for onboarded in [false, true] {
             let mgn = Mgn::new();
-            if !onboarded {
-                mgn.withdraw_initialization();
+            if onboarded {
+                mgn.initialize().await;
             }
             let (status, error_type, answer) = mgn
                 .call_reporting_error_type(
@@ -365,7 +344,7 @@ async fn a_malformed_member_is_the_value_refusal_ahead_of_the_gate() {
             );
 
             // Nothing was minted, whichever refusal answered: the connector listing is a gated
-            // read, so it is asked with the onboarding recorded again.
+            // read, so it is asked with an onboarding recorded.
             if !onboarded {
                 mgn.initialize().await;
             }

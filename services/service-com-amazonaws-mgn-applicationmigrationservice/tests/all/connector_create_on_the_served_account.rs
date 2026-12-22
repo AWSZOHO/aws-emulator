@@ -3,8 +3,8 @@
 //! What `CreateConnector` answers a well-formed create on the account this emulator serves,
 //! end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves is onboarded for this service from
-//! the moment it comes up, so a well-formed `CreateConnector` naming a `name` no connector
+//! THE RULE UNDER TEST: on an account this store holds the onboarding of, a well-formed
+//! `CreateConnector` naming a `name` no connector
 //! of that account currently holds is answered 201 with the stored record — the minted
 //! `connectorID` and `arn`, the requested `name` and `ssmInstanceID`, the request's tag
 //! container and the connector's effective `ssmCommandConfig` — whatever else the caller
@@ -188,16 +188,17 @@ async fn listed(mgn: &Mgn, case: &str, connector_id: &str) -> Option<Value> {
         .cloned()
 }
 
-/// RULE: a well-formed create of a name the served account does not hold is answered 201 with
-/// the stored record — with nothing called on the emulator first — and that record is what
-/// `ListConnectors` reports afterwards.
+/// RULE: a well-formed create of a name the account does not hold is answered 201 with
+/// the stored record — with nothing but the client's own onboarding call ahead of it — and
+/// that record is what `ListConnectors` reports afterwards.
 #[tokio::test]
 async fn a_well_formed_create_is_answered_with_the_stored_connector() {
     for create in creates() {
         let case = create.case;
-        // A fresh emulator per row, with NOTHING called on it: the account this emulator
-        // serves is the one the request is signed for, and it is onboarded from the start.
+        // A fresh emulator per row, with nothing but the onboarding call on it: the account
+        // the request is signed for is the one that call recorded.
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, created) = mgn.call("CreateConnector", &create.body).await;
         assert_eq!(
             status, CREATED,
@@ -231,6 +232,7 @@ async fn a_well_formed_create_is_answered_with_the_stored_connector() {
 #[tokio::test]
 async fn a_name_a_rename_freed_is_creatable_again() {
     let mgn = Mgn::new();
+    mgn.initialize().await;
     let held = "shared-connector-name";
 
     let case = "the first create of the name";

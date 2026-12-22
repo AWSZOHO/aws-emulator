@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a client's FIRST call gets from the account-gated surface, with no
-//! `InitializeService` ahead of it, end to end over HTTP.
+//! What a client's first WORKING call gets from the account-gated surface, with its own
+//! `InitializeService` ahead of it and nothing else, end to end over HTTP.
 //!
-//! THE RULE UNDER TEST: the account this emulator serves — the one it presents credentials
-//! for — comes up onboarded, so every operation whose model declares
+//! THE RULE UNDER TEST: an account whose onboarding this store HOLDS — the record
+//! `InitializeService` writes — is answered by each operation's OWN contract and never by the
+//! account refusal, so every operation whose model declares
 //! `UninitializedAccountException` answers a request acting on that account by its OWN
-//! contract from the very first call: a `@paginated` read answers HTTP 200 with `items`
+//! contract from its first call after that onboarding: a `@paginated` read answers HTTP 200 with `items`
 //! PRESENT as a list, the EMPTY list when the account holds nothing the request selects (and
 //! no `nextToken`, nothing following an empty page), and an operation that addresses a
 //! resource answers the refusal its own model declares for the condition it finds — this
@@ -32,9 +33,9 @@
 //! back through this service's own listings. The harness (`Mgn`, `error_code`, the account
 //! constants) is the one `application_lifecycle.rs` defines, and the source-server seeding is
 //! `source_server_post_migration_actions.rs`'s — nothing in this API registers a source
-//! server (in AWS the replication agent does). That the gate still refuses an account this
-//! service holds NO record of is the last test here, and over its own rows
-//! `account_gate_needs_onboarding.rs`.
+//! server (in AWS the replication agent does). That the gate refuses an account this
+//! service holds NO record of — which is every account until its onboarding is recorded — is
+//! the last test here, and over its own rows `account_gate_needs_onboarding.rs`.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_mgn_applicationmigrationservice::ops::types::REPLICATION_TYPE_VALUES;
@@ -266,15 +267,16 @@ fn items(answer: &Value) -> Option<&Vec<Value>> {
     answer["items"].as_array()
 }
 
-/// RULE: every `@paginated` read the account gate fronts answers a client's FIRST call on the
-/// served account with HTTP 200 and an `items` list — empty, because the store holds nothing —
-/// and no `nextToken`, nothing following an empty page.
+/// RULE: every `@paginated` read the account gate fronts answers a client's first call on an
+/// onboarded account with HTTP 200 and an `items` list — empty, because the store holds
+/// nothing — and no `nextToken`, nothing following an empty page.
 #[tokio::test]
 async fn every_gated_read_answers_an_empty_page_on_a_first_call() {
     for (case, operation, body) in paginated_reads() {
-        // A fresh emulator per row and NO call ahead of the row's own: what the read is
-        // answered by is the record a store comes up with.
+        // A fresh emulator per row, with the client's own onboarding call and NO other call
+        // ahead of the row's own: what the read is answered by is the record that call wrote.
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, error_type, answer) = mgn.call_reporting_error_type(operation, &body).await;
         assert_eq!(
             status, 200,
@@ -304,10 +306,11 @@ async fn every_gated_read_answers_an_empty_page_on_a_first_call() {
 }
 
 /// RULE: the empty page is what the store HOLDS, not a constant — the same reads, on the same
-/// never-onboarded store, report the records once a client's own calls have placed some.
+/// onboarded store, report the records once a client's own calls have placed some.
 #[tokio::test]
 async fn the_same_reads_report_the_records_the_store_holds() {
     let mgn = Mgn::new();
+    mgn.initialize().await;
     // Nothing in this API registers a source server, so the fleet the rows below read is
     // seeded, exactly as the sibling suites seed theirs.
     let servers = seed_source_servers(&mgn, EMULATOR_ACCOUNT, 2);
@@ -335,7 +338,7 @@ async fn the_same_reads_report_the_records_the_store_holds() {
          {described:?}"
     );
 
-    // A job the client's own start records, with no onboarding call ahead of it.
+    // A job the client's own start records.
     let (status, started) = mgn
         .call("StartTest", &json!({"sourceServerIDs": [servers[0].clone()]}))
         .await;
@@ -445,6 +448,7 @@ async fn the_same_reads_report_the_records_the_store_holds() {
 async fn an_unheld_source_server_is_the_modeled_not_found_on_a_first_call() {
     for (case, operation, body, requested_id) in addressed_refusals() {
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let (status, error_type, answer) = mgn.call_reporting_error_type(operation, &body).await;
         assert_eq!(
             (status, error_code(&answer)),
@@ -488,6 +492,7 @@ async fn a_replication_type_this_api_may_not_set_is_the_conflict_on_a_first_call
         // Two ids of the modelled shape, one the store holds a server under and one nothing
         // registered: the conflict is about the request, so both are answered with it.
         let mgn = Mgn::new();
+        mgn.initialize().await;
         let held = seed_source_servers(&mgn, EMULATOR_ACCOUNT, 1)
             .into_iter()
             .next()
@@ -520,9 +525,9 @@ async fn a_replication_type_this_api_may_not_set_is_the_conflict_on_a_first_call
     }
 }
 
-/// RULE: the gate is still what an account this service holds NO record of is answered about —
-/// so every answer above follows from the record a store comes up with and not from the gate
-/// being gone.
+/// RULE: the gate is what an account this service holds NO record of is answered about — so
+/// every answer above follows from the record the client's own onboarding call wrote and not
+/// from the gate being gone.
 #[tokio::test]
 async fn the_same_calls_are_the_account_refusal_once_no_record_is_held() {
     let reads = paginated_reads()

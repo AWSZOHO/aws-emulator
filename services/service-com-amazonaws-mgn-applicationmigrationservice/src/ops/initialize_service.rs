@@ -13,13 +13,12 @@
 //! Idempotent — the resources an earlier call established are reported as established and
 //! the flag is a set membership, so a second call changes nothing and still answers 204.
 //!
-//! The account this emulator SERVES comes up onboarded — it presents credentials for that
-//! account alone, and the migration surface it serves is that account's
-//! (`crate::state::InitializedAccounts`) — so this call establishes what an onboarded
-//! account holds and records the onboarding of an account the store holds none of. Every
-//! operation whose model declares `UninitializedAccountException` refuses an account that is
-//! NOT onboarded first, ahead of its own resource work, which is the position a client
-//! keying on the gate for a linked account starts from.
+//! A store that has had no call holds the onboarding of NO account
+//! (`crate::state::InitializedAccounts`), exactly as a fresh account holds none of this
+//! service's resources, so this call is what an account — the one the request is signed for
+//! included — is onboarded by. Every operation whose model declares
+//! `UninitializedAccountException` refuses an account that is NOT onboarded first, ahead of
+//! its own resource work, which is the position every client starts from.
 //!
 //! The operation models NO `accountID` member, so it initializes the caller's own
 //! account and nothing else. A request to another operation that names a different

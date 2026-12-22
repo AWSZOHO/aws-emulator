@@ -944,7 +944,7 @@ async fn an_import_reports_what_it_could_not_place() {
 /// account that is not initialized is told so rather than being told about an object, a token
 /// or an id.
 ///
-/// The account this emulator serves is one it presents as initialized, so the precondition is
+/// A store comes up holding no onboarding at all, so the precondition is
 /// established through the one seam this target withdraws an initialization with
 /// (`Imports::withdraw_initialization`), which asserts it before the refusal is read.
 #[tokio::test]
