@@ -2382,8 +2382,20 @@ impl RegionState {
         self.resource_permissions.remove(arn);
     }
 
-    /// Whether this Region holds nothing at all — the state an unused partition is in,
-    /// and the one a partition returns to when its last application is deregistered.
+    /// Whether this Region holds nothing at all — no application, no operation record of
+    /// either kind, no tag set and no resource permission grant: the state an unused
+    /// partition is in, and the only state a partition is reclaimed from
+    /// ([`ComAmazonawsSsmsapSsmsapState::settle`]).
+    ///
+    /// Ending the registrations of a Region does NOT bring its partition back to it. What
+    /// a deregistration takes with it is the application and what was held FOR it
+    /// ([`Self::deregister_application`], [`Self::forget_resource`]); the records of the
+    /// calls already made stay, since they are the history each reader resolves by the ids
+    /// those calls handed out, and they are something this partition holds. So a Region
+    /// whose last application has been deregistered still holds something and keeps its
+    /// partition — with its slot against [`MAX_REGIONS`] still spent — until its record
+    /// stores empty too, which they do only by eviction once a store passes
+    /// [`MAX_RETAINED_OPERATIONS`].
     pub fn is_empty(&self) -> bool {
         self.applications.is_empty()
             && self.operations.is_empty()

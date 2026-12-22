@@ -15,8 +15,9 @@
 //!   delivered message back through the subscriber's own queue;
 //! * that an `AWS` integration's hop is served by the ASSEMBLED emulator, in the sibling router
 //!   suites that drive one through the whole router — `apigateway_sqs_service_integration`,
-//!   `apigateway_s3_service_integration`, `apigateway_kinesis_service_integration`,
-//!   `apigateway_dynamodb_service_integration` and `apigateway_aws_integration_denial_names_the_role_session`.
+//!   `apigateway_s3_service_integration`, `apigateway_kinesis_backend_verb`,
+//!   `apigateway_kinesis_read_path_and_void_answers` and
+//!   `apigateway_aws_integration_denial_names_the_role_session`.
 //!
 //! The file is left without items because this crate's one integration-test target links every
 //! service crate, and its compiled code has to stay inside the link budget: a suite that only
