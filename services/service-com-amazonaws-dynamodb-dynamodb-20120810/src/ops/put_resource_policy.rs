@@ -296,6 +296,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // table can carry. A table whose deletion is already due is gone by the time
         // this lookup runs, and answers `ResourceNotFoundException` above.
         let slot = table.policy_slot_mut(&resource).map_err(lift)?;
+        // "You tried to update a resource that was already being updated… wait for the
+        // ongoing update to complete and attempt the request again" (the
+        // `ResourceInUseException` doc): the write this resource already carries is still
+        // being applied, so the resource takes no further policy change until that
+        // application falls due ([`crate::state::ResourcePolicySlot::update_pending`]). The
+        // refused call writes nothing, so the revision in flight is the one that settles.
+        if slot.update_pending(now) {
+            return Err(PutResourcePolicyErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::pending_policy_update_message(&resource.table)),
+                },
+            )
+            .into());
+        }
         // "When you provide an expected revision ID, if the revision ID of the existing
         // policy on the resource doesn't match or if there's no policy attached to the
         // resource, your request will be rejected with a PolicyNotFoundException. To

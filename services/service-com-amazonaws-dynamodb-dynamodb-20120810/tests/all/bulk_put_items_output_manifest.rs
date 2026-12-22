@@ -8,7 +8,8 @@
 //! its `manifest-files.json` carries one newline-delimited entry per input object the task
 //! read, each naming that object by its own Amazon S3 ARN (`inputSourceArn`), the status it
 //! was processed to (`fileProcessingStatus`) and the record-index ranges the task covered
-//! inside it (`processedRanges`, counted from 0); and its `ERROR` report carries one line per
+//! inside it (`processedRanges`, counted from 0); and its `ERROR` report — a GZIP-compressed
+//! object under the operation's own `output/errors/` folder — carries one line per
 //! input record the task could not apply, each locating that record by the same object ARN and
 //! its own 0-based index inside it (`itemLocation`) beside the messages the service stated for
 //! it (`errorMessages`). So a client reconciling a load reads which objects were consumed and
@@ -146,8 +147,8 @@ async fn listed_keys(router: &MultiServiceRouter, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-/// The text Amazon S3 serves for one key.
-async fn object_text(router: &MultiServiceRouter, key: &str) -> String {
+/// The bytes Amazon S3 serves for one key.
+async fn object_bytes(router: &MultiServiceRouter, key: &str) -> Vec<u8> {
     let read = s3(router)
         .get_object()
         .bucket(BUCKET)
@@ -155,13 +156,31 @@ async fn object_text(router: &MultiServiceRouter, key: &str) -> String {
         .send()
         .await
         .unwrap_or_else(|error| panic!("S3 serves {key:?}: {error:?}"));
-    let body = read
-        .body
+    read.body
         .collect()
         .await
         .expect("the object's bytes are read")
-        .to_vec();
-    String::from_utf8(body).expect("the output objects are text")
+        .to_vec()
+}
+
+/// The text Amazon S3 serves for one key: the manifest is stored as it is read.
+async fn object_text(router: &MultiServiceRouter, key: &str) -> String {
+    String::from_utf8(object_bytes(router, key).await).expect("the manifest is text")
+}
+
+/// The text of the ERROR report: the object is GZIP-compressed JSON Lines, so a consumer
+/// inflates it before reading one JSON record per line.
+async fn report_text(router: &MultiServiceRouter, case: &str, key: &str) -> String {
+    use std::io::Read;
+
+    let compressed = object_bytes(router, key).await;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(compressed.as_slice())
+        .read_to_string(&mut text)
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: the error report {key:?} is GZIP-compressed: {error}")
+        });
+    text
 }
 
 /// Every non-empty line of one output object, parsed as the JSON record it is.
@@ -353,7 +372,15 @@ async fn a_bulk_put_reports_the_input_it_consumed_and_where_each_failed_record_c
             1,
             "case {case:?}: expected one error report beside the manifest, got {keys:?}"
         );
-        let report = records_of(case, &object_text(&router, report_keys[0]).await);
+        // It lies under the operation's own error-output folder and carries the extension of
+        // the compression it is stored with, so a consumer finds and inflates it.
+        let report_key = report_keys[0];
+        assert!(
+            report_key.starts_with(&format!("{prefix}output/errors/")) && report_key.ends_with(".gz"),
+            "case {case:?}: the error report belongs under {prefix:?}output/errors/ as a \
+             compressed object, got {report_key:?}"
+        );
+        let report = records_of(case, &report_text(&router, case, report_key).await);
         let mut got: Vec<(String, Value, bool)> = report
             .iter()
             .map(|line| {

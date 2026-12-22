@@ -55,6 +55,15 @@ pub const FILE_PROCESSING_STATUS_FULLY_PROCESSED: &str = "FULLY_PROCESSED";
 /// (`OutputS3Configuration$OutputType`).
 pub const OUTPUT_TYPE_ERROR: &str = "ERROR";
 
+/// The folder, below the operation's own one, that the records of the `ERROR` output are
+/// reported in, and the extension that object carries: the output DynamoDB writes per record
+/// is GZIP-compressed JSON Lines, so a consumer inflates it and reads one JSON record per
+/// line — which is what the manifest beside it is NOT, being read as it stands.
+///
+/// Recorded behavior: the one object a run with rejected records leaves beside its manifest
+/// lies under this path of the operation's own folder.
+pub const BULK_OPERATION_ERROR_OUTPUT_FOLDER: &str = "output/errors/";
+
 /// The `OutputType` under which it reports "the attempted item and, when present, the
 /// existing item for a write whose condition expression evaluates to false" (the same
 /// member): a bulk put carries no condition expression of any kind
@@ -116,18 +125,24 @@ pub fn bulk_operation_output_objects(
     let bucket = operation.input_s3_configuration.s3_bucket.as_str();
     let mut objects: Vec<ExportedObject> = Vec::new();
     // One data file per kind of output the request asked for, in the order it asked for
-    // them, and none for a kind the task has no record of.
+    // them, and none for a kind the task has no record of. The records are JSON Lines, one
+    // per input record the task could not apply, and the object is GZIP-compressed
+    // ([`BULK_OPERATION_ERROR_OUTPUT_FOLDER`]).
     for output_type in &operation.output_s3_configuration.output_type {
         let records = reported_records(bucket, dropped, output_type);
         if records.is_empty() {
             continue;
         }
+        let lines: String = records
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect();
         objects.push(ExportedObject {
             key: format!(
-                "{prefix}data/{operation_id}-{}.json",
+                "{prefix}{BULK_OPERATION_ERROR_OUTPUT_FOLDER}{operation_id}-{}.json.gz",
                 output_type.to_ascii_lowercase()
             ),
-            body: records.join("\n").into_bytes(),
+            body: gzipped(lines.as_bytes()),
         });
     }
     // ...and the manifest, one entry per input object the task read.

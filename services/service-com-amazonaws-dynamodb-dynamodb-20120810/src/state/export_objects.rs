@@ -216,8 +216,10 @@ fn data_file_text(export: &Export, data: &ExportedData) -> String {
     text
 }
 
-/// `bytes` GZIP-compressed, which is how an export's data file is stored.
-fn gzipped(bytes: &[u8]) -> Vec<u8> {
+/// `bytes` GZIP-compressed, which is how an export's data file is stored — and how a bulk
+/// operation's error report is ([`super::bulk_operation_output_objects`]), since both are the
+/// per-record output a DynamoDB task writes into Amazon S3.
+pub(super) fn gzipped(bytes: &[u8]) -> Vec<u8> {
     use ::std::io::Write;
 
     let mut encoder =

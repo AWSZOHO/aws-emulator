@@ -121,6 +121,52 @@ async fn wait_until_active(router: &MultiServiceRouter, name: &str) -> Value {
     described
 }
 
+/// Create SEVERAL tables from the same `(attribute, key type, attribute type)` rows and
+/// report once they are all `ACTIVE`.
+///
+/// The creates are ISSUED first and waited for afterwards, so the spans the clock owes them
+/// run together rather than one after another — which is what lets a suite give every row a
+/// table of its own without paying one span per row. `DescribeTable` waits out the remainder
+/// of a table's clock-owed creation itself, so the wait is for the CONDITION.
+pub(crate) async fn create_active_tables(
+    router: &MultiServiceRouter,
+    names: &[String],
+    keys: &[(&str, &str, &str)],
+) {
+    let key_schema: Vec<Value> = keys
+        .iter()
+        .map(|(attribute, key_type, _)| json!({"AttributeName": attribute, "KeyType": key_type}))
+        .collect();
+    let definitions: Vec<Value> = keys
+        .iter()
+        .map(|(attribute, _, attribute_type)| {
+            json!({"AttributeName": attribute, "AttributeType": attribute_type})
+        })
+        .collect();
+    for name in names {
+        ok(
+            router,
+            "CreateTable",
+            json!({
+                "TableName": name,
+                "KeySchema": key_schema,
+                "AttributeDefinitions": definitions,
+                "BillingMode": "PAY_PER_REQUEST",
+            }),
+        )
+        .await;
+    }
+    for name in names {
+        let described = ok(router, "DescribeTable", json!({"TableName": name})).await;
+        assert_eq!(
+            described["Table"]["TableStatus"],
+            json!("ACTIVE"),
+            "case create {name}: the table becomes ACTIVE once its transition is due, got \
+             {described}"
+        );
+    }
+}
+
 /// An item carrying every `AttributeValue` type the union declares.
 fn every_attribute_type(sort_key: &str) -> Value {
     json!({

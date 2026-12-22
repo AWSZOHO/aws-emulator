@@ -23,9 +23,10 @@
 //! harness in [`super::table_items`].
 
 use serde_json::json;
+use smithy_server_runtime::MultiServiceRouter;
 
 use super::table_items::{call, create_active_table, emulator, ok};
-use crate::emulator::{error_code, message};
+use crate::emulator::{error_code, message, POLL_INTERVAL};
 
 /// The ARN prefix every table of this emulator carries, in the region the harness's
 /// credential scope names.
@@ -45,15 +46,34 @@ fn table_arn(name: &str) -> String {
     format!("{TABLE_ARN_PREFIX}{name}")
 }
 
-/// Wait out the span a policy write takes to be applied, after which the eventually
-/// consistent reader reports it — the span the store itself owes it
-/// (`crate::state::STATUS_TRANSITION`), plus room for the round trips.
-async fn wait_for_policy_application() {
-    tokio::time::sleep(
-        service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION
-            + std::time::Duration::from_millis(200),
-    )
-    .await;
+/// How long a poll for a policy write to be applied may take before the test calls it a
+/// defect: generously more than the span itself, so a loaded or slow host is not one.
+const APPLICATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Wait for a policy write to be APPLIED, which is the instant the eventually consistent
+/// reader starts reporting the revision it left — and the instant the hold that write put on
+/// the resource lapses, since until then the resource is one "that was already being updated".
+///
+/// `revision` is the revision the write left, or `None` where the write REMOVED the policy.
+/// Polled for the CONDITION rather than slept out, so a loaded host only makes the loop go
+/// round again.
+async fn wait_for_policy_application(
+    router: &MultiServiceRouter,
+    arn: &str,
+    revision: Option<&str>,
+) {
+    let deadline = std::time::Instant::now() + APPLICATION_DEADLINE;
+    loop {
+        let (_, read) = call(router, "GetResourcePolicy", &json!({"ResourceArn": arn})).await;
+        if read["RevisionId"].as_str() == revision {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected {arn} to come into force as revision {revision:?}, last {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// A resource-policy document this emulator accepts, denying `action` on `resource_arn`
@@ -118,10 +138,18 @@ async fn an_unconditioned_policy_read_names_the_requested_resource_arn() {
 
         // The same wording once a policy that WAS there is gone again: the situation is
         // "no policy", whatever the table's history.
-        ok(
+        let attached = ok(
             &router,
             "PutResourcePolicy",
             json!({"ResourceArn": arn, "Policy": policy(&arn, "dynamodb:GetItem")}),
+        )
+        .await;
+        // The attach holds the resource until it has been applied, so the removal is asked
+        // for once the revision it left is in force.
+        wait_for_policy_application(
+            &router,
+            &arn,
+            attached["RevisionId"].as_str(),
         )
         .await;
         ok(
@@ -132,7 +160,7 @@ async fn an_unconditioned_policy_read_names_the_requested_resource_arn() {
         .await;
         // Both writes are asynchronous, so the reader is asked once the removal has been
         // applied.
-        wait_for_policy_application().await;
+        wait_for_policy_application(&router, &arn, None).await;
         let (status, body) = call(&router, "GetResourcePolicy", &json!({"ResourceArn": arn})).await;
         assert_eq!(
             (status, error_code(&body).as_str()),
@@ -240,7 +268,7 @@ async fn a_conditioned_request_names_the_requested_and_the_actual_revision() {
             )
             .await;
             // The attach is asynchronous, so the reader below is asked once it is applied.
-            wait_for_policy_application().await;
+            wait_for_policy_application(&router, &arn, put["RevisionId"].as_str()).await;
             Some(
                 put["RevisionId"]
                     .as_str()
@@ -336,12 +364,15 @@ async fn the_two_policy_not_found_situations_do_not_share_a_message() {
     });
 
     let (_, absent) = call(&router, "PutResourcePolicy", &request).await;
-    ok(
+    let attached = ok(
         &router,
         "PutResourcePolicy",
         json!({"ResourceArn": arn, "Policy": policy(&arn, "dynamodb:GetItem")}),
     )
     .await;
+    // That attach holds the resource until it has been applied, so the conditioned write
+    // below is made once the revision it left is in force.
+    wait_for_policy_application(&router, &arn, attached["RevisionId"].as_str()).await;
     let (_, mismatched) = call(&router, "PutResourcePolicy", &request).await;
 
     assert_ne!(

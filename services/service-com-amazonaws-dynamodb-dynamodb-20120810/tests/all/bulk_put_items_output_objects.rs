@@ -10,7 +10,8 @@
 //! folder `<S3KeyPrefix>/AWSDynamoDB/BulkOperation/<account>:<operationId>/`, so a client
 //! that lists that prefix is answered one entry per object the task wrote and never an empty
 //! listing: the manifest of the input it read, and one data file per kind of output the
-//! request asked for that the task has records of. A task whose source could not be read at
+//! request asked for that the task has records of — under the operation's own
+//! `output/errors/` folder, GZIP-compressed. A task whose source could not be read at
 //! all reports no output and leaves the prefix empty, and a destination the task cannot write
 //! to fails the operation.
 //!
@@ -156,8 +157,8 @@ fn listed_keys(listed: &aws_sdk_s3::operation::list_objects_v2::ListObjectsV2Out
         .collect()
 }
 
-/// The text Amazon S3 serves for one key, as a consumer of the output reads it.
-async fn object_text(router: &MultiServiceRouter, bucket: &str, key: &str) -> String {
+/// The bytes Amazon S3 serves for one key.
+async fn object_bytes(router: &MultiServiceRouter, bucket: &str, key: &str) -> Vec<u8> {
     let read = s3(router)
         .get_object()
         .bucket(bucket)
@@ -165,13 +166,32 @@ async fn object_text(router: &MultiServiceRouter, bucket: &str, key: &str) -> St
         .send()
         .await
         .unwrap_or_else(|error| panic!("S3 serves {key:?} of {bucket:?}: {error:?}"));
-    let body = read
-        .body
+    read.body
         .collect()
         .await
         .expect("the object's bytes are read")
-        .to_vec();
-    String::from_utf8(body).expect("the output objects are text")
+        .to_vec()
+}
+
+/// The text Amazon S3 serves for one key, as a consumer of the output reads it: the manifest
+/// is stored as it is read.
+async fn object_text(router: &MultiServiceRouter, bucket: &str, key: &str) -> String {
+    String::from_utf8(object_bytes(router, bucket, key).await).expect("the manifest is text")
+}
+
+/// The text of a data file beside it: the per-record output is GZIP-compressed JSON Lines, so
+/// a consumer inflates it first.
+async fn data_text(router: &MultiServiceRouter, case: &str, bucket: &str, key: &str) -> String {
+    use std::io::Read;
+
+    let compressed = object_bytes(router, bucket, key).await;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(compressed.as_slice())
+        .read_to_string(&mut text)
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: the data file {key:?} is GZIP-compressed: {error}")
+        });
+    text
 }
 
 /// One served row: the source it reads, the destination it reports into, and what its task
@@ -413,9 +433,15 @@ async fn a_bulk_put_writes_its_output_objects_where_the_request_names() {
         );
 
         for data_key in keys.iter().filter(|key| **key != manifest_key) {
+            // The data file lies under the operation's own error-output folder, compressed.
+            assert!(
+                data_key.starts_with(&format!("{prefix}output/errors/")) && data_key.ends_with(".gz"),
+                "case {case:?}: the per-record output belongs under {prefix:?}output/errors/ as \
+                 a compressed object, got {data_key:?}"
+            );
             // The data file holds ONE record per input record the task could not apply, each
             // naming where it was read from and why it was dropped.
-            let data = object_text(&router, row.output_bucket, data_key).await;
+            let data = data_text(&router, case, row.output_bucket, data_key).await;
             let records: Vec<&str> = data.lines().filter(|line| !line.is_empty()).collect();
             assert_eq!(
                 records.len(),

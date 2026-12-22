@@ -27,20 +27,41 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
+use crate::emulator::{
+    call, describe_when_active, emulator, error_code, message, ok, POLL_INTERVAL,
+};
 
 /// The modelled bounds on `PolicyRevisionId` (`@length min 1 max 255`).
 const REVISION_ID_BOUNDS: (usize, usize) = (1, 255);
 
-/// Wait out the span a policy write takes to be applied, after which the eventually
-/// consistent reader reports it — the span the store itself owes it
-/// (`crate::state::STATUS_TRANSITION`), plus room for the round trips.
-async fn wait_for_policy_application() {
-    tokio::time::sleep(
-        service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION
-            + std::time::Duration::from_millis(200),
-    )
-    .await;
+/// How long a poll for a policy write to be applied may take before the test calls it a
+/// defect: generously more than the span itself, so a loaded or slow host is not one.
+const APPLICATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Wait for a policy write to be APPLIED, which is the instant the eventually consistent
+/// reader starts reporting the revision it left — and the instant the hold that write put on
+/// the resource lapses, since until then the resource is one "that was already being updated".
+///
+/// `revision` is the revision the write left, or `None` where the write REMOVED the policy.
+/// Polled for the CONDITION rather than slept out, so a loaded host only makes the loop go
+/// round again.
+async fn wait_for_policy_application(
+    router: &MultiServiceRouter,
+    arn: &str,
+    revision: Option<&str>,
+) {
+    let deadline = std::time::Instant::now() + APPLICATION_DEADLINE;
+    loop {
+        let (_, read) = call(router, "GetResourcePolicy", json!({"ResourceArn": arn})).await;
+        if read["RevisionId"].as_str() == revision {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected {arn} to come into force as revision {revision:?}, last {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// One policy document granting `action` to this emulator's account on `resource`.
@@ -151,6 +172,9 @@ async fn every_revision_of_a_policy_gets_its_own_revision_id() {
     ];
 
     let mut current = put_policy(&router, "the first policy attached", &arn, &same).await;
+    // Every write holds the resource until it has been applied, so each row's own write is
+    // made once the one before it is in force.
+    wait_for_policy_application(&router, &arn, Some(&current)).await;
     let mut seen: Vec<String> = vec![current.clone()];
     for (case, policy, idempotent) in cases {
         let reported = put_policy(&router, case, &arn, &policy).await;
@@ -178,7 +202,7 @@ async fn every_revision_of_a_policy_gets_its_own_revision_id() {
         // The read reports the revision the write made, every time it is asked — once
         // that write has been applied, since `GetResourcePolicy` is eventually
         // consistent.
-        wait_for_policy_application().await;
+        wait_for_policy_application(&router, &arn, Some(&current)).await;
         for round in 0..2 {
             let read = ok(
                 &router,
@@ -207,7 +231,9 @@ async fn a_revision_id_is_what_a_conditional_write_is_held_to() {
     // served, one that names a revision that has been replaced is refused, and the refusal
     // names both revisions so a stale writer can tell what it is holding.
     let stale = put_policy(&router, "the first policy attached", &arn, &first).await;
+    wait_for_policy_application(&router, &arn, Some(&stale)).await;
     let current = put_policy(&router, "the revision that replaces it", &arn, &second).await;
+    wait_for_policy_application(&router, &arn, Some(&current)).await;
     assert_ne!(
         stale, current,
         "case the replacing revision: a replaced policy's id is never reused"
@@ -247,6 +273,7 @@ async fn a_revision_id_is_what_a_conditional_write_is_held_to() {
 
     // The delete reports the revision it removed — "the revision ID of the policy that was
     // deleted" — and the resource then carries none at all.
+    wait_for_policy_application(&router, &arn, Some(&after)).await;
     let deleted = ok(
         &router,
         "DeleteResourcePolicy",
@@ -271,7 +298,7 @@ async fn a_revision_id_is_what_a_conditional_write_is_held_to() {
          present before it ({after}), got {status} with {read}"
     );
     // Once the removal has been applied the resource carries none at all.
-    wait_for_policy_application().await;
+    wait_for_policy_application(&router, &arn, None).await;
     let (status, read) = call(
         &router,
         "GetResourcePolicy",
@@ -303,6 +330,7 @@ async fn each_resource_carries_its_own_policy_revision() {
     let table_policy = document("dynamodb:GetItem", &table);
     let on_table = put_policy(&router, "a policy on the table", &table, &table_policy).await;
     let on_stream = put_policy(&router, "a policy on the stream", &stream, &stream_policy).await;
+    wait_for_policy_application(&router, &stream, Some(&on_stream)).await;
 
     let replaced = put_policy(
         &router,
@@ -317,7 +345,7 @@ async fn each_resource_carries_its_own_policy_revision() {
     );
     // Each attach is asynchronous, so the table's own revision is read back once the
     // writes have been applied.
-    wait_for_policy_application().await;
+    wait_for_policy_application(&router, &table, Some(&on_table)).await;
     let read = ok(
         &router,
         "GetResourcePolicy",

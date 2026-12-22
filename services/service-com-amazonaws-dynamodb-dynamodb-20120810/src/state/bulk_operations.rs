@@ -45,6 +45,18 @@ pub const BULK_OPERATION_STATUS_CANCELLING: &str = "CANCELLING";
 /// The `BulkOperationStatus` such an operation settles into once that span has elapsed.
 pub const BULK_OPERATION_STATUS_CANCELLED: &str = "CANCELLED";
 
+/// The `FailureCode` a bulk operation reports once a caller's cancel has stopped it: "a code
+/// that identifies why the bulk operation failed or was cancelled" (`$FailureCode`), and what
+/// stopped this one is the request that asked for it — which is what tells an operation the
+/// caller cancelled itself from one DynamoDB stopped for reasons of its own.
+pub const BULK_OPERATION_FAILURE_REQUEST_CANCELLED: &str = "RequestCancelled";
+
+/// The `FailureMessage` reported beside that code: FIXED text saying what stopped the work,
+/// naming neither the operation nor the caller — which operation was stopped is the record the
+/// reason is reported on.
+pub const BULK_OPERATION_CANCELLED_MESSAGE: &str =
+    "The bulk operation was stopped by a CancelBulkOperation request";
+
 /// The resource type a bulk operation's ARN names, which is the one type a member that
 /// addresses a bulk operation accepts ([`new_bulk_operation_arn`] mints it, and
 /// [`check_bulk_operation_arn`] is what admits it).
@@ -480,6 +492,11 @@ impl BulkOperation {
     /// Stop this operation: from `now` it reports `CANCELLING`, and one transition span
     /// later the `CANCELLED` it settles into ([`STATUS_TRANSITION`]).
     ///
+    /// The REASON it stopped is recorded with it, because "DynamoDB returns this value only
+    /// when `BulkOperationStatus` is `FAILED` or `CANCELLED`" (`$FailureCode`): the work was
+    /// stopped by the request that asked for it ([`BULK_OPERATION_FAILURE_REQUEST_CANCELLED`]),
+    /// which is what every reader of the record reports from then on.
+    ///
     /// IDEMPOTENT — an operation a cancel has already been asked for keeps the instant that
     /// cancel was asked at, so a repeated cancel does not push the instant it stops further
     /// out and two callers asking for one cancellation observe one.
@@ -490,6 +507,10 @@ impl BulkOperation {
         self.cancelled_at = Some(now);
         self.ended_at = now + STATUS_TRANSITION;
         self.status = BULK_OPERATION_STATUS_CANCELLED.to_string();
+        self.failure = Some(ImportFailure {
+            code: BULK_OPERATION_FAILURE_REQUEST_CANCELLED.to_string(),
+            message: BULK_OPERATION_CANCELLED_MESSAGE.to_string(),
+        });
     }
 
     /// The instant this operation ENDED, or `None` while it is still running: no reader
@@ -538,17 +559,17 @@ impl BulkOperation {
     /// "DynamoDB omits this value until the initial input-size calculation completes"
     /// (`BulkOperationDescription$TotalInputBytes`).
     ///
-    /// The failure is reported for the one status it belongs to: "DynamoDB returns this value
-    /// only when `BulkOperationStatus` is `FAILED` or `CANCELLED`" (`$FailureCode`) — a
-    /// cancelled operation stopped because a caller asked it to and carries no failure of its
-    /// own, so what is reported is the recorded reason of one that FAILED.
+    /// The failure is reported for the two statuses it belongs to: "DynamoDB returns this
+    /// value only when `BulkOperationStatus` is `FAILED` or `CANCELLED`" (`$FailureCode`) —
+    /// the recorded reason of an operation whose source or destination defeated it, and of
+    /// one a caller stopped ([`Self::cancel`]). Every other status reports neither member,
+    /// because nothing has stopped the work.
     pub fn describe(&self, now: SystemTime) -> BulkOperationDescription {
         let finished = self.ended_at(now).is_some();
         let status = self.status(now).to_string();
-        let failed = self
-            .failure
-            .as_ref()
-            .filter(|_| status == BULK_OPERATION_STATUS_FAILED);
+        let failed = self.failure.as_ref().filter(|_| {
+            status == BULK_OPERATION_STATUS_FAILED || status == BULK_OPERATION_STATUS_CANCELLED
+        });
         BulkOperationDescription {
             bulk_operation_arn: Some(self.arn.clone()),
             bulk_operation_status: Some(status),

@@ -25,9 +25,10 @@
 //! harness in [`super::table_items`].
 
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
-use super::table_items::{call, create_active_table, emulator, ok};
-use crate::emulator::{error_code, message};
+use super::table_items::{call, create_active_table, create_active_tables, emulator, ok};
+use crate::emulator::{error_code, message, POLL_INTERVAL};
 
 /// The ARN prefix every table of this emulator carries, in the region the harness's
 /// credential scope names.
@@ -84,17 +85,37 @@ fn revision_id(case: &str, body: &Value) -> String {
     revision_id
 }
 
-/// Wait out the span a policy write takes to be applied, after which the eventually
-/// consistent reader reports it — the span the store itself owes it
-/// (`crate::state::STATUS_TRANSITION`), so a change to that span does not invalidate this
-/// wait, plus room for the round trips.
-async fn wait_for_policy_application() {
-    tokio::time::sleep(
-        service_com_amazonaws_dynamodb_dynamodb_20120810::state::STATUS_TRANSITION
-            + std::time::Duration::from_millis(200),
-    )
-    .await;
+/// How long a poll for a policy write to be applied may take before the test calls it a
+/// defect: generously more than the span itself, so a loaded or slow host is not one.
+const APPLICATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Wait for a policy write to be APPLIED, which is the instant the eventually consistent
+/// reader starts reporting the revision it left — and the instant the hold that write put on
+/// the resource lapses, since until then the resource is one "that was already being updated".
+///
+/// `revision` is the revision the write left, or `None` where the write REMOVED the policy.
+/// Polled for the CONDITION rather than slept out, so a loaded host only makes the loop go
+/// round again.
+async fn wait_for_policy_application(
+    router: &MultiServiceRouter,
+    arn: &str,
+    revision: Option<&str>,
+) {
+    let deadline = std::time::Instant::now() + APPLICATION_DEADLINE;
+    loop {
+        let (_, read) = call(router, "GetResourcePolicy", &json!({"ResourceArn": arn})).await;
+        if read["RevisionId"].as_str() == revision {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected {arn} to come into force as revision {revision:?}, last {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
+
+
 
 /// A `Condition` block, and what makes it a different row.
 struct ConditionCase {
@@ -149,14 +170,22 @@ fn condition_cases(resource_arn: &str) -> Vec<ConditionCase> {
     ]
 }
 
+/// One attach row: the table it works on, the conditioned document it attaches and the
+/// same statement without its condition.
+struct AttachCase {
+    case: String,
+    table: String,
+    arn: String,
+    conditioned: String,
+    unconditioned: String,
+}
+
 /// A deny of the policy-management actions that is GATED on a condition is attached
 /// without `ConfirmRemoveSelfResourceAccess`, round trips through the reader, and is
 /// removed with its revision id reported.
 #[tokio::test]
 async fn a_conditioned_policy_management_deny_attaches_without_the_confirmation() {
     let router = emulator();
-    create_active_table(&router, "Conditioned", &[("pk", "HASH", "S")]).await;
-    let arn = table_arn("Conditioned");
 
     // The actions a document can take the caller's own access away with — each
     // policy-management action by name and the wildcards that cover them — against every
@@ -174,96 +203,125 @@ async fn a_conditioned_policy_management_deny_attaches_without_the_confirmation(
         json!({"AWS": ACCOUNT_ID}),
     ];
 
-    for ConditionCase { case, condition } in condition_cases(&arn) {
+    // ONE TABLE PER ROW: a policy write holds the resource it was made against until it has
+    // been applied, so rows that shared a table would hold each other up.
+    let mut rows: Vec<AttachCase> = Vec::new();
+    for at in 0..condition_cases(&table_arn("Conditioned")).len() {
         for action in actions {
             for principal in &principals {
-                let case = format!("{case}, a Deny of {action:?} for {principal}");
-                let conditioned = document(vec![deny(
-                    principal.clone(),
-                    action,
-                    &arn,
-                    Some(condition.clone()),
-                )]);
-
-                let (status, body) = call(
-                    &router,
-                    "PutResourcePolicy",
-                    &json!({"ResourceArn": arn, "Policy": conditioned}),
-                )
-                .await;
-                assert_eq!(
-                    status, 200,
-                    "case {case}: a conditioned deny needs no confirmation, got {status} {body}"
-                );
-                let attached = revision_id(&case, &body);
-
-                // "If you issue a GetResourcePolicy request immediately after a
-                // PutResourcePolicy request, DynamoDB might return your previous policy,
-                // if there was one, or return the PolicyNotFoundException" (the
-                // `PutResourcePolicy` doc): the attach is not applied yet, and this
-                // resource carried no policy before it.
-                let (status, body) =
-                    call(&router, "GetResourcePolicy", &json!({"ResourceArn": arn})).await;
-                assert_eq!(
-                    (status, error_code(&body).as_str()),
-                    (400, "PolicyNotFoundException"),
-                    "case {case}: the attach is not readable yet, got {status} {body}"
-                );
-
-                // The revision the delete removed is what it reports, which is the
-                // revision the attach minted.
-                let removed = ok(
-                    &router,
-                    "DeleteResourcePolicy",
-                    json!({"ResourceArn": arn}),
-                )
-                .await;
-                assert_eq!(
-                    removed["RevisionId"],
-                    json!(attached),
-                    "case {case}: the delete reports the revision id it removed, got {removed}"
-                );
-
-                // "If you issue a GetResourcePolicy request immediately after a
-                // DeleteResourcePolicy request, DynamoDB might return the policy that was
-                // present before the deletion request" (the `GetResourcePolicy` doc), so
-                // the document round trips through the reader exactly as it was attached.
-                let read = ok(&router, "GetResourcePolicy", json!({"ResourceArn": arn})).await;
-                assert_eq!(
-                    read["Policy"],
-                    json!(conditioned),
-                    "case {case}: the document is reported as it was attached, got {read}"
-                );
-                assert_eq!(
-                    read["RevisionId"],
-                    json!(attached),
-                    "case {case}: the reader reports the revision id the attach returned, got \
-                     {read}"
-                );
-
-                // The SAME statement without the condition denies those actions in every
-                // request context, so it still needs the confirmation.
-                let unconditioned = document(vec![deny(principal.clone(), action, &arn, None)]);
-                let (status, body) = call(
-                    &router,
-                    "PutResourcePolicy",
-                    &json!({"ResourceArn": arn, "Policy": unconditioned}),
-                )
-                .await;
-                assert_eq!(
-                    (status, error_code(&body).as_str()),
-                    (400, "AccessDeniedException"),
-                    "case {case} with the Condition removed: expected 400 \
-                     AccessDeniedException, got {status} {body}"
-                );
-                assert_eq!(
-                    message(&body),
-                    LOCK_OUT_MESSAGE,
-                    "case {case} with the Condition removed: got {:?}",
-                    message(&body)
-                );
+                let table = format!("Conditioned{}", rows.len());
+                let arn = table_arn(&table);
+                let ConditionCase { case, condition } = condition_cases(&arn).swap_remove(at);
+                rows.push(AttachCase {
+                    case: format!("{case}, a Deny of {action:?} for {principal}"),
+                    conditioned: document(vec![deny(
+                        principal.clone(),
+                        action,
+                        &arn,
+                        Some(condition),
+                    )]),
+                    unconditioned: document(vec![deny(principal.clone(), action, &arn, None)]),
+                    table,
+                    arn,
+                });
             }
         }
+    }
+    let tables: Vec<String> = rows.iter().map(|row| row.table.clone()).collect();
+    create_active_tables(&router, &tables, &[("pk", "HASH", "S")]).await;
+
+    // Every row's attach is made first, so the application spans the clock owes them run
+    // together rather than one after another.
+    let mut attached: Vec<String> = Vec::new();
+    for row in &rows {
+        let case = &row.case;
+        let (status, body) = call(
+            &router,
+            "PutResourcePolicy",
+            &json!({"ResourceArn": row.arn, "Policy": row.conditioned}),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: a conditioned deny needs no confirmation, got {status} {body}"
+        );
+        attached.push(revision_id(case, &body));
+
+        // "If you issue a GetResourcePolicy request immediately after a
+        // PutResourcePolicy request, DynamoDB might return your previous policy,
+        // if there was one, or return the PolicyNotFoundException" (the
+        // `PutResourcePolicy` doc): the attach is not applied yet, and this
+        // resource carried no policy before it.
+        let (status, body) =
+            call(&router, "GetResourcePolicy", &json!({"ResourceArn": row.arn})).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "PolicyNotFoundException"),
+            "case {case}: the attach is not readable yet, got {status} {body}"
+        );
+    }
+
+    for (row, attached) in rows.iter().zip(&attached) {
+        let case = &row.case;
+        // The attach holds the resource until it has been applied, so the removal is asked
+        // for once the revision it left is in force.
+        wait_for_policy_application(&router, &row.arn, Some(attached)).await;
+
+        // The revision the delete removed is what it reports, which is the
+        // revision the attach minted.
+        let removed = ok(
+            &router,
+            "DeleteResourcePolicy",
+            json!({"ResourceArn": row.arn}),
+        )
+        .await;
+        assert_eq!(
+            removed["RevisionId"],
+            json!(attached),
+            "case {case}: the delete reports the revision id it removed, got {removed}"
+        );
+
+        // "If you issue a GetResourcePolicy request immediately after a
+        // DeleteResourcePolicy request, DynamoDB might return the policy that was
+        // present before the deletion request" (the `GetResourcePolicy` doc), so
+        // the document round trips through the reader exactly as it was attached.
+        let read = ok(
+            &router,
+            "GetResourcePolicy",
+            json!({"ResourceArn": row.arn}),
+        )
+        .await;
+        assert_eq!(
+            read["Policy"],
+            json!(row.conditioned),
+            "case {case}: the document is reported as it was attached, got {read}"
+        );
+        assert_eq!(
+            read["RevisionId"],
+            json!(attached),
+            "case {case}: the reader reports the revision id the attach returned, got {read}"
+        );
+
+        // The SAME statement without the condition denies those actions in every
+        // request context, so it still needs the confirmation.
+        let (status, body) = call(
+            &router,
+            "PutResourcePolicy",
+            &json!({"ResourceArn": row.arn, "Policy": row.unconditioned}),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "AccessDeniedException"),
+            "case {case} with the Condition removed: expected 400 AccessDeniedException, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            message(&body),
+            LOCK_OUT_MESSAGE,
+            "case {case} with the Condition removed: got {:?}",
+            message(&body)
+        );
     }
 }
 
@@ -377,7 +435,10 @@ async fn a_document_is_judged_by_its_unconditioned_statements() {
                 }),
             )
             .await;
-            revision_id(case, &confirmed);
+            let attached = revision_id(case, &confirmed);
+            // That attach holds the resource until it has been applied, so the removal
+            // below is asked for once the revision it left is in force.
+            wait_for_policy_application(&router, &arn, Some(&attached)).await;
         } else {
             assert_eq!(
                 status, 200,
@@ -385,7 +446,7 @@ async fn a_document_is_judged_by_its_unconditioned_statements() {
             );
             let attached = revision_id(case, &body);
             // The attach is asynchronous, so the reader is asked once it is applied.
-            wait_for_policy_application().await;
+            wait_for_policy_application(&router, &arn, Some(&attached)).await;
             let read = ok(&router, "GetResourcePolicy", json!({"ResourceArn": arn})).await;
             assert_eq!(
                 read["Policy"],
@@ -406,7 +467,7 @@ async fn a_document_is_judged_by_its_unconditioned_statements() {
         .await;
         // The removal is asynchronous too, so the next row starts from a resource the
         // reader reports no policy for.
-        wait_for_policy_application().await;
+        wait_for_policy_application(&router, &arn, None).await;
     }
 }
 

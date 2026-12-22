@@ -32,7 +32,7 @@
 use serde_json::{json, Value};
 
 use crate::emulator::{call, emulator, error_code, message, ok, REGION};
-use crate::table_items::create_active_table;
+use crate::table_items::{create_active_table, create_active_tables};
 
 /// Call `operation`, require a 400 with `expected_code`, and report the message.
 async fn refusal(
@@ -1456,8 +1456,6 @@ async fn a_partiql_read_is_held_to_the_index_and_the_statement_its_token_came_fr
 #[tokio::test]
 async fn a_policy_that_would_lock_the_caller_out_needs_the_confirmation() {
     let router = emulator();
-    create_active_table(&router, "Locked", &[("pk", "HASH", "S")]).await;
-    let arn = format!("arn:aws:dynamodb:{REGION}:000000000000:table/Locked");
 
     // One row per way a document can take the caller's own ability to change the policy
     // away: each of the three policy-management actions by name, and the wildcards that
@@ -1470,14 +1468,30 @@ async fn a_policy_that_would_lock_the_caller_out_needs_the_confirmation() {
         json!({"AWS": "arn:aws:iam::000000000000:root"}),
         json!({"AWS": "000000000000"}),
     ];
-    for action in [
+    let management = [
         "dynamodb:PutResourcePolicy",
         "dynamodb:DeleteResourcePolicy",
         "dynamodb:GetResourcePolicy",
         "dynamodb:*",
         "*",
-    ] {
+    ];
+    // A document that denies something ELSE leaves the caller's own access alone, so it
+    // needs no confirmation.
+    let others = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"];
+
+    // ONE TABLE PER ROW, created in one batch: an accepted policy write holds the resource
+    // it was made against until it has been applied, so rows sharing a table would hold each
+    // other up.
+    let rows = management.len() * principals.len() + others.len();
+    let tables: Vec<String> = (0..rows).map(|at| format!("Locked{at}")).collect();
+    create_active_tables(&router, &tables, &[("pk", "HASH", "S")]).await;
+    let arn_of = |table: &str| format!("arn:aws:dynamodb:{REGION}:000000000000:table/{table}");
+
+    let mut at = 0;
+    for action in management {
         for principal in &principals {
+            let arn = arn_of(&tables[at]);
+            at += 1;
             let document = json!({
                 "Version": "2012-10-17",
                 "Statement": [{"Effect": "Deny", "Principal": principal, "Action": action,
@@ -1498,8 +1512,8 @@ async fn a_policy_that_would_lock_the_caller_out_needs_the_confirmation() {
                  the future.",
                 "case a Deny of {action:?} for {principal}: got {stated:?}"
             );
-            // Nothing was attached, so the next attempt starts from no policy at all —
-            // which is what conditioning the accepted attach below on the ABSENCE of a
+            // Nothing was attached, so the attempt that follows starts from no policy at
+            // all — which is what conditioning the accepted attach below on the ABSENCE of a
             // policy holds it to ("to conditionally attach a policy when no policy exists
             // for the resource, specify NO_POLICY for the revision ID"). The stored state
             // is what that guard reads; a `GetResourcePolicy` of its own would answer
@@ -1515,13 +1529,12 @@ async fn a_policy_that_would_lock_the_caller_out_needs_the_confirmation() {
                        "ExpectedRevisionId": "NO_POLICY"}),
             )
             .await;
-            ok(&router, "DeleteResourcePolicy", json!({"ResourceArn": arn})).await;
         }
     }
 
-    // A document that denies something ELSE leaves the caller's own access alone, so it
-    // needs no confirmation.
-    for action in ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"] {
+    for action in others {
+        let arn = arn_of(&tables[at]);
+        at += 1;
         let document = json!({
             "Version": "2012-10-17",
             "Statement": [{"Effect": "Deny", "Principal": "*", "Action": action,
