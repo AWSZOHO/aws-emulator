@@ -50,6 +50,10 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:1.27";
 /// The Amazon ECS container-agent capability names this suite asserts on, as the agent
 /// publishes them.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
+/// The version the container-create call Amazon ECS makes for a task's containers is served at,
+/// which a revision requires where it declares a feature that call carries or runs on the EC2
+/// network stack.
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const DOCKER_1_22: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.22";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const DRIVER_SPLUNK: &str = "com.amazonaws.ecs.capability.logging-driver.splunk";
@@ -329,7 +333,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     },
                 }),
             )],
-            expected: vec![DOCKER_1_22, DOCKER_1_18, TASK_ENI],
+            expected: vec![DOCKER_1_22, DOCKER_1_21, DOCKER_1_18, TASK_ENI],
         },
     ];
 

@@ -5,11 +5,11 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and each reader of that envelope decides WHEN there is no member at all on
-//! its own operation's output: a `TransactGetItems` get carries it whatever the slot's read came
-//! to, so a get whose projection named no location of the item it FOUND and a get whose key
-//! retrieved no item both report the member holding the map with nothing in it — while a statement
-//! of a PartiQL read transaction carries it wherever its key MATCHED a row, so a key that matched
-//! none is the object with no member at all. One transaction answers every slot shape
+//! its own operation's output: a `TransactGetItems` get carries it exactly where the slot's read
+//! came to a name-value pair, so a get whose projection named no location of the item it FOUND and
+//! a get whose key retrieved no item both report the object with no member at all — while a
+//! statement of a PartiQL read transaction carries it wherever its key MATCHED a row, so there only
+//! a key that matched none is that bare object. One transaction answers every slot shape
 //! at once.
 //!
 //! The suites beside this one pin each shape per reader
@@ -89,14 +89,14 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
     // The slot `TransactGetItems` reports for an item it RETRIEVED and projected no location of:
-    // the member holding the map with nothing in it, because that read came to no name-value pair.
-    let unprojected_get = json!({"Item": {}});
-    // What the PartiQL read transaction reports for the same read: the same map, because its key
-    // MATCHED a row and only the projection came to nothing.
+    // the empty response object, because that read came to no name-value pair.
+    let unprojected_get = json!({});
+    // What the PartiQL read transaction reports for the same read: the member holding the map with
+    // nothing in it, because its key MATCHED a row and only the projection came to nothing.
     let unprojected_statement = json!({"Item": {}});
-    // The slot each reader reports for a key that holds no item: this operation carries its member
-    // whatever the get came to, while the statement carries none for a key that matched no row.
-    let no_item_get = json!({"Item": {}});
+    // The slot each reader reports for a key that holds no item: that same empty object for this
+    // operation, and no member either for the statement, whose key matched no row.
+    let no_item_get = json!({});
     let no_item = json!({});
     // Each row: the reads, the whole body `TransactGetItems` must answer with, and the whole body
     // the PartiQL read transaction must answer with — one set of reads through both readers.

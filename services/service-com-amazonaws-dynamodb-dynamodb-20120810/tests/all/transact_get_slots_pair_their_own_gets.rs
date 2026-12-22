@@ -5,8 +5,8 @@
 //!
 //! RULE under test: `TransactGetItems` answers one `ItemResponse` per `TransactItems` entry, in
 //! request order, and that envelope's single optional `Item` member
-//! (`smithy_query(query="shape", shape="ItemResponse")`) is carried whatever that get came to: a
-//! get whose key held no item reports the member holding the map with nothing in it, "if the
+//! (`smithy_query(query="shape", shape="ItemResponse")`) is carried exactly where that get came to a
+//! name-value pair: a get whose key held no item is the EMPTY response object, "if the
 //! requested item has no projected attributes, the corresponding ItemResponse object is an empty
 //! Map" (`TransactGetItems$Responses`). Every get below states no
 //! projection, so the MAP a slot carries is the whole of what its key resolved to, and it is
@@ -84,9 +84,9 @@ async fn a_slot_resolves_against_the_table_its_own_element_named() {
     // attribute of the stored items says.
     let present_first = json!({"Item": stored_item(FIRST, "x")});
     let present_second = json!({"Item": stored_item(SECOND, "x")});
-    // The slot a get whose key retrieved NO item answers with: the member holding the map with
-    // nothing in it, because that get came to no name-value pair.
-    let retrieved_nothing = json!({"Item": {}});
+    // The slot a get whose key retrieved NO item answers with: the empty response object, because
+    // that get came to no name-value pair.
+    let retrieved_nothing = json!({});
     let rows: Vec<(&str, Vec<Value>, Value)> = vec![
         (
             "one table, the retrieved key alone",
@@ -185,7 +185,7 @@ async fn every_slot_of_a_hundred_element_transaction_is_decided_on_its_own() {
             let expected = if holds {
                 json!({"Item": stored_item(FIRST, key)})
             } else {
-                json!({"Item": {}})
+                json!({})
             };
             assert_eq!(
                 slots[at], expected,

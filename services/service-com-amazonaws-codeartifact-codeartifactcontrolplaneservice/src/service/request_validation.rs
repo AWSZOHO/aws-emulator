@@ -11,13 +11,12 @@
 //! can drift per crate. Five things about a message are this service's own, each a property
 //! of the whole builder rather than of one operation or one member:
 //!
-//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, WHICH of the two
-//!    opens the member's clauses is decided by the bound the value broke: a value past its
-//!    CEILING is reported as too long and then as the wrong shape, because the ceiling is a
-//!    measure of the value the expression is then read over, while a value under its FLOOR is
-//!    reported as the wrong shape and then as too short, there being no value for the
-//!    expression to be read over until the floor is met
-//!    ([`::service_common::validation_message::in_length_ceiling_first_order`]). The MEMBERS
+//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, the BOUND opens that
+//!    member's clauses and the expression follows it, whichever bound the value broke: a value
+//!    past its ceiling is reported as too long and then as the wrong shape, exactly as a value
+//!    under its floor is reported as too short and then as the wrong shape — a `@length` bound
+//!    is a measure OF the value the expression is read over
+//!    ([`::service_common::validation_message::in_length_bounds_first_order`]). The MEMBERS
 //!    stay where the validating walk found them.
 //! 2. MEMBER NAME. A clause names the offending input as this service PUBLISHES it, which
 //!    for the package-name input is not the name the model gives that member
@@ -119,7 +118,7 @@ fn own_requirement_clause(violation: &Violation) -> Option<String> {
 /// member's first modelled clause.
 pub(super) fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
     let stated: Vec<Violation> =
-        ::service_common::validation_message::in_length_ceiling_first_order(violations)
+        ::service_common::validation_message::in_length_bounds_first_order(violations)
             .into_iter()
             .map(published)
             .map(|violation| {
@@ -191,27 +190,24 @@ mod tests {
     }
 
     #[test]
-    fn a_members_length_ceiling_is_stated_before_its_pattern_and_its_floor_behind_it() {
-        // Whichever order the walk reported the two violations in, the CEILING opens the
-        // member's clauses and the expression follows it, while the FLOOR follows the
-        // expression.
-        let rows: &[(&str, ViolationKind, &str, bool, &str)] = &[
+    fn a_members_length_bound_is_stated_before_its_pattern() {
+        // Whichever order the walk reported the two violations in, the BOUND opens the
+        // member's clauses and the expression follows it — the ceiling and the floor alike.
+        let rows: &[(&str, ViolationKind, &str, &str)] = &[
             (
                 "domain",
                 ViolationKind::MaxLength(50),
                 "Member must have length less than or equal to 50",
-                true,
                 "the ceiling, reported before the expression",
             ),
             (
                 "domain",
                 ViolationKind::MinLength(2),
                 "Member must have length greater than or equal to 2",
-                false,
-                "the floor, reported after the expression",
+                "the floor, reported before the expression",
             ),
         ];
-        for (member, bound, requirement, bound_opens, case) in rows {
+        for (member, bound, requirement, case) in rows {
             for walked in [false, true] {
                 let pattern = violation(
                     member,
@@ -233,11 +229,8 @@ mod tests {
                 let bound_clause = format!(
                     "Value 'D' at '{member}' failed to satisfy constraint: {requirement}"
                 );
-                let expected = if *bound_opens {
-                    format!("2 validation errors detected: {bound_clause}; {pattern_clause}")
-                } else {
-                    format!("2 validation errors detected: {pattern_clause}; {bound_clause}")
-                };
+                let expected =
+                    format!("2 validation errors detected: {bound_clause}; {pattern_clause}");
                 assert_eq!(
                     refused.message, expected,
                     "case {case:?} (walked pattern first: {walked}): expected \

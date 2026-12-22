@@ -12,11 +12,12 @@
 //!   your task") is DERIVED from the features the revision declares, one container-agent
 //!   capability per feature, reported in the order the derivation takes them — each
 //!   container's own features first, container by container, then the revision's own — and
-//!   deduplicated. Beside them every revision requires the container-runtime API version the
-//!   CONTAINER-CREATE call Amazon ECS makes for its containers is served at, so a revision
-//!   that declares no feature requires that attribute and what the network stack its
-//!   containers are created on needs — nothing further for the virtualized stack every row
-//!   here but one runs in. The features tabled here are the
+//!   deduplicated. The container-runtime API version the
+//!   CONTAINER-CREATE call Amazon ECS makes for its containers is served at is required by the
+//!   features that call CARRIES and by the EC2 network stack, so a revision
+//!   that declares none of them — every row here but one runs in the virtualized stack and
+//!   declares no such feature — requires no attribute of that kind. The features tabled here
+//!   are the
 //!   ones an IMAGE PULL and a LOG
 //!   CONFIGURATION need: an image a registry serves only to an authenticated principal
 //!   needs the ECR-authentication capability, such an image together with an
@@ -47,6 +48,9 @@ const EXECUTION_ROLE_ECR_PULL: &str = "ecs.capability.execution-role-ecr-pull";
 const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
+/// The version the container-create call itself is served at, which a revision requires where
+/// it declares a feature that call carries or runs on the EC2 network stack.
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const TASK_IAM_ROLE: &str = "com.amazonaws.ecs.capability.task-iam-role";
 const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -154,8 +158,9 @@ async fn image_pull_capabilities_follow_the_registry_and_the_execution_role() {
     // account's, the address that registry is announced at here, Amazon ECR Public, a
     // bare reference a runtime resolves against Docker Hub), the NUMBER of containers
     // that run such an image, and whether an execution role is named. Every row stays in
-    // the default `bridge` network mode, so the list is the pull capabilities alone — and a
-    // row whose images every registry serves unauthenticated requires nothing at all.
+    // the default `bridge` network mode and declares nothing the container-create call
+    // carries, so the list is the pull capabilities alone — and a row whose images every
+    // registry serves unauthenticated requires no attribute at all.
     let rows: Vec<PullRow> = vec![
         PullRow {
             case: "an ECR image of this account with no execution role",
@@ -374,6 +379,7 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
                 DOCKER_1_19,
                 DOCKER_1_18,
                 ECR_AUTH,
+                DOCKER_1_21,
                 TASK_IAM_ROLE,
                 EXECUTION_ROLE_ECR_PULL,
                 TASK_ENI,

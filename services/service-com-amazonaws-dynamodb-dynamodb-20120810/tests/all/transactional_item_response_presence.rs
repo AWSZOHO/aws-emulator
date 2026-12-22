@@ -3,10 +3,10 @@
 //! What ONE element of a transactional read reports, driven end to end.
 //!
 //! RULE under test: an `ItemResponse` carries the PROJECTED ATTRIBUTES of the item its `Get`
-//! retrieved in the one optional `Item` member it has, and that member is there whatever the get
-//! came to: a get that came to pairs reports those pairs, while a get
+//! retrieved in the one optional `Item` member it has, and that member is there exactly where the
+//! get came to a pair: a get that came to pairs reports those pairs, while a get
 //! whose projection named no location of the item it FOUND and a get whose key held no item at all
-//! alike report the map with nothing in it. The PartiQL read
+//! alike report the EMPTY response object. The PartiQL read
 //! transaction answers the same envelope under a slot rule of its own, which
 //! `item_response_projected_pairs` pins; this suite is the `TransactGetItems` half.
 //!
@@ -15,7 +15,7 @@
 //! * WHY the get projected no pair: an attribute the item does not hold, that attribute
 //!   behind an alias, a path into a map that holds nothing there, a path past the end of a
 //!   stored list, a path through a scalar, several such paths at once, and a key holding no item
-//!   at all — every one of them the slot holding the map with nothing in it;
+//!   at all — every one of them the slot with no member in it;
 //! * WHAT the item holds, so a projection can miss inside each container shape;
 //! * the POSITION of such a get in the transaction — alone, before a get that does project
 //!   something, and after one — because each `ItemResponse` "corresponds to the
@@ -84,7 +84,7 @@ fn get(partition: &str, expression: &str, names: Value) -> Value {
 /// One row: the case, the element, and the `Item` map the element's slot must carry — which is
 /// `None` wherever the get came to no name-value pair at all, whether its key retrieved no item or
 /// its projection named no location of the item it found, and which THIS operation reports as the
-/// map with nothing in it.
+/// EMPTY response object.
 struct Row {
     case: &'static str,
     element: Value,
@@ -92,10 +92,10 @@ struct Row {
 }
 
 impl Row {
-    /// The `Item` member this row's slot must carry: the map it projected to, and the map with
-    /// nothing in it wherever that projection came to no pair.
-    fn member(&self) -> Value {
-        self.reported.clone().unwrap_or_else(|| json!({}))
+    /// The `Item` member this row's slot must carry: the map it projected to, and no member at all
+    /// wherever that projection came to no pair.
+    fn member(&self) -> Option<Value> {
+        self.reported.clone()
     }
 }
 
@@ -189,19 +189,20 @@ async fn an_item_response_carries_the_map_every_get_projected_to() {
         );
         let response = response_at(&answered, 0);
         assert_eq!(
-            response.get("Item"),
-            Some(&row.member()),
+            response.get("Item").cloned(),
+            row.member(),
             "case {:?}: expected Item {:?}, got {answered}",
             row.case,
             row.member()
         );
-        // The `ItemResponse` carries that one member and nothing else: this operation reports its
-        // map whatever the read came to.
+        // The `ItemResponse` carries that one member and nothing else where the get came to pairs,
+        // and nothing at all where it came to none.
         assert_eq!(
             response.as_object().map(serde_json::Map::len),
-            Some(1),
-            "case {:?}: expected the ItemResponse to carry one member, got {answered}",
-            row.case
+            Some(usize::from(row.member().is_some())),
+            "case {:?}: expected the ItemResponse to carry {} member(s), got {answered}",
+            row.case,
+            usize::from(row.member().is_some())
         );
     }
 }
@@ -241,8 +242,8 @@ async fn each_position_of_a_transaction_is_answered_on_its_own() {
                 "case {case:?}: one ItemResponse per element, got {answered}"
             );
             assert_eq!(
-                response_at(&answered, at).get("Item"),
-                Some(&row.member()),
+                response_at(&answered, at).get("Item").cloned(),
+                row.member(),
                 "case {case:?}: expected Item {:?} at {at}, got {answered}",
                 row.member()
             );

@@ -6,10 +6,12 @@
 //!
 //! Every feature a revision declares that only a container instance publishing a
 //! capability can serve contributes that capability's attribute, and NOTHING else does — no
-//! attribute is required of a revision that declares no feature for it. The list is reported
+//! attribute is required of a revision that declares no feature for it, so such a revision
+//! requires none at all. The list is reported
 //! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
 //! first, container by container and feature by feature, then the ones the revision
-//! as a whole needs — the task
+//! as a whole needs — the container-create call Amazon ECS makes for the containers of a task
+//! that declares a feature that call carries, the task
 //! role's, fault injection, the execution role's image pull, the
 //! network stack its containers are created on and the Docker
 //! remote-API version a container's probe and the startup-ordering feature are
@@ -74,9 +76,17 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_24: &str =
 /// hosts-file entries ONE container is created with (`ContainerDefinition$extraHosts` "maps
 /// to `ExtraHosts` in the docker container create command").
 ///
-/// It is required by the FEATURES that need it and by nothing else: a revision that declares
-/// none of them reads back without it, whichever network mode it runs in. A task on the EC2
-/// network stack (`awsvpc`, `host`) carries that stack's floor instead
+/// It is the version the CONTAINER-CREATE call itself is served at, required by the FEATURES
+/// that need it and by nothing else: a revision needs it wherever it declares a feature that
+/// call CARRIES ([`configures_the_container_create_call`]), the fault-injection endpoint, or
+/// the EC2 network stack an agent attaches its containers to — Amazon ECS creates each
+/// container of such a task through that call, with the configuration it builds from the
+/// revision ([`TaskDefinitionRecord::needs_the_container_create_api_version`]). A revision
+/// whose only declared features are the agent's authorisations against another service (an
+/// image pull, a secret, an environment file, a log driver) requires those capabilities alone,
+/// as recorded revisions of that kind carry, and one that declares none of them reads back
+/// without it. A task on the EC2
+/// network stack (`awsvpc`, `host`) carries that stack's floor beside it
 /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], with [`ATTRIBUTE_TASK_ENI`] where the task is
 /// allocated an interface of its own), and a task on the container runtime's own virtualized
 /// stack carries nothing of the kind.
@@ -179,6 +189,46 @@ pub(super) fn is_secrets_manager_reference(value_from: &str) -> bool {
         .split(':')
         .nth(2)
         .is_some_and(|service| service == "secretsmanager")
+}
+
+/// Whether `container` declares a member recorded revisions pair with the CONTAINER-CREATE
+/// call's own API version ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) — the configuration Amazon
+/// ECS builds the containers of a task WITH, as against the authorisations the agent needs
+/// against ANOTHER service (an image pull, a secret, an environment file), the log driver it
+/// ships a container's output to, and the mount options of `$linuxParameters`, none of which
+/// recorded revisions pair with that version.
+///
+/// RECORDED pairing: a revision declaring one of these members carries that version beside
+/// the member's own capability, and a revision declaring none of them carries it for nothing.
+/// The members: `$hostname`, `$dnsServers` and `$dnsSearchDomains` (`Hostname`, `Dns`,
+/// `DnsSearch` in the create command), `$extraHosts` (`ExtraHosts`), `$systemControls`
+/// (`Sysctls`), `$healthCheck` (`HealthCheck`), the startup-ordering members the agent holds
+/// a container's start or stop back with, and `$restartPolicy`.
+fn configures_the_container_create_call(container: &ContainerDefinition) -> bool {
+    container.health_check.is_some()
+        || container.restart_policy.is_some()
+        || declares_startup_ordering(container)
+        || container
+            .hostname
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|hostname| !hostname.is_empty())
+        || container
+            .dns_servers
+            .as_ref()
+            .is_some_and(|servers| !servers.is_empty())
+        || container
+            .dns_search_domains
+            .as_ref()
+            .is_some_and(|domains| !domains.is_empty())
+        || container
+            .extra_hosts
+            .as_ref()
+            .is_some_and(|entries| !entries.is_empty())
+        || container
+            .system_controls
+            .as_ref()
+            .is_some_and(|controls| !controls.is_empty())
 }
 
 /// Append `name` to `out` unless the list already requires that capability: one attribute
@@ -370,9 +420,15 @@ impl TaskDefinitionRecord {
     /// or `host`) needs the Docker
     /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// NOTHING is required of a revision that declares no feature for it, so a revision that
-    /// declares none at all reads back with an empty list, and one that only names a network
-    /// mode reads back with that stack's floor alone.
+    /// Beside every feature's own attribute, a revision that declares a feature the
+    /// CONTAINER-CREATE call Amazon ECS makes for its containers carries needs the runtime API
+    /// version that call is served at
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`],
+    /// [`TaskDefinitionRecord::needs_the_container_create_api_version`]). NOTHING is required
+    /// of a revision that declares no feature for it, so a revision that
+    /// declares none at all reads back with no attribute, and one whose only features
+    /// are the agent's authorisations against another service reads back with those
+    /// capabilities alone.
     /// Each name is FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
@@ -382,12 +438,27 @@ impl TaskDefinitionRecord {
     ///
     /// Reported in the order the derivation takes them (see the module docs) and
     /// deduplicated, so a revision reads back one entry per capability, and one Docker
-    /// remote-API entry per API VERSION a feature of it needs.
+    /// remote-API entry per API VERSION a feature of it needs — and `None` where it needs no
+    /// capability at all, an absent member being what a recorded revision of that kind
+    /// carries.
     pub fn requires_attributes(&self) -> Option<Vec<Attribute>> {
         let mut names = Vec::new();
         let has_execution_role = self.execution_role_arn.is_some();
         for container in &self.container_definitions {
             container_required_attributes(container, has_execution_role, &mut names);
+        }
+        // The CONTAINER-CREATE call the agent makes for the containers of a task that
+        // declares a feature that call carries: the networking it attaches them to, the
+        // entries written into them, the probe and the waits it holds them at are all
+        // configuration of that call, so such a revision needs an instance speaking the
+        // version it is served at ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]). A revision whose
+        // declared features are only the agent's authorisations against another service — an
+        // image pull, a secret, an environment file, the driver it ships logs to — needs
+        // those capabilities alone, which is what recorded revisions of that kind carry.
+        // Derived once the containers' own features are, and before the capabilities the
+        // revision as a whole needs, as a recorded list carries it.
+        if self.needs_the_container_create_api_version() {
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
         }
         // A revision that names a TASK role has the agent serve that role's credentials to
         // its containers, which is its own capability ([`ATTRIBUTE_TASK_IAM_ROLE`]) — so a
@@ -431,15 +502,54 @@ impl TaskDefinitionRecord {
         }) {
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_29.to_string());
         }
-        Some(
-            names
-                .into_iter()
-                .map(|name| Attribute {
-                    name,
-                    ..Attribute::default()
-                })
-                .collect(),
-        )
+        Some(names)
+            .filter(|names| !names.is_empty())
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(|name| Attribute {
+                        name,
+                        ..Attribute::default()
+                    })
+                    .collect()
+            })
+    }
+
+    /// Whether this revision needs the container-runtime API version the CONTAINER-CREATE
+    /// call Amazon ECS makes for a task's containers is served at
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]).
+    ///
+    /// The version is required by the features that CONFIGURE that call and by nothing else:
+    /// a member one of its containers declares that the agent writes into it
+    /// ([`configures_the_container_create_call`]), the fault-injection endpoint the agent
+    /// serves a task's containers, or the EC2 network stack the agent attaches them to — the
+    /// `host` and `awsvpc` modes. A revision that declares none of them requires no version of
+    /// that call.
+    ///
+    /// And no revision pinned to the capacity Amazon ECS runs itself requires one at all
+    /// ([`TaskDefinitionRecord::is_pinned_to_fargate`]): there is no container instance behind
+    /// such a task and so no agent of the caller's making that call, which is why recorded
+    /// revisions pinned that way carry the stack's own attributes and the authorisations their
+    /// containers need, and this version for nothing.
+    fn needs_the_container_create_api_version(&self) -> bool {
+        if self.is_pinned_to_fargate() {
+            return false;
+        }
+        self.container_definitions
+            .iter()
+            .any(configures_the_container_create_call)
+            || self.enable_fault_injection == Some(true)
+            || self.runs_on_ec2_network_stack()
+    }
+
+    /// Whether the registration PINNED this revision to the capacity Amazon ECS runs itself
+    /// — `requiresCompatibilities` naming `FARGATE`, which is what asks for the revision to
+    /// be validated against capacity that has no container instance and so no agent of the
+    /// caller's making the container-create call.
+    fn is_pinned_to_fargate(&self) -> bool {
+        self.requires_compatibilities
+            .iter()
+            .any(|launch_type| launch_type == LAUNCH_TYPE_FARGATE)
     }
 
     /// Whether an image this revision's containers run is one a registry serves only to an

@@ -6,8 +6,8 @@
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing else) is
-//! carried whatever the get came to, holding the map that read projected and the map with nothing
-//! in it wherever it came to no name-value pair:
+//! carried exactly where the get came to a name-value pair, holding the map that read projected,
+//! and the slot is the EMPTY response object wherever it came to none:
 //! "if the requested item has no projected attributes, the corresponding ItemResponse object is an
 //! empty Map" (`TransactGetItems$Responses`). So a slot answers exactly the PAIRS `GetItem` reports
 //! in its own `Item` member for the
@@ -287,11 +287,13 @@ async fn holds_an_item(router: &MultiServiceRouter, row: &Row) -> bool {
 }
 
 /// The `Item` member the SLOT carries for a single-item read that reported `reference`: the pairs
-/// that reader came to, and the map with nothing in it where it came to none — which is where this
-/// envelope parts from the single-item reader, whose member is left out where its key retrieved no
-/// item.
+/// that reader came to wherever it came to one, and NO member at all wherever it came to none —
+/// which is where this envelope parts from the single-item reader, whose member is carried for
+/// every item its key retrieved, projected or not.
 fn slot_member(reference: &Option<Value>) -> Option<Value> {
-    Some(reference.clone().unwrap_or_else(|| json!({})))
+    reference
+        .clone()
+        .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
 }
 
 /// Assert the slot at `at` carries the member the rule calls for: present exactly where the read

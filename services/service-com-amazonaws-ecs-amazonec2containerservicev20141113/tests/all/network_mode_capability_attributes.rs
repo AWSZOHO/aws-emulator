@@ -10,13 +10,17 @@
 //!
 //! > `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
 //! > task") carries one container-agent capability per FEATURE the revision declares that
-//! > only an instance publishing that capability can serve, and nothing else. The one thing
-//! > the network MODE contributes is the stack its containers are created on: `host` and
-//! > `awsvpc` attach the task to the EC2 network stack ("The `host` and `awsvpc` network modes
-//! > ... use the EC2 network stack instead of the virtualized network stack provided by the
-//! > `bridge` mode") — the API floor both need, and the agent capability that allocates an
-//! > `awsvpc` task "an elastic network interface" of its own — while `bridge`, the documented
-//! > default a revision declaring no mode runs under, and `none` ask for nothing at all.
+//! > only an instance publishing that capability can serve, and nothing else — with the
+//! > container-runtime API
+//! > version the CONTAINER-CREATE call Amazon ECS makes for a task's containers is served at
+//! > beside the features that call CARRIES. The one further thing the network MODE
+//! > contributes is the stack its containers are created on: `host` and `awsvpc` attach the
+//! > task to the EC2 network stack ("The `host` and `awsvpc` network modes ... use the EC2
+//! > network stack instead of the virtualized network stack provided by the `bridge` mode")
+//! > — the API floor both need, the container-create version the agent attaches them with, and
+//! > the agent capability that allocates an `awsvpc` task "an
+//! > elastic network interface" of its own — while `bridge`, the documented default a
+//! > revision declaring no mode runs under, and `none` ask for nothing at all.
 //!
 //! The rows span what the rule generalises over: every value of the `NetworkMode` enum plus
 //! the request that declares none (the documented default, "If no network mode is specified,
@@ -107,6 +111,9 @@ struct ModeColumn {
     case: &'static str,
     declared: Option<&'static str>,
     networking: &'static [&'static str],
+    /// Whether the mode attaches the task to the EC2 network stack, which is one of the things
+    /// the agent configures the container-create call with.
+    ec2_stack: bool,
 }
 
 /// Every value of the `NetworkMode` enum, plus the request that declares none.
@@ -115,26 +122,31 @@ const MODES: &[ModeColumn] = &[
         case: "no networkMode at all",
         declared: None,
         networking: &[],
+        ec2_stack: false,
     },
     ModeColumn {
         case: "bridge",
         declared: Some("bridge"),
         networking: &[],
+        ec2_stack: false,
     },
     ModeColumn {
         case: "none",
         declared: Some("none"),
         networking: &[],
+        ec2_stack: false,
     },
     ModeColumn {
         case: "host",
         declared: Some("host"),
         networking: &[DOCKER_1_18],
+        ec2_stack: true,
     },
     ModeColumn {
         case: "awsvpc",
         declared: Some("awsvpc"),
         networking: &[DOCKER_1_18, TASK_ENI],
+        ec2_stack: true,
     },
 ];
 
@@ -147,6 +159,9 @@ struct FeatureRow {
     declares: fn() -> Value,
     attributes: &'static [&'static str],
     trailing: &'static [&'static str],
+    /// Whether the feature is one the agent writes into the container-create call, which is
+    /// what asks for the version that call is served at.
+    configures_the_create_call: bool,
 }
 
 /// A container that declares nothing an instance has to publish a capability for.
@@ -192,42 +207,49 @@ const FEATURES: &[FeatureRow] = &[
         declares: plain,
         attributes: &[],
         trailing: &[],
+        configures_the_create_call: false,
     },
     FeatureRow {
         case: "a tmpfs mount",
         declares: tmpfs_mount,
         attributes: &[DOCKER_1_22],
         trailing: &[],
+        configures_the_create_call: false,
     },
     FeatureRow {
         case: "a log configuration naming a driver",
         declares: log_configuration,
         attributes: &[DRIVER_SPLUNK, DOCKER_1_18],
         trailing: &[],
+        configures_the_create_call: false,
     },
     FeatureRow {
         case: "a namespaced kernel parameter",
         declares: system_control,
         attributes: &[DOCKER_1_24],
         trailing: &[],
+        configures_the_create_call: true,
     },
     FeatureRow {
         case: "a probed container",
         declares: health_check,
         attributes: &[CONTAINER_HEALTH_CHECK],
         trailing: &[DOCKER_1_29],
+        configures_the_create_call: true,
     },
     FeatureRow {
         case: "a privileged container",
         declares: privileged,
         attributes: &[PRIVILEGED_CONTAINER],
         trailing: &[],
+        configures_the_create_call: false,
     },
 ];
 
 /// RULE: the stack a task's containers are created on is the one thing the mode contributes,
-/// so one revision's list is the same under every mode but for that stack: the EC2 one `host`
-/// and `awsvpc` attach the task to, and nothing further under the rest.
+/// so one revision's list is the same under every mode but for that stack — the EC2 one
+/// `host` and `awsvpc` attach the task to, with the container-create API version that stack
+/// asks for, and nothing further under the rest.
 #[tokio::test]
 async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() {
     let router = service();
@@ -239,11 +261,22 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
             if let Some(declared) = mode.declared {
                 request["networkMode"] = json!(declared);
             }
-            // The WHOLE list: what the container's feature needs, then what the task's own
-            // network stack needs, and last the version a probe is carried by — one entry per
-            // capability, in that order.
+            // The WHOLE list: what the container's feature needs, the version the
+            // container-create call is served at where this revision declares something that
+            // call carries, then what the task's own network stack needs, and
+            // last the version a probe is carried by — one entry per capability, in that order.
             let mut expected: Vec<&str> = feature.attributes.to_vec();
-            for name in mode.networking.iter().chain(feature.trailing) {
+            let create_version: &[&str] =
+                if feature.configures_the_create_call || mode.ec2_stack {
+                    &[DOCKER_1_21]
+                } else {
+                    &[]
+                };
+            for name in create_version
+                .iter()
+                .chain(mode.networking)
+                .chain(feature.trailing)
+            {
                 if !expected.contains(name) {
                     expected.push(name);
                 }

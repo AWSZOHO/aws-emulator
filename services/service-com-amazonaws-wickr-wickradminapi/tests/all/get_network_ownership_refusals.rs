@@ -17,13 +17,15 @@
 //!   service's "gone" sentence, which is the terminal answer a client polling for the
 //!   end of an initiated deletion waits for;
 //! * a well-formed label this store cannot PLACE as a network of this account resolves to
-//!   no network the caller can be shown to own — `ForbiddenError` (403) too, with this
-//!   API's denial sentence, disclosing nothing about whether such a network exists.
+//!   no network the caller can be shown to own — `UnauthorizedError` (`@httpError(401)`)
+//!   with this API's denial sentence, disclosing nothing about whether such a network
+//!   exists.
 //!
-//! So how far the label resolves decides the SENTENCE each refusal states, while the CLASS
-//! is the permission one for all three: the credentials a request carries are accepted
-//! before the read runs, so what it refuses is access to the resource rather than the
-//! authentication of the caller (`UnauthorizedError`, `@httpError(401)`).
+//! So how far the label resolves decides the SENTENCE each refusal states and the CLASS it
+//! travels in: a label this API placed is refused in the permission class
+//! (`ForbiddenError`, `@httpError(403)`), while one it cannot place for the caller is
+//! refused in the authentication class, the resolution that failed being the one against
+//! the caller's own account.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response
@@ -200,13 +202,13 @@ async fn a_network_id_outside_the_modelled_shape_is_denied() {
 }
 
 #[tokio::test]
-async fn a_well_formed_network_id_that_names_no_network_is_refused_in_the_permission_class() {
+async fn a_well_formed_network_id_that_names_no_network_is_refused_in_the_authentication_class() {
     let router = emulator();
     // Well formed per `NetworkId` and never minted by this store: the low end of the
     // 8-digit space, the high end, one just below the first id a store mints, and one
     // in the middle. A network this store DID mint is readable, so the refusal is not
     // simply "every id is refused". An id the store cannot PLACE resolves to no network
-    // the caller can be shown to own, so it is refused in the PERMISSION class.
+    // the caller can be shown to own, so it is refused in the AUTHENTICATION class.
     let owned = create_network(&router, "owned-net").await;
     let cases: &[(&str, &str)] = &[
         ("the low end of the id space", "00000001"),
@@ -224,8 +226,8 @@ async fn a_well_formed_network_id_that_names_no_network_is_refused_in_the_permis
         assert_denied(
             case,
             &answer,
-            403,
-            "ForbiddenError",
+            401,
+            "UnauthorizedError",
             ACCESS_DENIED_MESSAGE,
             network_id,
         );
@@ -304,7 +306,8 @@ async fn a_deleted_network_is_denied_as_gone_and_its_neighbours_are_not() {
 async fn the_three_refusal_outcomes_are_told_apart() {
     // One table over all three outcomes at once, so the statuses, shapes and sentences
     // cannot drift apart: what the store can say about the id decides the fixed sentence
-    // each refusal states, and all three travel in the permission class.
+    // each refusal states and the class it travels in — the permission class for a label
+    // this API placed, the authentication class for one it could not place for the caller.
     let router = emulator();
     let deleted = create_network(&router, "doomed-net").await;
     let answer = call(&router, "DELETE", &format!("/networks/{deleted}"), None).await;
@@ -333,8 +336,8 @@ async fn the_three_refusal_outcomes_are_told_apart() {
         (
             "well formed and unplaceable",
             "87654321".to_string(),
-            403,
-            "ForbiddenError",
+            401,
+            "UnauthorizedError",
             ACCESS_DENIED_MESSAGE,
         ),
     ];
@@ -351,12 +354,6 @@ async fn the_three_refusal_outcomes_are_told_apart() {
             answer.wire_code(),
             "ValidationError",
             "case {case:?}: a read this API denies is never a validation failure, got {}",
-            answer.body
-        );
-        assert_ne!(
-            answer.status, 401,
-            "case {case:?}: an authenticated read is never denied in the authentication \
-             class, got {}",
             answer.body
         );
     }

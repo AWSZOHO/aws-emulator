@@ -12,18 +12,18 @@
 //! * a well-formed `NetworkId` (`@length(8, 8)`, `@pattern ^[0-9]{8}$`, from
 //!   `smithy_query(query="shape",shape="NetworkId")`) this store cannot PLACE as a network
 //!   of this account resolves to no network the caller can be shown to own, and is refused
-//!   by the read itself in the PERMISSION class — the modelled `ForbiddenError`
-//!   (`@httpError(403)`, from `smithy_query(query="operation",operation="GetNetwork")`) —
+//!   by the read itself in the AUTHENTICATION class — the modelled `UnauthorizedError`
+//!   (`@httpError(401)`, from `smithy_query(query="operation",operation="GetNetwork")`) —
 //!   with this API's fixed denial sentence;
 //! * a label outside `NetworkId` altogether is denied in front of the operation, before
-//!   the model's own constraints are reached, in that same permission class, with that
+//!   the model's own constraints are reached, in the PERMISSION class — the modelled
+//!   `ForbiddenError` (`@httpError(403)`) — with that
 //!   same denial sentence;
 //! * an id that DOES place as a network of this account whose resource is gone is refused
 //!   by the read in that same permission class with the service's "gone" sentence.
 //!
-//! The authentication class — the modelled `UnauthorizedError` (`@httpError(401)`) — is
-//! for a request whose credentials were not accepted, so an authenticated read is never
-//! refused in it, whatever the label resolves to.
+//! So the class follows the resolution: what this API placed is a permission answer, and what
+//! it could not place for the caller is an authentication one.
 //!
 //! Every refusal states the fixed sentence for its outcome and names neither the member nor
 //! the id, so it discloses nothing about whether a network holds it. A network the store
@@ -48,11 +48,14 @@ use service_com_amazonaws_wickr_wickradminapi::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
-/// authentication class, which no refusal of an authenticated read travels in.
+/// authentication class, which a label this API cannot place for the caller travels in.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
+/// The error shape the authentication class names on the wire.
+const UNAUTHORIZED_SHAPE: &str = "UnauthorizedError";
+
 /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the permission
-/// class, which every label this read cannot serve the caller a network for travels in.
+/// class, which a label this API did place but cannot serve travels in.
 const FORBIDDEN_STATUS: u16 = 403;
 
 /// The error shape the permission class names on the wire.
@@ -258,8 +261,8 @@ async fn the_three_resolutions_are_refused_in_the_class_each_resolution_decides(
         cases.push((
             format!("well formed and unplaceable: {which}"),
             (*id).to_string(),
-            FORBIDDEN_STATUS,
-            FORBIDDEN_SHAPE,
+            UNAUTHORIZED_STATUS,
+            UNAUTHORIZED_SHAPE,
             ACCESS_DENIED_MESSAGE,
         ));
     }
@@ -297,12 +300,6 @@ async fn the_three_resolutions_are_refused_in_the_class_each_resolution_decides(
             "case {case:?}: a read this API refuses is never a validation failure, got {}",
             answer.body
         );
-        assert_ne!(
-            answer.status, UNAUTHORIZED_STATUS,
-            "case {case:?}: an authenticated read is never refused in the authentication \
-             class, got {}",
-            answer.body
-        );
         // The refusal body carries its shape and its fixed sentence and nothing else, so
         // it can say nothing about the label it was asked about.
         let members: Vec<&str> = answer
@@ -334,7 +331,7 @@ async fn the_three_resolutions_are_refused_in_the_class_each_resolution_decides(
             "an id it cannot place as this account's",
             "well formed and unplaceable",
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
+            UNAUTHORIZED_STATUS,
         ),
         (
             "a label this API will not place",

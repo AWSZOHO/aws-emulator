@@ -51,8 +51,9 @@ const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 
 /// The Docker remote-API version an instance serving fault-injection requests publishes,
 /// which a revision that turns the feature on needs beside [`FAULT_INJECTION`] and ahead of
-/// it. A revision that leaves the feature off — and declares nothing else that needs this
-/// version — needs no such attribute.
+/// it — the same version the CONTAINER-CREATE call Amazon ECS makes for a task's containers is
+/// served at, which a revision needs wherever it declares a feature that call carries or runs
+/// on the EC2 network stack, and no revision that declares none of them needs.
 const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
 /// The API floor a task attached to the EC2 network stack needs.
@@ -79,9 +80,9 @@ struct Row {
     /// Whether a registration in this mode may turn fault injection ON.
     serves_fault_injection: bool,
     /// The capability names a revision in this mode requires BESIDE the fault-injection one,
-    /// in order — the ones a revision of this mode needs whether or not the feature is on,
-    /// starting with the container-create API version every revision needs and then the
-    /// network stack its containers are created on.
+    /// in order — the ones a revision of this mode needs whether or not the feature is on:
+    /// the network stack its containers are created on, and the container-create API version
+    /// that stack asks for.
     required: &'static [&'static str],
     /// The launch types a revision in this mode reports, in order.
     compatibilities: &'static [&'static str],
@@ -113,14 +114,14 @@ const ROWS: &[Row] = &[
         case: "host",
         network_mode: Some("host"),
         serves_fault_injection: true,
-        required: &[DOCKER_1_18],
+        required: &[DOCKER_1_21, DOCKER_1_18],
         compatibilities: &["EXTERNAL", "EC2", MANAGED_INSTANCES],
     },
     Row {
         case: "awsvpc",
         network_mode: Some("awsvpc"),
         serves_fault_injection: true,
-        required: &[DOCKER_1_18, TASK_ENI],
+        required: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
         compatibilities: &["EC2", MANAGED_INSTANCES],
     },
 ];
@@ -224,10 +225,10 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
                 expected.push(FAULT_INJECTION);
             }
             // One attribute per capability, at the position the first feature that needed it
-            // put it: the API version fault injection is served through is required by that
-            // feature and by nothing else, so a revision that leaves the feature off requires
-            // neither — the mode a task's containers are created with asks only for its own
-            // network stack's capabilities.
+            // put it: the API version fault injection is served through is the one a task's
+            // containers are created through, so a revision in a mode that asks for it
+            // already requires it — and the mode a task's containers are created with asks
+            // only for its own network stack's capabilities.
             for name in row.required {
                 if !expected.contains(name) {
                     expected.push(name);

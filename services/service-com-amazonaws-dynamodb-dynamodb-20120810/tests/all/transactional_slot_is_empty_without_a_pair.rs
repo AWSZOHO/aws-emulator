@@ -6,8 +6,8 @@
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
 //! projected to, and which reads leave it out is each OPERATION's own rule. A `TransactGetItems`
-//! get CARRIES it whatever its read came to, holding the map with nothing in it wherever that read
-//! came to NO name-value pair — a key that holds no item and an
+//! get carries it exactly where its read came to a pair, so it is the EMPTY response object
+//! wherever that read came to NO name-value pair — a key that holds no item and an
 //! item that WAS retrieved whose projection named nothing of it alike ("if the
 //! requested item has no projected attributes, the corresponding ItemResponse object is an empty
 //! Map", `TransactGetItems$Responses`). A statement of a PartiQL read
@@ -73,11 +73,11 @@ struct Row {
 }
 
 impl Row {
-    /// The whole `ItemResponse` this row's read earns from `TransactGetItems`: the member holding
-    /// the map with nothing in it, because the read came to no name-value pair — whether the key
+    /// The whole `ItemResponse` this row's read earns from `TransactGetItems`: the EMPTY response
+    /// object, with no member in it, because the read came to no name-value pair — whether the key
     /// retrieved no item or the projection named nothing of the item it did retrieve.
     fn envelope(&self) -> Value {
-        json!({"Item": {}})
+        json!({})
     }
 
     /// The whole `ItemResponse` this row's read earns from the PartiQL read transaction: the

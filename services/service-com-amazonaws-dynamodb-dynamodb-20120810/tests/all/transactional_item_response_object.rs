@@ -5,12 +5,12 @@
 //!
 //! RULE under test: `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item`
 //! member and nothing else, and WHICH reads answer with that member is each OPERATION's own rule: a
-//! `TransactGetItems` get carries it whatever the slot's read came to, so an item whose projection
-//! named no location of it and a key that retrieved no item alike report the map with nothing in it
-//! — while a statement of a PartiQL read transaction carries it
-//! wherever its key MATCHED a row, so a key that matched none is the object with no member in
-//! it. The two therefore agree on the pairs and on the found-but-unprojected read, and part on the
-//! key that holds nothing.
+//! `TransactGetItems` get carries it exactly where the slot's read came to a pair, so an item whose
+//! projection named no location of it and a key that retrieved no item alike report the object with
+//! no member in it — while a statement of a PartiQL read transaction carries it
+//! wherever its key MATCHED a row, so for that reader only a key that matched none is that bare
+//! object. The two therefore agree on the pairs and on the key that holds nothing, and part on the
+//! found-but-unprojected read.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -69,21 +69,21 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            got: json!({"Item": {}}),
+            got: json!({}),
             selected: json!({"Item": {}}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            got: json!({"Item": {}}),
+            got: json!({}),
             selected: json!({"Item": {}}),
         },
         Row {
             case: "an attribute of a key that holds no item",
             attributes: "note",
             partition: "nothing",
-            got: json!({"Item": {}}),
+            got: json!({}),
             selected: json!({}),
         },
         Row {

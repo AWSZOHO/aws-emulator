@@ -116,33 +116,25 @@ fn rows() -> Vec<Row> {
             case: "one attribute, which only the carrying row holds",
             projection: PROJECTED,
             selected: [Some(pair.clone()), Some(json!({})), None],
-            got: [
-                Some(pair.clone()),
-                Some(json!({})),
-                Some(json!({})),
-            ],
+            got: [Some(pair.clone()), None, None],
         },
         Row {
             case: "that attribute beside one no row holds",
             projection: "attr, nowhere",
             selected: [Some(pair.clone()), Some(json!({})), None],
-            got: [Some(pair), Some(json!({})), Some(json!({}))],
+            got: [Some(pair), None, None],
         },
         Row {
             case: "only attributes no row holds",
             projection: "nowhere",
             selected: [Some(json!({})), Some(json!({})), None],
-            got: [
-                Some(json!({})),
-                Some(json!({})),
-                Some(json!({})),
-            ],
+            got: [None, None, None],
         },
         Row {
             case: "the whole row",
             projection: "*",
             selected: [Some(carrying_row.clone()), Some(sparse_row.clone()), None],
-            got: [Some(carrying_row), Some(sparse_row), Some(json!({}))],
+            got: [Some(carrying_row), Some(sparse_row), None],
         },
     ]
 }

@@ -4,15 +4,15 @@
 //! `Item`, driven end to end over the wire.
 //!
 //! RULE under test: a served `TransactGetItems` reports one `ItemResponse` per get whatever that
-//! get came to, and that envelope carries its one optional `Item` member
-//! (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing else) whatever
-//! its read came to, holding the map its projection came to — the map with nothing in it for a
-//! get that came to none, a key that retrieved no item and an item whose projection named no
-//! location of it alike ("if the requested item has no
+//! get came to, and the map a get came to is always what its slot reports: the envelope's one
+//! optional `Item` member (`smithy_query(query="shape", shape="ItemResponse")` is that member and
+//! nothing else) holds the pairs its projection came to wherever it came to at least one, and the
+//! slot is the EMPTY `ItemResponse` wherever the get came to none — a key that retrieved no item
+//! and an item whose projection named no location of it alike ("if the requested item has no
 //! projected attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`). So a client pairing
-//! `Responses` with its `TransactItems` reads what each slot's projection came to off the map it
-//! carries.
+//! `TransactGetItems$Responses`: the response OBJECT is the empty one). So a client pairing
+//! `Responses` with its `TransactItems` reads what each slot's get came to, and tells a get that
+//! came to pairs from one that came to none.
 //!
 //! The rows span what the rule generalises over: what the addressed key holds (an item, an item
 //! written and then deleted, a key never written), the key SCHEMA it is addressed by (a partition
@@ -191,15 +191,20 @@ async fn transacted(router: &MultiServiceRouter, elements: Vec<Value>) -> Value 
 }
 
 /// Assert the slot at `at` is the `ItemResponse` its own get calls for: the `Item` member holding
-/// `expected`, and the member holding the map with nothing in it wherever `expected` is `None` — a
-/// get that came to no name-value pair at all.
+/// `expected`, and the EMPTY response object wherever `expected` is `None` — a get that came to no
+/// name-value pair at all.
 fn assert_slot_reports(case: &str, responses: &Value, at: usize, expected: &Option<Value>) {
     let slot = &responses[at];
     let members = slot
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: slot {at} must be an ItemResponse, got {slot}"));
-    let empty = json!({});
-    let expected = expected.as_ref().unwrap_or(&empty);
+    let Some(expected) = expected.as_ref() else {
+        assert!(
+            members.is_empty(),
+            "case {case:?}: slot {at} expected the empty ItemResponse, got {slot}"
+        );
+        return;
+    };
     assert_eq!(
         members.keys().collect::<Vec<_>>(),
         vec!["Item"],

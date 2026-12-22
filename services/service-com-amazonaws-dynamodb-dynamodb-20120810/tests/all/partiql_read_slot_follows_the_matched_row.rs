@@ -20,7 +20,8 @@
 //! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
 //! projected attributes, the corresponding ItemResponse object is an empty Map"
 //! (`TransactGetItems$Responses`) — so for THAT reader the found-but-unprojected read is the bare
-//! object. Every row below is read through both, so neither reader can take the other's answer.
+//! object with no member in it. Every row below is read through both, so neither reader can take
+//! the other's answer.
 //!
 //! The rows span what the rules generalise over: what the addressed key holds (a row carrying the
 //! projected attribute, a row carrying none of it, no row at all), the FORM of the projection (one
@@ -268,11 +269,13 @@ fn members(case: &str, reader: &str, responses: &Value) -> Vec<Option<Value>> {
         .collect()
 }
 
-/// What a `TransactGetItems` slot carries, given the single-item reader's member: that same map,
-/// and the map with nothing in it wherever that reader reported no member at all — this
-/// operation's own clause.
+/// What a `TransactGetItems` slot carries, given the single-item reader's member: that same map
+/// wherever it holds a pair, and NO member at all wherever that reader reported none or reported
+/// the map with nothing in it — this operation's own clause.
 fn get_slot(reported: &Option<Value>) -> Option<Value> {
-    Some(reported.clone().unwrap_or_else(|| json!({})))
+    reported
+        .clone()
+        .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
 }
 
 #[tokio::test]

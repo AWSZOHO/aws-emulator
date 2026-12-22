@@ -26,16 +26,17 @@
 //!   "gone" sentence in that same permission class;
 //! * an id this store cannot PLACE as a network of this account at all resolves to no
 //!   network the caller can be shown to own, and is refused here with the denial sentence
-//!   in that same permission class — the request's credentials were accepted, so what is
-//!   refused is access to the resource, and the refusal discloses nothing about whether
-//!   such a network exists.
+//!   in the AUTHENTICATION class `UnauthorizedError` (401): the label is well formed, so
+//!   nothing about its shape is wrong, and the resolution that failed is the one against the
+//!   caller's own account — the refusal discloses nothing about whether such a network
+//!   exists.
 //!
-//! So EVERY refusal this read takes for a `networkId` it cannot serve the caller a network
-//! for travels in the permission class, `ForbiddenError` (403); the authentication class
-//! (`UnauthorizedError`, 401) is for a request whose credentials were not accepted, which
-//! this operation never decides. Which class each outcome travels in is RECORDED
-//! behaviour: the model declares the status each shape carries (`ForbiddenError` 403,
-//! `UnauthorizedError` 401) but not which refusal a given case takes.
+//! So a `networkId` this read cannot place for the caller is refused in the authentication
+//! class, `UnauthorizedError` (401), while the two refusals ABOUT a label this API did place
+//! — one outside `NetworkId` and one naming a network of this account that is gone — travel
+//! in the permission class, `ForbiddenError` (403). Which class each outcome travels in is
+//! RECORDED behaviour: the model declares the status each shape carries (`ForbiddenError`
+//! 403, `UnauthorizedError` 401) but not which refusal a given case takes.
 //! Each outcome states the fixed sentence the state module holds for it.
 //!
 //! The two refusals this operation itself takes are selected in ONE place,
@@ -248,12 +249,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// answer cannot drift from the module doc above: a network of this account is reported,
 /// a network of this account that is GONE is refused in the permission class with the
 /// store's "gone" sentence, and an id this store cannot PLACE as a network of this account
-/// resolves to no network the caller can be shown to own and is refused in that same
-/// permission class with the denial sentence. Both sentences are fixed text naming neither
-/// the member nor the id, so a refusal says nothing about whether a network holds the
-/// label. The fourth resolution — a label that is no `NetworkId` at all — never reaches
+/// resolves to no network the caller can be shown to own and is refused in the
+/// AUTHENTICATION class with the denial sentence. Both sentences are fixed text naming
+/// neither the member nor the id, so a refusal says nothing about whether a network holds
+/// the label. The fourth resolution — a label that is no `NetworkId` at all — never reaches
 /// here: it is denied in front of the operation (`crate::service::network_ownership`), in
-/// that same class.
+/// the permission class.
 fn network_or_refusal(
     access: crate::state::NetworkAccess<'_>,
 ) -> Result<&crate::state::NetworkRecord, GetNetworkErrorModeled> {
@@ -264,11 +265,11 @@ fn network_or_refusal(
                 message: Some(crate::state::NETWORK_GONE_MESSAGE.to_string()),
             }))
         }
-        crate::state::NetworkAccess::Unplaceable => {
-            Err(GetNetworkErrorModeled::ForbiddenError(ForbiddenError {
+        crate::state::NetworkAccess::Unplaceable => Err(
+            GetNetworkErrorModeled::UnauthorizedError(UnauthorizedError {
                 message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
-            }))
-        }
+            }),
+        ),
     }
 }
 
@@ -279,11 +280,12 @@ mod tests {
 
     /// The status the model declares for `ForbiddenError`
     /// (`smithy_query(query="operation",operation="GetNetwork")`: `@httpError(403)`) — the
-    /// permission class, which every refusal of this read travels in.
+    /// permission class, which a refusal ABOUT a label this API placed travels in.
     const FORBIDDEN_STATUS: u16 = 403;
 
     /// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
-    /// authentication class, which no refusal of this read travels in.
+    /// authentication class, which the refusal of a label this API cannot place for the
+    /// caller travels in.
     const UNAUTHORIZED_STATUS: u16 = 401;
 
     /// The id a case's store holds a network under.
@@ -354,9 +356,9 @@ mod tests {
 
     /// The decision site answers EVERY resolution of the label in the class that resolution
     /// decides: a network of this account is reported, one that is gone is refused in the
-    /// permission class with the "gone" sentence, and an id this store cannot place in that
-    /// same permission class with the denial sentence — never in the authentication class,
-    /// whose subject is credentials this read never judges.
+    /// permission class with the "gone" sentence, and an id this store cannot place in the
+    /// AUTHENTICATION class with the denial sentence — the one resolution whose failure is
+    /// about the caller rather than about the resource.
     ///
     /// The rows are the whole input domain of [`network_or_refusal`] — one per resolution,
     /// not one per id — and the status and wire code are read back off the selected error
@@ -383,8 +385,8 @@ mod tests {
             (
                 crate::state::NetworkAccess::Unplaceable,
                 Some((
-                    FORBIDDEN_STATUS,
-                    "ForbiddenError",
+                    UNAUTHORIZED_STATUS,
+                    "UnauthorizedError",
                     crate::state::ACCESS_DENIED_MESSAGE,
                 )),
             ),
@@ -406,12 +408,6 @@ mod tests {
                     panic!("case {case:?}: expected the network back, got {refusal:?}")
                 }
                 (Err(refusal), Some((status, wire_code, sentence))) => {
-                    assert_ne!(
-                        refusal.http_status(),
-                        UNAUTHORIZED_STATUS,
-                        "case {case:?}: an authenticated read is never refused in the \
-                         authentication class, got {refusal:?}"
-                    );
                     assert_eq!(
                         refusal.http_status(),
                         status,
@@ -436,9 +432,10 @@ mod tests {
     }
 
     /// And the resolutions above are the ones this store answers a label with: the id it
-    /// holds a network under is reported, and the id it minted and deleted as well as an id
-    /// it never minted are refused in the permission class — so the decision site is reached
-    /// with the resolution the store decided, not with one the caller's label chose.
+    /// holds a network under is reported, the id it minted and deleted is refused in the
+    /// permission class, and an id it never minted in the authentication class — so the
+    /// decision site is reached with the resolution the store decided, not with one the
+    /// caller's label chose.
     #[test]
     fn the_store_decides_which_resolution_the_decision_site_answers() {
         let store = store();
@@ -452,12 +449,12 @@ mod tests {
             (
                 "an id this store never minted",
                 "99999999",
-                Some(FORBIDDEN_STATUS),
+                Some(UNAUTHORIZED_STATUS),
             ),
             (
                 "another id this store never minted",
                 "00000000",
-                Some(FORBIDDEN_STATUS),
+                Some(UNAUTHORIZED_STATUS),
             ),
         ] {
             let answered = network_or_refusal(store.network_access(label));

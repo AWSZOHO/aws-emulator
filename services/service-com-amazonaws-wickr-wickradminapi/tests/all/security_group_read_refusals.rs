@@ -450,7 +450,7 @@ async fn a_cascade_is_reported_at_the_resource_the_request_named() {
 
 /// The refusal body carries the sentence and nothing else, and another refusal of this API
 /// still names its shape: a `networkId` this store cannot place at all is refused with the
-/// typed `ForbiddenError` this API states for it, so dropping the shape reaches the group
+/// typed `UnauthorizedError` this API states for it, so dropping the shape reaches the group
 /// read alone.
 #[tokio::test]
 async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_its_shape() {
@@ -479,15 +479,9 @@ async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_
     // apart both by the status and by the shape this group read names nowhere.
     let answer = call(&router, "GET", "/networks/99999999", None).await;
     assert_eq!(
-        answer.status, FORBIDDEN_STATUS,
-        "case \"an unplaceable networkId\": expected {FORBIDDEN_STATUS}, got {} with {}",
-        answer.status, answer.body
-    );
-    assert_ne!(
         answer.status, UNAUTHORIZED_STATUS,
-        "case \"an unplaceable networkId\": an authenticated network read is never refused in \
-         the authentication class, got {}",
-        answer.body
+        "case \"an unplaceable networkId\": expected {UNAUTHORIZED_STATUS}, got {} with {}",
+        answer.status, answer.body
     );
     assert_eq!(
         answer.message(),
@@ -497,13 +491,13 @@ async fn the_refusal_body_carries_the_sentence_alone_and_no_other_refusal_loses_
     );
     assert_eq!(
         answer.body_shape(),
-        "ForbiddenError",
+        "UnauthorizedError",
         "case \"an unplaceable networkId\": expected the typed shape in the body, got {}",
         answer.body
     );
     assert_eq!(
-        answer.error_type, "ForbiddenError",
-        "case \"an unplaceable networkId\": expected x-amzn-errortype ForbiddenError, got {:?}",
+        answer.error_type, "UnauthorizedError",
+        "case \"an unplaceable networkId\": expected x-amzn-errortype UnauthorizedError, got {:?}",
         answer.error_type
     );
 }

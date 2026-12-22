@@ -247,12 +247,14 @@ struct Slot {
 }
 
 impl Slot {
-    /// The `Item` member `TransactGetItems` reports for this slot: the map the get projected to,
-    /// and the map with nothing in it wherever the get came to no pair — which is where this
-    /// envelope parts from the single-item reader, whose member is left out where its key
-    /// retrieved no item.
+    /// The `Item` member `TransactGetItems` reports for this slot: the map the get projected to
+    /// wherever it came to a pair, and NO member at all wherever the get came to none — which is
+    /// where this envelope parts from the single-item reader, whose member is carried for every
+    /// item its key retrieved, projected or not.
     fn in_envelope(&self) -> Option<Value> {
-        Some(self.reported.clone().unwrap_or_else(|| json!({})))
+        self.reported
+            .clone()
+            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
     }
 
     /// The `Item` member the PartiQL read transaction reports for this slot: the single-item

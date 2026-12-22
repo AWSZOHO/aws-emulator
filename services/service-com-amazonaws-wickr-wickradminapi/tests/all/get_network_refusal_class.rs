@@ -6,14 +6,14 @@
 //! The rule under test: a read of one network resolves the `networkId` against the
 //! caller's own account before it reads anything, so WHAT it answers follows from what the
 //! store can say about that id, and no such id is ever reported back as a not-found or as a
-//! validation failure. Every id it cannot serve the caller a network for — one it cannot
-//! PLACE as a network of this account, one this account owned and DELETED, and a label
-//! outside `NetworkId` altogether — is refused in the PERMISSION class, the modelled
+//! validation failure. The CLASS follows that resolution: a label this API PLACED but cannot
+//! serve — one this account owned and DELETED, and a label outside `NetworkId` altogether —
+//! is refused in the PERMISSION class, the modelled
 //! `ForbiddenError` (`@httpError(403)`, from
-//! `smithy_query(query="operation",operation="GetNetwork")`), because the credentials the
-//! request carried were accepted and what is refused is access to the resource. The
-//! authentication class, the modelled `UnauthorizedError` (`@httpError(401)`), is for a
-//! request whose credentials were not accepted and is never what this read answers. What
+//! `smithy_query(query="operation",operation="GetNetwork")`), while a well-formed id it
+//! cannot PLACE as a network of this account is refused in the AUTHENTICATION class, the
+//! modelled `UnauthorizedError` (`@httpError(401)`), the resolution that failed being the one
+//! against the caller's own account. What
 //! the store can say decides which fixed sentence the refusal states. Every refusal
 //! discloses neither the id nor whether a network holds it.
 //!
@@ -22,8 +22,7 @@
 //! label outside `NetworkId` altogether. A network the store does hold is the control: it is
 //! reported, so the rule is not "every read is refused". The second test states the rule as
 //! one proposition over those rows and over what the store HOLDS while the read is made: the
-//! (status, shape) pair each refusal carries is a function of the RESOLUTION alone — and is
-//! the permission class for every one of them.
+//! (status, shape) pair each refusal carries is a function of the RESOLUTION alone.
 //!
 //! Every case goes through the real multi-service router — route resolution, restJson1
 //! deserialization, modelled-constraint validation, the handler and response serialization —
@@ -38,11 +37,12 @@ use service_com_amazonaws_wickr_wickradminapi::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The status the model declares for `ForbiddenError` (`@httpError(403)`) — the permission
-/// class, which every refusal of this read travels in.
+/// class, which a refusal about a label this API placed travels in.
 const FORBIDDEN_STATUS: u16 = 403;
 
 /// The status the model declares for `UnauthorizedError` (`@httpError(401)`) — the
-/// authentication class, which no refusal of an authenticated read travels in.
+/// authentication class, which the refusal of a label this API cannot place for the caller
+/// travels in.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// One answer as a client sees it: the status, the `x-amzn-errortype` header restJson1
@@ -142,7 +142,7 @@ async fn create_network(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn every_network_read_refusal_travels_in_the_permission_class() {
+async fn every_network_read_refusal_travels_in_the_class_its_resolution_decides() {
     let router = emulator();
     // A network this store minted and then deleted, so the id can still be placed; and one it
     // keeps, as the control that a resolvable id is reported rather than refused.
@@ -161,43 +161,44 @@ async fn every_network_read_refusal_travels_in_the_permission_class() {
     // The unplaceable rows walk the `NetworkId` space (`@length` 8, `@pattern ^[0-9]{8}$`):
     // both published bounds, a repeated digit, one just below the minted range and one in the
     // middle. The last two rows are the other things an id can be: owned-and-deleted, and a
-    // label outside the shape entirely. Every row travels in the permission class; the
-    // sentence follows what the store can say.
+    // label outside the shape entirely. A label this API placed is refused in the permission
+    // class and one it cannot place for the caller in the authentication class; the sentence
+    // follows what the store can say.
     let cases: Vec<(&str, String, &str, u16, &str)> = vec![
         (
             "the low bound of the id space",
             "00000000".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "the high bound of the id space",
             "99999999".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "one digit repeated",
             "77777777".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "just below the minted range",
             "09999999".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "the middle of the id space",
             "45678901".to_string(),
             ACCESS_DENIED_MESSAGE,
-            FORBIDDEN_STATUS,
-            "ForbiddenError",
+            UNAUTHORIZED_STATUS,
+            "UnauthorizedError",
         ),
         (
             "owned and deleted",
@@ -225,12 +226,6 @@ async fn every_network_read_refusal_travels_in_the_permission_class() {
             answer.status, *status,
             "case {case:?}: expected the class this outcome decides ({status}), got {} with {}",
             answer.status, answer.body
-        );
-        assert_ne!(
-            answer.status, UNAUTHORIZED_STATUS,
-            "case {case:?}: an authenticated read is never refused in the authentication \
-             class, got {}",
-            answer.body
         );
         assert_eq!(
             answer.wire_code(),
@@ -303,20 +298,20 @@ async fn every_unservable_network_id_is_refused_in_the_class_its_resolution_deci
             (
                 "the low bound of the id space",
                 "00000000".to_string(),
-                FORBIDDEN_STATUS,
-                "ForbiddenError",
+                UNAUTHORIZED_STATUS,
+                "UnauthorizedError",
             ),
             (
                 "the high bound of the id space",
                 "99999999".to_string(),
-                FORBIDDEN_STATUS,
-                "ForbiddenError",
+                UNAUTHORIZED_STATUS,
+                "UnauthorizedError",
             ),
             (
                 "the middle of the id space",
                 "45678901".to_string(),
-                FORBIDDEN_STATUS,
-                "ForbiddenError",
+                UNAUTHORIZED_STATUS,
+                "UnauthorizedError",
             ),
             (
                 "owned and deleted",

@@ -291,10 +291,13 @@ async fn an_element_of_a_transactional_read_reports_the_map_its_read_projected()
         );
         let reported = read["Responses"][0].get("Item").cloned();
         // The `Item` member of a transactional slot holds the pairs the element projected, and it
-        // is there whatever that element came to — so a projection that matched nothing of the
-        // item it found reports the map with nothing in it, exactly as a key that retrieved no
-        // item does, which is where this envelope parts from the single-item reader.
-        let expected = Some(row.reported.clone().unwrap_or_else(|| json!({})));
+        // is there exactly where that element came to one — so a projection that matched nothing
+        // of the item it found is the empty response object, exactly as a key that retrieved no
+        // item is, which is where this envelope parts from the single-item reader.
+        let expected = row
+            .reported
+            .clone()
+            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()));
         assert_eq!(
             reported, expected,
             "case {:?} (TransactGetItems): expected {expected:?}, got {read}",

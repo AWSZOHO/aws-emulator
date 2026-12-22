@@ -390,7 +390,9 @@ async fn every_transactional_get_slot_carries_its_item_map() {
     }
 
     // Each row: the key a get addresses, the projection it states, and the map its slot must
-    // carry. The rows span what the key holds and what the projection names of it; each
+    // carry — `Value::Null` where the get came to no pair at all, which this operation answers as
+    // the EMPTY `ItemResponse`, with no member to read. The rows span what the key holds and what
+    // the projection names of it; each
     // addresses its OWN key, because "transaction requests cannot include multiple operations
     // on one item".
     let rows: Vec<(&str, Value, Option<&str>, Value)> = vec![
@@ -410,19 +412,19 @@ async fn every_transactional_get_slot_carries_its_item_map() {
             "a key holding an item, projected on an attribute it does not hold",
             json!({"pk": {"S": "beyond"}, "sk": {"N": "1"}}),
             Some("absent"),
-            json!({}),
+            Value::Null,
         ),
         (
             "a key that holds no item",
             json!({"pk": {"S": "nowhere"}, "sk": {"N": "1"}}),
             None,
-            json!({}),
+            Value::Null,
         ),
         (
             "a key that holds no item, read under a projection",
             json!({"pk": {"S": "nowhere"}, "sk": {"N": "2"}}),
             Some("note"),
-            json!({}),
+            Value::Null,
         ),
     ];
 
@@ -440,7 +442,7 @@ async fn every_transactional_get_slot_carries_its_item_map() {
         assert_eq!(
             answered["Responses"][0]["Item"],
             *expected,
-            "case {case:?}: every slot carries its Item map, got {answered}"
+            "case {case:?}: every slot reports the pairs its get came to, got {answered}"
         );
     }
 
@@ -655,10 +657,10 @@ async fn a_read_path_is_held_to_the_key_schema_the_read_addresses() {
     )
     .await;
     assert_eq!(
-        (status, served["Responses"][0]["Item"].clone()),
+        (status, served["Responses"][0].clone()),
         (200, json!({})),
         "case a transactional get projecting into an index key it does not read through: \
-         expected the empty item, got {status} with {served}"
+         expected the empty ItemResponse, got {status} with {served}"
     );
 }
 
