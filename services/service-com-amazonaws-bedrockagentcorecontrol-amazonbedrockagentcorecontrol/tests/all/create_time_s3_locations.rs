@@ -47,6 +47,11 @@ const REGION: &str = "us-west-2";
 /// The inline policy name every granted role carries, as `iam:PutRolePolicy` stores one.
 const POLICY_NAME: &str = "recording-grant";
 
+/// The service principal an AgentCore execution role's trust policy has to admit, so a role
+/// this suite records is one the service can assume (`awsService.cloudTrailEventSource` of
+/// this service's own model).
+const AGENTCORE_PRINCIPAL: &str = "bedrock-agentcore.amazonaws.com";
+
 /// How long a row waits for the gateway's clock-owed transition at the most, and how long it
 /// pauses between two reads while it waits: the wait is for the CONDITION, so a host slower
 /// than this one only reads again instead of failing.
@@ -259,11 +264,24 @@ impl Emulator {
 
     /// Record the role `name` as `iam:CreateRole` records it, with `document` in force on it
     /// as `iam:PutRolePolicy` puts one, and hand back its ARN.
+    ///
+    /// The role carries a trust policy admitting this service's own principal, because a
+    /// browser RUNS AS the role its create names: a role AgentCore cannot assume is refused
+    /// by the create before any destination is resolved, so a fixture role that describes
+    /// what the role may DO has to be one the service can take on in the first place.
     fn given_role(&self, name: &str, document: &Value) -> String {
         let role_arn = format!(
             "arn:aws:iam::{}:role/{name}",
             ::engine::emulator_account_id()
         );
+        let trust = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": {"Service": AGENTCORE_PRINCIPAL},
+                "Action": "sts:AssumeRole",
+            }],
+        });
         let store = iam::service_state(&*self.engine).expect("the IAM store of this engine");
         let mut store = store.lock();
         store.roles.insert(
@@ -274,7 +292,7 @@ impl Emulator {
                 role_id: format!("AROAPROBE{name}"),
                 arn: role_arn.clone(),
                 create_date: ::aws_smithy_types::DateTime::from_secs(0),
-                assume_role_policy_document: None,
+                assume_role_policy_document: Some(trust.to_string()),
                 description: None,
                 max_session_duration: None,
                 max_signin_session_duration: None,

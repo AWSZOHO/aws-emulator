@@ -1355,6 +1355,11 @@ pub mod gateway_rate_limits;
 /// `crate::state::…` for it exactly as it does for the gateway that holds the
 /// rules.
 pub mod gateway_rules;
+/// The bounds the model puts on a gateway rule's FALLBACK configuration, which sit on
+/// members nested too deep for the framework's constraint walk. Re-exported, so a
+/// handler names `crate::state::…` for it exactly as it does for the rule record it is
+/// about.
+pub mod gateway_rule_fallbacks;
 /// The evaluation dataset: the record a create persists, the examples its
 /// source yields into the DRAFT working copy, the versions published from it,
 /// the schema check its examples pass, and the ARN and statuses it carries.
@@ -1573,6 +1578,11 @@ pub mod s3_input_locations;
 /// one reading of it.
 pub mod browser_recording_destination;
 mod harnesses;
+/// How many file systems of each KIND a sandbox session may mount, which the
+/// member's own documentation bounds and its `@length` does not. Re-exported, so a
+/// handler names `crate::state::…` for it exactly as it does for the records
+/// themselves.
+pub mod sandbox_filesystems;
 /// The tags a resource of this service carries: where the tag plane reads and
 /// writes them — the `tags` map on the resource's own record — and the
 /// resolution of the ARN a tag request addresses a resource by. Re-exported, so
@@ -1590,6 +1600,11 @@ pub mod delete_idempotency;
 /// read of a bundle reports them in the one form. Re-exported, so a handler
 /// names `crate::state::…` for it exactly as it does for the records themselves.
 pub mod component_configurations;
+/// What a configuration bundle is ENCRYPTED under: the key a commit may name, whether
+/// this account holds it, and the re-wrap a rotation performs over the versions the
+/// bundle already holds. Re-exported, so a handler names `crate::state::…` for it exactly
+/// as it does for the records themselves.
+pub mod configuration_bundle_encryption;
 /// Which status a gateway has SETTLED in, and the refusal a call on the
 /// gateway's own lifecycle owes while the clock still owes it a transition.
 /// Re-exported, so a handler names `crate::state::…` for it exactly as it does
@@ -1612,6 +1627,11 @@ mod harness_defaults;
 /// deletion does to it. Re-exported, so a handler names `crate::state::…` for it
 /// exactly as it does for the harness record.
 mod harness_managed_memory;
+/// The AgentCore RUNTIME a harness runs on: the runtime the service provisions for a
+/// harness under the id and ARN that harness advertises, and what the harness's own
+/// deletion does to it. Re-exported, so a handler names `crate::state::…` for it exactly
+/// as it does for the records themselves.
+pub mod harness_managed_runtime;
 /// The memory store's own ceiling, worded once for every path that writes into it.
 /// Re-exported, so a handler names `crate::state::…` for it exactly as it does for the
 /// memory record itself.
@@ -1628,8 +1648,10 @@ pub use gateway_target_record::*;
 pub use harness_default_model::*;
 pub use harness_defaults::*;
 pub use harness_managed_memory::*;
+pub use harness_managed_runtime::*;
 pub use memories::*;
 pub use component_configurations::*;
+pub use configuration_bundle_encryption::*;
 pub use gateway_lifecycle::*;
 pub use wire_timestamps::*;
 pub use delete_idempotency::*;
@@ -1654,6 +1676,7 @@ pub use datasets::*;
 pub use dataset_downloads::*;
 pub use gateway_rate_limits::*;
 pub use gateway_rules::*;
+pub use gateway_rule_fallbacks::*;
 pub use gateway_target_credentials::*;
 pub use gateway_target_synchronization::*;
 pub use gateway_target_tool_discovery::*;
@@ -1675,6 +1698,7 @@ pub use registry_entitlement::*;
 pub use resource_policies::*;
 pub use runtime_logs::*;
 pub use tags::*;
+pub use sandbox_filesystems::*;
 pub use token_vaults::*;
 
 /// `arn:aws:bedrock-agentcore:{region}:{account}:harness/{harnessId}` —
@@ -4393,24 +4417,51 @@ pub const ROLE_UNASSUMABLE: &str =
     "names a role that does not exist in this account, or whose trust policy does not \
      allow this service to assume it";
 
-/// The modelled validation error for an execution role this service could not
+/// The request member a SANDBOX names its execution role in (`CreateBrowser`,
+/// `CreateCodeInterpreter`): the role the sandbox reaches every other service as,
+/// which the sandbox families spell `executionRoleArn` rather than `roleArn`.
+pub const EXECUTION_ROLE_ARN_MEMBER: &str = "executionRoleArn";
+
+/// The modelled validation error for a role this service RUNS AS and could not assume:
+/// `subject` is how the sentence names the kind of role that failed, `member` the request
+/// member it arrived in, and `role_arn` the caller's own value — the only variable part.
+///
+/// One constructor for both wordings the families use, so the `reason` and the `fieldList`
+/// a refused role carries cannot drift between them.
+fn unassumable_role_refusal(subject: &str, member: &str, role_arn: &str) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "{subject} validation failed for '{role_arn}'. Please verify that the role exists \
+             and its trust policy allows assumption by this service"
+        ),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: member.to_string(),
+            message: ROLE_UNASSUMABLE.to_string(),
+        }]),
+    }
+}
+
+/// The modelled validation error for a BROWSER execution role this service could not
 /// assume.
+///
+/// A browser session reads its enterprise policies and delivers its recordings under
+/// the role the create names, so the browser RUNS AS it: a role this service cannot
+/// take on is one no session could run under. The sandbox families carry the role in
+/// `executionRoleArn` and the recorded refusal names it as the EXECUTION role, which is
+/// what separates this sentence from the one below.
+pub fn browser_execution_role_validation_failed(role_arn: &str) -> ValidationException {
+    unassumable_role_refusal("Execution role", EXECUTION_ROLE_ARN_MEMBER, role_arn)
+}
+
+/// The modelled validation error for an execution role this service could not
+/// assume, for the families that carry it in `roleArn`.
 ///
 /// The sentence names the ARN that was refused and the two things to check, the
 /// way the real service words it; the member that failed is reported in the
 /// `fieldList` the shape declares for exactly that.
 pub fn role_validation_failed(role_arn: &str) -> ValidationException {
-    ValidationException {
-        message: format!(
-            "Role validation failed for '{role_arn}'. Please verify that the role exists and \
-             its trust policy allows assumption by this service"
-        ),
-        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: ROLE_ARN_MEMBER.to_string(),
-            message: ROLE_UNASSUMABLE.to_string(),
-        }]),
-    }
+    unassumable_role_refusal("Role", ROLE_ARN_MEMBER, role_arn)
 }
 
 /// Whether IAM reports that this service could not assume the execution role
@@ -4427,9 +4478,10 @@ pub fn role_validation_failed(role_arn: &str) -> ValidationException {
 /// Not every `roleArn` of this service is gated on it: the recorded service
 /// ACCEPTS a `CreateGateway` whose role cannot be assumed, so only the
 /// operations that store a role the service itself RUNS AS — an agent runtime's
-/// execution role (`CreateAgentRuntime`, `UpdateAgentRuntime`) and an online
+/// execution role (`CreateAgentRuntime`, `UpdateAgentRuntime`), an online
 /// evaluation's (`CreateOnlineEvaluationConfig`,
-/// `UpdateOnlineEvaluationConfig`) — call this. Each family words its own
+/// `UpdateOnlineEvaluationConfig`) and a browser's (`CreateBrowser`, whose
+/// sessions reach object storage as it) — call this. Each family words its own
 /// refusal, which is why this answers only the question.
 ///
 /// `false` means the request may be written. That includes every case where

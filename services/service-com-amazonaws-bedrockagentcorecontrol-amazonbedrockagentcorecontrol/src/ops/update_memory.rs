@@ -583,7 +583,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // work a strategy list implies runs while this service's one store is
         // locked.
         let prepared =
-            crate::state::prepared_strategies(requested.add_memory_strategies).map_err(
+            crate::state::prepared_strategies(Self::NAME, requested.add_memory_strategies)
+                .map_err(
                 |refusal| match refusal {
                     crate::state::StrategyRefusal::Validation(why) => invalid(why),
                     crate::state::StrategyRefusal::QuotaExceeded(exceeded) => {
@@ -697,6 +698,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // A strategy that has the service invoke a model FOR this memory runs as the
+        // memory's execution role, so an update that would leave the memory holding one
+        // without a role is refused and nothing is written. The role such a strategy
+        // would run as is the one THIS request names, else the one the memory already
+        // carries — the same rule `CreateMemory` puts on the strategies it mints.
+        if let Some(refusal) = crate::state::refusal_for_strategies_without_an_execution_role(
+            Self::NAME,
+            &prepared,
+            input
+                .memory_execution_role_arn
+                .as_deref()
+                .or(record.memory_execution_role_arn.as_deref()),
+        ) {
+            return Err(invalid(refusal));
         }
 
         // Each added strategy gets its own `strategyId`, minted against every id

@@ -250,6 +250,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let gateway_id = gateway.gateway_id.clone();
         let gateway_arn = gateway.gateway_arn.clone();
+        // The actions a change supplies are held to the same bounds the create holds its
+        // own to, so an update cannot leave a rule carrying a fallback a create of the same
+        // actions would have been refused (`crate::state::refusal_for_rule_actions`).
+        if let Some(actions) = input.actions.as_deref() {
+            if let Some(refusal) = crate::state::refusal_for_rule_actions(actions) {
+                return Err(UpdateGatewayRuleErrorModeled::ValidationException(refusal).into());
+            }
+        }
 
         // The write, under the lock this call already holds: the gateway and its
         // rule were both resolved above, so this cannot miss — and an update must

@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The same walk `UpdateMemory` runs over the strategies it ADDS, so the
         // two paths cannot drift.
         let prepared =
-            crate::state::prepared_strategies(input.memory_strategies).map_err(|refusal| {
+            crate::state::prepared_strategies(Self::NAME, input.memory_strategies).map_err(|refusal| {
                 match refusal {
                     crate::state::StrategyRefusal::Validation(invalid) => {
                         CreateMemoryErrorModeled::ValidationException(invalid)
@@ -208,6 +208,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             })?;
+
+        // A strategy that has the service invoke a model FOR this memory runs as the
+        // memory's execution role, so a create that configures one without naming a
+        // role describes a memory whose extraction could never run: it is refused here
+        // and nothing is minted — the same rule `UpdateMemory` puts on the strategies it
+        // adds (`crate::state::refusal_for_strategies_without_an_execution_role`).
+        if let Some(refusal) = crate::state::refusal_for_strategies_without_an_execution_role(
+            Self::NAME,
+            &prepared,
+            input.memory_execution_role_arn.as_deref(),
+        ) {
+            return Err(CreateMemoryErrorModeled::ValidationException(refusal).into());
+        }
 
         // A memory configured for stream delivery writes its records INTO the stream
         // the configuration names, so that stream is resolved against the account's

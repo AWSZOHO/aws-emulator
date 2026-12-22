@@ -206,6 +206,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // How many file systems of each KIND the session mounts is bounded by the
+        // member's own documentation rather than by its length, so the handler holds the
+        // request to it: a sandbox is never created mounting more access points of one
+        // kind than a session can have
+        // (`crate::state::refusal_for_filesystem_configurations`).
+        if let Some(refusal) = crate::state::refusal_for_filesystem_configurations(
+            input.filesystem_configurations.as_deref(),
+        ) {
+            return Err(CreateBrowserErrorModeled::ValidationException(refusal).into());
+        }
+
+        // The browser RUNS AS the execution role the caller names — it reaches object
+        // storage and every other service under that role — so the role is resolved
+        // against the account's IAM before anything is written: a role this service
+        // cannot assume is one no session could ever run under, and the create is
+        // refused with the operation's modelled validation error rather than settling a
+        // browser whose first session fails (`crate::state::execution_role_is_unassumable`,
+        // the one reading every operation that stores a role this service runs as
+        // shares). Made before the store guard is taken: a lock is not held across an
+        // await.
+        if let Some(role_arn) = input.execution_role_arn.as_deref() {
+            if crate::state::execution_role_is_unassumable(ctx, &region, role_arn).await {
+                return Err(CreateBrowserErrorModeled::ValidationException(
+                    crate::state::browser_execution_role_validation_failed(role_arn),
+                )
+                .into());
+            }
+        }
+
         // The browser reaches the network only through the elastic network
         // interfaces the service places in the subnets, under the security
         // groups, this configuration names — EC2's resources, not this

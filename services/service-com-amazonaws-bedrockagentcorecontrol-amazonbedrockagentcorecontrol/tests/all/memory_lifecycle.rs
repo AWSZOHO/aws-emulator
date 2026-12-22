@@ -22,9 +22,11 @@ const REGION: &str = "us-east-1";
 /// The account id every emulated ARN carries (`engine::mock_account_id`).
 const ACCOUNT: &str = "000000000000";
 
-/// The settle span `src/state.rs` gives the `CREATING` -> `ACTIVE` transition, plus
-/// slack, so a test can wait the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+/// How long a wait for a condition the clock owes runs at the most, and how long it pauses
+/// between two looks: the wait is for the CONDITION, so a host slower than this one only
+/// reads again instead of failing.
+const CONDITION_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_PAUSE: Duration = Duration::from_millis(25);
 
 /// The namespace template a strategy whose records are facts about the actor gets when
 /// the request supplies none (`src/ops/create_memory.rs`).
@@ -134,6 +136,10 @@ fn memory_body(name: &str, event_expiry_duration: i64) -> Value {
     json!({"name": name, "eventExpiryDuration": event_expiry_duration})
 }
 
+/// The role a memory whose strategies have the service invoke a model on the caller's
+/// behalf names: `MemoryExecutionRoleArn`'s own ARN form.
+const MEMORY_EXECUTION_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/MemoryExecution";
+
 /// The `strategies` entry a response reports, or `Value::Null`.
 fn strategy_of(memory: &Value, index: usize) -> Value {
     memory["strategies"][index].clone()
@@ -224,6 +230,16 @@ async fn a_memory_is_created_and_read_back_for_every_strategy_type() {
     {
         let name = format!("mem{index}");
         let mut body = memory_body(&name, 30);
+        // A custom strategy that overrides extraction, consolidation or reflection has the
+        // service invoke a model FOR this memory, which it does as the memory's execution
+        // role, so those rows name one.
+        if requested["customMemoryStrategy"]["configuration"]
+            .get("selfManagedConfiguration")
+            .is_none()
+            && requested.get("customMemoryStrategy").is_some()
+        {
+            body["memoryExecutionRoleArn"] = json!(MEMORY_EXECUTION_ROLE_ARN);
+        }
         body["memoryStrategies"] = json!([requested]);
 
         let (status, created) = create_memory(&router, &body).await;
@@ -342,11 +358,11 @@ async fn a_memory_is_created_and_read_back_for_every_strategy_type() {
     }
 
     // The status is the one the clock owes, materialised on a read and not by it:
-    // CREATING until the span passes (asserted on each row above), ACTIVE afterwards,
-    // for every later read.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // CREATING until the transition comes due (asserted on each row above), ACTIVE
+    // afterwards, for every later read. The wait is for the CONDITION, so a slower host
+    // only reads again.
     for (case, id) in settling {
-        let (_, settled) = get_memory(&router, &id, Some("without_decryption")).await;
+        let settled = memory_reporting(&router, &id, "ACTIVE").await;
         assert_eq!(
             text(&settled["memory"], "status"),
             "ACTIVE",
@@ -366,6 +382,20 @@ async fn a_memory_is_created_and_read_back_for_every_strategy_type() {
             "case {case:?}: a second read reports the same status, got {}",
             text(&again["memory"], "status")
         );
+    }
+}
+
+/// Read the memory again until it reports `wanted`, or a generous deadline passes: the
+/// transition is the clock's, so the loop looks for the CONDITION rather than waiting a
+/// fixed time.
+async fn memory_reporting(router: &MultiServiceRouter, id: &str, wanted: &str) -> Value {
+    let started = std::time::Instant::now();
+    loop {
+        let (_, read) = get_memory(router, id, Some("without_decryption")).await;
+        if text(&read["memory"], "status") == wanted || started.elapsed() > CONDITION_DEADLINE {
+            return read;
+        }
+        tokio::time::sleep(POLL_PAUSE).await;
     }
 }
 

@@ -382,6 +382,61 @@ pub fn validate_evaluator_instructions(
     Err(instructions_without_a_placeholder(level, &allowed))
 }
 
+/// The member an LLM-as-a-Judge evaluator's rating dimensions arrive under, as a refusal of
+/// them names it: the path through the `EvaluatorConfig` union down to the list, so a caller
+/// sees which member of the nested union failed.
+pub const EVALUATOR_DIMENSIONS_MEMBER: &str =
+    "evaluatorConfig.llmAsAJudge.ratingScale.multiDimensional";
+
+/// How many dimensions one multi-dimensional rating scale holds, at least and at most:
+/// `EvaluationDimensions` is `@length(1..50)` (`smithy_query shape=RatingScale` /
+/// `shape=EvaluationDimensions`).
+///
+/// The constraint sits on a member of a union nested inside a structure, which the
+/// framework's boundary walk does not descend into, so the handler refuses a list outside it
+/// — and every read of the evaluator reports the same shape, so an out-of-range list could
+/// not be rendered back either.
+pub const MIN_EVALUATION_DIMENSIONS: usize = 1;
+pub const MAX_EVALUATION_DIMENSIONS: usize = 50;
+
+/// Whether `config`'s rating scale is one the model admits: a multi-dimensional scale holds
+/// between [`MIN_EVALUATION_DIMENSIONS`] and [`MAX_EVALUATION_DIMENSIONS`] dimensions.
+///
+/// A list outside that range is refused in the words the framework's own constraint walk
+/// states a `@length` violation in — the envelope `1 validation error detected: ` over the
+/// clause `Value at '<member path>' failed to satisfy constraint: <requirement>` — because
+/// that is what a caller sees for every other modelled length of this service; only the walk
+/// itself does not reach this member, which is why the handler states it.
+///
+/// Shared by the create and the update rather than written in either, so one request body
+/// cannot be accepted by one and refused by the other.
+pub fn validate_evaluator_rating_scale(config: &EvaluatorConfig) -> Result<(), ValidationException> {
+    let EvaluatorConfig::llmAsAJudge(judge) = config else {
+        return Ok(());
+    };
+    let RatingScale::multiDimensional(dimensions) = &judge.rating_scale else {
+        return Ok(());
+    };
+    let requirement = if dimensions.len() > MAX_EVALUATION_DIMENSIONS {
+        format!("Member must have length less than or equal to {MAX_EVALUATION_DIMENSIONS}")
+    } else if dimensions.len() < MIN_EVALUATION_DIMENSIONS {
+        format!("Member must have length greater than or equal to {MIN_EVALUATION_DIMENSIONS}")
+    } else {
+        return Ok(());
+    };
+    let clause = format!(
+        "Value at '{EVALUATOR_DIMENSIONS_MEMBER}' failed to satisfy constraint: {requirement}"
+    );
+    Err(ValidationException {
+        message: format!("1 validation error detected: {clause}"),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: EVALUATOR_DIMENSIONS_MEMBER.to_string(),
+            message: requirement,
+        }]),
+    })
+}
+
 /// The modelled validation error for instructions that write a placeholder the service defines
 /// no substitution for: what is wrong with them, and every placeholder they may write.
 ///

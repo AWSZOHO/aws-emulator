@@ -195,6 +195,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+
+        // The key this bundle would be wrapped under has to be a key this account really
+        // holds — the same rule the commit path puts on it, so the create and the commit
+        // cannot disagree about which key a bundle may name
+        // (`crate::state::configuration_bundle_key_is_absent`). Asked before this service's
+        // own store is locked, because it reads another service's.
+        if crate::state::configuration_bundle_key_is_absent(
+            ctx,
+            &region,
+            input.kms_key_arn.as_deref(),
+        )
+        .await
+        {
+            let named = input.kms_key_arn.clone().unwrap_or_default();
+            return Err(CreateConfigurationBundleErrorModeled::ValidationException(
+                crate::state::configuration_bundle_key_not_found(&named),
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // A replayed request carrying the same `clientToken` answers with the

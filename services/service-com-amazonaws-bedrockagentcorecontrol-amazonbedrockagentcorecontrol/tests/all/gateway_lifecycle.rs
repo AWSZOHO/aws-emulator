@@ -198,22 +198,37 @@ fn lambda_target_body(name: &str, lambda_arn: &str) -> Value {
 /// `authorizerType` the model declares.
 ///
 /// The rows differ along the authorizer, which is the one member whose value changes what
-/// the request must carry: `CUSTOM_JWT` needs a configuration, the other three do not.
-/// Source for the value list: `AuthorizerType`'s enum
-/// (`shared_types::AUTHORIZER_TYPE_VALUES`, from `smithy_query shape=AuthorizerType`).
+/// the request must carry — `CUSTOM_JWT` needs a configuration, the other three do not —
+/// and, with it, the status the create reports: a gateway created with `NONE`, "No
+/// authorization", has no authorizer to put in place and is `READY` at once, while every
+/// other type is `CREATING` until the clock owes it `READY`. Source for the value list:
+/// `AuthorizerType`'s enum (`shared_types::AUTHORIZER_TYPE_VALUES`, from
+/// `smithy_query shape=AuthorizerType`).
 #[tokio::test]
 async fn a_gateway_is_created_and_read_back_for_every_authorizer_type() {
     let router = router();
 
-    // (case, authorizerType, carries a configuration)
-    let rows: [(&str, &str, bool); 4] = [
-        ("AWS_IAM, no configuration", "AWS_IAM", false),
-        ("NONE, no configuration", "NONE", false),
-        ("AUTHENTICATE_ONLY, no configuration", "AUTHENTICATE_ONLY", false),
-        ("CUSTOM_JWT with its configuration", "CUSTOM_JWT", true),
+    // (case, authorizerType, carries a configuration, the status the create reports)
+    let rows: [(&str, &str, bool, &str); 4] = [
+        ("AWS_IAM, no configuration", "AWS_IAM", false, "CREATING"),
+        ("NONE, no configuration", "NONE", false, "READY"),
+        (
+            "AUTHENTICATE_ONLY, no configuration",
+            "AUTHENTICATE_ONLY",
+            false,
+            "CREATING",
+        ),
+        (
+            "CUSTOM_JWT with its configuration",
+            "CUSTOM_JWT",
+            true,
+            "CREATING",
+        ),
     ];
 
-    for (index, (case, authorizer_type, with_configuration)) in rows.into_iter().enumerate() {
+    for (index, (case, authorizer_type, with_configuration, created_status)) in
+        rows.into_iter().enumerate()
+    {
         let name = format!("gw{index}");
         let body = gateway_body(&name, authorizer_type, with_configuration);
         let (status, created) = create_gateway(&router, &body).await;
@@ -243,8 +258,8 @@ async fn a_gateway_is_created_and_read_back_for_every_authorizer_type() {
         );
         assert_eq!(
             text(&created, "status"),
-            "CREATING",
-            "case {case:?}: a gateway is created in CREATING, got {}",
+            created_status,
+            "case {case:?}: expected the create to report {created_status}, got {}",
             text(&created, "status")
         );
         assert_eq!(

@@ -62,7 +62,7 @@ use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
 /// The ARN resource type a dataset carries — `DatasetArn` is
 /// `…:bedrock-agentcore:{region}:{account}:dataset/{datasetId}` (`smithy_query
 /// shape=DatasetArn`).
-const ARN_TYPE_DATASET: &str = "dataset";
+pub const ARN_TYPE_DATASET: &str = "dataset";
 
 /// The modelled not-found error for a `datasetVersion` this dataset never
 /// published ("Dataset version <datasetVersion> not found for

@@ -204,7 +204,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         // "Creates a new version of the bundle", and the components are what a
         // version is: the service requires `components` on every commit, and the
         // member the caller left out is decided before the `bundleId` the path
@@ -223,7 +222,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+
+        // The key this commit would wrap the bundle under has to be a key this account
+        // really holds: the member's pattern says what an ARN looks like, not whether KMS
+        // resolves one, so the question is asked of KMS before anything is committed and a
+        // commit naming no key of this account mints no version at all
+        // (`crate::state::configuration_bundle_key_is_absent`). Asked before this service's
+        // own store is locked, because it reads another service's.
+        if crate::state::configuration_bundle_key_is_absent(
+            ctx,
+            &region,
+            input.kms_key_arn.as_deref(),
+        )
+        .await
+        {
+            let named = input.kms_key_arn.clone().unwrap_or_default();
+            return Err(UpdateConfigurationBundleErrorModeled::ValidationException(
+                crate::state::configuration_bundle_key_not_found(&named),
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // A replayed request carrying the same `clientToken` answers with the
@@ -365,6 +386,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // components are the one member every commit has to carry, so the version
         // holds the ones this request submitted.
         let version_id = store.mint_configuration_bundle_version_id(&previous_name, now);
+        // The key this commit names, when it names one the bundle was not already under:
+        // what the bundle's whole content is re-wrapped onto below.
+        let rotated_to = input
+            .kms_key_arn
+            .clone()
+            .filter(|named| Some(named.as_str()) != primary_parent.kms_key_arn.as_deref());
         let version = crate::state::ConfigurationBundleVersionRecord {
             version_id: version_id.clone(),
             components: crate::state::stored_components(components),
@@ -408,6 +435,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(name) = rename.clone() {
             record.bundle_name = name;
+        }
+        // A bundle is encrypted as one resource, so a commit that names a key the bundle
+        // was not under rotates the WHOLE bundle onto it: every version it already holds is
+        // re-wrapped, and a version read back after the rotation reports the key the bundle
+        // is under now (`crate::state::ConfigurationBundleRecord::rewrap_versions`).
+        if let Some(kms_key_arn) = rotated_to {
+            record.rewrap_versions(&kms_key_arn);
         }
         // The version was just appended, so this lookup cannot miss.
         let output = record

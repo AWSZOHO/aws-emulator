@@ -47,6 +47,10 @@ const GRANTED_PREFIX: &str = "granted/";
 /// The inline policy name a granted role carries, as `iam:PutRolePolicy` stores one.
 const POLICY_NAME: &str = "recording-grant";
 
+/// The service principal an AgentCore execution role's trust policy has to admit, so a role
+/// this suite records is one the control plane can resolve for a browser create.
+const AGENTCORE_PRINCIPAL: &str = "bedrock-agentcore.amazonaws.com";
+
 /// The objects one session's recording consists of, under the session's own path.
 const METADATA_OBJECT: &str = "metadata.json";
 const SCREEN_OBJECT: &str = "screen.png";
@@ -173,11 +177,24 @@ impl Emulator {
 
     /// Record the role `name` as `iam:CreateRole` records it, granting `s3:PutObject` under
     /// `granted` of [`BUCKET`], and hand back its ARN.
+    ///
+    /// The role carries a trust policy admitting the AgentCore service principal, because a
+    /// browser RUNS AS the role its create names: the control plane resolves that role
+    /// against IAM before it stores a browser, so a fixture role that describes what the
+    /// role may DO has to be one the service can take on in the first place.
     fn given_role(&self, name: &str, granted: &str) -> String {
         let role_arn = format!(
             "arn:aws:iam::{}:role/{name}",
             ::engine::emulator_account_id()
         );
+        let trust = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": {"Service": AGENTCORE_PRINCIPAL},
+                "Action": "sts:AssumeRole",
+            }],
+        });
         let store = iam::service_state(&*self.engine).expect("the IAM store of this engine");
         let mut store = store.lock();
         store.roles.insert(
@@ -188,7 +205,7 @@ impl Emulator {
                 role_id: format!("AROAPROBE{name}"),
                 arn: role_arn.clone(),
                 create_date: ::aws_smithy_types::DateTime::from_secs(0),
-                assume_role_policy_document: None,
+                assume_role_policy_document: Some(trust.to_string()),
                 description: None,
                 max_session_duration: None,
                 max_signin_session_duration: None,

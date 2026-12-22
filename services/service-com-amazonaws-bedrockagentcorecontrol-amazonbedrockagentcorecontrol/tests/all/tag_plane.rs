@@ -724,7 +724,6 @@ async fn a_resource_type_this_plane_does_not_tag_is_refused_as_a_validation_erro
             state::payment_credential_provider_arn(REGION, vault, "probe-provider"),
         ),
         ("a registry ARN", state::registry_arn(REGION, "aaaaaaaaaaaa")),
-        ("a dataset ARN", state::dataset_arn(REGION, "probe-dataset")),
         (
             "a harness ARN",
             state::harness_arn(REGION, "probe-0123456789"),
@@ -842,8 +841,9 @@ async fn an_arn_naming_no_resource_type_of_this_service_is_denied() {
 }
 
 /// RULE: the tag set a resource carries is bounded by `TagsMap`'s ceiling, so a write
-/// that would take it past that is the modelled quota error and changes nothing, while a
-/// write that lands exactly at the ceiling — or replaces a key already held while the set
+/// that would take it past that is refused — the error code this plane SERVES it with,
+/// `BadRequestException`, naming the resultant set — and changes nothing, while a write
+/// that lands exactly at the ceiling — or replaces a key already held while the set
 /// is full — is served.
 #[tokio::test]
 async fn a_tag_set_is_bounded_by_the_modelled_ceiling() {
@@ -874,13 +874,17 @@ async fn a_tag_set_is_bounded_by_the_modelled_ceiling() {
         "case \"replacing a key while the set is full\": expected HTTP 204, got {status} ({answer})"
     );
 
-    // One key past the ceiling is the modelled quota error, and nothing is written.
+    // One key past the ceiling is refused, and nothing is written.
     let (status, refused) = tag(&router, &arn, &tags_of(&[("oneTooMany", "51")])).await;
     assert_eq!(
-        (status, error_code(&refused).as_str()),
-        (402, "ServiceQuotaExceededException"),
-        "case \"one tag past the ceiling\": expected HTTP 402 ServiceQuotaExceededException, got \
-         {status} ({refused})"
+        (status, error_code(&refused).as_str(), text(&refused, "message")),
+        (
+            400,
+            "BadRequestException",
+            "The resultant tag set must not have more than 50 user tags.".to_string()
+        ),
+        "case \"one tag past the ceiling\": expected the ceiling refusal, got {status} \
+         ({refused})"
     );
     let mut expected = at_ceiling;
     expected.extend(replacement);

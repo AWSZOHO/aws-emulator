@@ -413,7 +413,7 @@ fn prose(status: &str) -> String {
 async fn a_delete_raced_against_the_create_is_refused_and_serves_once_the_gateway_is_ready() {
     let case = "a delete raced against the create";
     let (router, engine) = router();
-    let (code, created) = create_gateway(&router, &gateway_body("freshgw", "NONE", None)).await;
+    let (code, created) = create_gateway(&router, &gateway_body("freshgw", "AWS_IAM", None)).await;
     assert_eq!(
         code, 202,
         "setup: CreateGateway must be accepted, got {code} ({created})"

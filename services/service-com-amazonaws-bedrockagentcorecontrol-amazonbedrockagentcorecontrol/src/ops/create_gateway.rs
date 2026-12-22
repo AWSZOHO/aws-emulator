@@ -357,6 +357,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let gateway_id = store.mint_gateway_id(&input.name, now);
+        // The status this gateway reports from here on, and when the clock owes it its
+        // transition: a gateway with an authorizer to put in place is `CREATING` until the
+        // family's span passes, and one created with no authorization at all has nothing to
+        // wait for (`crate::state::created_gateway_lifecycle`).
+        let (transient_status, settled_status, settles_at) =
+            crate::state::created_gateway_lifecycle(&input.authorizer_type, now);
         // `protocolType` carries the model's `MCP` default, so a gateway created
         // without one still reports the protocol it speaks — and is published on
         // that protocol's own transport path.
@@ -368,11 +374,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name,
             created_at: now,
             updated_at: now,
-            // A new gateway is created, not ready: the transition to READY is owed
-            // by the clock, not by this call.
-            transient_status: crate::state::STATUS_CREATING.to_string(),
-            settled_status: crate::state::STATUS_READY.to_string(),
-            settles_at: now + crate::state::GATEWAY_SETTLE_DELAY,
+            // A new gateway is created, not ready — unless it has no authorizer to put
+            // in place, in which case the create settles it: the transition is the
+            // clock's, not this call's.
+            transient_status,
+            settled_status,
+            settles_at,
             description: input.description,
             role_arn: input.role_arn,
             protocol_type: Some(protocol_type),

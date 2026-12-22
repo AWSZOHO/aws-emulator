@@ -192,6 +192,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::validate_evaluator_instructions(&input.evaluator_config, &input.level)
             .map_err(CreateEvaluatorErrorModeled::ValidationException)?;
 
+        // The dimensions a multi-dimensional rating scale holds are bounded by the model
+        // itself, on a member nested inside a union the boundary walk does not descend into,
+        // so the handler holds the request to that bound: an evaluator is never created with a
+        // scale no read of it could report
+        // (`crate::state::validate_evaluator_rating_scale`).
+        crate::state::validate_evaluator_rating_scale(&input.evaluator_config)
+            .map_err(CreateEvaluatorErrorModeled::ValidationException)?;
+
         // A CODE-BASED evaluator evaluates by invoking the function its configuration
         // names, so that function is resolved before the evaluator is written: an
         // evaluator naming a function that is not there could never evaluate anything,

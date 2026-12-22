@@ -202,6 +202,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // How many file systems of each KIND the session mounts is bounded by the
+        // member's own documentation rather than by its length, so the handler holds the
+        // request to it: a sandbox is never created mounting more access points of one
+        // kind than a session can have
+        // (`crate::state::refusal_for_filesystem_configurations`).
+        if let Some(refusal) = crate::state::refusal_for_filesystem_configurations(
+            input.filesystem_configurations.as_deref(),
+        ) {
+            return Err(CreateCodeInterpreterErrorModeled::ValidationException(refusal).into());
+        }
+
         // The interpreter reaches the network only through the elastic network
         // interfaces the service places in the subnets, under the security
         // groups, this configuration names — EC2's resources, not this

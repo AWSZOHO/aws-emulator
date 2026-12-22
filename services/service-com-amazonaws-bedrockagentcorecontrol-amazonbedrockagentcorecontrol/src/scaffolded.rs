@@ -237,6 +237,65 @@ impl SerializableStruct for NotFoundException {
     }
 }
 
+/// The `message` member of the synthetic `BadRequestException` error shape.
+static BAD_REQUEST_EXCEPTION_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#BadRequestException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `BadRequestException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the three above: the shape
+/// is not in any service's model, so it must not collide with a modeled one. Prefer a
+/// client-input error THIS service's model declares; this variant exists for a plane whose
+/// served answer carries a code the model does not declare at all.
+pub static BAD_REQUEST_EXCEPTION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#BadRequestException",
+        "smithy.framework",
+        "BadRequestException",
+    ),
+    ShapeType::Structure,
+    &[&BAD_REQUEST_EXCEPTION_MESSAGE],
+);
+
+/// The payload of a `BadRequestException`: what about the request was refused.
+#[derive(Debug, Clone)]
+pub struct BadRequestException {
+    pub message: String,
+}
+
+impl BadRequestException {
+    /// A `BadRequestException` carrying `message`.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for BadRequestException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BadRequestException: {}", self.message)
+    }
+}
+
+impl std::error::Error for BadRequestException {}
+
+impl SerializableStruct for BadRequestException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&BAD_REQUEST_EXCEPTION_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -263,6 +322,13 @@ pub enum Scaffolded<E> {
     /// of that name for the operation: the code a client matches on is what the service
     /// answers, so it is answered here rather than renamed to a modeled shape.
     NotFoundException(NotFoundException),
+    /// The request was refused as malformed, reported with HTTP 400 and the error code
+    /// `BadRequestException`.
+    ///
+    /// For a plane this service SERVES with that code while its model declares no shape
+    /// of that name for the operation — the same reason [`Self::NotFoundException`] is
+    /// here.
+    BadRequestException(BadRequestException),
 }
 
 impl<E> Scaffolded<E> {
@@ -297,6 +363,15 @@ impl<E> Scaffolded<E> {
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::NotFoundException(NotFoundException::new(message))
     }
+
+    /// Refuse the request with HTTP 400 `BadRequestException`.
+    ///
+    /// Reach for this ONLY where the served answer carries that code and this
+    /// operation's model declares no shape of that name: a modeled client-input error is
+    /// what every other handler returns.
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::BadRequestException(BadRequestException::new(message))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -306,6 +381,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
             Self::NotFoundException(e) => write!(f, "{e}"),
+            Self::BadRequestException(e) => write!(f, "{e}"),
         }
     }
 }
@@ -319,6 +395,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
             Self::NotFoundException(e) => e.source(),
+            Self::BadRequestException(e) => e.source(),
         }
     }
 }
@@ -334,6 +411,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
             Self::NotFoundException(e) => e,
+            Self::BadRequestException(e) => e,
         }
     }
 
@@ -343,6 +421,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::NotFoundException(_) => &NOT_FOUND_EXCEPTION_SCHEMA,
+            Self::BadRequestException(_) => &BAD_REQUEST_EXCEPTION_SCHEMA,
         }
     }
 
@@ -356,6 +435,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
             Self::NotFoundException(_) => "NotFoundException",
+            Self::BadRequestException(_) => "BadRequestException",
         }
     }
 
@@ -369,6 +449,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.http_status(),
             Self::ValidationException(_) => 400,
             Self::NotFoundException(_) => 404,
+            Self::BadRequestException(_) => 400,
         }
     }
 
@@ -382,6 +463,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
             Self::NotFoundException(_) => None,
+            Self::BadRequestException(_) => None,
         }
     }
 }

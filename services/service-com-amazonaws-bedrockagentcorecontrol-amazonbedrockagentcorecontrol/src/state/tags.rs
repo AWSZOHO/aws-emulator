@@ -71,7 +71,6 @@
 //! resolves to nothing (the 404 above).
 
 use super::*;
-use crate::ops::types::ServiceQuotaExceededException;
 
 /// Every ARN resource type whose resources carry a tag plane.
 ///
@@ -87,6 +86,11 @@ use crate::ops::types::ServiceQuotaExceededException;
 /// (`smithy_query(query="shape",shape="CreateMemoryInput,CreateConfigurationBundleRequest,CreatePolicyEngineRequest,CreateWorkloadIdentityRequest")`),
 /// which is what a later recording of another such family would be read against: a family
 /// this plane has not been observed serving stays refused, whatever its create declares.
+///
+/// A DATASET is served on the same ground: a tag call against the ARN `DatasetArn`
+/// publishes is answered with the tag set `CreateDataset` persisted rather than refused,
+/// and that create takes the `tags` map this plane then reads, adds to and removes from
+/// (`smithy_query(query="shape",shape="CreateDatasetRequest")`).
 ///
 /// Each family is addressed under the ARN type its own `*Arn` pattern publishes, and
 /// the two sandbox families carry two spellings each — the customer-created one and
@@ -111,6 +115,7 @@ pub const TAGGABLE_ARN_RESOURCES: &[&str] = &[
     ARN_TYPE_CONFIGURATION_BUNDLE,
     ARN_TYPE_POLICY_ENGINE,
     WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE,
+    ARN_TYPE_DATASET,
 ];
 
 /// The nested resource types this service PUBLISHES an ARN for whose own create takes no
@@ -160,6 +165,69 @@ fn addresses_an_untagged_parent(resource_type: &str, resource_id: &str) -> bool 
 /// calls meets the modelled quota rather than growing a resource's tag set past what
 /// `ListTagsForResource` can report.
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
+
+/// The tag-key namespace AWS keeps for ITSELF: a key beginning `aws:` names a tag the
+/// service applies, not one a caller writes.
+///
+/// The prefix is compared without regard to letter case — a key spelled `AWS:` or `Aws:`
+/// names the same reserved namespace — while a key that merely BEGINS with the letters
+/// `aws` and no colon is a caller's own, because the namespace is the prefix and the
+/// separator together.
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// Whether `key` is in the namespace AWS reserves for itself
+/// ([`RESERVED_TAG_KEY_PREFIX`]), in any letter case.
+///
+/// The comparison is over BYTES: a tag key is a caller's own value and the key of a map,
+/// which the framework's constraint walk does not descend into, so a key carrying a
+/// multi-byte character must be answered rather than sliced at a character boundary it does
+/// not have.
+pub fn is_reserved_tag_key(key: &str) -> bool {
+    key.as_bytes()
+        .get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX.as_bytes()))
+}
+
+/// Whether a submitted tag set names ANY key of the reserved namespace: the keys a
+/// caller may not write here, whichever of them the request carried.
+pub fn holds_a_reserved_tag_key(tags: &BTreeMap<String, String>) -> bool {
+    tags.keys().any(|key| is_reserved_tag_key(key))
+}
+
+/// How a tag write states that the key it carried is AWS's own to apply, in the words AWS
+/// answers it with ("Invalid tag key. Customers cannot set tag keys starting with aws:
+/// (case insensitive)").
+///
+/// The sentence is entirely FIXED — it states the rule rather than quoting the key, and the
+/// parenthesis is the rule's own statement that the prefix is matched in any letter case.
+/// The answer carries the error code this plane SERVES for it rather than the modelled
+/// validation shape ([`crate::scaffolded::Scaffolded::bad_request`]), the same way the
+/// not-found answer of this plane does ([`tagged_resource_not_found`]).
+pub const RESERVED_TAG_KEY_REFUSED: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+
+/// The answer a tag write naming a key of the reserved namespace earns (see
+/// [`RESERVED_TAG_KEY_REFUSED`]).
+pub fn reserved_tag_key_refused<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::bad_request(RESERVED_TAG_KEY_REFUSED)
+}
+
+/// The answer a tag write that would leave a resource carrying more tags than
+/// [`MAX_TAGS_PER_RESOURCE`] earns, in the words AWS answers it with ("The resultant tag
+/// set must not have more than 50 user tags.").
+///
+/// The sentence is entirely FIXED and speaks of the RESULTANT set — the set the write
+/// would leave on the resource, which is what the ceiling bounds — and of USER tags, the
+/// only kind a caller writes here ([`RESERVED_TAG_KEY_REFUSED`] refuses the other kind).
+/// Served with the error code this plane answers it under rather than with the modelled
+/// quota shape, exactly as the two answers above are.
+pub const TAG_CEILING_REFUSED: &str =
+    "The resultant tag set must not have more than 50 user tags.";
+
+/// The answer a tag write past the ceiling earns (see [`TAG_CEILING_REFUSED`]).
+pub fn tag_ceiling_refused<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::bad_request(TAG_CEILING_REFUSED)
+}
 
 /// What the ARN a tag request addressed resolves to — the one classification every
 /// tag operation branches on, so none of them answers an ARN differently from the
@@ -217,21 +285,6 @@ pub fn tagging_unsupported_type() -> ValidationException {
         RESOURCE_ARN_MEMBER,
         "tagging is not supported for this resource type",
     )
-}
-
-/// The modelled quota error for a tag write that would leave a resource carrying more
-/// tags than [`MAX_TAGS_PER_RESOURCE`].
-///
-/// `merged` is how many tags the resource would hold once the request's keys were
-/// merged into the set it already carries, so the sentence says what the request would
-/// have done rather than only what the limit is.
-pub fn tag_quota_exceeded(merged: usize) -> ServiceQuotaExceededException {
-    ServiceQuotaExceededException {
-        message: Some(format!(
-            "this request would leave the resource holding {merged} tags, more than the \
-             maximum of {MAX_TAGS_PER_RESOURCE}"
-        )),
-    }
 }
 
 /// The SUB-RESOURCE a resource path nests, read off the id part of the path: the
@@ -371,6 +424,11 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .get(resource_id)
                 .filter(|record| !record.is_deleting())
                 .map(|record| &record.tags),
+            (ARN_TYPE_DATASET, None) => self
+                .datasets
+                .get(resource_id)
+                .filter(|record| !record.is_deleting())
+                .map(|record| &record.tags),
             // A workload identity is published as the sub-resource of the directory that
             // holds it, so what such a path addresses is the IDENTITY, and the tag set it
             // is served against is the one that identity's own create persisted.
@@ -439,6 +497,11 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .get_mut(resource_id)
                 .filter(|record| !record.is_deleting())
                 .map(|record| &mut record.tags),
+            (ARN_TYPE_DATASET, None) => self
+                .datasets
+                .get_mut(resource_id)
+                .filter(|record| !record.is_deleting())
+                .map(|record| &mut record.tags),
             (
                 WORKLOAD_IDENTITY_DIRECTORY_ARN_RESOURCE,
                 Some((_, WORKLOAD_IDENTITY_ARN_RESOURCE, name)),
@@ -462,5 +525,6 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         self.expire_deleted_memories(now);
         self.expire_deleted_browser_profiles(now);
         self.expire_deleted_policy_engines_and_policies(now);
+        self.expire_deleted_datasets(now);
     }
 }

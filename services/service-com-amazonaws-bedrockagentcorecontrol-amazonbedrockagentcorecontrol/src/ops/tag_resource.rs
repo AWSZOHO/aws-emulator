@@ -202,19 +202,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(held) = store.resource_tags_mut(&target) else {
             return Err(crate::state::tagged_resource_not_found());
         };
+        // A key in the namespace AWS keeps for its own tags is not a caller's to write,
+        // whatever resource it was aimed at, so the refusal is decided on the SET the
+        // request carried — once the resource it is written against has been resolved, so a
+        // request against a resource that is not there is still answered as that
+        // (`crate::state::holds_a_reserved_tag_key`).
+        if crate::state::holds_a_reserved_tag_key(&submitted) {
+            return Err(crate::state::reserved_tag_key_refused());
+        }
         // The set a resource carries is bounded, so a caller looping on tag writes meets
-        // the modelled quota instead of a tag set no read can report. Counted on the
-        // MERGED set: a key the resource already carries is replaced, not added.
+        // the ceiling instead of a tag set no read can report. Counted on the MERGED set:
+        // a key the resource already carries is replaced, not added.
         let merged = held
             .keys()
             .chain(submitted.keys())
             .collect::<::std::collections::BTreeSet<_>>()
             .len();
         if merged > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(TagResourceErrorModeled::ServiceQuotaExceededException(
-                crate::state::tag_quota_exceeded(merged),
-            )
-            .into());
+            return Err(crate::state::tag_ceiling_refused());
         }
         held.extend(submitted);
 

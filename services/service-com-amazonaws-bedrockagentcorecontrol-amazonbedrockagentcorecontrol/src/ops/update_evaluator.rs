@@ -280,6 +280,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| record.evaluator_config.clone());
         crate::state::validate_evaluator_instructions(&config, &level)
             .map_err(UpdateEvaluatorErrorModeled::ValidationException)?;
+        // And the same bound on the dimensions a multi-dimensional rating scale holds, for
+        // the same reason: an update cannot leave behind an evaluator a create of the same
+        // configuration would have been refused.
+        crate::state::validate_evaluator_rating_scale(&config)
+            .map_err(UpdateEvaluatorErrorModeled::ValidationException)?;
 
         let client_token = input.client_token.clone();
         let evaluator_id = input.evaluator_id.clone();

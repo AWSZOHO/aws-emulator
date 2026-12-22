@@ -21,7 +21,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::ValidationException;
 
-use super::{gateway_status_conflict, GatewayRecord, STATUS_FAILED, STATUS_READY};
+use super::{gateway_status_conflict, GatewayRecord, AUTHORIZER_TYPE_NONE, STATUS_CREATING, STATUS_FAILED, STATUS_READY};
 
 /// `GatewayStatus` for a gateway an attempted update left unusable: the status
 /// such a gateway settles in. The enum's full value list is
@@ -46,6 +46,40 @@ pub const STATUS_UPDATE_UNSUCCESSFUL: &str = "UPDATE_UNSUCCESSFUL";
 /// are owed a settled status, and `DELETING` is owed the record's removal.
 pub fn is_settled_gateway_status(status: &str) -> bool {
     status == STATUS_READY || status == STATUS_FAILED || status == STATUS_UPDATE_UNSUCCESSFUL
+}
+
+/// The status a gateway reports from the call that CREATES it and the instant the clock
+/// owes its transition at: the transient status, the settled status and the due instant
+/// its record is written with.
+///
+/// A create owes a `CREATING` dwell only while there is something to PUT IN PLACE for the
+/// gateway. What a gateway's create puts in place for it is its AUTHORIZER — the inbound
+/// caller's token or credentials have to be validated against something before the gateway
+/// serves a request — so a gateway created with `NONE`, "No authorization"
+/// (`smithy_query(query="doc",shape="CreateGatewayRequest",member="authorizerType")`), has
+/// nothing to wait for and is READY from the call that creates it, while every other
+/// authorizer type is `CREATING` until the span the family settles on
+/// ([`super::GATEWAY_SETTLE_DELAY`]) passes.
+///
+/// Stated here, beside the status gate the gateway's own operations read
+/// ([`refusal_for_gateway_write`]), because the two are one rule: what a gateway with no
+/// authorizer never reports is exactly what a call on it is never refused for.
+pub fn created_gateway_lifecycle(
+    authorizer_type: &str,
+    now: SystemTime,
+) -> (String, String, SystemTime) {
+    if authorizer_type == AUTHORIZER_TYPE_NONE {
+        return (
+            STATUS_READY.to_string(),
+            STATUS_READY.to_string(),
+            now,
+        );
+    }
+    (
+        STATUS_CREATING.to_string(),
+        STATUS_READY.to_string(),
+        now + super::GATEWAY_SETTLE_DELAY,
+    )
 }
 
 /// The modelled refusal an operation on `gateway` ITSELF — a change of its

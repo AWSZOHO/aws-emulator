@@ -388,9 +388,22 @@ impl ApiKeyCredentialProviderRecord {
     /// the update does NOT touch is what identifies the provider rather than
     /// configures it: the name it is addressed by, the ARN minted from that
     /// name, the tags it carries and the instant it was created.
+    ///
+    /// `lastUpdatedTime` reports when the PROVIDER last changed, so an update that
+    /// leaves every member the provider reports exactly as it was leaves that instant
+    /// where it was too: rotating the key inside the one managed secret changes the
+    /// credential, not the provider, so the get and the list item a client reconciles
+    /// against each other stay as they were. An update that moves the key to another
+    /// secret, or changes the source or the JSON key the value is read under, DOES
+    /// change the provider, and dates it at the change.
     pub fn apply_update(&mut self, secret: StoredApiKeySecret, at: SystemTime) {
+        let reconfigured = secret.secret_arn != self.secret.secret_arn
+            || secret.json_key != self.secret.json_key
+            || secret.source != self.secret.source;
         self.secret = secret;
-        self.updated_at = at;
+        if reconfigured {
+            self.updated_at = at;
+        }
     }
 
     /// This provider as `UpdateApiKeyCredentialProvider`'s response envelope —

@@ -242,6 +242,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let gateway_id = gateway.gateway_id.clone();
         let gateway_arn = gateway.gateway_arn.clone();
+        // What the rule would ROUTE is held to the model's own bounds: the fallback a route
+        // carries nests its lists too deep for the framework's constraint walk, so a rule
+        // naming more fallback errors, status codes or targets than the model admits is
+        // refused before anything is minted or stored
+        // (`crate::state::refusal_for_rule_actions`).
+        if let Some(refusal) = crate::state::refusal_for_rule_actions(&input.actions) {
+            return Err(CreateGatewayRuleErrorModeled::ValidationException(refusal).into());
+        }
         // A rule's priority is the order the gateway EVALUATES it in, so one
         // gateway holds at most one rule at any priority: a second rule at a
         // priority a sibling already holds would leave which of the two is

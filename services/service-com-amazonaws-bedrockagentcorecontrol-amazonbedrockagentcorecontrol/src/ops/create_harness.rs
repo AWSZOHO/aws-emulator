@@ -244,8 +244,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A harness RUNS ON an AgentCore Runtime the service provisions for it, so this
+        // create needs room in the runtime store as well. Checked before anything at all is
+        // written, so a create refused for it leaves neither a memory nor a runtime behind.
+        if store.agent_runtimes.len() >= crate::state::MAX_AGENT_RUNTIMES {
+            return Err(CreateHarnessErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(format!(
+                        "this account already holds the maximum of {} agent runtimes",
+                        crate::state::MAX_AGENT_RUNTIMES
+                    )),
+                },
+            )
+            .into());
+        }
+
         let harness_id = store.mint_harness_id(&input.harness_name, now);
         let harness_arn = crate::state::harness_arn(&region, &harness_id);
+        // The AgentCore Runtime this harness will RUN ON, named 1:1 with the harness: the
+        // environment the harness reports for it, and the id that runtime is registered
+        // under below. Resolved before anything is written, so a harness is never half
+        // created: an id this account somehow already holds a runtime under would leave the
+        // harness advertising a runtime that is not its own, which is this service failing
+        // rather than a request to refuse.
+        let environment = crate::state::harness_runtime_environment(
+            &region,
+            &harness_id,
+            &input.harness_name,
+            input.environment,
+        );
+        if store
+            .agent_runtimes
+            .contains_key(&environment.agent_runtime_id)
+        {
+            return Err(CreateHarnessErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "the agent runtime {} this harness would run on is already held by \
+                         another resource",
+                        environment.agent_runtime_id
+                    )),
+                },
+            )
+            .into());
+        }
         // The memory the harness runs with: the caller's configuration, or the managed one
         // the service applies to a harness that names none. A managed configuration is
         // BACKED here — the service creates the memory resource it says it manages — so the
@@ -311,12 +353,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             skills: input.skills.unwrap_or_default(),
             allowed_tools: crate::state::effective_allowed_tools(input.allowed_tools),
             truncation: crate::state::effective_truncation_configuration(input.truncation),
-            environment: crate::state::harness_runtime_environment(
-                &region,
-                &harness_id,
-                &input.harness_name,
-                input.environment,
-            ),
+            environment,
             environment_artifact: input.environment_artifact,
             environment_variables: crate::state::sorted_map(input.environment_variables),
             authorizer_configuration: input.authorizer_configuration,
@@ -339,6 +376,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This create PUBLISHES the harness's first version, so the configuration
         // it just stored is kept as that version.
         record.publish_version();
+        // The runtime the harness ADVERTISES is backed here: the service provisions the
+        // AgentCore Runtime the harness runs on under exactly the id, name and ARN the
+        // harness's own environment reports, so a client that follows that reference
+        // resolves the runtime rather than a 404
+        // (`crate::state::create_harness_managed_runtime`). It settles when the harness
+        // does — the harness is ready only once the runtime it runs on is. Both ways it can
+        // decline — the runtime ceiling and an id already taken — were settled above under
+        // this same guard, so a refusal here is this service failing rather than anything
+        // the request asked for.
+        if !store.create_harness_managed_runtime(&region, &record, now) {
+            return Err(CreateHarnessErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "the agent runtime {} this harness runs on could not be registered",
+                        record.environment.agent_runtime_id
+                    )),
+                },
+            )
+            .into());
+        }
         let output = CreateHarnessOutput {
             harness: record.harness(now),
         };

@@ -168,6 +168,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.release_harness_managed_memory(memory_id, input.delete_managed_memory, now)
         });
 
+        // The AgentCore Runtime the service provisioned for this harness goes with it: the
+        // harness was the only thing that ran on it, and a caller never created it, so its
+        // deletion is accepted the way `DeleteAgentRuntime` accepts one — the runtime
+        // reports `DELETING` and the clock owes its removal
+        // (`crate::state::release_harness_managed_runtime`).
+        store.release_harness_managed_runtime(&record.environment.agent_runtime_id, now);
+
         let output = DeleteHarnessOutput {
             // The harness this call just removed, in the status a deletion puts it in.
             harness: Some(

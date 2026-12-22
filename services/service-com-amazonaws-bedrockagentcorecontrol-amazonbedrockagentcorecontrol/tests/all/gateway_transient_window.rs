@@ -279,15 +279,18 @@ const GATEWAY_NOT_FOUND: &str = "Failed to retrieve gateway because it doesn't e
 /// due.
 ///
 /// The rows differ along the `authorizerType` the gateway was created with (every value
-/// `AuthorizerType` declares, `CUSTOM_JWT` with the configuration it requires) and along
-/// whether the gateway carries a description: neither is what the status gate reads, so the
-/// same sequence must hold for all of them.
+/// `AuthorizerType` declares that has an authorizer to put in place, `CUSTOM_JWT` with the
+/// configuration it requires) and along whether the gateway carries a description: neither
+/// is what the status gate reads, so the same sequence must hold for all of them. `NONE` is
+/// not among them: a gateway created with no authorization at all has nothing to provision
+/// and is `READY` from its create, so there is no owed transition to report
+/// (`tests/all/gateway_authorizerless_create.rs`).
 #[tokio::test]
 async fn a_gateway_reports_the_status_its_due_instant_implies_and_then_serves_its_delete() {
     // (case, authorizerType, description)
     let rows: [(&str, &str, Option<&str>); 5] = [
         ("AWS_IAM, no description", "AWS_IAM", None),
-        ("NONE, no description", "NONE", None),
+        ("AUTHENTICATE_ONLY, no description", "AUTHENTICATE_ONLY", None),
         (
             "AUTHENTICATE_ONLY with a description",
             "AUTHENTICATE_ONLY",
@@ -647,10 +650,13 @@ async fn the_clock_settles_a_gateway_on_its_own_and_the_tear_down_round_trip_com
         answers: 404,
     };
 
-    // (case, authorizerType, the work the client does before it comes back)
+    // (case, authorizerType, the work the client does before it comes back). Every row names
+    // an authorizer the service has to put in place, which is what gives the gateway a
+    // transition to wait out at all; a gateway created with `NONE` has none
+    // (`tests/all/gateway_authorizerless_create.rs`).
     let rows: [(&str, &str, &[Visit]); 4] = [
         ("AWS_IAM, no other work", "AWS_IAM", &[]),
-        ("NONE, one listing", "NONE", &[LIST]),
+        ("AUTHENTICATE_ONLY, one listing", "AUTHENTICATE_ONLY", &[LIST]),
         (
             "CUSTOM_JWT, a listing and a refusal",
             "CUSTOM_JWT",

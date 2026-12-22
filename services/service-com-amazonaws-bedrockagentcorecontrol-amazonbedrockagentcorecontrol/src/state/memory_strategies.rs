@@ -43,6 +43,23 @@ pub fn namespace_variables(template: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The namespace variable that keys a memory record to ONE conversation:
+/// `sessionId`, one of the three the service defines itself
+/// ([`SERVICE_NAMESPACE_VARIABLES`]).
+pub const SESSION_NAMESPACE_VARIABLE: &str = "sessionId";
+
+/// Whether a strategy of `strategy_type` keeps records that belong to ONE
+/// conversation rather than facts about the actor: a summary and an episode each
+/// recount one session, while semantic facts, user preferences and the custom
+/// strategy that overrides one of those are the actor's.
+///
+/// It is the same reading [`default_namespace_template`] scopes a strategy with and
+/// [`namespace_is_session_scoped`] holds a caller's own template to, so the service
+/// cannot default one scope and require another.
+pub fn is_session_scoped_strategy(strategy_type: &str) -> bool {
+    strategy_type == STRATEGY_TYPE_SUMMARIZATION || strategy_type == STRATEGY_TYPE_EPISODIC
+}
+
 /// `MemoryStrategyType`, one value per member of the `MemoryStrategyInput` union
 /// a request carries. The enum's full value list is `SEMANTIC | SUMMARIZATION |
 /// USER_PREFERENCE | CUSTOM | EPISODIC` (`smithy_query shape=MemoryStrategyType`).
@@ -113,11 +130,110 @@ struct RequestedStrategy {
 /// preference, and a custom strategy, which overrides one of those) is scoped to
 /// the actor.
 fn default_namespace_template(strategy_type: &str) -> String {
-    if strategy_type == STRATEGY_TYPE_SUMMARIZATION || strategy_type == STRATEGY_TYPE_EPISODIC {
+    if is_session_scoped_strategy(strategy_type) {
         "/strategies/{memoryStrategyId}/actors/{actorId}/sessions/{sessionId}".to_string()
     } else {
         "/strategies/{memoryStrategyId}/actors/{actorId}".to_string()
     }
+}
+
+/// Whether `template` resolves the session the record belongs to
+/// ([`SESSION_NAMESPACE_VARIABLE`]).
+fn namespace_is_session_scoped(template: &str) -> bool {
+    namespace_variables(template).any(|variable| variable == SESSION_NAMESPACE_VARIABLE)
+}
+
+/// The `fieldList` member name a strategy's namespace list is reported under: the
+/// path to it through the request, so a caller sees which member of the nested
+/// union failed.
+pub const NAMESPACES_MEMBER: &str = "memoryStrategies.namespaces";
+
+/// The member a memory names the role the service extracts on its behalf under, as a
+/// refusal of a strategy that needs one names it.
+pub const MEMORY_EXECUTION_ROLE_MEMBER: &str = "memoryExecutionRoleArn";
+
+/// How this service's MEMORY family opens a validation refusal: the operation the caller
+/// asked for, then what about the request failed — the envelope the recorded refusal of a
+/// `namespaceKeys` replacement carries
+/// ([`crate::ops::update_memory`]), so every refusal this family words states it the one
+/// way.
+pub fn memory_validation_failed(operation: &str, why: &str) -> ValidationException {
+    ValidationException {
+        message: format!("Validation failed during {operation}: {why}"),
+        reason: super::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// The modelled refusal of a strategy whose records are scoped to one conversation
+/// but whose namespace template resolves no session.
+///
+/// A record such a strategy writes is keyed by the namespace the template renders, so
+/// a template carrying no session variable would key every conversation's records to
+/// one namespace — there would be no session to recount. The sentence names the
+/// strategy type the request asked for and the variable the template has to resolve.
+fn namespace_needs_the_session(operation: &str, strategy_type: &str) -> ValidationException {
+    memory_validation_failed(
+        operation,
+        &format!(
+            "namespace templates for {strategy_type} strategies must include \
+             {{{SESSION_NAMESPACE_VARIABLE}}}"
+        ),
+    )
+}
+
+/// The modelled refusal of a strategy that invokes a model on the caller's behalf on a
+/// memory that names no execution role.
+///
+/// The service runs such a strategy's extraction, consolidation or reflection AS the
+/// memory's execution role, so a memory holding one without a role could never run it.
+/// The sentence names the member that has to carry the role and why.
+fn strategy_needs_an_execution_role(operation: &str) -> ValidationException {
+    memory_validation_failed(
+        operation,
+        &format!(
+            "{MEMORY_EXECUTION_ROLE_MEMBER} is required for strategies with a custom \
+             extraction, consolidation or reflection configuration"
+        ),
+    )
+}
+
+/// Whether this prepared strategy has the service INVOKE A MODEL on the caller's
+/// behalf: a custom strategy whose configuration overrides the extraction, the
+/// consolidation or the reflection of what it keeps, each of which is a prompt the
+/// service runs against a model for this memory.
+///
+/// A built-in strategy and a self-managed one are not among them: the built-in runs
+/// under the service's own configuration, and a self-managed one has the CALLER run
+/// the work and deliver the result ([`OVERRIDE_TYPE_SELF_MANAGED`]).
+pub fn invokes_a_model_for_the_memory(prepared: &PreparedStrategy) -> bool {
+    prepared.strategy_type == STRATEGY_TYPE_CUSTOM
+        && prepared.configuration.as_ref().is_some_and(|configuration| {
+            configuration.extraction.is_some()
+                || configuration.consolidation.is_some()
+                || configuration.reflection.is_some()
+        })
+}
+
+/// The modelled refusal a prepared strategy list earns on a memory whose execution
+/// role is `execution_role_arn`, or `None` when every strategy in it can run.
+///
+/// The one rule both paths that store strategies put on them: a strategy that has the
+/// service invoke a model for this memory ([`invokes_a_model_for_the_memory`]) needs
+/// the role the service does it as, so the create or the update that would leave the
+/// memory holding one without a role is refused and nothing is written.
+pub fn refusal_for_strategies_without_an_execution_role(
+    operation: &str,
+    prepared: &[PreparedStrategy],
+    execution_role_arn: Option<&str>,
+) -> Option<ValidationException> {
+    if execution_role_arn.is_some_and(|role| !role.is_empty()) {
+        return None;
+    }
+    prepared
+        .iter()
+        .any(invokes_a_model_for_the_memory)
+        .then(|| strategy_needs_an_execution_role(operation))
 }
 
 /// The namespace list a strategy is stored with: the caller's
@@ -432,6 +548,7 @@ pub fn builtin_prepared_strategy(strategy_type: &'static str) -> PreparedStrateg
 /// is processed, so the per-request work (and the strategies a stored memory
 /// retains) is bounded by that ceiling rather than by the request body's size.
 pub fn prepared_strategies(
+    operation: &str,
     requested: Option<Vec<MemoryStrategyInput>>,
 ) -> Result<Vec<PreparedStrategy>, StrategyRefusal> {
     let requested = requested.unwrap_or_default();
@@ -448,6 +565,19 @@ pub fn prepared_strategies(
     for one in requested {
         let one = requested_strategy(one);
         let namespaces = effective_namespaces(&one);
+        // A strategy whose records belong to one conversation is keyed by that
+        // conversation, so every template it is given has to resolve the session —
+        // the scope the service itself defaults such a strategy to.
+        if is_session_scoped_strategy(one.strategy_type)
+            && namespaces
+                .iter()
+                .any(|template| !namespace_is_session_scoped(template))
+        {
+            return Err(StrategyRefusal::Validation(namespace_needs_the_session(
+                operation,
+                one.strategy_type,
+            )));
+        }
         prepared.push(PreparedStrategy {
             strategy_type: one.strategy_type,
             name: one.name,
