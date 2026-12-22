@@ -11,24 +11,21 @@
 //! its expression is stated as two clauses, the expression unchanged in the one that
 //! carries it.
 //!
-//! `crate::published_pattern_expression` pins WHICH of the two forms this API publishes
-//! each shape with, one violated member per request. This suite is that same rule where
-//! the message carries more than one clause: the published expression of a shape has to
-//! survive the company of another member's clause and of another constraint class on its
-//! own member, since what a caller lifts out of the message and compiles is one clause's
-//! expression however many clauses stand beside it.
+//! `crate::published_pattern_expression` pins the form this API publishes each shape with,
+//! one violated member per request. This suite is that same rule where the message carries
+//! more than one clause: the published expression of a shape has to survive the company of
+//! another member's clause and of another constraint class on its own member, since what a
+//! caller lifts out of the message and compiles is one clause's expression however many
+//! clauses stand beside it.
 //!
-//! WHICH of the two forms this API publishes a shape with is reference data about the shape
-//! — both are spelled `^…$` in the model, so it cannot be read off the text — and this
-//! suite reads the rows this crate already states for it (`src/service.rs` lists the
-//! source-ARN expression as the one published as declared, which is the shape whose refusal
-//! this surface is recorded answering) rather than deciding it again. The CHECK is the
-//! model's pattern as written either way, so every row here is refused.
+//! This API publishes a shape's expression exactly as the model declares it, the whole-value
+//! `^`/`$` pair included (`src/service/published_patterns.rs` owns that rule and the one
+//! shape whose published expression the model copy has fallen behind). The CHECK is the
+//! model's pattern as written, so every row here is refused.
 //!
 //! The rows span what the rule generalises over: how many clauses the message carries (two
-//! and three), which shapes are quoted in it, which of the two published forms each of
-//! those takes, and the other constraint class a clause can stand beside (a `@length`
-//! ceiling and a `@length` floor).
+//! and three), which shapes are quoted in it, and the other constraint class a clause can
+//! stand beside (a `@length` ceiling and a `@length` floor).
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
@@ -41,21 +38,19 @@ const VALIDATION_ERROR: &str = "ValidationError";
 /// The expression this API publishes for the shape a zero-ETL integration's SOURCE is named
 /// by: the model's text verbatim, whole-value anchors included
 /// (`smithy_query(query="operation",operation="CreateIntegration")` reports `SourceArn`
-/// with this `@pattern`, and `src/service.rs` lists the shape among the ones this API
-/// publishes as declared).
+/// with this `@pattern`).
 const SOURCE_ARN_PUBLISHED: &str = r"^arn:aws[a-z\-]*:(s3|dynamodb):.*:.*:[a-zA-Z0-9._\-\/]+$";
 
-/// The expression this API publishes for the shape its TARGET is named by: the body inside
-/// the whole-value pair the model wrote around it, which is this API's other published form
-/// (`smithy_query(query="operation",operation="CreateIntegration")` reports `TargetArn` as
-/// `^arn:aws[a-z\-]*:redshift(-serverless)?:[a-z0-9\-]+:[0-9]{12}:(namespace\/|namespace:)[a-z0-9\-]+$`).
+/// The expression this API publishes for the shape its TARGET is named by, in the same form
+/// (`smithy_query(query="operation",operation="CreateIntegration")` reports `TargetArn`
+/// with this `@pattern`).
 const TARGET_ARN_PUBLISHED: &str =
-    r"arn:aws[a-z\-]*:redshift(-serverless)?:[a-z0-9\-]+:[0-9]{12}:(namespace\/|namespace:)[a-z0-9\-]+";
+    r"^arn:aws[a-z\-]*:redshift(-serverless)?:[a-z0-9\-]+:[0-9]{12}:(namespace\/|namespace:)[a-z0-9\-]+$";
 
-/// The expression this API publishes for an integration's NAME, in the same body form
+/// The expression this API publishes for an integration's NAME, in the same form
 /// (`smithy_query(query="operation",operation="CreateIntegration")` reports
-/// `IntegrationName` as `^[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*$`).
-const INTEGRATION_NAME_PUBLISHED: &str = r"[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*";
+/// `IntegrationName` with this `@pattern`).
+const INTEGRATION_NAME_PUBLISHED: &str = r"^[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*$";
 
 /// The modelled `@length` of the two ARN members, which is the other constraint class a
 /// clause of these rows stands beside
