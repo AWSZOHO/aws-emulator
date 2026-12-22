@@ -833,17 +833,21 @@ async fn an_answer_that_is_not_the_event_registers_nobody() {
     )
     .await;
 
-    // The one sentence an answer with no verdict in it earns, whatever shape it took.
+    // The one sentence an answer with no verdict in it earns, whatever shape that DOCUMENT
+    // took.
     const UNRECOGNIZABLE: &str = "Unrecognizable lambda output";
+    // The sentence output that is no document at all earns: a function that returned
+    // nothing answered with no output for a verdict to be read out of.
+    const NO_OUTPUT: &str = "Invalid lambda function output : Invalid JSON";
     // The sentence an answer naming another user earns.
     const ANOTHER_USER: &str =
         "Invalid user name. User name in Lambda mismatches the actual username.";
 
-    // The rows differ along WHAT the function answered: output that is no document at all
-    // (text, nothing, a list), a document carrying no response half or one that is not an
-    // object, a response member stated in a type the event did not deliver it in (each
-    // member, each wrong type), the envelope's own identity rewritten, and — the control —
-    // the event exactly as delivered.
+    // The rows differ along WHAT the function answered: output holding no document at all
+    // (nothing), a JSON value that is no event (text, a list), a document carrying no
+    // response half or one that is not an object, a response member stated in a type the
+    // event did not deliver it in (each member, each wrong type), the envelope's own
+    // identity rewritten, and — the control — the event exactly as delivered.
     //
     // (case, what the function answers, the message the registration is refused with)
     let rows: [(&str, &str, Option<&str>); 10] = [
@@ -852,7 +856,7 @@ async fn an_answer_that_is_not_the_event_registers_nobody() {
             "text-instead-of-a-document",
             Some(UNRECOGNIZABLE),
         ),
-        ("no output at all", "no-output", Some(UNRECOGNIZABLE)),
+        ("no output at all", "no-output", Some(NO_OUTPUT)),
         ("output that is a list", "a-list", Some(UNRECOGNIZABLE)),
         (
             "a document carrying other members entirely",

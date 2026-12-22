@@ -164,10 +164,13 @@ pub enum UserSrpRefusal {
     MissingResponse(&'static str),
     /// The claim does not prove the caller holds the password stored for the
     /// user the challenge was served for: the signature does not verify, the
-    /// block it echoes names no exchange this service is holding, that exchange
-    /// belongs to another app client or another user, or the user holds no
-    /// password at all.
+    /// block it echoes names no exchange this service is holding, or the user
+    /// holds no password at all.
     ClaimNotVerified,
+    /// The pool the response's app client belongs to holds no user under the
+    /// name the response carries, so there is no stored password for the claim
+    /// to be checked against ([`Self::answer_password_verifier`]).
+    UserNotFound,
     /// Every password-based sign-in of the user the challenge was served for is
     /// refused for the window its spent password attempts earned it
     /// ([`PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
@@ -228,9 +231,10 @@ impl UserPool {
 /// schedule.
 ///
 /// The challenge is answerable until `expires_at`, the window the app client
-/// that asked for the sign-in gives a challenge of it, and belongs to that app
-/// client's sign-in: `client_id` is what a response has to come through for its
-/// claim to answer this challenge.
+/// that asked for the sign-in gives a challenge of it, and records that app
+/// client as the one whose sign-in served it: the record is what the sign-in is
+/// attributed to, while a RESPONSE is answered against the pool the app client
+/// it comes through belongs to ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_password_verifier`]).
 ///
 /// `None` when the user holds no password for a verifier to be derived from,
 /// when the randomness this needs could not be read, or when the presented
@@ -290,25 +294,28 @@ fn password_verifier(pool_name: &str, username: &str, password: &str, salt: &[u8
 
 /// Whether the claim `presented_signature`, made at `timestamp` over
 /// `presented_secret_block`, proves that the caller holds `password` — the
-/// password stored for the user `exchange` was served for, in the pool
-/// `pool_name`.
+/// password stored for `username` in the pool `pool_name`.
 ///
 /// The one check both legs of this protocol run
 /// ([`SrpServerHalf::claim_verifies`]), over the verifier this exchange's own
 /// salt derives from that password and the two names a USER signs its claim
-/// over: the pool name and the username.
+/// over: the pool name and the username. Those two are read from the POOL the
+/// claim is answered against rather than from the exchange, so a claim served
+/// for one pool proves nothing when it is replayed into another: the verifier
+/// the two sides derive would not be the same one.
 fn claim_verifies(
     pool_name: &str,
+    username: &str,
     password: &str,
     exchange: &UserSrpExchange,
     presented_secret_block: &str,
     timestamp: &str,
     presented_signature: &str,
 ) -> bool {
-    let verifier = password_verifier(pool_name, &exchange.username, password, &exchange.salt);
+    let verifier = password_verifier(pool_name, username, password, &exchange.salt);
     exchange.half.claim_verifies(
         &verifier,
-        [pool_name, &exchange.username],
+        [pool_name, username],
         presented_secret_block,
         timestamp,
         presented_signature,
@@ -363,16 +370,24 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     }
 
     /// Check the password claim a response to the `PASSWORD_VERIFIER` challenge
-    /// of the app client `client_id` carries, and answer with the sign-in it
+    /// carries against the pool `user_pool_id`, and answer with the sign-in it
     /// proved its password for.
     ///
     /// The continuation is carried by the response itself: the exchange checked
     /// is the one whose `SECRET_BLOCK` the response echoes, which is also the
     /// block the claim is signed over, so the challenge is answerable by a
-    /// caller holding no session token at all. The claim is the HMAC of that
-    /// exchange's own session key over the pool name, the username, the block
-    /// and the instant the response carries, so a signature computed from any
-    /// other password does not verify.
+    /// caller holding no session token at all — and by one holding no sign-in of
+    /// the app client that served it either: the flow an app client enables
+    /// gates the call that OPENS a challenge, not the one that answers an
+    /// outstanding one, so the app client of the response decides the POOL the
+    /// claim is answered against and nothing more.
+    ///
+    /// WHOSE password the claim is checked against is therefore read from that
+    /// pool, under the name the response carries: a pool holding no user of that
+    /// name has no password for the claim to prove ([`UserSrpRefusal::UserNotFound`]),
+    /// and a user of another pool that happens to hold the name is a different
+    /// credential — the key schedule hashes the pool's own name
+    /// ([`claim_verifies`]) — so a claim replayed into it proves nothing.
     ///
     /// A PURE check of the CLAIM: a refused claim leaves the challenge
     /// outstanding, exactly as a refused one-time password does
@@ -385,7 +400,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// like a password presented directly ([`Self::judge_password_proof`]).
     pub fn answer_password_verifier(
         &mut self,
-        client_id: &str,
+        user_pool_id: &str,
         responses: &HashMap<String, String>,
         now: SystemTime,
     ) -> Result<AnsweredUserSrp, UserSrpRefusal> {
@@ -399,33 +414,23 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.user_srp_exchanges
             .retain(|_, held| held.expires_at > now);
         // The exchange the claim is checked against is the one whose block the
-        // response echoes, and it answers the sign-in of ITS OWN app client: a
-        // block naming no exchange of this service, and one naming an exchange
-        // another app client's sign-in served, have no served public value to
-        // check a claim against.
+        // response echoes: a block naming no exchange of this service has no
+        // served public value to check a claim against.
         let exchange = self
             .user_srp_exchanges
             .get(&secret_block)
-            .filter(|held| held.client_id == client_id)
             .cloned()
             .ok_or(UserSrpRefusal::ClaimNotVerified)?;
         let pool = self
-            .pool(&exchange.user_pool_id)
-            .ok_or(UserSrpRefusal::ClaimNotVerified)?;
-        // A response names the user it answers for, and the claim it carries
-        // was signed over the user the challenge was served for: a response
-        // naming any other user answers this challenge for nobody.
-        if responses
-            .get(CHALLENGE_USERNAME)
-            .is_none_or(|named| {
-                pool.user_storage_key(named) != pool.user_storage_key(&exchange.username)
-            })
-        {
-            return Err(UserSrpRefusal::ClaimNotVerified);
-        }
-        let user = pool
-            .user(&exchange.username)
-            .ok_or(UserSrpRefusal::ClaimNotVerified)?;
+            .pool(user_pool_id)
+            .ok_or(UserSrpRefusal::UserNotFound)?;
+        // A response names the user it answers for, and the password the claim
+        // is checked against is the one THAT user holds in the pool the response
+        // came through: an entry the challenge requires and the response did not
+        // carry is the missing parameter it is, and a name the pool holds nobody
+        // under has no stored password at all.
+        let named = presented(responses, CHALLENGE_USERNAME)?;
+        let user = pool.user(named).ok_or(UserSrpRefusal::UserNotFound)?;
         let password = user
             .password
             .as_deref()
@@ -435,6 +440,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         let pool_name = pool.srp_pool_name().to_string();
         let proved = claim_verifies(
             &pool_name,
+            &stored_username,
             &password,
             &exchange,
             &secret_block,
@@ -446,13 +452,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         // password-based sign-in for that window, and a claim that does not verify
         // spends one of them
         // ([`Self::judge_password_proof`]).
-        match self.judge_password_proof(&exchange.user_pool_id, &stored_username, proved, now) {
+        match self.judge_password_proof(user_pool_id, &stored_username, proved, now) {
             PasswordAttempt::Verified => {}
             PasswordAttempt::Incorrect => return Err(UserSrpRefusal::ClaimNotVerified),
             PasswordAttempt::LockedOut => return Err(UserSrpRefusal::PasswordAttemptsExceeded),
         }
         Ok(AnsweredUserSrp {
-            user_pool_id: exchange.user_pool_id.clone(),
+            user_pool_id: user_pool_id.to_string(),
             username: stored_username,
             secret_block,
         })

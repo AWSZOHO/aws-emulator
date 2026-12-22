@@ -556,8 +556,8 @@ async fn sms_otp_is_a_first_factor_only_where_the_pool_can_deliver_it() {
 
 /// RULE: the challenges of the choice-based sign-in are served under
 /// `ALLOW_USER_AUTH` and under no other flow, so once the app client drops it an
-/// outstanding answer is refused — whichever factor it names and whichever other
-/// flows the client still lists.
+/// outstanding answer is refused as naming a challenge that client has none of —
+/// whichever factor it names and whichever other flows the client still lists.
 #[tokio::test]
 async fn an_outstanding_choice_is_refused_once_the_client_drops_the_flow() {
     let emulator = emulator();
@@ -656,7 +656,7 @@ async fn an_outstanding_choice_is_refused_once_the_client_drops_the_flow() {
             (
                 400,
                 "InvalidParameterException",
-                "USER_AUTH flow not enabled for this client"
+                "The SELECT_CHALLENGE challenge can only be used with the USER_AUTH AuthFlow."
             ),
             "case {case:?}: an outstanding choice of a client that dropped the flow is refused, \
              got {status} with {payload}"

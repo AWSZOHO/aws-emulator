@@ -566,6 +566,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 return Err(secret_hash_refused(defect, &input.client_id));
             }
 
+            // `ChallengeName` is "the name of the challenge that you are responding
+            // to", and a challenge belongs to the flow that SERVES it: the
+            // choice-based challenges are the ones `ALLOW_USER_AUTH` enables, which
+            // "covers username-password, secure remote password (SRP), passwordless,
+            // and passkey authentication" (`CreateUserPoolClient.ExplicitAuthFlows` in
+            // this service's model), so a response naming one of them through an app
+            // client that does not enable that flow names a challenge this app client
+            // has none of ([`crate::state::challenge_requires_user_auth_flow`]).
+            // Decided on the app client the request NAMES, before the session it
+            // presents is resolved: which flows that client enables is a fact about the
+            // request, not about the sign-in the session belongs to.
+            if crate::state::challenge_requires_user_auth_flow(&input.challenge_name)
+                && guard
+                    .pool(&user_pool_id)
+                    .and_then(|pool| pool.clients.get(&input.client_id))
+                    .is_some_and(|client| !client.allows_user_auth())
+            {
+                return Err(invalid_parameter(
+                    crate::state::challenge_flow_not_enabled_message(&input.challenge_name),
+                ));
+            }
+
             // The `PASSWORD_VERIFIER` challenge of the secure-remote-password sign-in
             // is answered with the claim that sign-in's exchange checks: "respond with
             // `PASSWORD_CLAIM_SIGNATURE`, `PASSWORD_CLAIM_SECRET_BLOCK`, and
@@ -607,10 +629,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 // The claim is the credential this challenge checks, so it is checked
                 // next: a response that does not prove the password is refused as the
                 // wrong password whatever state the stored user is in, which is what
-                // keeps that refusal from stating anything about the user.
+                // keeps that refusal from stating anything about the user. WHOSE
+                // password it is checked against is read from the pool the app client
+                // of this request belongs to, so the flow that client enables decides
+                // nothing here: a gate applies to the call that OPENS a challenge, not
+                // to the one that answers an outstanding one.
+                let hides_user_existence = guard
+                    .pool(&user_pool_id)
+                    .and_then(|pool| pool.clients.get(&input.client_id))
+                    .is_some_and(crate::state::UserPoolClient::hides_user_existence);
                 let proved = guard
-                    .answer_password_verifier(&input.client_id, &responses, now)
-                    .map_err(srp_refused)?;
+                    .answer_password_verifier(&user_pool_id, &responses, now)
+                    .map_err(|refusal| srp_refused(refusal, hides_user_existence))?;
                 // A response that names a DEVICE answers for that device, so the key
                 // has to name one this pool registered to the user the challenge was
                 // served for.
@@ -971,7 +1001,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                         return Err(code_mismatch(&session.challenge_name));
                     }
                     crate::state::MfaAnswer::CodeAlreadyUsed => return Err(code_already_used()),
-                    crate::state::MfaAnswer::FactorGone => return Err(mfa_method_not_found()),
+                    crate::state::MfaAnswer::FactorGone => {
+                        return Err(factor_gone(&session.challenge_name));
+                    }
                 }
                 // The challenge is answered, so the session is spent: the same code cannot
                 // complete a second sign-in.
@@ -1026,13 +1058,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                     invalid_parameter(crate::state::chosen_factor_refusal_message())
                 })?;
                 let username = usable_session_user(guard, &session)?;
+                // The selection is answered from the factors the challenge OFFERED,
+                // so a method outside that list triggers nothing and leaves the
+                // user's own MFA settings exactly as they stand
+                // ([`crate::state::UserPool::start_chosen_mfa_challenge`]).
                 let started = guard
                     .pool(&user_pool_id)
                     .and_then(|pool| {
                         let user = pool.user(&session.username)?;
-                        pool.start_mfa_challenge(user, chosen, now)
+                        pool.start_chosen_mfa_challenge(user, chosen, now)
                     })
-                    .ok_or_else(mfa_method_not_found)?;
+                    .ok_or_else(|| {
+                        not_authorized(
+                            crate::state::CHOSEN_MFA_METHOD_NOT_TRIGGERABLE_MESSAGE,
+                        )
+                    })?;
                 let challenge_parameters =
                     crate::state::mfa_challenge_parameters(&username, &started);
                 let delivered = started
@@ -1728,6 +1768,29 @@ fn software_token_mfa_not_found() -> RespondToAuthChallengeError {
     .into()
 }
 
+/// What a response to the MFA challenge `challenge_name` is refused with when the
+/// factor that challenge asks for is not one the user holds any more
+/// ([`crate::state::MfaAnswer::FactorGone`]).
+///
+/// The error is the one modelled for the FACTOR the challenge presents: the
+/// software token has its own, `SoftwareTokenMFANotFoundException` being "thrown
+/// when the software token time-based one-time password (TOTP) multi-factor
+/// authentication (MFA) isn't activated for the user pool" (this service's
+/// model), which is what a user whose authenticator is gone has none of, while a
+/// factor delivered as a message is the MFA method `MFAMethodNotFoundException`
+/// is declared for. Neither sentence names a value from the request.
+fn factor_gone(challenge_name: &str) -> RespondToAuthChallengeError {
+    if challenge_name == crate::state::SOFTWARE_TOKEN_MFA_CHALLENGE {
+        return RespondToAuthChallengeErrorModeled::SoftwareTokenMFANotFoundException(
+            SoftwareTokenMFANotFoundException {
+                message: Some(crate::state::SOFTWARE_TOKEN_MFA_ABSENT_MESSAGE.to_string()),
+            },
+        )
+        .into();
+    }
+    mfa_method_not_found()
+}
+
 /// What a response that does not answer the `PASSWORD_VERIFIER` challenge is
 /// reported as by THIS operation ([`crate::state::UserSrpRefusal`]).
 ///
@@ -1738,12 +1801,29 @@ fn software_token_mfa_not_found() -> RespondToAuthChallengeError {
 /// from stating whether the user exists or what state it is in. An entry the
 /// challenge requires and the response did not carry is a parameter of the
 /// request, reported as the one this service words every absent parameter with.
-fn srp_refused(refusal: crate::state::UserSrpRefusal) -> RespondToAuthChallengeError {
+/// A name the pool the response came through holds nobody under is that
+/// username's own refusal, `hides_user_existence` deciding whether the app client
+/// suppresses it.
+fn srp_refused(
+    refusal: crate::state::UserSrpRefusal,
+    hides_user_existence: bool,
+) -> RespondToAuthChallengeError {
     match refusal {
         crate::state::UserSrpRefusal::MissingResponse(entry) => missing_parameter(entry),
         crate::state::UserSrpRefusal::ClaimNotVerified => {
             not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
         }
+        // The pool the response came through holds nobody under the name it
+        // carries, so there is no stored credential for the claim to be checked
+        // against at all: that is the username's own refusal, unless the app
+        // client suppresses it — `PreventUserExistenceErrors=ENABLED`
+        // "suppresses messages that might indicate a valid user exists" (this
+        // service's model), which is answered as the wrong credential every
+        // refused sign-in of such a client is.
+        crate::state::UserSrpRefusal::UserNotFound if hides_user_existence => {
+            not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
+        }
+        crate::state::UserSrpRefusal::UserNotFound => user_not_found(),
         // A locked-out user is refused for the state the user is IN rather than
         // for the claim presented, so the refusal carries that class's own
         // sentence ([`crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
@@ -1798,14 +1878,21 @@ fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChalleng
         crate::state::ChoiceRefusal::NotAnAvailableChallenge => invalid_parameter(
             crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
         ),
+        // A value that names no first-factor challenge of this service at all is
+        // outside the set a selection may name, whatever this pool and this user
+        // are configured for, so the refusal lists the challenges this POOL
+        // supports ([`crate::state::selected_challenge_unsupported_message`]).
+        crate::state::ChoiceRefusal::NotASelectableChallenge(supported) => invalid_parameter(
+            crate::state::selected_challenge_unsupported_message(&supported),
+        ),
         // A session of an app client that no longer enables the choice-based flow
-        // asks for a flow that client is not configured for, which is the refusal
-        // this API words a withheld flow with: `InvalidParameterException`
-        // carrying the sentence measured for that flow
-        // ([`crate::state::choice_flow_not_enabled_message`]).
-        crate::state::ChoiceRefusal::FlowNotEnabled => {
-            invalid_parameter(crate::state::choice_flow_not_enabled_message())
-        }
+        // names a challenge that app client has none of, which is the refusal this
+        // API words such a response with: `InvalidParameterException` naming the
+        // challenge the session was waiting on and the flow it belongs to
+        // ([`crate::state::challenge_flow_not_enabled_message`]).
+        crate::state::ChoiceRefusal::FlowNotEnabled(challenge) => invalid_parameter(
+            crate::state::challenge_flow_not_enabled_message(&challenge),
+        ),
         // A locked-out user is refused for the state the user is IN rather than
         // for the credential presented, so the refusal carries that class's own
         // sentence ([`crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).

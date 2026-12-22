@@ -85,14 +85,44 @@ pub const PREFERRED_CHALLENGE_PARAMETER: &str = "PREFERRED_CHALLENGE";
 /// ([`auth_flow_not_enabled_message`]).
 pub const USER_AUTH_FLOW: &str = "USER_AUTH";
 
-/// The sentence a challenge RESPONSE refuses an answer of the choice-based
-/// sign-in with when the app client no longer enables the flow those challenges
-/// belong to: the answer asks for a flow that client is not configured for, which
-/// is the sentence the flow's own entry point carries
-/// ([`auth_flow_not_enabled_message`]).
+/// The `ChallengeNameType` values that belong to the choice-based flow alone, so
+/// a response naming one of them is answering a challenge of that flow
+/// ([`challenge_requires_user_auth_flow`]).
+///
+/// The entry point and the three factors a selection of it leads to — "available
+/// challenges are `PASSWORD`, `PASSWORD_SRP`, `EMAIL_OTP`, `SMS_OTP`, and
+/// `WEB_AUTHN`" (`ChallengeResponses` in this service's model), of which the two
+/// one-time-password challenges are shared with the MFA factors of every other
+/// flow and so are not listed here.
+pub const USER_AUTH_FLOW_CHALLENGES: [&str; 4] = [
+    SELECT_CHALLENGE,
+    PASSWORD_CHALLENGE,
+    PASSWORD_SRP_CHALLENGE,
+    WEB_AUTHN_CHALLENGE,
+];
+
+/// Whether the challenge `challenge_name` is one the choice-based flow alone
+/// serves, so answering it needs an app client that enables that flow
+/// ([`challenge_flow_not_enabled_message`]).
 #[must_use]
-pub fn choice_flow_not_enabled_message() -> String {
-    auth_flow_not_enabled_message(USER_AUTH_FLOW)
+pub fn challenge_requires_user_auth_flow(challenge_name: &str) -> bool {
+    USER_AUTH_FLOW_CHALLENGES.contains(&challenge_name)
+}
+
+/// The sentence a challenge RESPONSE refuses an answer of the choice-based
+/// sign-in with when the app client the response comes through does not enable
+/// the flow those challenges belong to.
+///
+/// A challenge belongs to the flow that serves it, so a response naming it
+/// through an app client that flow is not enabled for names a challenge that app
+/// client has none of: the sentence states which challenge was named and which
+/// `AuthFlowType` member it belongs to, and nothing about the app client, the
+/// user or the session.
+#[must_use]
+pub fn challenge_flow_not_enabled_message(challenge_name: &str) -> String {
+    format!(
+        "The {challenge_name} challenge can only be used with the {USER_AUTH_FLOW} AuthFlow."
+    )
 }
 
 /// The challenges that present the first authentication factor `factor`, in the
@@ -217,6 +247,64 @@ pub enum AnsweredChoice {
 /// the request chose, the user, nor the pool.
 pub const SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE: &str = "The selected challenge is not available.";
 
+/// The `ChallengeNameType` values a request may NAME as the first authentication
+/// factor of a choice-based sign-in.
+///
+/// The service's own catalog, not this pool's or this user's: "available
+/// challenges are `PASSWORD`, `PASSWORD_SRP`, `EMAIL_OTP`, `SMS_OTP`, and
+/// `WEB_AUTHN`"
+/// (`smithy_query(query="doc",shape="RespondToAuthChallengeRequest",member="ChallengeResponses")`),
+/// which is what a value has to be one OF before anything about the pool or the
+/// user is read ([`is_selectable_first_auth_challenge`]). The order is the one the
+/// refusal of a `PREFERRED_CHALLENGE` outside the set lists them in
+/// ([`preferred_challenge_unsupported_message`]).
+pub const SELECTABLE_FIRST_AUTH_CHALLENGES: [&str; 5] = [
+    PASSWORD_CHALLENGE,
+    PASSWORD_SRP_CHALLENGE,
+    SMS_OTP_CHALLENGE,
+    EMAIL_OTP_CHALLENGE,
+    WEB_AUTHN_CHALLENGE,
+];
+
+/// Whether `challenge_name` is one of the challenges a request may name as the
+/// first authentication factor at all ([`SELECTABLE_FIRST_AUTH_CHALLENGES`]).
+#[must_use]
+pub fn is_selectable_first_auth_challenge(challenge_name: &str) -> bool {
+    SELECTABLE_FIRST_AUTH_CHALLENGES.contains(&challenge_name)
+}
+
+/// The sentence a `SELECT_CHALLENGE` response is refused with when its `ANSWER`
+/// names no challenge of this service at all
+/// ([`ChoiceRefusal::NotASelectableChallenge`]).
+///
+/// Fixed text whose one variable part is the set of challenges THIS POOL supports
+/// as a first authentication factor
+/// ([`UserPool::supported_first_auth_challenges`], read from
+/// `SignInPolicyType.AllowedFirstAuthFactors` as configured and reported as the
+/// challenges those factors are presented through), so the list a caller is
+/// handed is the one that pool really supports rather than a catalog fixed for
+/// every pool. Nothing from the request is quoted into it.
+#[must_use]
+pub fn selected_challenge_unsupported_message(supported: &[String]) -> String {
+    format!(
+        "The selected challenge must be one of the supported challenges. [{}]",
+        supported.join(", ")
+    )
+}
+
+/// The sentence a `USER_AUTH` sign-in is refused with when its
+/// `PREFERRED_CHALLENGE` names no challenge of this service at all: the
+/// service's own catalog, listed, for the parameter that names a factor before
+/// any challenge has been offered and before any pool's policy is read
+/// ([`SELECTABLE_FIRST_AUTH_CHALLENGES`]).
+#[must_use]
+pub fn preferred_challenge_unsupported_message() -> String {
+    format!(
+        "The preferred challenge must be one of the supported challenges. [{}]",
+        SELECTABLE_FIRST_AUTH_CHALLENGES.join(", ")
+    )
+}
+
 /// Why a response to a challenge of the choice-based sign-in does not answer it.
 /// The operation that carried the response maps each one to a modelled error IT
 /// declares.
@@ -240,10 +328,18 @@ pub enum ChoiceRefusal {
     /// own, or one this user and pool do not offer as a first factor
     /// ([`SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]).
     NotAnAvailableChallenge,
+    /// The response names a value that is no first-factor challenge of this
+    /// service at all, so it is outside the set a selection may name whatever
+    /// this pool and this user are configured for: carries the challenges the
+    /// POOL supports as a first factor, which the refusal lists
+    /// ([`selected_challenge_unsupported_message`]).
+    NotASelectableChallenge(Vec<String>),
     /// The app client the session belongs to no longer enables the choice-based
-    /// flow these challenges belong to, so its answer asks for a flow that client
-    /// is not configured for ([`choice_flow_not_enabled_message`]).
-    FlowNotEnabled,
+    /// flow these challenges belong to, so its answer names a challenge that app
+    /// client has none of: carries the challenge the session was waiting on,
+    /// which the refusal names
+    /// ([`challenge_flow_not_enabled_message`]).
+    FlowNotEnabled(String),
     /// Every password-based sign-in of the user this challenge was served for is
     /// refused for the window its spent password attempts earned it
     /// ([`PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
@@ -287,7 +383,8 @@ impl ChoiceRefusal {
             | Self::CredentialNotProved
             | Self::ChallengeDoesNotMatch
             | Self::NotAnAvailableChallenge
-            | Self::FlowNotEnabled
+            | Self::NotASelectableChallenge(_)
+            | Self::FlowNotEnabled(_)
             | Self::PasswordAttemptsExceeded
             | Self::InvalidPublicValue
             | Self::NoVerifiedDestination(_)
@@ -353,7 +450,17 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 .get(&session.client_id)
                 .is_some_and(|client| !client.allows_user_auth())
             {
-                return Err(ChoiceRefusal::FlowNotEnabled);
+                return Err(ChoiceRefusal::FlowNotEnabled(presented.clone()));
+            }
+            // A value that names no first-factor challenge of this service is
+            // outside the set a selection may name at all, which is decided
+            // against the service's own catalog
+            // ([`SELECTABLE_FIRST_AUTH_CHALLENGES`]) and reported with the
+            // challenges this POOL supports as a first factor.
+            if !is_selectable_first_auth_challenge(&presented) {
+                return Err(ChoiceRefusal::NotASelectableChallenge(
+                    pool.supported_first_auth_challenges(),
+                ));
             }
             if !pool
                 .available_first_auth_challenges(user)

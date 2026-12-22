@@ -45,6 +45,22 @@ pub const USER_MIGRATION_TRIGGER: &str = "UserMigration";
 /// The response member a migrating function returns the user's profile in.
 const USER_ATTRIBUTES: &str = "userAttributes";
 
+/// How Amazon Cognito states that the pool's migrate-user trigger did not resolve the
+/// username a request presented, because the invocation never reached the function.
+///
+/// The trigger is what DECIDES whether that username is a user at all: it "can create
+/// user profiles when users sign in or attempt to reset their password with credentials
+/// that don't exist yet" (`LambdaConfigType$UserMigration` in this service's model), so an
+/// invocation that could not be made resolved nothing and the username is still one the
+/// pool holds nobody under. The refusal is then the stage's own `UserNotFoundException`,
+/// and what it STATES is that the migration failed, not what Lambda answered the
+/// invocation with. The one variable part is the app client the request was made
+/// through, which is the application whose migration failed.
+#[must_use]
+pub fn migration_refusal_message(client_id: &str) -> String {
+    format!("Exception migrating user in app client {client_id}")
+}
+
 /// The response member a migrating function states the created user's status in.
 const FINAL_USER_STATUS: &str = "finalUserStatus";
 

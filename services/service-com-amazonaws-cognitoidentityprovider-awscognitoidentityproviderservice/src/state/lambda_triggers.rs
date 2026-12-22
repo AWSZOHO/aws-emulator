@@ -180,6 +180,18 @@ const TRIGGER_TIMEOUT_ERROR: &str = "Socket timeout while invoking Lambda functi
 /// output was not the event the trigger is answered with, and quotes none of it back.
 pub const UNRECOGNIZABLE_OUTPUT_MESSAGE: &str = "Unrecognizable lambda output";
 
+/// How Amazon Cognito states that a function returned NO OUTPUT DOCUMENT at all: a
+/// function that answered with no payload, with bytes that are not JSON, or with the
+/// JSON literal that states nothing, left no document for the trigger's answer to be
+/// read out of at all ([`answered_event`]).
+///
+/// A different sentence from [`UNRECOGNIZABLE_OUTPUT_MESSAGE`], because it reports a
+/// different thing: that one is about output that IS a document and is not the event the
+/// trigger is answered with — other members, a response half of the wrong type, a response
+/// member stated in a type the event did not deliver it in — while this one is about there
+/// being no document to read. Fixed text, quoting none of the output.
+pub const INVALID_JSON_OUTPUT_MESSAGE: &str = "Invalid lambda function output : Invalid JSON";
+
 /// How Amazon Cognito states that a function answered an event naming another user than the
 /// one it was handed ([`answers_another_username`]). Fixed text, quoting neither name.
 pub const USERNAME_MISMATCH_MESSAGE: &str =
@@ -777,8 +789,9 @@ pub enum Failure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// The function ANSWERED, with this document: the event it was handed, carrying
-    /// whatever the function amended in its `response` half. `Value::Null` for a function
-    /// that answered with no payload at all.
+    /// whatever the function amended in its `response` half. A function that answered
+    /// with no document at all reached no answer to carry here
+    /// ([`INVALID_JSON_OUTPUT_MESSAGE`]).
     Answered(Value),
     /// The invocation did not reach the function, so the function gave no verdict and none
     /// is invented for it. Carries the message an operation that cannot proceed without one
@@ -1027,10 +1040,11 @@ fn answers_another_username(dispatch: &Dispatch, answered: &Value) -> bool {
 /// A trigger is answered with the EVENT it was handed: "triggers can modify the outcome of
 /// the operations that invoked them" (`LambdaConfigType` in this service's model), and what a
 /// function modifies is the response half the event is delivered with ([`event`] builds it,
-/// and each stage reads its verdict back out of it). Output that is not a document carrying
-/// that half — a payload that is no JSON object at all, one the function returned empty, or
-/// one naming other members entirely — holds no answer to read, whatever else it says, so
-/// nothing is read out of it and no verdict is invented for it.
+/// and each stage reads its verdict back out of it). A document that is not one carrying
+/// that half — a payload that is no JSON object, or one naming other members entirely —
+/// holds no answer to read, whatever else it says, so nothing is read out of it and no
+/// verdict is invented for it. Output that is no document at all never reaches here: it is
+/// reported as the output it is ([`INVALID_JSON_OUTPUT_MESSAGE`]).
 fn answer_is_unreadable(answered: &Value) -> bool {
     !answered
         .get(RESPONSE_HALF)
@@ -1137,8 +1151,15 @@ pub async fn invoke(
     // The function returned, so its answer is what it answered with: a post-confirmation
     // function's answer changes nothing about the outcome it followed — the trigger runs
     // after the outcome it could have modified — and a gating function's is handed back to
-    // the operation it gates.
-    Ok(Verdict::Answered(answered_event(output.payload())))
+    // the operation it gates. Output holding no document at all is no answer to hand back
+    // or to read a verdict out of, so it fails the trigger as the output it is
+    // ([`INVALID_JSON_OUTPUT_MESSAGE`]) rather than as a document that is not the event.
+    let Some(answered) = answered_event(output.payload()) else {
+        return Err(Failure::Unrecognized(
+            INVALID_JSON_OUTPUT_MESSAGE.to_string(),
+        ));
+    };
+    Ok(Verdict::Answered(answered))
 }
 
 /// The CLASS of error this service's invocation of `dispatch`'s function is refused with, or
@@ -1219,12 +1240,14 @@ fn invocation_is_allowed(document: &str, function_arn: &str, dispatch: &Dispatch
     resource_decision(document, &request) == Decision::Allowed
 }
 
-/// The document a returning function answered with, or `Value::Null` for a function that
-/// answered with no payload or with one that is not JSON at all.
-fn answered_event(payload: Option<&::aws_sdk_lambda::primitives::Blob>) -> Value {
-    payload
-        .and_then(|payload| ::serde_json::from_slice(payload.as_ref()).ok())
-        .unwrap_or(Value::Null)
+/// The document a returning function answered with, or `None` for a function that
+/// answered with NO document at all: no payload, a payload that is not JSON, or the JSON
+/// literal `null`, which a function that returned nothing answers with. None of the three
+/// carries a trigger's answer, and they are reported as the output they are
+/// ([`INVALID_JSON_OUTPUT_MESSAGE`]) rather than as a document that is not the event.
+fn answered_event(payload: Option<&::aws_sdk_lambda::primitives::Blob>) -> Option<Value> {
+    let answered: Value = ::serde_json::from_slice(payload?.as_ref()).ok()?;
+    (!answered.is_null()).then_some(answered)
 }
 
 /// The error a failed function reported, read from the `errorMessage` of the payload

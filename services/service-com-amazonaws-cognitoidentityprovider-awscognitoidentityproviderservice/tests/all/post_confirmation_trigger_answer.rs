@@ -59,6 +59,10 @@ const INVALID_LAMBDA_RESPONSE: &str = "InvalidLambdaResponseException";
 const USERNAME_MISMATCH: &str =
     "Invalid user name. User name in Lambda mismatches the actual username.";
 
+/// The sentence that error carries for output holding no document at all, which is what a
+/// function that returned nothing answered with. Fixed text, quoting none of the output.
+const NO_OUTPUT: &str = "Invalid lambda function output : Invalid JSON";
+
 /// How long this suite waits for a created function to become `Active`, and how often it
 /// looks again. Generous: the wait is for the condition, and a loaded host takes far longer
 /// than an idle one.
@@ -398,7 +402,7 @@ async fn a_confirmation_is_answered_by_what_its_post_confirmation_function_answe
             ANSWERS_NOTHING,
             400,
             INVALID_LAMBDA_RESPONSE,
-            USERNAME_MISMATCH,
+            NO_OUTPUT,
         ),
     ];
 

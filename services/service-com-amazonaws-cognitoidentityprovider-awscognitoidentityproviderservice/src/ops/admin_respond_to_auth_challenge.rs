@@ -632,22 +632,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 // checked next: a response that does not prove the password is
                 // refused as the wrong password whatever state the stored user
                 // is in, which is what keeps that refusal from stating anything
-                // about the user.
+                // about the user. WHOSE password it is checked against is read
+                // from the pool this request NAMES, which is the tenant every
+                // state this leg writes and every token it mints is keyed by: a
+                // continuation served for another pool's sign-in therefore
+                // proves nothing here, because the key schedule hashes the
+                // pool's own name, and a name this pool holds nobody under has
+                // no stored password for the claim to prove at all.
                 let proved = guard
-                    .answer_password_verifier(&input.client_id, &responses, now)
+                    .answer_password_verifier(&input.user_pool_id, &responses, now)
                     .map_err(srp_refused)?;
-                // The continuation the claim was proved against belongs to ONE
-                // pool, and the pool this request NAMES is the one every state
-                // this leg writes and every token it mints is keyed by: a
-                // continuation another pool's sign-in served answers no challenge
-                // of this request, whatever it proved, so it earns the refusal
-                // every session bound to a sign-in this request is not part of
-                // earns ([`crate::state::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]) —
-                // before anything is written, spent or minted. From here the two
-                // keys name the same pool.
-                if proved.user_pool_id != input.user_pool_id {
-                    return Err(session_not_for_this_request());
-                }
                 // A response that names a DEVICE answers for that device, so the
                 // key has to name one this pool registered to the user the
                 // challenge was served for.
@@ -898,7 +892,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                         return Err(code_mismatch(&session.challenge_name));
                     }
                     crate::state::MfaAnswer::CodeAlreadyUsed => return Err(code_already_used()),
-                    crate::state::MfaAnswer::FactorGone => return Err(mfa_method_not_found()),
+                    crate::state::MfaAnswer::FactorGone => {
+                        return Err(factor_gone(&session.challenge_name));
+                    }
                 }
                 // The challenge is answered, so the session is spent: the same
                 // code cannot complete a second sign-in.
@@ -950,13 +946,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                         invalid_parameter(crate::state::chosen_factor_refusal_message())
                     })?;
                 let username = usable_session_user(guard, &session)?;
+                // The selection is answered from the factors the challenge OFFERED,
+                // so a method outside that list triggers nothing and leaves the
+                // user's own MFA settings exactly as they stand
+                // ([`crate::state::UserPool::start_chosen_mfa_challenge`]).
                 let started = guard
                     .pool(&input.user_pool_id)
                     .and_then(|pool| {
                         let user = pool.user(&session.username)?;
-                        pool.start_mfa_challenge(user, chosen, now)
+                        pool.start_chosen_mfa_challenge(user, chosen, now)
                     })
-                    .ok_or_else(mfa_method_not_found)?;
+                    .ok_or_else(|| {
+                        not_authorized(
+                            crate::state::CHOSEN_MFA_METHOD_NOT_TRIGGERABLE_MESSAGE,
+                        )
+                    })?;
                 let challenge_parameters =
                     crate::state::mfa_challenge_parameters(&username, &started);
                 let delivered = started
@@ -1891,6 +1895,12 @@ fn srp_refused(refusal: crate::state::UserSrpRefusal) -> AdminRespondToAuthChall
         crate::state::UserSrpRefusal::ClaimNotVerified => {
             not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
         }
+        // The pool this request NAMES holds nobody under the name the response
+        // carries, so there is no stored credential for the claim to be checked
+        // against at all, which is that username's own refusal. An administrative
+        // caller is authorized by IAM credentials rather than by an app client, so
+        // nothing suppresses it here.
+        crate::state::UserSrpRefusal::UserNotFound => user_not_found(),
         // A locked-out user is refused for the state the user is IN rather than
         // for the claim presented, so the refusal carries that class's own
         // sentence ([`crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
@@ -1927,6 +1937,30 @@ fn software_token_mfa_not_found() -> AdminRespondToAuthChallengeError {
         },
     )
     .into()
+}
+
+/// What a response to the MFA challenge `challenge_name` is refused with when the
+/// factor that challenge asks for is not one the user holds any more
+/// ([`crate::state::MfaAnswer::FactorGone`]).
+///
+/// The error is the one modelled for the FACTOR the challenge presents: the
+/// software token has its own, `SoftwareTokenMFANotFoundException` being "thrown
+/// when the software token time-based one-time password (TOTP) multi-factor
+/// authentication (MFA) isn't activated for the user pool" (this service's
+/// model), which is what a user whose authenticator is gone has none of, while a
+/// factor delivered as a message is the MFA method `MFAMethodNotFoundException`
+/// is declared for. Read here as `RespondToAuthChallenge` reads it, so the two
+/// response operations cannot classify one gone factor differently.
+fn factor_gone(challenge_name: &str) -> AdminRespondToAuthChallengeError {
+    if challenge_name == crate::state::SOFTWARE_TOKEN_MFA_CHALLENGE {
+        return AdminRespondToAuthChallengeErrorModeled::SoftwareTokenMFANotFoundException(
+            SoftwareTokenMFANotFoundException {
+                message: Some(crate::state::SOFTWARE_TOKEN_MFA_ABSENT_MESSAGE.to_string()),
+            },
+        )
+        .into();
+    }
+    mfa_method_not_found()
 }
 
 /// This operation's `PasswordResetRequiredException` for a user Amazon Cognito is

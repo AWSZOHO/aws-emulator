@@ -679,6 +679,36 @@ fn trigger_failed(failure: crate::state::lambda_triggers::Failure) -> InitiateAu
     }
 }
 
+/// What a failure of the pool's MIGRATE-USER trigger is for this operation.
+///
+/// That trigger decides whether the username this request presented is a user at all: it
+/// "can create user profiles when users sign in ... with credentials that don't exist yet"
+/// (`LambdaConfigType$UserMigration` in this service's model). So an invocation that never
+/// reached the function resolved nothing, and what this pool holds for the username is
+/// still nothing: the sign-in is refused as the unknown username it is, carrying the
+/// sentence a failed migration states and naming the app client the request was made
+/// through ([`crate::state::lambda_triggers::user_migration::migration_refusal_message`])
+/// rather than reporting Lambda's own invocation error. Every other failure of the trigger
+/// is what it is for any other trigger of this path ([`trigger_failed`]).
+fn migration_failed(
+    failure: crate::state::lambda_triggers::Failure,
+    client_id: &str,
+) -> InitiateAuthError {
+    match failure {
+        crate::state::lambda_triggers::Failure::NotInvokable(_) => {
+            InitiateAuthErrorModeled::UserNotFoundException(UserNotFoundException {
+                message: Some(
+                    crate::state::lambda_triggers::user_migration::migration_refusal_message(
+                        client_id,
+                    ),
+                ),
+            })
+            .into()
+        }
+        other => trigger_failed(other),
+    }
+}
+
 /// `AuthFlowType`'s client-side username-password flow.
 const USER_PASSWORD_AUTH: &str = "USER_PASSWORD_AUTH";
 
@@ -862,7 +892,7 @@ async fn password_sign_in(
                 client_metadata.of_trigger(SignInTrigger::UserMigration),
             )
             .await
-            .map_err(trigger_failed)?;
+            .map_err(|failure| migration_failed(failure, client_id))?;
             decided = decide_password_sign_in(
                 store,
                 client_id,
@@ -1745,6 +1775,17 @@ fn choice_sign_in(
     // ([`crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]), whether the
     // factor was named as this request's preference or as the answer to the
     // `SELECT_CHALLENGE` it is offered with.
+    //
+    // A value that is no first-factor challenge of this service AT ALL is outside
+    // the set the parameter may name, whatever this pool and this user are
+    // configured for, so it is refused against the service's own catalog and the
+    // sentence lists that catalog
+    // ([`crate::state::preferred_challenge_unsupported_message`]).
+    if !crate::state::is_selectable_first_auth_challenge(&preferred) {
+        return Err(invalid_parameter(
+            crate::state::preferred_challenge_unsupported_message(),
+        ));
+    }
     if !available.contains(&preferred) {
         return Err(invalid_parameter(
             crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),

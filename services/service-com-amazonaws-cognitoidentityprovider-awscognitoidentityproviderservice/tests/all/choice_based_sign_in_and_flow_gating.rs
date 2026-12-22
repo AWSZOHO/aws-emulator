@@ -816,55 +816,74 @@ async fn a_pool_takes_an_mfa_mode_only_with_the_second_factor_it_can_configure()
     }
 }
 
-/// The sentence a choice-based sign-in earns for selecting a factor that is not
-/// among the ones offered for it, which names no factor at all.
+/// The sentence a choice-based sign-in earns for selecting a factor that IS a
+/// selectable challenge of this service but is not among the ones offered for
+/// this user and pool, which names no factor at all.
 const SELECTED_CHALLENGE_UNAVAILABLE: &str = "The selected challenge is not available.";
 
+/// The sentence a selection naming no selectable challenge of this service at all
+/// earns instead: the challenges THIS POOL supports as a first factor, listed.
+/// This pool admits the password factor alone, which two challenges present.
+const SELECTED_CHALLENGE_UNSUPPORTED: &str =
+    "The selected challenge must be one of the supported challenges. [PASSWORD, PASSWORD_SRP]";
+
 /// One row of the selection table: the factor a `SELECT_CHALLENGE` answer names,
-/// and whether this user and pool offer it as a first factor.
+/// whether this user and pool offer it as a first factor, and — for one they do
+/// not — which of the two refusals it earns.
 struct SelectionRow {
     case: &'static str,
     answer: &'static str,
     offered: bool,
+    /// The sentence an unoffered selection is refused with: the unavailable one
+    /// for a value that IS a selectable challenge, and the unsupported one for a
+    /// value that is none.
+    refusal: &'static str,
 }
 
 /// The rows span the `ChallengeNameType` values a first factor can be presented
 /// through — "available challenges are `PASSWORD`, `PASSWORD_SRP`, `EMAIL_OTP`,
 /// `SMS_OTP`, and `WEB_AUTHN`"
 /// (`smithy_query(query="doc",shape="RespondToAuthChallengeRequest",member="ChallengeResponses")`)
-/// — plus a value that names no challenge of this flow at all. The pool admits the
-/// password factor alone, so the two challenges presenting it are the offered set
-/// and every other row is outside it.
+/// — plus two values that name no selectable challenge of this service at all. The
+/// pool admits the password factor alone, so the two challenges presenting it are
+/// the offered set and every other row is outside it; a value outside the
+/// SELECTABLE set is refused for being outside it rather than for being unoffered.
 const SELECTION_ROWS: &[SelectionRow] = &[
     SelectionRow {
         case: "the email one-time password, which this pool does not admit",
         answer: "EMAIL_OTP",
         offered: false,
+        refusal: SELECTED_CHALLENGE_UNAVAILABLE,
     },
     SelectionRow {
         case: "the SMS one-time password, which this pool does not admit",
         answer: "SMS_OTP",
         offered: false,
+        refusal: SELECTED_CHALLENGE_UNAVAILABLE,
     },
     SelectionRow {
         case: "a passkey, which this pool does not admit",
         answer: "WEB_AUTHN",
         offered: false,
+        refusal: SELECTED_CHALLENGE_UNAVAILABLE,
     },
     SelectionRow {
         case: "a value that names no challenge of this flow",
         answer: "NOT_A_CHALLENGE",
         offered: false,
+        refusal: SELECTED_CHALLENGE_UNSUPPORTED,
     },
     SelectionRow {
         case: "the software token, which is never a first factor",
         answer: "SOFTWARE_TOKEN_MFA",
         offered: false,
+        refusal: SELECTED_CHALLENGE_UNSUPPORTED,
     },
     SelectionRow {
         case: "the password factor the pool admits",
         answer: "PASSWORD",
         offered: true,
+        refusal: SELECTED_CHALLENGE_UNAVAILABLE,
     },
 ];
 
@@ -928,17 +947,13 @@ async fn a_selection_outside_the_offered_factors_is_refused_with_the_one_sentenc
         }
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
-            (
-                400,
-                "InvalidParameterException",
-                SELECTED_CHALLENGE_UNAVAILABLE
-            ),
-            "case {case:?}: an unoffered selection is refused with the fixed sentence, got \
+            (400, "InvalidParameterException", row.refusal),
+            "case {case:?}: an unoffered selection is refused with its own sentence, got \
              {status} with {payload}"
         );
         assert!(
             !error_message(&payload).contains(row.answer),
-            "case {case:?}: the sentence names no factor, got {:?}",
+            "case {case:?}: the sentence names no factor the request chose, got {:?}",
             error_message(&payload)
         );
         assert!(

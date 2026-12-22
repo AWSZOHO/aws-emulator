@@ -332,7 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ForgotPassword<En
                     input.client_metadata.as_ref(),
                 )
                 .await
-                .map_err(migration_failed)?;
+                .map_err(|failure| migration_failed(failure, &input.client_id))?;
                 match self.ask_for_reset(input, false, region.as_deref())? {
                     Asked::Reset(asked) => asked,
                     // The second pass asks for no migration, so this cannot be reached.
@@ -630,9 +630,15 @@ fn trigger_failed(failure: crate::state::lambda_triggers::Failure) -> ForgotPass
 /// username is still nothing — which is `UserNotFoundException`, carrying what the trigger
 /// failed with rather than the sentence of a request that never reached a function, so a
 /// caller can tell a migration that failed from a username no migration was attempted for.
-/// A function Lambda could not invoke at all is "an unexpected exception with Lambda" (this
-/// service's model), as it is for every other trigger.
-fn migration_failed(failure: crate::state::lambda_triggers::Failure) -> ForgotPasswordError {
+/// An invocation that never reached the function at all resolved nothing either, and is
+/// refused the same way: the username is as unknown as it was, and what the refusal STATES
+/// is that the migration failed for the app client the request was made through
+/// ([`crate::state::lambda_triggers::user_migration::migration_refusal_message`]) rather
+/// than what Lambda answered the invocation with.
+fn migration_failed(
+    failure: crate::state::lambda_triggers::Failure,
+    client_id: &str,
+) -> ForgotPasswordError {
     match failure {
         crate::state::lambda_triggers::Failure::Reported(message) => {
             ForgotPasswordErrorModeled::UserNotFoundException(UserNotFoundException {
@@ -640,9 +646,13 @@ fn migration_failed(failure: crate::state::lambda_triggers::Failure) -> ForgotPa
             })
             .into()
         }
-        crate::state::lambda_triggers::Failure::NotInvokable(message) => {
-            ForgotPasswordErrorModeled::UnexpectedLambdaException(UnexpectedLambdaException {
-                message: Some(message),
+        crate::state::lambda_triggers::Failure::NotInvokable(_) => {
+            ForgotPasswordErrorModeled::UserNotFoundException(UserNotFoundException {
+                message: Some(
+                    crate::state::lambda_triggers::user_migration::migration_refusal_message(
+                        client_id,
+                    ),
+                ),
             })
             .into()
         }

@@ -1003,9 +1003,12 @@ async fn the_flow_is_served_only_where_the_app_client_enables_it() {
                 "CUSTOM_AUTH is not enabled for the client.",
             ),
             (
+                // The custom flow's gate is worded for the FLOW in both
+                // sign-in APIs: the administrative one answers the same
+                // sentence the client-side one does.
                 "the administrative surface",
                 Surface::Administrative,
-                "Auth flow not enabled for this client",
+                "CUSTOM_AUTH is not enabled for the client.",
             ),
         ] {
             let engine = engine();

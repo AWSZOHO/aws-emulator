@@ -349,6 +349,30 @@ impl UserPool {
             code,
         })
     }
+
+    /// Start the challenge presenting `setting` for `user` as of `now`, where
+    /// that setting is one the caller may CHOOSE: a factor the `SELECT_MFA_TYPE`
+    /// challenge listed for this user.
+    ///
+    /// "MFAS_CAN_CHOOSE" lists the activated factors the selection is answered
+    /// from ([`select_mfa_type_challenge_parameters`], built from
+    /// [`User::presentable_mfa_settings`]), so a selection naming a factor
+    /// outside that list is answered by no challenge at all, whether the user
+    /// never activated it or no longer holds what it is delivered to, and
+    /// nothing is minted, delivered or stored for it
+    /// ([`CHOSEN_MFA_METHOD_NOT_TRIGGERABLE_MESSAGE`]).
+    pub fn start_chosen_mfa_challenge(
+        &self,
+        user: &User,
+        setting: &str,
+        now: SystemTime,
+    ) -> Option<MfaChallenge> {
+        user.presentable_mfa_settings()
+            .iter()
+            .any(|offered| offered == setting)
+            .then(|| self.start_mfa_challenge(user, setting, now))
+            .flatten()
+    }
 }
 
 /// The attribute an email message is addressed to, which is the destination the
@@ -504,6 +528,27 @@ pub fn chosen_factor_refusal_message() -> String {
         MFA_SETTING_ORDER.join(", ")
     )
 }
+
+/// The message a `SELECT_MFA_TYPE` response is refused with when the factor its
+/// `ANSWER` names is not one the challenge OFFERED: a method the user has not
+/// activated, or one whose delivery configuration it no longer holds, is a method
+/// this sign-in cannot be challenged over.
+///
+/// The selection is answered against the activated factors the challenge listed
+/// in its `MFAS_CAN_CHOOSE` ([`User::presentable_mfa_settings`]), so a choice
+/// outside that list starts no challenge and changes none of the user's MFA
+/// settings. Fixed text — spelled as Amazon Cognito spells it — naming neither
+/// the method chosen, the methods offered, the user nor the pool.
+pub const CHOSEN_MFA_METHOD_NOT_TRIGGERABLE_MESSAGE: &str =
+    "The chosen MFA method cannnot be triggered.";
+
+/// The message a response to the `SOFTWARE_TOKEN_MFA` challenge is refused with
+/// when the user holds no software token any more: the authenticator the
+/// challenge asks a one-time password off was deleted while the challenge stood,
+/// so the factor the response answers for does not exist for this user
+/// ([`MfaAnswer::FactorGone`]). Fixed text naming no value from the request.
+pub const SOFTWARE_TOKEN_MFA_ABSENT_MESSAGE: &str =
+    "Software Token MFA does not exist for the user.";
 
 /// The message the response to the MFA challenge `challenge_name` owes a
 /// presented value that is not the code that factor is answered with.

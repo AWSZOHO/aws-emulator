@@ -581,7 +581,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     client_metadata.of_trigger(SignInTrigger::UserMigration),
                 )
                 .await
-                .map_err(trigger_failed)?;
+                .map_err(|failure| migration_failed(failure, &input.client_id))?;
                 decided = self.decide(
                     &input.user_pool_id,
                     &input.client_id,
@@ -1163,8 +1163,13 @@ async fn custom_sign_in(
             ))
         })?;
         if !client.allows_custom_auth() {
+            // The custom flow's own gate, worded as every API this service
+            // serves words it: the sentence names the flow asked for
+            // ([`crate::state::auth_flow_not_enabled_message`]), which the
+            // administrative sign-in answers for this flow exactly as the
+            // client-side one does.
             return Err(invalid_parameter(
-                crate::state::ADMIN_AUTH_FLOW_NOT_ENABLED_MESSAGE.to_string(),
+                crate::state::auth_flow_not_enabled_message(crate::state::CUSTOM_AUTH_FLOW),
             ));
         }
         // A CONFIDENTIAL app client authenticates a caller acting as it by the secret it
@@ -1584,6 +1589,36 @@ fn trigger_failed(
             )
             .into()
         }
+    }
+}
+
+/// What a failure of the pool's MIGRATE-USER trigger is for this operation.
+///
+/// That trigger decides whether the username this request presented is a user at all: it
+/// "can create user profiles when users sign in ... with credentials that don't exist yet"
+/// (`LambdaConfigType$UserMigration` in this service's model). So an invocation that never
+/// reached the function resolved nothing, and what this pool holds for the username is
+/// still nothing: the sign-in is refused as the unknown username it is, carrying the
+/// sentence a failed migration states and naming the app client the request was made
+/// through ([`crate::state::lambda_triggers::user_migration::migration_refusal_message`])
+/// rather than reporting Lambda's own invocation error. Every other failure of the trigger
+/// is what it is for any other trigger of this path ([`trigger_failed`]).
+fn migration_failed(
+    failure: crate::state::lambda_triggers::Failure,
+    client_id: &str,
+) -> AdminInitiateAuthError {
+    match failure {
+        crate::state::lambda_triggers::Failure::NotInvokable(_) => {
+            AdminInitiateAuthErrorModeled::UserNotFoundException(UserNotFoundException {
+                message: Some(
+                    crate::state::lambda_triggers::user_migration::migration_refusal_message(
+                        client_id,
+                    ),
+                ),
+            })
+            .into()
+        }
+        other => trigger_failed(other),
     }
 }
 

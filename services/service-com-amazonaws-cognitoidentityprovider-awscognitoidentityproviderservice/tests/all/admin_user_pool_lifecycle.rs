@@ -1352,7 +1352,7 @@ async fn an_unmodelled_or_unimplemented_value_is_answered_by_its_own_refusal() {
         (
             400,
             "InvalidParameterException",
-            Some("Auth flow not enabled for this client")
+            Some("CUSTOM_AUTH is not enabled for the client.")
         ),
         "case \"CUSTOM_AUTH\": a flow this emulator performs answers its own refusal, got \
          {payload}"

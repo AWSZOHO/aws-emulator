@@ -27,8 +27,8 @@
 //! user the challenge is served for, the app client's configured challenge
 //! window, which required entry a response leaves out, and the way a claim can
 //! fail to prove the password (another password, a block nothing served, another
-//! exchange's block, a response naming another user, a continuation answered
-//! through another app client).
+//! exchange's block, a response naming a user the pool holds nobody under, a
+//! continuation replayed into another pool).
 //!
 //! The client half of the exchange is computed in [`super::user_srp_sign_in`],
 //! which this suite drives the handshake with; everything else is real — the
@@ -359,6 +359,7 @@ async fn an_incomplete_response_names_the_entry_the_challenge_requires() {
             PASSWORD_CLAIM_SIGNATURE,
             PASSWORD_CLAIM_SECRET_BLOCK,
             TIMESTAMP,
+            USERNAME_ENTRY,
         ]
         .into_iter()
         .enumerate()
@@ -392,40 +393,69 @@ async fn an_incomplete_response_names_the_entry_the_challenge_requires() {
     }
 }
 
-/// What a claim can fail to prove the password by: each one is the SAME refusal,
-/// the fixed sentence a wrong credential earns, so a failed sign-in is never
-/// reported as a malformed request.
+/// What a claim can fail to prove the password by: each one is refused with the
+/// sentence its own defect earns, so a failed sign-in is never reported as a
+/// malformed request.
 #[tokio::test]
 async fn a_claim_that_proves_no_password_is_refused_as_a_failed_sign_in() {
     /// How a row spoils the complete response.
     type Spoil = fn(&mut Map<String, Value>);
 
-    // Each row is (case, what it spoils in the complete response).
-    let rows: &[(&str, Spoil)] = &[
-        ("a signature computed from another password", |responses| {
-            responses.insert(
-                PASSWORD_CLAIM_SIGNATURE.to_string(),
-                json!("c2lnbmF0dXJlLW9mLWFub3RoZXItcGFzc3dvcmQ="),
-            );
-        }),
-        ("a signature that is not base64 at all", |responses| {
-            responses.insert(PASSWORD_CLAIM_SIGNATURE.to_string(), json!("not-a-claim"));
-        }),
-        ("a secret block this service never served", |responses| {
-            responses.insert(
-                PASSWORD_CLAIM_SECRET_BLOCK.to_string(),
-                json!("c2VjcmV0LWJsb2NrLW5vdGhpbmctc2VydmVk"),
-            );
-        }),
-        ("a claim signed at another instant", |responses| {
-            responses.insert(TIMESTAMP.to_string(), json!("Tue Jan 2 00:00:00 UTC 2024"));
-        }),
-        ("a response naming another user", |responses| {
-            responses.insert(USERNAME_ENTRY.to_string(), json!("someone-else"));
-        }),
+    // Each row is (case, what it spoils in the complete response, the error class
+    // and the sentence it earns). A claim that does not check out is the fixed
+    // sentence a wrong credential earns; a response naming a user the pool holds
+    // nobody under has no stored credential to check at all, which is that
+    // username's own refusal.
+    let rows: &[(&str, Spoil, &str, &str)] = &[
+        (
+            "a signature computed from another password",
+            |responses| {
+                responses.insert(
+                    PASSWORD_CLAIM_SIGNATURE.to_string(),
+                    json!("c2lnbmF0dXJlLW9mLWFub3RoZXItcGFzc3dvcmQ="),
+                );
+            },
+            NOT_AUTHORIZED,
+            INCORRECT_CREDENTIALS_MESSAGE,
+        ),
+        (
+            "a signature that is not base64 at all",
+            |responses| {
+                responses.insert(PASSWORD_CLAIM_SIGNATURE.to_string(), json!("not-a-claim"));
+            },
+            NOT_AUTHORIZED,
+            INCORRECT_CREDENTIALS_MESSAGE,
+        ),
+        (
+            "a secret block this service never served",
+            |responses| {
+                responses.insert(
+                    PASSWORD_CLAIM_SECRET_BLOCK.to_string(),
+                    json!("c2VjcmV0LWJsb2NrLW5vdGhpbmctc2VydmVk"),
+                );
+            },
+            NOT_AUTHORIZED,
+            INCORRECT_CREDENTIALS_MESSAGE,
+        ),
+        (
+            "a claim signed at another instant",
+            |responses| {
+                responses.insert(TIMESTAMP.to_string(), json!("Tue Jan 2 00:00:00 UTC 2024"));
+            },
+            NOT_AUTHORIZED,
+            INCORRECT_CREDENTIALS_MESSAGE,
+        ),
+        (
+            "a response naming a user the pool holds nobody under",
+            |responses| {
+                responses.insert(USERNAME_ENTRY.to_string(), json!("someone-else"));
+            },
+            "UserNotFoundException",
+            "User does not exist.",
+        ),
     ];
 
-    for (index, (case, spoil)) in rows.iter().enumerate() {
+    for (index, (case, spoil, class, sentence)) in rows.iter().enumerate() {
         let emulator = emulator();
         let fixture = fixture(
             &emulator,
@@ -443,7 +473,7 @@ async fn a_claim_that_proves_no_password_is_refused_as_a_failed_sign_in() {
             respond(&emulator, Driver::Client, &fixture, Value::Object(responses)).await;
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
-            (REFUSED, NOT_AUTHORIZED, INCORRECT_CREDENTIALS_MESSAGE),
+            (REFUSED, *class, *sentence),
             "case {case:?}: a claim that proves no password is refused as a failed sign-in, got \
              {status} with {payload}"
         );
@@ -471,53 +501,65 @@ async fn a_claim_that_proves_no_password_is_refused_as_a_failed_sign_in() {
     }
 }
 
-/// A continuation belongs to the sign-in of ITS OWN app client: the same claim
-/// presented through another app client of the same pool answers nothing.
+/// An outstanding challenge is answered through ANY app client of the pool it was
+/// served for: the flow an app client enables gates the call that OPENS a
+/// challenge, not the one that answers an outstanding one, so a claim presented
+/// through another app client of the same pool — including one that does not
+/// enable the secure-remote-password flow at all — completes the sign-in over the
+/// password that pool holds for the user the response names.
 #[tokio::test]
-async fn a_continuation_answers_only_the_app_client_that_served_it() {
-    let case = "a claim presented through another app client of the pool";
+async fn a_continuation_is_answered_through_any_app_client_of_its_pool() {
     let emulator = emulator();
     let fixture = fixture(&emulator, "srp-other-client-pool", json!({}), GOOD_PASSWORD).await;
-    let exchange = ClientExchange::new(case);
-    let served = serve(&emulator, Driver::Client, &fixture, &exchange, case).await;
 
-    let other_client = app_client(
-        &emulator,
-        &fixture.user_pool_id,
-        "other-srp-client",
-        json!({ "ExplicitAuthFlows": ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"] }),
-    )
-    .await;
-    let other = Fixture {
-        user_pool_id: fixture.user_pool_id.clone(),
-        client_id: other_client,
-        pool_name: fixture.pool_name.clone(),
-    };
-    let responses = complete_responses(&fixture, &exchange, &served, GOOD_PASSWORD);
-    let (status, payload) = respond(&emulator, Driver::Client, &other, Value::Object(responses)).await;
-    assert_eq!(
-        (status, error_code(&payload), error_message(&payload)),
-        (REFUSED, NOT_AUTHORIZED, INCORRECT_CREDENTIALS_MESSAGE),
-        "case {case:?}: a continuation of another app client's sign-in answers nothing, got \
-         {status} with {payload}"
-    );
+    // The rows differ along what the ANSWERING app client enables: the flow the
+    // challenge was opened under, and no sign-in flow of its own at all.
+    let rows = [
+        (
+            "another app client that enables the SRP flow",
+            json!({ "ExplicitAuthFlows": ["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"] }),
+        ),
+        (
+            "another app client that does not enable the SRP flow",
+            json!({ "ExplicitAuthFlows": ["ALLOW_REFRESH_TOKEN_AUTH"] }),
+        ),
+    ];
 
-    // Through the app client that served it, the same claim completes the
-    // sign-in.
-    let (status, payload) = claim(
-        &emulator,
-        Driver::Client,
-        &fixture,
-        &exchange,
-        &served,
-        GOOD_PASSWORD,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: the app client that served the challenge takes its claim, got {status} \
-         with {payload}"
-    );
+    for (index, (case, client_extra)) in rows.into_iter().enumerate() {
+        // A continuation is spent by the response that answers it, so each row
+        // opens a challenge of its own.
+        let exchange = ClientExchange::new(case);
+        let served = serve(&emulator, Driver::Client, &fixture, &exchange, case).await;
+
+        let other_client = app_client(
+            &emulator,
+            &fixture.user_pool_id,
+            &format!("other-srp-client-{index}"),
+            client_extra,
+        )
+        .await;
+        let other = Fixture {
+            user_pool_id: fixture.user_pool_id.clone(),
+            client_id: other_client,
+            pool_name: fixture.pool_name.clone(),
+        };
+        let responses = complete_responses(&fixture, &exchange, &served, GOOD_PASSWORD);
+        let (status, payload) =
+            respond(&emulator, Driver::Client, &other, Value::Object(responses)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the claim of an outstanding challenge completes the sign-in, got \
+             {status} with {payload}"
+        );
+        for member in ["AccessToken", "IdToken", "RefreshToken"] {
+            assert!(
+                payload["AuthenticationResult"][member]
+                    .as_str()
+                    .is_some_and(|token| !token.is_empty()),
+                "case {case:?}: a completed sign-in returns {member}, got {payload}"
+            );
+        }
+    }
 }
 
 /// A continuation belongs to the sign-in of ITS OWN pool as well: the same claim
