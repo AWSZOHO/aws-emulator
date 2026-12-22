@@ -47,13 +47,19 @@ pub const INFERENCE_ROUTER_KIND_LABEL: &str = "inference router";
 pub const INFERENCE_ROUTER_QUOTA: usize = 1_000;
 
 /// `InferenceRouterStatus`'s members this slice reaches: "The inference router is being
-/// created" and "The inference router's latest change has been applied, and the router is
-/// ready" (the modelled enum also declares `Updating`, `Failed` and `Deleting`, which the
-/// update and the delete of a router reach). Named once here so no handler compares a bare
-/// string literal.
+/// created", "The inference router's latest change has been applied, and the router is ready"
+/// and the status a router being torn down carries (the modelled enum also declares `Updating`
+/// and `Failed`, which the update of a router reaches). Named once here so no handler compares
+/// a bare string literal.
 pub const INFERENCE_ROUTER_STATUS_CREATING: &str = "Creating";
 /// See [`INFERENCE_ROUTER_STATUS_CREATING`].
 pub const INFERENCE_ROUTER_STATUS_IN_SERVICE: &str = "InService";
+/// See [`INFERENCE_ROUTER_STATUS_CREATING`]: the status a router carries from
+/// `DeleteInferenceRouter` until the removal that call started completes.
+pub const INFERENCE_ROUTER_STATUS_DELETING: &str = "Deleting";
+/// See [`INFERENCE_ROUTER_STATUS_CREATING`]: "the inference router is being updated", the
+/// other status a change still in flight leaves a router in.
+pub const INFERENCE_ROUTER_STATUS_UPDATING: &str = "Updating";
 
 /// How long after `CreateInferenceRouter` the clock owes the `Creating` -> `InService`
 /// transition.
@@ -64,6 +70,16 @@ pub const INFERENCE_ROUTER_STATUS_IN_SERVICE: &str = "InService";
 /// compressed, never zero, and the due instant is STORED rather than slept on — see
 /// [`InferenceRouter::settle_status`].
 pub const INFERENCE_ROUTER_IN_SERVICE_AFTER: Duration = Duration::from_secs(3);
+
+/// How long after `DeleteInferenceRouter` the clock owes the router's REMOVAL.
+///
+/// A router being deleted is one of the states the delete itself reports a conflict for ("If
+/// the router is being created, updated, or deleted, you get a ConflictException"), so the
+/// removal is asynchronous and `Deleting` is observable in between: the due instant is STORED
+/// rather than slept on ([`InferenceRouter::is_released`]), and past it every lookup answers as
+/// if the router were gone. Real SageMaker AI takes its own time; the span here is compressed
+/// and never zero, so a caller reading straight after the delete still observes the status.
+pub const INFERENCE_ROUTER_REMOVED_AFTER: Duration = Duration::from_secs(3);
 
 /// Why a create presenting a `ClientToken` already spent on a DIFFERENT request is refused.
 ///
@@ -82,14 +98,36 @@ pub fn inference_router_client_token_reused(name: &str) -> String {
 
 /// Why a reader could not resolve an inference router.
 ///
-/// The SageMaker family's own sentence for a resource the account does not hold, called from
-/// `service_common::sagemaker_resource_refusal` — the shared module that module's own header
-/// says every new caller is to use, while this crate's [`could_not_find`] copy awaits the
-/// migration that header records. The identifier it names is the caller's OWN:
-/// `InferenceRouterName` is the only member any operation of this family addresses a router by,
-/// so the name the request carried is what the sentence quotes.
+/// The recorded sentence this family states a router the account does not hold in the Region
+/// signed for with: the kind, the name and the fact that no such router exists. The identifier
+/// it names is the caller's OWN — `InferenceRouterName` is the only member any operation of
+/// this family addresses a router by, so the name the request carried is what the sentence
+/// names, never an ARN the handler resolved from it.
 pub fn inference_router_not_found(name: &str) -> String {
-    ::service_common::sagemaker_resource_refusal::could_not_find(INFERENCE_ROUTER_KIND_LABEL, name)
+    format!("No {INFERENCE_ROUTER_KIND_LABEL} named {name} exists.")
+}
+
+/// Why a create of an inference router name the account already holds in the Region signed for
+/// is refused.
+///
+/// The recorded sentence for that error class, worded on the same rule as
+/// [`inference_router_not_found`]: the kind, then the name the request carried — "The name must
+/// be unique within your account in the current Amazon Web Services Region"
+/// (`CreateInferenceRouter$InferenceRouterName`), so the name is what the sentence names,
+/// never an ARN the handler resolved from it.
+pub fn inference_router_already_exists(name: &str) -> String {
+    format!("An {INFERENCE_ROUTER_KIND_LABEL} named {name} already exists.")
+}
+
+/// Why a delete of an inference router whose latest change is still in flight is refused:
+/// "If the router is being created, updated, or deleted, you get a ConflictException"
+/// (`DeleteInferenceRouter`). Names the router the request addressed and the status that stands
+/// in the way, the way this crate's other in-flight refusals word the same fact.
+pub fn inference_router_not_deletable(name: &str, status: &str) -> String {
+    format!(
+        "Cannot delete {INFERENCE_ROUTER_KIND_LABEL} {name} while its status is {status}. Wait \
+         until its latest change has been applied and retry."
+    )
 }
 
 /// Why a routing target naming the same destination twice is refused: "Each destination can
@@ -217,6 +255,10 @@ pub struct InferenceRouter {
     pub creation_time: SystemTime,
     pub last_modified_time: SystemTime,
     pub in_service_at: SystemTime,
+    /// When the removal `DeleteInferenceRouter` started completes, or `None` while nothing has
+    /// asked for one. Stored, never slept on: past that instant the router is gone whether or
+    /// not the record has been dropped yet ([`Self::is_released`]).
+    pub release_due_at: Option<SystemTime>,
 }
 
 impl InferenceRouter {
@@ -233,6 +275,42 @@ impl InferenceRouter {
             return true;
         }
         false
+    }
+
+    /// Whether a removal has been asked for, i.e. the router is on its way out.
+    pub fn is_deleting(&self) -> bool {
+        self.release_due_at.is_some()
+    }
+
+    /// Whether the router's latest change is still IN FLIGHT, i.e. it is being created or
+    /// updated: "If the router is being created, updated, or deleted, you get a
+    /// ConflictException" (`DeleteInferenceRouter`), of which the deletion itself is
+    /// [`Self::is_deleting`]. A router in a terminal status — ready, or one whose change
+    /// failed — has no change in flight.
+    pub fn is_changing(&self) -> bool {
+        self.status == INFERENCE_ROUTER_STATUS_CREATING
+            || self.status == INFERENCE_ROUTER_STATUS_UPDATING
+    }
+
+    /// Whether the removal a delete started has completed, i.e. the router is gone.
+    ///
+    /// Past the stored instant the router no longer exists whether or not anybody called, so
+    /// every lookup treats such a record as absent
+    /// ([`ComAmazonawsSagemakerSagemakerState::release_due_inference_routers`]) and the reader
+    /// that arrives before it still observes `Deleting`.
+    pub fn is_released(&self, now: SystemTime) -> bool {
+        self.release_due_at.is_some_and(|due| now >= due)
+    }
+
+    /// Park the router in `Deleting` and store the instant the clock owes its removal
+    /// ([`INFERENCE_ROUTER_REMOVED_AFTER`] later), the way the other asynchronous deletes of
+    /// this crate do: the record is kept until then, so the status this call leaves behind is
+    /// observable, and `LastModifiedTime` moves to the instant the change was asked for.
+    pub fn begin_deletion(&mut self, now: SystemTime) {
+        self.status = INFERENCE_ROUTER_STATUS_DELETING.to_string();
+        self.status_reason = None;
+        self.last_modified_time = now;
+        self.release_due_at = Some(now + INFERENCE_ROUTER_REMOVED_AFTER);
     }
 }
 
@@ -303,6 +381,28 @@ impl ComAmazonawsSagemakerSagemakerState {
     /// [`INFERENCE_ROUTER_QUOTA`].
     pub fn inference_routers_below_quota(&self) -> bool {
         self.inference_routers.len() < INFERENCE_ROUTER_QUOTA
+    }
+
+    /// Drop every inference router whose removal the clock has completed, and answer the ARNs
+    /// dropped so the caller can record each removal.
+    ///
+    /// The one write a reporting operation may make about a delete: each removal was due at its
+    /// stored instant whether or not anybody called, so materialising it leaves what a later
+    /// caller sees unchanged. Every handler of this family runs it before it resolves a name, so
+    /// a router whose removal is over is found by none of them — and the name and the quota slot
+    /// it held are free again.
+    pub fn release_due_inference_routers(&mut self, now: SystemTime) -> Vec<String> {
+        let released: Vec<(String, String)> = self
+            .inference_routers
+            .iter()
+            .filter(|(_, router)| router.is_released(now))
+            .map(|(key, _)| key.clone())
+            .collect();
+        released
+            .into_iter()
+            .filter_map(|key| self.inference_routers.remove(&key))
+            .map(|router| router.arn)
+            .collect()
     }
 
     /// The router a retry of `CreateInferenceRouter` presenting `client_token` already created
@@ -489,6 +589,40 @@ pub fn register_with_data_plane<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Withdraw the router named `name` from the inference router's DATA PLANE, so a router this
+/// control plane is tearing down is one that plane no longer routes to.
+///
+/// The other half of [`register_with_data_plane`]: that registry is written through this seam
+/// alone (its service's model binds no operation that creates or removes a router), so a delete
+/// that only dropped the control-plane record would leave the data plane answering invocations
+/// for a router the control plane no longer reports. Called when `DeleteInferenceRouter` starts
+/// the removal — the router is on its way out from that call, and the control plane keeps
+/// reporting its `Deleting` status until the removal falls due.
+///
+/// ONE REGION PER NAME, for the reason [`register_with_data_plane`] records: the data plane
+/// keys its registry by the bare name and remembers the Region the registration came from, so a
+/// delete in another Region withdraws nothing — the entry belongs to the Region that holds the
+/// name there.
+pub fn deregister_from_data_plane<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    name: &str,
+) {
+    use ::service_com_amazonaws_sagemakerinferencerouterruntime_sagemakerinferencerouterruntime::state as router_runtime;
+
+    let Some(registry) = router_runtime::service_state(engine) else {
+        return;
+    };
+    let mut held = registry.lock();
+    if held
+        .router(name)
+        .is_some_and(|registered| registered.region != region)
+    {
+        return;
+    }
+    held.forget_router(name);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,6 +640,7 @@ mod tests {
             creation_time: created_at,
             last_modified_time: created_at,
             in_service_at: created_at + INFERENCE_ROUTER_IN_SERVICE_AFTER,
+            release_due_at: None,
         }
     }
 
@@ -591,6 +726,87 @@ mod tests {
                 expected,
                 "case {check:?}: expected {expected}, got {:?}",
                 check.routing_status()
+            );
+        }
+    }
+
+    /// RULE: a delete parks the router in `Deleting` and the REMOVAL it starts is owed by the
+    /// clock, so the record is held until the due instant and is gone from the store at or
+    /// after it, whichever call runs then.
+    ///
+    /// The rows differ along the instant the store is next touched, relative to the due one.
+    #[test]
+    fn a_deleted_router_is_released_from_the_store_only_once_its_removal_is_due() {
+        let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let deleted_at = created_at + INFERENCE_ROUTER_IN_SERVICE_AFTER;
+        let cases = [
+            (Duration::ZERO, false),
+            (Duration::from_millis(1), false),
+            (INFERENCE_ROUTER_REMOVED_AFTER - Duration::from_millis(1), false),
+            (INFERENCE_ROUTER_REMOVED_AFTER, true),
+            (INFERENCE_ROUTER_REMOVED_AFTER + Duration::from_secs(600), true),
+        ];
+        for (elapsed, released) in cases {
+            let mut store = ComAmazonawsSagemakerSagemakerState::default();
+            let mut subject = router(created_at);
+            subject.settle_status(deleted_at);
+            subject.begin_deletion(deleted_at);
+            assert_eq!(
+                (subject.status.as_str(), subject.is_deleting()),
+                (INFERENCE_ROUTER_STATUS_DELETING, true),
+                "case {elapsed:?}: the delete must park the router in \
+                 {INFERENCE_ROUTER_STATUS_DELETING}, got {:?}",
+                subject.status
+            );
+            assert!(
+                !subject.is_changing(),
+                "case {elapsed:?}: a router being deleted has no create or update in flight"
+            );
+            let arn = subject.arn.clone();
+            let key = ("us-east-1".to_string(), subject.name.clone());
+            store.inference_routers.insert(key.clone(), subject);
+
+            let now = deleted_at + elapsed;
+            let dropped = store.release_due_inference_routers(now);
+            assert_eq!(
+                store.inference_routers.contains_key(&key),
+                !released,
+                "case {elapsed:?} after the delete: the record must {} be held, store holds {:?}",
+                if released { "no longer" } else { "still" },
+                store.inference_routers.keys().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                dropped,
+                if released { vec![arn.clone()] } else { Vec::new() },
+                "case {elapsed:?} after the delete: the removal must be reported exactly when \
+                 it fell due, got {dropped:?}"
+            );
+            assert!(
+                store.release_due_inference_routers(now).is_empty(),
+                "case {elapsed:?} after the delete: a second release must report nothing"
+            );
+        }
+    }
+
+    /// RULE: the family states a router the account does not hold, and a name it already
+    /// holds, by the KIND and the `InferenceRouterName` the request carried, which is the only
+    /// member any operation of this family addresses a router by.
+    ///
+    /// The rows differ along the name's shape, including the modelled 63-character maximum.
+    #[test]
+    fn the_not_found_sentence_names_the_requested_router() {
+        for name in ["absent", "a", "never-created-7", &format!("r{}", "o".repeat(62))] {
+            let actual = inference_router_not_found(name);
+            let expected = format!("No inference router named {name} exists.");
+            assert_eq!(
+                actual, expected,
+                "case {name:?}: expected {expected}, got {actual}"
+            );
+            let actual = inference_router_already_exists(name);
+            let expected = format!("An inference router named {name} already exists.");
+            assert_eq!(
+                actual, expected,
+                "case {name:?}: expected {expected}, got {actual}"
             );
         }
     }

@@ -360,3 +360,101 @@ async fn a_second_regions_router_of_one_name_does_not_reach_the_first_regions_de
         "case the other Region's routing target: the refusal must name the target and the router"
     );
 }
+
+/// RULE: the control plane is also what WITHDRAWS a router from the data plane, so a router it
+/// deleted routes nothing there — an invocation naming it reaches no router, exactly as one
+/// naming a name nothing ever created does — while the destination it routed to keeps serving,
+/// because "the endpoints and inference components that the router sends requests to aren't
+/// deleted".
+///
+/// Rows span the two sides of the delete: the same invocation before it, which reaches the
+/// deployment behind the destination, and after it, which reaches no router at all.
+#[tokio::test]
+async fn a_router_the_control_plane_deleted_routes_nothing_in_the_data_plane() {
+    let router = assembled_router();
+    let destination = serving_endpoint(&router).await;
+    ok(
+        &router,
+        "CreateInferenceRouter",
+        &json!({
+            "InferenceRouterName": "doomed-router",
+            "RoutingTargets": [{
+                "Name": "scorer",
+                "Destinations": [{ "ResourceArn": destination.clone() }],
+            }],
+        }),
+    )
+    .await;
+
+    // Before the delete the invocation reaches the deployment behind the destination, the way
+    // the create registered it.
+    let (status, code, message) = invoke(&router, "doomed-router", "scorer").await;
+    assert_eq!(
+        (status, code.as_str()),
+        (424, "ModelError"),
+        "case before the delete: the invocation must reach the deployment behind {destination}, \
+         got {status} {code} {message:?}"
+    );
+
+    // The delete is refused while the router is still being created, so the test waits for the
+    // status the control plane owes it rather than for a span of time.
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let described = ok(
+            &router,
+            "DescribeInferenceRouter",
+            &json!({ "InferenceRouterName": "doomed-router" }),
+        )
+        .await;
+        let status = described
+            .get("Status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if status == "InService" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the router must reach InService before it can be deleted, last saw {status}"
+        );
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
+    ok(
+        &router,
+        "DeleteInferenceRouter",
+        &json!({ "InferenceRouterName": "doomed-router" }),
+    )
+    .await;
+
+    // After it the data plane holds no such router: the same refusal a name nothing created
+    // gets.
+    let (status, code, message) = invoke(&router, "doomed-router", "scorer").await;
+    assert_eq!(
+        (status, code.as_str(), message.as_str()),
+        (
+            400,
+            "ValidationException",
+            "Could not find inference router \"doomed-router\"."
+        ),
+        "case after the delete: the deleted router must reach none, got {status} {code} \
+         {message:?}"
+    );
+
+    // And the endpoint it routed to is untouched: a router's delete deletes no destination.
+    let described = ok(
+        &router,
+        "DescribeEndpoint",
+        &json!({ "EndpointName": "routed-ep" }),
+    )
+    .await;
+    assert_eq!(
+        (
+            described.get("EndpointArn").and_then(Value::as_str),
+            described.get("EndpointStatus").and_then(Value::as_str)
+        ),
+        (Some(destination.as_str()), Some("InService")),
+        "case the destination: the endpoint the deleted router routed to must still serve, got \
+         {described}"
+    );
+}

@@ -633,6 +633,17 @@ impl ComAmazonawsSagemakerinferencerouterruntimeSagemakerinferencerouterruntimeS
             .clone()
     }
 
+    /// Forget the router `name` and every routing target it holds, answering whether one was
+    /// registered.
+    ///
+    /// The removal half of [`Self::put_router`]: the model binds no operation that deletes a
+    /// router either, so this is how the control plane that created a router withdraws it once
+    /// it is tearing it down. An invocation naming it afterwards reaches no router, exactly as
+    /// one naming a router nothing ever created does.
+    pub fn forget_router(&mut self, name: &str) -> bool {
+        self.routers.remove(name).is_some()
+    }
+
     /// Give the router `router_name` the routing target `target`, answering whether that
     /// router is registered at all.
     pub fn put_routing_target(&mut self, router_name: &str, target: RoutingTarget) -> bool {

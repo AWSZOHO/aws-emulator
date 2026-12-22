@@ -210,6 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // The removals the clock already completed are materialised first, so the name and the
+        // quota slot a deleted router held are free again here. Each was due at its stored
+        // instant whether or not anybody called, so this call's observer makes no difference.
+        for released_arn in store.release_due_inference_routers(now) {
+            crate::state::record_state_change(Self::NAME, &released_arn, ctx);
+        }
         // "If you reuse a client token, use the same request parameters. Otherwise, the
         // request fails" (`ClientToken`), so a token already spent answers the ARN that call
         // minted and adds no second router — checked FIRST, because a retry of a create is not
@@ -240,15 +246,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The name identifies one router for this account in this Region, so a name already in
         // use is refused rather than overwritten: otherwise the caller reads a 200 for a router
         // it did not create, and the one it did create is gone. `ResourceAlreadyExists` is the
-        // failure this operation models for it.
+        // failure this operation models for it, worded — like the family's not-found sentence —
+        // around the `InferenceRouterName` the request carried
+        // (`crate::state::inference_router_already_exists`).
         if store
             .inference_routers
             .contains_key(&(region.clone(), input.inference_router_name.clone()))
         {
             return Err(CreateInferenceRouterErrorModeled::ResourceAlreadyExists(
                 ResourceAlreadyExists {
-                    message: Some(format!(
-                        "Cannot create already existing inference router \"{arn}\"."
+                    message: Some(crate::state::inference_router_already_exists(
+                        &input.inference_router_name,
                     )),
                 },
             )
@@ -346,6 +354,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 creation_time: now,
                 last_modified_time: now,
                 in_service_at: now + crate::state::INFERENCE_ROUTER_IN_SERVICE_AFTER,
+                // Nothing has asked for this router's removal, so the clock owes none
+                // (`InferenceRouter::release_due_at`).
+                release_due_at: None,
             },
         );
         // What the DATA PLANE needs to route to this router: the router and its targets, with

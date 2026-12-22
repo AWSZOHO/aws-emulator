@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListInferenceRouters
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListInferenceRouters`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListInferenceRouters::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Lists the inference routers in your account in the current Amazon Web Services Region" —
+//! the summaries are read off the SAME records `DescribeInferenceRouter` replays, so a router a
+//! delete removed is listed by neither, and the listing pages through the crate's one
+//! `NextToken` walk ([`crate::state::name_page`]'s token vocabulary).
 //!
 //! ## Shape of an operation
 //!
@@ -138,18 +134,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListInferenceRouters` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListInferenceRoutersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListInferenceRouters"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        // The removals and the `Creating` -> `InService` transitions the clock already owed,
+        // materialised before the result set is read: each was due at its stored instant
+        // whether or not anybody listed, so a router whose deletion is over is listed by
+        // nothing here and this read leaves what a later caller sees unchanged.
+        let released = store.release_due_inference_routers(now);
+        let mut settled: Vec<String> = Vec::new();
+        // "in your account in the current Amazon Web Services Region": the store is keyed by
+        // `(Region, InferenceRouterName)`, so a caller signing for one Region lists that
+        // Region's routers and no other's.
+        let mut listed: Vec<(::std::time::SystemTime, String, InferenceRouterSummary)> = Vec::new();
+        for ((router_region, _), router) in store.inference_routers.iter_mut() {
+            if router_region != &region {
+                continue;
+            }
+            if router.settle_status(now) {
+                settled.push(router.arn.clone());
+            }
+            listed.push((
+                router.creation_time,
+                router.name.clone(),
+                InferenceRouterSummary {
+                    inference_router_name: router.name.clone(),
+                    inference_router_arn: router.arn.clone(),
+                    creation_time: crate::state::timestamp(router.creation_time),
+                    last_modified_time: crate::state::timestamp(router.last_modified_time),
+                },
+            ));
+        }
+        drop(store);
+
+        for arn in released.iter().chain(settled.iter()) {
+            // A transition or a removal is a state change, so it leaves the same record a
+            // create does rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+
+        // The model declares no sort member for this listing, so the order is this service's
+        // own: newest first with the name as the tie-break, the order its sibling listings
+        // report. It is STABLE across reads, which is what a `NextToken` resolved against a
+        // freshly computed result set needs.
+        listed.sort_by(|(left_created, left_name, _), (right_created, right_name, _)| {
+            right_created
+                .cmp(left_created)
+                .then_with(|| left_name.cmp(right_name))
+        });
+
+        let names: Vec<&str> = listed.iter().map(|(_, name, _)| name.as_str()).collect();
+        // The crate's one pagination walk: the page the request asked for, bounded by the
+        // service's own ceiling, and a token only where a further page exists. A token it
+        // cannot resolve against the current result set is refused in the crate's one wording.
+        let (page, next_token) = crate::state::name_page(
+            &names,
+            input.max_results,
+            input.next_token.as_deref(),
+            crate::state::MAX_PAGE_SIZE,
+        )
+        .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN))?;
+
+        Ok(ListInferenceRoutersOutput {
+            inference_routers: page
+                .iter()
+                .filter_map(|name| {
+                    listed
+                        .iter()
+                        .find(|(_, listed_name, _)| listed_name == name)
+                        .map(|(_, _, summary)| summary.clone())
+                })
+                .collect(),
+            next_token,
+        })
     }
 }

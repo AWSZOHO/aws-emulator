@@ -163,6 +163,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         let mut store = state.lock();
+        // The removals the clock already completed, materialised before the name is resolved:
+        // each was due at its stored instant whether or not anybody described the router, so a
+        // router whose deletion is over resolves to nothing here and this read leaves what a
+        // later caller sees unchanged.
+        for released_arn in store.release_due_inference_routers(now) {
+            crate::state::record_state_change(Self::NAME, &released_arn, ctx);
+        }
         // WHETHER EACH DESTINATION CAN BE SENT REQUESTS, resolved against the store on every
         // read rather than replayed from the create: `RoutingStatus` is the service's reading
         // of a destination ("To see the status of each destination, call

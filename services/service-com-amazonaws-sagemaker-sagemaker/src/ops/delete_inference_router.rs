@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteInferenceRouter
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteInferenceRouter`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteInferenceRouter::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes the router the request names: the record is parked in `InferenceRouterStatus`'s
+//! `Deleting` and the clock owes its removal
+//! ([`crate::state::INFERENCE_ROUTER_REMOVED_AFTER`]), past which `DescribeInferenceRouter`
+//! resolves nothing and the name is free again. The router is withdrawn from the inference
+//! router data plane on this call, so a router this control plane is tearing down routes
+//! nothing; "the endpoints and inference components that the router sends requests to aren't
+//! deleted", so nothing else in the store is touched.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +155,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteInferenceRouter` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteInferenceRouterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteInferenceRouter"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let key = (region.clone(), input.inference_router_name.clone());
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        // The removals the clock already completed, materialised before this one is resolved, so
+        // a second delete of a router whose removal is over is refused as not found rather than
+        // accepted again. Each was due at its stored instant whether or not anybody called.
+        let released = store.release_due_inference_routers(now);
+        for released_arn in &released {
+            crate::state::record_state_change(Self::NAME, released_arn, ctx);
+        }
+        let Some(router) = store.inference_routers.get_mut(&key) else {
+            drop(store);
+            // Never a 200 for a name this account holds no router under in the Region signed
+            // for: a caller cannot tell that from a deletion that happened.
+            // `ResourceNotFound` is the not-found failure this operation models.
+            return Err(DeleteInferenceRouterErrorModeled::ResourceNotFound(
+                ResourceNotFound {
+                    message: Some(crate::state::inference_router_not_found(
+                        &input.inference_router_name,
+                    )),
+                },
+            )
+            .into());
+        };
+        // The `Creating` -> `InService` transition the clock already owed, materialised before
+        // the delete is weighed: a router whose due instant has passed is deletable here even
+        // though no read has reported it `InService` yet. A router still being created is
+        // refused below, so the only call that materialises one goes on to delete the router
+        // and records its ARN at the end.
+        router.settle_status(now);
+        // "If the router is being created, updated, or deleted, you get a ConflictException":
+        // a router whose latest change is still in flight is not deleted mid-change, and the
+        // status that stands in the way is what the refusal names. The statuses are observable
+        // (each span is never zero), so this refusal is reachable — except for a repeat of THIS
+        // call, which is modelled `@idempotent` and answers the same empty response below
+        // without restarting the window.
+        if router.is_changing() {
+            let refusal =
+                crate::state::inference_router_not_deletable(&router.name, &router.status);
+            drop(store);
+            return Err(
+                DeleteInferenceRouterErrorModeled::ConflictException(ConflictException {
+                    message: Some(refusal),
+                })
+                .into(),
+            );
+        }
+        // Asynchronous: the router enters `Deleting` now and is gone once the removal falls
+        // due. A delete of a router already being deleted moves nothing — the operation is
+        // modelled `@idempotent`, so the second call answers the same empty response and does
+        // not restart the window.
+        if !router.is_deleting() {
+            router.begin_deletion(now);
+        }
+        let arn = router.arn.clone();
+        drop(store);
+
+        // LOCK ORDER (`crate::state::register_with_data_plane`): this service's own store
+        // first, the data plane's registry second. The router stops routing from this call:
+        // the registry holds the routing configuration and no status, so a router the control
+        // plane is tearing down is withdrawn rather than left answering invocations. The
+        // destinations it named are untouched — "the endpoints and inference components that
+        // the router sends requests to aren't deleted".
+        crate::state::deregister_from_data_plane(
+            &*self.engine,
+            &region,
+            &input.inference_router_name,
+        );
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteInferenceRouterOutput)
     }
 }

@@ -61,10 +61,10 @@ const INSTANCE_POOL_ORDER: &str = "InstancePoolOrder";
 /// How long a poll keeps looking for a status before it gives up. Far longer than the span the
 /// state gives a transition, so it bounds a broken emulator rather than the condition the test
 /// waits for.
-const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
+pub(crate) const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How long a poll waits before looking again.
-const SETTLE_POLL: Duration = Duration::from_millis(50);
+pub(crate) const SETTLE_POLL: Duration = Duration::from_millis(50);
 
 /// The ARN form every inference router carries.
 fn router_arn(region: &str, name: &str) -> String {
@@ -82,7 +82,7 @@ async fn ok_in(emulator: &Emulator, region: &str, target: &str, body: &Value) ->
 }
 
 /// One routing target naming `destinations`, real-time unless `asynchronous`.
-fn routing_target(name: &str, destinations: &[String], asynchronous: bool) -> Value {
+pub(crate) fn routing_target(name: &str, destinations: &[String], asynchronous: bool) -> Value {
     let mut target = json!({
         "Name": name,
         "Destinations": destinations
@@ -107,7 +107,7 @@ fn routing_target(name: &str, destinations: &[String], asynchronous: bool) -> Va
 /// polled until the clock-owed `Creating` -> `InService` transition has been materialised.
 ///
 /// Answers the endpoint's ARN, which is what a `DestinationResourceArn` names.
-async fn serving_endpoint(emulator: &Emulator, prefix: &str, asynchronous: bool) -> String {
+pub(crate) async fn serving_endpoint(emulator: &Emulator, prefix: &str, asynchronous: bool) -> String {
     let model = format!("{prefix}-model");
     let config = format!("{prefix}-cfg");
     let endpoint = format!("{prefix}-ep");
@@ -770,8 +770,8 @@ async fn a_second_create_neither_replaces_the_stored_router_nor_mints_a_second_o
     );
     assert_eq!(
         message(&taken_body),
-        format!("Cannot create already existing inference router \"{minted}\"."),
-        "case a name already in use: the refusal must quote the ARN already held"
+        "An inference router named taken already exists.",
+        "case a name already in use: the refusal must name the router the request asked for"
     );
     let described = emulator
         .ok(
@@ -826,7 +826,7 @@ async fn describing_a_router_the_account_does_not_hold_is_refused_as_not_found()
         );
         assert_eq!(
             message(&body),
-            format!("Could not find inference router \"{name}\"."),
+            format!("No inference router named {name} exists."),
             "case {region} {name}: the refusal must quote the name the request carried"
         );
     }
