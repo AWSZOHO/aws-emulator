@@ -410,3 +410,209 @@ async fn an_ids_encoding_does_not_change_which_refusal_it_takes() {
         );
     }
 }
+
+/// What the account field of a reference decides about the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccountAnswer {
+    /// The account-id reading admits the field and it names the account this emulator
+    /// serves, so the registered channel the reference names is ingested into.
+    Served,
+    /// The reading admits the field and it names ANOTHER account, so the reference is a
+    /// channel ARN and what answers the call is no longer the grammar (the account
+    /// boundary in front of this operation does, under its own tables in
+    /// `identity_authorization.rs`).
+    PastTheGrammar,
+    /// The reading refuses the field, so the value is no channel ARN at all.
+    NotAChannelArn,
+}
+
+/// One row of the account-field table: the field, and what its reading decides.
+struct AccountRow {
+    case: &'static str,
+    account: String,
+    answer: AccountAnswer,
+}
+
+/// The account field of a channel ARN is read through the ONE predicate the shared ARN
+/// module publishes for that form (`service_common::arn::is_account_id`): a reference
+/// whose account field is not exactly twelve ASCII decimal digits is no channel ARN and
+/// takes the malformed-ARN refusal, while one whose account field is reaches channel
+/// resolution instead — so the grammar this crate holds a reference to and the shared
+/// reading of an ARN's account field cannot disagree.
+///
+/// Each row states its answer and the table asserts that this answer IS the shared
+/// reading's verdict on the same field, so a row cannot pin a reading of its own. The
+/// rows differ along what the form generalises over: the NUMBER of characters (none,
+/// eleven, twelve, thirteen), the CHARACTER CLASS (ASCII decimal digits, a letter, a
+/// space, a sign, a separator, decimal digits of another script) and WHERE a character
+/// that is no ASCII decimal digit sits (leading, middle, trailing). Both the in-process
+/// reader and the operation are driven with each field, so the predicate is reached
+/// through the call a client makes.
+#[tokio::test]
+async fn the_account_field_of_a_channel_arn_is_the_shared_account_id_reading() {
+    let harness = Harness::new();
+    let registered = served(&format!("channel/{REGISTERED_ID}"));
+    harness.register(Channel::from_arn(&registered, "Custom").expect("a channel ARN"));
+
+    let rows: Vec<AccountRow> = vec![
+        AccountRow {
+            case: "the account this emulator serves",
+            account: engine::emulator_account_id().to_string(),
+            answer: AccountAnswer::Served,
+        },
+        AccountRow {
+            case: "twelve digits naming another account",
+            account: "123456789012".to_string(),
+            answer: AccountAnswer::PastTheGrammar,
+        },
+        AccountRow {
+            case: "twelve digits with no leading zeroes",
+            account: "987654321098".to_string(),
+            answer: AccountAnswer::PastTheGrammar,
+        },
+        AccountRow {
+            case: "eleven digits",
+            account: "00000000000".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "thirteen digits",
+            account: "0000000000000".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "one digit",
+            account: "0".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "no account field at all",
+            account: String::new(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "a trailing letter after eleven digits",
+            account: "00000000000x".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "a leading letter before eleven digits",
+            account: "x00000000000".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "a letter among twelve characters",
+            account: "00000x000000".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "a leading space before eleven digits",
+            account: " 00000000000".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "a signed number of twelve characters",
+            account: "+00000000000".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "twelve characters carrying a separator",
+            account: "0000-0000000".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+        AccountRow {
+            case: "twelve decimal digits of another script",
+            account: "١٢٣٤٥٦٧٨٩٠١٢".to_string(),
+            answer: AccountAnswer::NotAChannelArn,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let account = &row.account;
+        // The shared reading is the rule: the row's answer must be what it says about this
+        // field, so the table states no second reading of that form.
+        let admitted = ::service_common::arn::is_account_id(account);
+        assert_eq!(
+            row.answer != AccountAnswer::NotAChannelArn,
+            admitted,
+            "case {case:?}: the shared reading of the account field {account:?} answers \
+             {admitted}, which the row's expectation {:?} contradicts",
+            row.answer
+        );
+
+        let channel = arn_of(
+            "aws",
+            "cloudtrail",
+            REGION,
+            account,
+            &format!("channel/{REGISTERED_ID}"),
+        );
+        let parsed =
+            service_com_amazonaws_cloudtraildata_cloudtraildataservice::state::parse_channel_arn(
+                &channel,
+            );
+        assert_eq!(
+            parsed.is_some(),
+            admitted,
+            "case {case:?}: the ARN {channel:?} parses to {parsed:?}, which disagrees with \
+             the shared reading of its account field ({admitted})"
+        );
+        if let Some(parsed) = &parsed {
+            assert_eq!(
+                &parsed.account_id, account,
+                "case {case:?}: the parsed ARN must carry the account field it was written \
+                 with, got {:?}",
+                parsed.account_id
+            );
+        }
+
+        let reply = harness
+            .put(&encoded(&channel), None, &[ev("evt-1", GOOD_EVENT)])
+            .await;
+        match row.answer {
+            AccountAnswer::Served => {
+                assert_eq!(
+                    reply.status, 200,
+                    "case {case:?}: expected the registered channel to be served, got HTTP \
+                     {} with body {}",
+                    reply.status, reply.body
+                );
+                assert_eq!(
+                    reply.error_code(),
+                    "",
+                    "case {case:?}: expected no error code, got body {}",
+                    reply.body
+                );
+            }
+            AccountAnswer::PastTheGrammar => {
+                assert_ne!(
+                    reply.error_code(),
+                    "InvalidChannelARN",
+                    "case {case:?}: a channel ARN of another account is past this grammar, \
+                     got body {}",
+                    reply.body
+                );
+            }
+            AccountAnswer::NotAChannelArn => {
+                assert_eq!(
+                    reply.status, 400,
+                    "case {case:?}: expected HTTP 400, got HTTP {} with body {}",
+                    reply.status, reply.body
+                );
+                assert_eq!(
+                    reply.error_code(),
+                    "InvalidChannelARN",
+                    "case {case:?}: expected error code \"InvalidChannelARN\", got body {}",
+                    reply.body
+                );
+                let stated = message_of(&reply);
+                assert_eq!(
+                    stated, INVALID_CHANNEL_ARN,
+                    "case {case:?}: expected the documented sentence \
+                     {INVALID_CHANNEL_ARN:?}, got {stated:?}"
+                );
+            }
+        }
+    }
+}

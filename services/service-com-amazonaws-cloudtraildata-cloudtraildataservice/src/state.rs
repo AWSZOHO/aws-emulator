@@ -101,9 +101,6 @@ const CHANNEL_ARN_VENDOR: &str = "cloudtrail";
 /// that names a channel.
 const CHANNEL_RESOURCE_PREFIX: &str = "channel/";
 
-/// How many digits an AWS account id is written with.
-const ACCOUNT_ID_DIGITS: usize = 12;
-
 /// The ARN partition this emulator serves, read off an ARN `::engine::emulator_arn`
 /// builds rather than written here as a literal, so the partition a channel ARN is held
 /// to has one source of truth. A reference built in another partition names a resource
@@ -131,20 +128,23 @@ fn is_channel_id(value: &str) -> bool {
 /// Parse a CloudTrail Lake channel ARN, or `None` when `value` is not one.
 ///
 /// A channel ARN is `arn:aws:cloudtrail:<region>:<account-id>:channel/<channel-id>`. The
-/// six fields and the vendor are read through `::service_common::arn`, the ONE ARN parse
-/// the services share, and this reader adds what that parse leaves to the service: the
-/// partition this emulator serves ([`emulator_partition`]), the Region label and the
-/// 12-digit account a regional account-owned resource is addressed by, and a `channel`
-/// resource whose suffix is a channel id ([`is_channel_id`]). Every other `arn:` value —
-/// another partition, another service, another CloudTrail resource type, a missing field,
-/// a resource suffix that is not a channel id — is not a channel ARN.
+/// six fields, the vendor, the Region label and the 12-digit account a regional
+/// account-owned resource is addressed by are all read through `::service_common::arn`,
+/// the ONE ARN parse the services share — the account field through the predicate that
+/// module publishes for exactly that form (`::service_common::arn::is_account_id`), so no
+/// two readers of an account field disagree about what an account id is. What that module
+/// leaves to the service, this reader adds: the partition this emulator serves
+/// ([`emulator_partition`]) and a `channel` resource whose suffix is a channel id
+/// ([`is_channel_id`]). Every other `arn:` value — another partition, another service,
+/// another CloudTrail resource type, a missing field, a resource suffix that is not a
+/// channel id — is not a channel ARN.
 pub fn parse_channel_arn(value: &str) -> Option<ChannelArn> {
     let arn = ::service_common::arn::parse_of(value, CHANNEL_ARN_VENDOR)?;
     if arn.partition != emulator_partition() {
         return None;
     }
     let region = ::service_common::arn::region_of(value, CHANNEL_ARN_VENDOR)?;
-    if arn.account.len() != ACCOUNT_ID_DIGITS || !arn.account.bytes().all(|b| b.is_ascii_digit()) {
+    if !::service_common::arn::is_account_id(arn.account) {
         return None;
     }
     let channel_id = arn.resource.strip_prefix(CHANNEL_RESOURCE_PREFIX)?;
