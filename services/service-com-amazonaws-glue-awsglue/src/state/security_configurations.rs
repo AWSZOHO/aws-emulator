@@ -143,7 +143,7 @@ fn names_a_kms_key(configuration: &EncryptionConfiguration) -> bool {
 pub const DATA_QUALITY_ENCRYPTION_DISABLED: &str = "DISABLED";
 
 /// One usage profile: the job and session parameter set `CreateUsageProfile` registered
-/// under a name, plus the two instants the SERVER stamps on it.
+/// under a name, plus the instants the SERVER stamps on it.
 ///
 /// Every member of the modelled `GetUsageProfileResponse` is held here, plus the create's
 /// `Tags`, which that shape does not carry — so a later read reports the profile the write
@@ -165,8 +165,10 @@ pub struct UsageProfileEntry {
     pub configuration: ProfileConfiguration,
     /// Server-set, written once at create so every later read reports the same instant.
     pub created_on: SystemTime,
-    /// Server-set; moves with every write to this profile.
-    pub last_modified_on: SystemTime,
+    /// Server-set, and UNSET until a write modifies this profile: the create is not a
+    /// modification of the profile it creates, so a profile nothing has updated has no
+    /// last-modified instant and every read of it omits the member.
+    pub last_modified_on: Option<SystemTime>,
     /// The create's `Tags`, which the `GetUsageProfile` response has no member for.
     ///
     /// This is the record the TAGGING operations resolve a usage profile's ARN to, for the
@@ -177,21 +179,34 @@ pub struct UsageProfileEntry {
 
 impl UsageProfileEntry {
     /// Build a stored usage profile from a `CreateUsageProfile` request plus the instant
-    /// the create was served at, which is both its create and its last-modified instant.
+    /// the create was served at, which is its create instant.
+    ///
+    /// The last-modified instant is left UNSET: nothing has modified the profile this write
+    /// brings into being, so a read of it reports when it was created and says nothing about
+    /// a modification. [`Self::apply_update`] is what sets it.
     pub fn from_create_input(input: &CreateUsageProfileInput, now: SystemTime) -> Self {
         Self {
             name: input.name.clone(),
             description: input.description.clone(),
             configuration: input.configuration.clone(),
             created_on: now,
-            last_modified_on: now,
+            last_modified_on: None,
             tags: input.tags.clone().unwrap_or_default(),
         }
     }
 
+    /// The profile's last-modified instant as the modelled `TimestampValue` a read reports,
+    /// or `None` while no write has modified it — the one projection `GetUsageProfile` and
+    /// the listing's `UsageProfileDefinition` both take it through, so the two answers carry
+    /// the member exactly when the other does.
+    pub fn projected_last_modified_on(&self) -> Option<::aws_smithy_types::DateTime> {
+        self.last_modified_on.map(to_date_time)
+    }
+
     /// Rebuild the modelled `UsageProfileDefinition` shape from what is stored, so a listing
     /// reports the same profile the single-profile read reports: its name, the description the
-    /// write carried and the two instants the server stamped on it.
+    /// write carried and the instants the server stamped on it — the last-modified one only
+    /// once a write has modified the profile.
     ///
     /// The shape carries no `Configuration` member, so what a listed profile configures is
     /// reported by `GetUsageProfile` rather than here.
@@ -200,7 +215,7 @@ impl UsageProfileEntry {
             name: Some(self.name.clone()),
             description: self.description.clone(),
             created_on: Some(to_date_time(self.created_on)),
-            last_modified_on: Some(to_date_time(self.last_modified_on)),
+            last_modified_on: self.projected_last_modified_on(),
         }
     }
 
@@ -212,15 +227,16 @@ impl UsageProfileEntry {
     /// only when the request names one.
     ///
     /// [`Self::name`] is the profile's address and [`Self::created_on`] is the create's, so
-    /// neither moves; [`Self::last_modified_on`] moves to `now`, because this write changes
-    /// the profile. [`Self::tags`] are written by the tagging operations and are no member of
-    /// this request.
+    /// neither moves; [`Self::last_modified_on`] is SET to `now`, because this write is what
+    /// modifies the profile — so the member a read reports appears with the first update and
+    /// moves with every later one. [`Self::tags`] are written by the tagging operations and
+    /// are no member of this request.
     pub fn apply_update(&mut self, input: &UpdateUsageProfileInput, now: SystemTime) {
         self.configuration = input.configuration.clone();
         if let Some(description) = input.description.clone() {
             self.description = Some(description);
         }
-        self.last_modified_on = now;
+        self.last_modified_on = Some(now);
     }
 }
 

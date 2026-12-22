@@ -182,13 +182,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every member comes from the store, so a write that named no description reports
         // none, and a configuration map the write sent EMPTY comes back empty while one it
-        // did not send at all stays absent.
+        // did not send at all stays absent. The last-modified instant is reported only once
+        // a write has modified the profile, through the same projection the listing takes.
         Ok(GetUsageProfileOutput {
             name: Some(entry.name.clone()),
             description: entry.description.clone(),
             configuration: Some(entry.configuration.clone()),
             created_on: Some(crate::state::to_date_time(entry.created_on)),
-            last_modified_on: Some(crate::state::to_date_time(entry.last_modified_on)),
+            last_modified_on: entry.projected_last_modified_on(),
         })
     }
 }

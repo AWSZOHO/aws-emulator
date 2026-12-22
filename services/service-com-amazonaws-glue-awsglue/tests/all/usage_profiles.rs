@@ -272,18 +272,19 @@ async fn created_usage_profiles_are_read_back_from_the_store() {
             "case {case}: GetUsageProfile must report no Tags, got {read}"
         );
 
-        // Both server-set instants are stamped, and a profile nothing has updated reports
-        // the same instant for each.
+        // The create stamps the create instant, and nothing has modified this profile yet,
+        // so the read reports when it was created and carries no last-modified instant at
+        // all (`crate::usage_profile_modification_instant` covers that rule over the writes
+        // that set the member).
         let created_on = read.get("CreatedOn").and_then(Value::as_f64);
-        let last_modified_on = read.get("LastModifiedOn").and_then(Value::as_f64);
         assert!(
             created_on.is_some_and(|at| at > 0.0),
             "case {case}: expected a CreatedOn instant, got {read}"
         );
         assert_eq!(
-            created_on, last_modified_on,
-            "case {case}: a profile nothing has updated reports one instant for both \
-             members, got {read}"
+            read.get("LastModifiedOn").filter(|value| !value.is_null()),
+            None,
+            "case {case}: a profile nothing has updated reports no LastModifiedOn, got {read}"
         );
     }
 

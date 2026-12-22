@@ -210,8 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Both instants are the create's, and the configuration is stored exactly as sent,
-        // so a read reports the profile this write recorded.
+        // The create stamps the create instant alone and the configuration is stored exactly
+        // as sent, so a read reports the profile this write recorded — and reports no
+        // last-modified instant, because nothing has modified it yet.
         store.usage_profiles.insert(
             input.name.clone(),
             crate::state::UsageProfileEntry::from_create_input(

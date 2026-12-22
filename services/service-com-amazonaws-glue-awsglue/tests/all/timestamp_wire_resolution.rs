@@ -156,6 +156,27 @@ async fn every_read_path_reports_its_instants_at_millisecond_resolution() {
         .await;
         ok(&router, "CreateWorkflow", &json!({ "Name": &workflow })).await;
         given_usage_profile(&router, &profile, None).await;
+        // A usage profile reports a last-modified instant only once a write has modified it
+        // (`crate::usage_profile_modification_instant`), so the staged profile is updated
+        // here: the read below is of a profile carrying BOTH of this resource's instants.
+        ok(
+            &router,
+            "UpdateUsageProfile",
+            &json!({
+                "Name": &profile,
+                "Configuration": {
+                    "JobConfiguration": {
+                        "numberOfWorkers": {
+                            "DefaultValue": "6",
+                            "MinValue": "1",
+                            "MaxValue": "10",
+                        },
+                        "workerType": { "DefaultValue": "G.1X" },
+                    },
+                },
+            }),
+        )
+        .await;
 
         // Each row is one read path: the member names differ, and so does where the instant
         // sits — on the response itself, inside a nested resource, or on every element of a
