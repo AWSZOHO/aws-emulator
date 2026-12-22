@@ -535,20 +535,23 @@ async fn a_feature_named_twice_in_one_write_holds_the_last_value_named() {
             superseded_values: vec!["scalarvalue"],
         },
         Row {
-            case: "a list value superseded by a scalar value",
+            // A collection-typed feature holds its values in `ValueAsStringList`, so the
+            // list this record settles on is the LAST list named for it — the superseded
+            // list's values are held nowhere, element by element.
+            case: "a list value superseded by another list value",
             via: Via::PutRecord,
             posted: vec![
                 feature(IDENTIFIER_FEATURE, "C6"),
                 feature(EVENT_TIME_FEATURE, EVENT_TIME),
                 list_feature("tags", &["listfirst", "listsecond"]),
-                feature("tags", "scalarvalue"),
+                list_feature("tags", &["listlast"]),
             ],
             identifier: "C6",
             superseded_identifier: None,
             expected: vec![
                 (IDENTIFIER_FEATURE, json!("C6")),
                 (EVENT_TIME_FEATURE, json!(EVENT_TIME)),
-                ("tags", json!("scalarvalue")),
+                ("tags", json!(["listlast"])),
             ],
             superseded_values: vec!["listfirst", "listsecond"],
         },

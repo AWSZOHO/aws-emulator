@@ -22,8 +22,9 @@
 //! * a record naming a feature the group does not declare ([`undefined_features`]), which
 //!   belongs to no column of the group it is written to;
 //! * a value stated in the wrong one of a `FeatureValue`'s two value members
-//!   ([`value_as_string_required`]): `ValueAsString` is "used when your CollectionType is
-//!   None".
+//!   ([`value_member_required`]): `ValueAsString` is "used when your CollectionType is
+//!   None" and `ValueAsStringList` "when your CollectionType is a List, Set, or Vector",
+//!   so EITHER member is the wrong one for a feature the group declares the other way.
 //!
 //! The fourth is NOT the record's own: a value no declared `FeatureType` can parse
 //! ([`unparseable_value`]) is a malformed value in the REQUEST, which fails the whole call
@@ -139,18 +140,67 @@ fn undefined_feature_refusal_declared(
     (!undefined.is_empty()).then(|| undefined_features(&definition.name, &undefined, by))
 }
 
-/// The refusal a write answers for a feature whose value is NOT in `ValueAsString` while
-/// the group declares that feature as holding one value.
+/// Which of a `FeatureValue`'s two value members a feature of a group holds its value in,
+/// as the `CollectionType` the group declared that feature with states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueMember {
+    /// `ValueAsString`: "The value in string format associated with a feature. Used when
+    /// your CollectionType is None" (`FeatureValue$ValueAsString`) — a feature the group
+    /// declares with no `CollectionType`, which holds ONE value.
+    AsString,
+    /// `ValueAsStringList`: "The list of values in string format associated with a feature.
+    /// Used when your CollectionType is a List, Set, or Vector"
+    /// (`FeatureValue$ValueAsStringList`) — a feature the group declares WITH a
+    /// `CollectionType`, which holds a collection of values.
+    AsStringList,
+}
+
+impl ValueMember {
+    /// The member as the model spells it, which is how a refusal names it.
+    #[must_use]
+    pub const fn member_name(self) -> &'static str {
+        match self {
+            Self::AsString => "ValueAsString",
+            Self::AsStringList => "ValueAsStringList",
+        }
+    }
+
+    /// Whether `posted` states its value in THIS member — the one the feature it is stated
+    /// for holds its value in.
+    ///
+    /// A member the request carries states the feature's value however much of it there is:
+    /// a `ValueAsStringList` of no elements is a collection feature holding no value, which
+    /// is not the same as a request stating neither member.
+    fn stated_by(self, posted: &crate::ops::types::FeatureValue) -> bool {
+        match self {
+            Self::AsString => posted.value_as_string.is_some(),
+            Self::AsStringList => posted.value_as_string_list.is_some(),
+        }
+    }
+}
+
+/// The refusal a write answers for a feature whose value is NOT in the value member the
+/// group's declaration of that feature holds its value in.
 ///
 /// "The value in string format associated with a feature. Used when your CollectionType is
-/// None" (`FeatureValue$ValueAsString`), against "Used when your CollectionType is a List,
-/// Set, or Vector" (`FeatureValue$ValueAsStringList`): a feature declared with no
-/// `CollectionType` holds one value, so its value belongs in the first member and a request
-/// stating it anywhere else — in `ValueAsStringList`, or in neither member — states no value
-/// this plane can hold for it. The wording states the member the value has to be in, not the
-/// one a request happened to use.
+/// None" (`FeatureValue$ValueAsString`), against "The list of values in string format
+/// associated with a feature. Used when your CollectionType is a List, Set, or Vector"
+/// (`FeatureValue$ValueAsStringList`): the two members are documented symmetrically, so the
+/// group's declared `CollectionType` for a feature picks exactly ONE of them and a request
+/// stating that feature's value anywhere else — in the other member, or in neither — states
+/// no value this plane can hold for it. The wording states the member the value has to be
+/// in, not the one a request happened to use.
+pub fn value_member_required(member: ValueMember, feature_name: &str) -> String {
+    format!(
+        "Validation Error: {} required for feature [{feature_name}].",
+        member.member_name()
+    )
+}
+
+/// [`value_member_required`] for a feature the group declares with no `CollectionType`,
+/// which holds its one value in `ValueAsString`.
 pub fn value_as_string_required(feature_name: &str) -> String {
-    format!("Validation Error: ValueAsString required for feature [{feature_name}].")
+    value_member_required(ValueMember::AsString, feature_name)
 }
 
 /// The refusal the WHOLE request answers for a value the declared `FeatureType` of the
@@ -301,39 +351,39 @@ pub fn whole_record_refusal(
         }
     }
 
-    scalar_member_refusal_declared(definition, &declared, held)
+    value_member_refusal_declared(definition, &declared, held)
 }
 
-/// The refusal a write answers for a feature the group declares as holding ONE value whose
-/// value the request states anywhere but in `ValueAsString`
-/// ([`value_as_string_required`]), or `None` when every value is in the member its feature
+/// The refusal a write answers for a feature whose value the request states anywhere but in
+/// the value member the group declares that feature as holding its value in
+/// ([`value_member_required`]), or `None` when every value is in the member its feature
 /// holds its value in.
 ///
 /// Read by every write of this data plane, whole-record or partial: the member a value
 /// belongs in is a property of the FEATURE, so a value in the wrong one is refused the same
-/// way whichever call states it. The two features the group's definition fixes hold one
-/// value whatever the schema says — a record identifier is one value and an event time one
-/// timestamp — so the rule holds for them even where no schema was recorded.
-pub fn scalar_member_refusal(
+/// way whichever call states it — and it is refused in BOTH directions, a collection
+/// feature's value stated as one string exactly as a one-value feature's value stated as a
+/// list. The two features the group's definition fixes hold one value whatever the schema
+/// says — a record identifier is one value and an event time one timestamp — so the rule
+/// holds for them even where no schema was recorded.
+pub fn value_member_refusal(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     held: &[&crate::ops::types::FeatureValue],
 ) -> Option<String> {
-    scalar_member_refusal_declared(definition, &definition.features_by_name(), held)
+    value_member_refusal_declared(definition, &definition.features_by_name(), held)
 }
 
-/// [`scalar_member_refusal`] against a schema index already built, so a caller that holds a
+/// [`value_member_refusal`] against a schema index already built, so a caller that holds a
 /// record against several of these rules indexes the group's schema ONCE.
-fn scalar_member_refusal_declared(
+fn value_member_refusal_declared(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     declared: &DeclaredFeatures<'_>,
     held: &[&crate::ops::types::FeatureValue],
 ) -> Option<String> {
-    held.iter()
-        .find(|posted| {
-            posted.value_as_string.is_none()
-                && scalar_feature(definition, declared, &posted.feature_name)
-        })
-        .map(|posted| value_as_string_required(&posted.feature_name))
+    held.iter().find_map(|posted| {
+        let member = declared_value_member(definition, declared, &posted.feature_name)?;
+        (!member.stated_by(posted)).then(|| value_member_required(member, &posted.feature_name))
+    })
 }
 
 /// A feature group's recorded schema, indexed by feature name
@@ -343,20 +393,31 @@ type DeclaredFeatures<'a> = ::std::collections::HashMap<
     &'a ::service_common::feature_store_groups::FeatureDefinitionRecord,
 >;
 
-/// Whether `feature_name` is a feature of `definition` that holds ONE value: a feature the
-/// group's schema declares with no `CollectionType`, and either of the two features the
-/// definition fixes.
-fn scalar_feature(
+/// The value member a feature of `definition` holds its value in, or `None` for a name that
+/// group declares no feature under — a name there is no `CollectionType` for and so nothing
+/// to hold the posted value's member against ([`undefined_feature_refusal`] is the rule such
+/// a name is refused by, and a group whose schema was never recorded declares nothing at
+/// all).
+///
+/// Either of the two features the definition fixes holds ONE value whatever the schema says:
+/// a record identifier is one value and an event time one timestamp. Every other declared
+/// feature takes its member from its `CollectionType` — `ValueAsStringList` for the `List`,
+/// `Set` and `Vector` the model names, `ValueAsString` for a feature declared with none.
+fn declared_value_member(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     declared: &DeclaredFeatures<'_>,
     feature_name: &str,
-) -> bool {
+) -> Option<ValueMember> {
     if feature_name == definition.record_identifier_feature_name
         || feature_name == definition.event_time_feature_name
     {
-        return true;
+        return Some(ValueMember::AsString);
     }
-    declared
-        .get(feature_name)
-        .is_some_and(|declared| declared.collection_type.is_none())
+    declared.get(feature_name).map(|declared| {
+        if declared.collection_type.is_none() {
+            ValueMember::AsString
+        } else {
+            ValueMember::AsStringList
+        }
+    })
 }

@@ -320,14 +320,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The rules every write of this plane reads a posted record by, applied to the
         // features an update posts: a value no declared `FeatureType` can hold is a
-        // malformed value in the request ([`crate::state::unparseable_value`]), and the
-        // value of a feature the group declares as holding one value is in `ValueAsString`
-        // ([`crate::state::scalar_member_refusal`]) — both properties of the FEATURE the
-        // value is stated for, so a partial update is refused exactly as a whole-record
-        // write of the same value is. Which features the record must CARRY is not a rule of
-        // a partial update: "Features that you do not include in the request remain
-        // unchanged", so a feature this call does not name keeps the value the record holds
-        // for it.
+        // malformed value in the request ([`crate::state::unparseable_value`]), and a
+        // feature's value is in the value member the group's declaration of that feature
+        // holds its value in ([`crate::state::value_member_refusal`]) — both properties of
+        // the FEATURE the value is stated for, so a partial update is refused exactly as a
+        // whole-record write of the same value is. Which features the record must CARRY is
+        // not a rule of a partial update: "Features that you do not include in the request
+        // remain unchanged", so a feature this call does not name keeps the value the record
+        // holds for it.
         if let Some(message) = crate::state::unparseable_value(&definition, &input.features) {
             return Err(validation(message));
         }
@@ -347,7 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(validation(message));
         }
-        if let Some(message) = crate::state::scalar_member_refusal(&definition, &posted_features) {
+        if let Some(message) = crate::state::value_member_refusal(&definition, &posted_features) {
             return Err(validation(message));
         }
 
