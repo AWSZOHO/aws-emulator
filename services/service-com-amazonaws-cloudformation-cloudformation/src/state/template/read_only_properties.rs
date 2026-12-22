@@ -329,6 +329,18 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
             crate::state::provisioner::auto_scaling_group_children::AUTOSCALING_SCHEDULED_ACTION,
         read_only: &[SCHEDULED_ACTION_NAME],
     },
+    // `AWS::Logs::LogGroup`: the `Arn` Amazon CloudWatch Logs builds for a group from the
+    // account, the Region and the name CloudFormation created it under, which is the one value
+    // of a group that is not an input — `CreateLogGroup` has no member for it, and a read of the
+    // group ANSWERS it (`LogGroup$arn`). It is the type's one `Fn::GetAtt` attribute
+    // ([`super::published_attribute_names`]), so a template that ROUND-TRIPS a described group
+    // carries it; the declaration is deployed as though it had not, and the ARN every reader
+    // reports is the one that service built. This type's handler IGNORES it, so it carries no
+    // row in [`REFUSED_READ_ONLY_PROPERTIES`].
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioning::logs_resources::LOGS_LOG_GROUP,
+        read_only: &[LOGS_LOG_GROUP_ARN],
+    },
     // `AWS::SQS::Queue`: the two values Amazon SQS computes for a queue — the `QueueUrl` it
     // serves the queue at, which is also this type's primary identifier, and the `Arn` built
     // from it. Neither is a member of `CreateQueue` or `SetQueueAttributes`: a queue's
@@ -414,6 +426,10 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         ],
     },
 ];
+
+/// The one read-only property `AWS::Logs::LogGroup` publishes: the ARN Amazon CloudWatch Logs
+/// builds for the group, which is also the type's one `Fn::GetAtt` attribute.
+const LOGS_LOG_GROUP_ARN: &str = "Arn";
 
 /// The one read-only property the `AWS::SecretsManager::*` types above publish.
 const SECRETSMANAGER_ID: &str = "Id";

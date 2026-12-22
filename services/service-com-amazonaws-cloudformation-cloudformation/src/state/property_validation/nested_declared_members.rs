@@ -86,6 +86,29 @@ pub const NESTED_DECLARED_MEMBERS: &[NestedDeclaredMembers] = &[
         structure: &[crate::state::provisioner::ACCELERATE_CONFIGURATION],
         members: &[ACCELERATION_STATUS],
     },
+    // `AWS::Logs::MetricFilter`'s `MetricTransformations` are `MetricTransformation`
+    // structures, each publishing exactly six members: the metric's name, namespace, value and
+    // unit, the value it publishes for a log event that matched nothing, and the dimensions it
+    // is published with. (The owning API's own `MetricTransformation` takes the same six up to
+    // case and nothing else, so a declaration naming a member beside them names one the
+    // structure does not have.)
+    NestedDeclaredMembers {
+        resource_type: crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER,
+        structure: &[crate::state::provisioning::logs_resources::METRIC_TRANSFORMATIONS],
+        members: crate::state::provisioning::logs_resources::METRIC_TRANSFORMATION_MEMBERS,
+    },
+    // ...and each `Dimension` inside one publishes exactly two: the dimension's name, and the
+    // field of the log event its value is taken from. The pair IS the dimension — the API's own
+    // member is a MAP from the one to the other — so a declaration naming a third member names
+    // one the structure does not have.
+    NestedDeclaredMembers {
+        resource_type: crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER,
+        structure: &[
+            crate::state::provisioning::logs_resources::METRIC_TRANSFORMATIONS,
+            crate::state::provisioning::logs_resources::TRANSFORMATION_DIMENSIONS,
+        ],
+        members: crate::state::provisioning::logs_resources::DIMENSION_MEMBERS,
+    },
 ];
 
 /// The one member an `AccelerateConfiguration` publishes, which is also the member whose value

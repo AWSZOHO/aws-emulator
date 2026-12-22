@@ -1778,10 +1778,28 @@ impl Owner {
             | Self::LambdaLayerVersion
             | Self::LambdaPermission
             | Self::LambdaVersion => Ok(()),
-            // Neither a log stream nor a metric filter is taggable at all, and the tags of a
-            // log group and of an authorizer that already exist are reconciled by no arm here
-            // yet ([`Provisioner::retag`]'s own default), so nothing is asked about them.
-            Self::LogsResource(_) | Self::IotAuthorizer => Ok(()),
+            // Neither a log stream nor a metric filter is taggable at all — and CloudWatch
+            // Logs tags no resource policy — while the tags of a log GROUP that already exists
+            // are reconciled through that service's own `TagResource` and `UntagResource`
+            // ([`logs_resources::retag`]): the create's `tags` map applies to the group it
+            // created and to no group that already exists. The tags of an authorizer that
+            // already exists are reconciled by no arm here yet ([`Provisioner::retag`]'s own
+            // default), so nothing is asked about them.
+            Self::LogsResource(kind) => {
+                // Boxed for the reason [`Self::create`]'s arm records: this `match` carries an
+                // arm per resource type, so its future is as large as its largest arm's.
+                Box::pin(logs_resources::retag(
+                    ctx,
+                    region,
+                    kind,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                ))
+                .await
+            }
+            Self::IotAuthorizer => Ok(()),
             // The tags of a patch baseline that already exists are reconciled by no arm here
             // yet ([`Provisioner::retag`]'s own default), so nothing is asked about them.
             Self::SsmPatchBaseline => Ok(()),

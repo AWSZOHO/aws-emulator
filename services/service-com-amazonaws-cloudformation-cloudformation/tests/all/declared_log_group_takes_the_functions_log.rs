@@ -48,7 +48,7 @@ use crate::stack_declared_function_identity::{
     settled_stack, trust_policy, MANAGED_POLICY_ARN, STATE_ACTIVE,
 };
 use crate::stack_lifecycle::{
-    acknowledging_iam, create_stack, member, output_value, router, ACCOUNT_ID, REGION,
+    acknowledging_iam, create_stack, member, output_value, router, xml_text, ACCOUNT_ID, REGION,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::status;
 
@@ -424,10 +424,13 @@ async fn a_stack_declared_log_group_exists_and_takes_the_declared_functions_log(
             row.retention
         );
 
-        // The tags the declaration asked for plus the stack's own, read through the group's own
+        // The tags the declaration asked for, the stack's own, and the three records
+        // CloudFormation keeps about a resource it provisioned — read through the group's own
         // ARN. The type's published `Arn` carries the trailing `:*` the `LogGroup$arn` member
         // does, which the tagging member's modelled pattern does not admit, so the read uses
-        // the plain form of the same ARN.
+        // the plain form of the same ARN. Those three are AWS's own tags rather than a
+        // caller's, so they travel with the create that made the group
+        // (`logs_metric_filter_declaration_rules.rs` owns that rule).
         let tag_arn = format!("arn:aws:logs:{REGION}:{ACCOUNT_ID}:log-group:{group}");
         let carried = group_tags(&router, case, &tag_arn).await;
         let mut expected: Vec<(String, String)> = row
@@ -436,6 +439,20 @@ async fn a_stack_declared_log_group_exists_and_takes_the_declared_functions_log(
             .chain(std::iter::once(&STACK_TAG))
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect();
+        expected.extend([
+            (
+                "aws:cloudformation:stack-name".to_string(),
+                row.stack.to_string(),
+            ),
+            (
+                "aws:cloudformation:stack-id".to_string(),
+                xml_text(&described, "StackId").unwrap_or_default(),
+            ),
+            (
+                "aws:cloudformation:logical-id".to_string(),
+                GROUP_LOGICAL_ID.to_string(),
+            ),
+        ]);
         expected.sort();
         assert_eq!(
             carried, expected,

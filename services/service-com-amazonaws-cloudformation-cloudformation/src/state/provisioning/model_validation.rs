@@ -301,9 +301,12 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
     },
     // The two Amazon CloudWatch Logs filters a stack declares exist ON a log group, which
     // `PutMetricFilter` and `PutSubscriptionFilter` each declare required and both types
-    // publish "Required: Yes".
+    // publish "Required: Yes". (A metric filter's `FilterPattern` is required of it too, and
+    // is judged by the PRE-DEPLOYMENT stage instead — which stage judges a type's missing
+    // property is a fact of that type
+    // ([`crate::state::property_validation::REQUIRED_PROPERTIES`]).)
     RequiredProperties {
-        resource_type: "AWS::Logs::MetricFilter",
+        resource_type: crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER,
         required: &["LogGroupName"],
     },
     RequiredProperties {

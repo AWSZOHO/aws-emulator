@@ -235,6 +235,34 @@ async fn failure_reasons(router: &MultiServiceRouter, stack: &str) -> Vec<String
         .collect()
 }
 
+/// The logical id every template here declares its log group under, which one of the three
+/// records CloudFormation keeps about a resource it provisioned carries.
+const GROUP_LOGICAL_ID: &str = "Group";
+
+/// The three records CloudFormation keeps about a resource it provisioned, as the resource
+/// carries them: the stack's name, the stack's id as the describe reports it, and the logical
+/// id the template declared the resource under.
+fn stack_provenance_tags(
+    described: &str,
+    stack: &str,
+    logical_id: &str,
+) -> Vec<(String, String)> {
+    vec![
+        (
+            "aws:cloudformation:stack-name".to_string(),
+            stack.to_string(),
+        ),
+        (
+            "aws:cloudformation:stack-id".to_string(),
+            xml_text(described, "StackId").unwrap_or_default(),
+        ),
+        (
+            "aws:cloudformation:logical-id".to_string(),
+            logical_id.to_string(),
+        ),
+    ]
+}
+
 /// One row of the table: a template, and what the rule says must then be in the two owning
 /// services.
 struct Row {
@@ -253,8 +281,9 @@ struct Row {
     class: &'static str,
     /// The authorizer's name and the members AWS IoT must report for it.
     authorizer: (&'static str, Value),
-    /// The tags the group must carry: the declaration's own plus the stack's, and never a key
-    /// in AWS's reserved namespace.
+    /// The tags the group's DECLARATION asks for, plus the stack's own: the set it must carry
+    /// beside the three records CloudFormation keeps about a resource it provisioned, which
+    /// every row is held to ([`stack_provenance_tags`]).
     tags: &'static [(&'static str, &'static str)],
 }
 
@@ -503,8 +532,10 @@ async fn a_stack_provisions_the_logs_and_iot_resources_it_declares() {
         // The group's tags, read through its own ARN. The type's published `Arn` carries the
         // trailing `:*` the `LogGroup$arn` member does, which the tagging member's modelled
         // pattern (`AmazonResourceName`, `^[\w+=/:,.@-]*$`) does not admit, so the read uses
-        // the plain form of the same ARN: the tags it answers are the declaration's own plus
-        // the stack's, and nothing in AWS's reserved namespace.
+        // the plain form of the same ARN: the tags it answers are the declaration's own, the
+        // stack's, and the three records CloudFormation keeps about a resource it provisioned
+        // — which are AWS's own tags rather than a caller's, so they travel with the create
+        // that made the group (`logs_metric_filter_declaration_rules.rs` owns that rule).
         let group_arn = output(&body, "GroupArn")
             .unwrap_or_else(|| panic!("case {case:?}: the stack published no group ARN"));
         assert_eq!(
@@ -514,11 +545,13 @@ async fn a_stack_provisions_the_logs_and_iot_resources_it_declares() {
         );
         let tag_arn = format!("arn:aws:logs:{REGION}:{ACCOUNT_ID}:log-group:{group_name}");
         let tags = group_tags(&router, case, &tag_arn).await;
-        let expected: Vec<(String, String)> = row
+        let mut expected: Vec<(String, String)> = row
             .tags
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect();
+        expected.extend(stack_provenance_tags(&body, row.stack, GROUP_LOGICAL_ID));
+        expected.sort();
         assert_eq!(
             tags, expected,
             "case {case:?}: expected the group to carry {expected:?} through the ARN \

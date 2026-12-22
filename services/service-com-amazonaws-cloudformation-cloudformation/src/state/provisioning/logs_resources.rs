@@ -80,14 +80,11 @@
 //! group now declared and the one it replaced is taken out of the group it was in
 //! ([`replace_in_another_group`]) — rather than reported as a change nothing applied.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use super::{
-    applicable_tags, call_json_rpc, Created, Readiness, Refusal, Removal, AWS_JSON_1_1,
-};
-use crate::state::provisioner::tags_of;
+use super::{call_json_rpc, storable_tags, Created, Readiness, Refusal, Removal, AWS_JSON_1_1};
 use crate::state::StoredResource;
 
 /// The resource types this module provisions.
@@ -117,6 +114,22 @@ const NOT_IMPLEMENTED: &str = "NotImplemented";
 
 /// The code a refusal carries for a declaration that states none of a required property.
 const MISSING_PROPERTY: &str = "InvalidRequest";
+
+/// The code a refusal of the REQUEST ITSELF carries — one this provider raised before it made
+/// any call, which is the class a refused request falls in ([`super::handler_error_code`]).
+const INVALID_REQUEST: &str = "InvalidRequest";
+
+/// The member a filter put carries the filter's name on, as that call's own model spells it
+/// (`PutMetricFilter$filterName` and `PutSubscriptionFilter$filterName`, both targeting
+/// `FilterName`, `@length` 1..512, `@pattern ^[^:*]*$`).
+const FILTER_NAME_MEMBER: &str = "filterName";
+
+/// The expression that member's value must match, as the request validator STATES it: the
+/// class without the anchors it does not quote.
+const FILTER_NAME_PATTERN: &str = "[^:*]*";
+
+/// The characters that expression excludes — a colon and a star, anywhere in the name.
+const FILTER_NAME_EXCLUDES: [char; 2] = [':', '*'];
 
 /// Which of the three types one resource is.
 ///
@@ -184,13 +197,51 @@ const LOG_STREAM_PROPERTIES: &[&str] = &["LogGroupName", "LogStreamName"];
 
 /// Every property `AWS::Logs::MetricFilter` publishes, each a member of `PutMetricFilter`
 /// under the same name up to case.
-const METRIC_FILTER_PROPERTIES: &[&str] = &[
+///
+/// Visible to the whole of this service's state module because the PRE-DEPLOYMENT stage holds
+/// a declaration of this type to the same set
+/// ([`crate::state::property_validation::declared_properties`]): the properties the type HAS
+/// are the properties this provider applies, so the two cannot drift.
+pub(in crate::state) const METRIC_FILTER_PROPERTIES: &[&str] = &[
     "ApplyOnTransformedLogs",
     "FilterName",
-    "FilterPattern",
+    METRIC_FILTER_PATTERN,
     "LogGroupName",
-    "MetricTransformations",
+    METRIC_TRANSFORMATIONS,
 ];
+
+/// The property stating WHAT the filter matches, which is `PutMetricFilter`'s own
+/// `filterPattern` member — "a filter pattern for extracting metric data out of ingested log
+/// events" — and a property the type publishes "Required: Yes".
+pub(in crate::state) const METRIC_FILTER_PATTERN: &str = "FilterPattern";
+
+/// The property carrying the transformations the filter publishes its matches as, which is
+/// `PutMetricFilter`'s own `metricTransformations` list.
+pub(in crate::state) const METRIC_TRANSFORMATIONS: &str = "MetricTransformations";
+
+/// Every member one `MetricTransformation` publishes, each a member of the API's own
+/// `MetricTransformation` shape up to case except [`TRANSFORMATION_DIMENSIONS`], which the
+/// template writes as a `[{Key, Value}]` list against the map that shape takes
+/// ([`metric_transformations`] carries them onto the call).
+pub(in crate::state) const METRIC_TRANSFORMATION_MEMBERS: &[&str] = &[
+    "DefaultValue",
+    TRANSFORMATION_DIMENSIONS,
+    "MetricName",
+    "MetricNamespace",
+    "MetricValue",
+    "Unit",
+];
+
+/// The member of a transformation carrying the dimensions its metric is published with.
+pub(in crate::state) const TRANSFORMATION_DIMENSIONS: &str = "Dimensions";
+
+/// Every member one `Dimension` of a transformation publishes: the dimension's name, and the
+/// field of the log event its value is taken from ([`declared_dimensions`] reads the pair).
+pub(in crate::state) const DIMENSION_MEMBERS: &[&str] = &[DIMENSION_KEY, DIMENSION_VALUE];
+
+/// The two members that pair is spelled with.
+const DIMENSION_KEY: &str = "Key";
+const DIMENSION_VALUE: &str = "Value";
 
 /// Every property `AWS::Logs::SubscriptionFilter` publishes, each a member of
 /// `PutSubscriptionFilter` under the same name up to case
@@ -230,6 +281,15 @@ const RESOURCE_POLICY_PROPERTIES: &[&str] = &[POLICY_DOCUMENT, POLICY_NAME];
 /// `CreateLogGroup` and `CreateLogStream` refuse a second create themselves
 /// (`ResourceAlreadyExistsException`), which is the refusal this one states in CloudFormation's
 /// own words.
+///
+/// A probe the owning service REFUSES establishes nothing about whether the resource is
+/// already there, so it does not stand in for the create: the put is sent, and what the
+/// resource reports is that service's answer to the CALL THAT CREATES IT — the one the
+/// declaration describes — rather than a refusal of a read, which is addressed by members of
+/// its own (`filterNamePrefix` against the `filterName` the put carries).
+///
+/// The REQUEST each of these calls would carry is validated FIRST ([`refused_request`]),
+/// before the probe and before anything is sent.
 pub(super) async fn create(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -237,9 +297,14 @@ pub(super) async fn create(
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
+    if let Some(refusal) = refused_request(kind, resource) {
+        return Err(refusal);
+    }
     if create_is_an_upsert(kind)
         && actual_configuration(ctx, region, kind, resource)
-            .await?
+            .await
+            .ok()
+            .flatten()
             .is_some()
     {
         return Err(crate::state::provisioner::already_in_use(resource));
@@ -260,6 +325,43 @@ pub(super) async fn create(
             put_resource_policy(ctx, region, resource, &resource.properties).await
         }
     }
+}
+
+/// Whether the REQUEST the provider of `kind` would build for `resource` is one it refuses
+/// before it reaches the owning service, and the sentence it raises for it.
+///
+/// A provider builds its call's request through its SDK, which holds every member to the
+/// constraints that call's model declares: a value outside one is raised WHERE THE REQUEST IS
+/// BUILT and no call is made at all. So there is no answer of the owning service to report, no
+/// status and no request id to quote beside it, and the resource fails carrying that
+/// validator's own envelope and clause — the value it rejected, the MEMBER of the call it was
+/// built onto, and the requirement it missed. (The owning service's OWN validator refuses the
+/// same value with the same clause and no value in it, which is what a client calling that
+/// service directly reads; the value is quoted by the validator that holds the request here.)
+///
+/// The one member these providers build from a value the TEMPLATE chooses and the call's model
+/// constrains is a filter's NAME: `PutMetricFilter` and `PutSubscriptionFilter` each carry it
+/// on `filterName` ([`FILTER_NAME_MEMBER`]), whose class excludes the two characters
+/// [`FILTER_NAME_EXCLUDES`] names anywhere in the value. Every other member of those requests
+/// is either a document the owning service alone can judge or a value CloudFormation itself
+/// decided.
+fn refused_request(kind: Kind, resource: &StoredResource) -> Option<Refusal> {
+    match kind {
+        Kind::MetricFilter | Kind::SubscriptionFilter => (),
+        Kind::LogGroup | Kind::LogStream | Kind::ResourcePolicy => return None,
+    }
+    let name = resource.physical_resource_id.as_str();
+    if !name.contains(FILTER_NAME_EXCLUDES) {
+        return None;
+    }
+    Some(Refusal {
+        code: INVALID_REQUEST.to_string(),
+        message: format!(
+            "1 validation error detected: Value '{name}' at '{FILTER_NAME_MEMBER}' failed to \
+             satisfy constraint: Member must satisfy regular expression pattern: \
+             {FILTER_NAME_PATTERN}"
+        ),
+    })
 }
 
 /// Whether the call that creates a resource of `kind` is an UPSERT — one documented to create
@@ -362,11 +464,15 @@ async fn create_log_group(
         );
     }
     // The group carries the tags its declaration asks for plus the ones CloudFormation gives
-    // the resource, as `CreateLogGroup`'s own `tags` map — less the keys in AWS's reserved
-    // namespace, which this service documents as its own ("Do not use the `aws:` prefix in
-    // your tag names or values because it is reserved for Amazon Web Services use") and
-    // refuses on every tagging call a caller makes.
-    let tags = applicable_tags(&tags_of(&resource.properties, propagated));
+    // the resource, as `CreateLogGroup`'s own `tags` map — the three records CloudFormation
+    // keeps about a resource it provisioned among them ([`super::is_stack_provenance_tag`]).
+    // Those three sit in the namespace this service documents as AWS's own ("Do not use the
+    // `aws:` prefix in your tag names or values because it is reserved for Amazon Web Services
+    // use"), and that is exactly why they travel: the namespace is refused to a CALLER, on the
+    // tagging calls that take a caller's own tag set (`TagResource`, `TagLogGroup`), while
+    // these are CloudFormation's to set and the create this provider makes is the request they
+    // are set through. Every OTHER reserved key is left off ([`super::storable_tags`]).
+    let tags = storable_tags(&resource.properties, propagated);
     if !tags.is_empty() {
         request.insert(
             "tags".to_string(),
@@ -608,7 +714,7 @@ async fn put_metric_filter(
 /// sent, so that service's own validation judges the transformation it would judge for a
 /// client's own call.
 fn metric_transformations(properties: &Value) -> Value {
-    let declared = match properties.get("MetricTransformations") {
+    let declared = match properties.get(METRIC_TRANSFORMATIONS) {
         Some(Value::Array(transformations)) => transformations.clone(),
         Some(Value::Null) | None => Vec::new(),
         Some(one) => vec![one.clone()],
@@ -647,12 +753,15 @@ fn metric_transformations(properties: &Value) -> Value {
 /// list the template writes it as — or from a map, which is what the API itself takes, so a
 /// declaration written that way travels as it is.
 fn declared_dimensions(transformation: &Value) -> Option<Value> {
-    match transformation.get("Dimensions")? {
+    match transformation.get(TRANSFORMATION_DIMENSIONS)? {
         Value::Array(dimensions) => {
             let mut carried = Map::new();
             for dimension in dimensions {
-                let key = dimension.get("Key").and_then(Value::as_str)?;
-                let value = dimension.get("Value").and_then(Value::as_str).unwrap_or("");
+                let key = dimension.get(DIMENSION_KEY).and_then(Value::as_str)?;
+                let value = dimension
+                    .get(DIMENSION_VALUE)
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 carried.insert(key.to_string(), Value::String(value.to_string()));
             }
             Some(Value::Object(carried))
@@ -680,6 +789,127 @@ pub(super) fn ready() -> Readiness {
 /// reports no state a removed one is still being deleted in.
 pub(super) fn removal() -> Removal {
     Removal::Gone
+}
+
+/// Bring the tag set of a log group that ALREADY EXISTS into line with what the deployment now
+/// asks for, through that service's own `TagResource` and `UntagResource`.
+///
+/// `CreateLogGroup`'s `tags` member applies to the group that call creates and to no group
+/// that already exists, and none of the calls that change a group carries a tag — so this is
+/// where the set a group is to end up carrying is reconciled: a stack that re-states its own
+/// `Tags` differently, or one whose STACK-level tags moved, is a change to every resource it
+/// propagates them to.
+///
+/// What those two calls take is a CALLER's tag set, and this service refuses the reserved
+/// namespace on both of them ("Do not use the `aws:` prefix in your tag names or values") — so
+/// the three records CloudFormation keeps about a resource it provisioned are neither sent nor
+/// taken away here: they travelled with the create, they are the same three for every
+/// deployment of the same logical resource of the same stack, and nothing a later deployment
+/// asks for moves them.
+///
+/// Only the keys CLOUDFORMATION itself gave the group before this deployment may be taken away
+/// (`applied_before`): a key put on the group through that service's own tagging call is
+/// nobody's to remove here. The set in force is read from that service rather than from the
+/// stack's record, so what the group ends up carrying is the declared set whatever else
+/// touched it; a group that service no longer holds has no tag set to reconcile.
+///
+/// A stream, a metric filter and a subscription filter are not taggable at all, and CloudWatch
+/// Logs tags no resource policy, so none of them has a tag set to bring into line.
+pub(super) async fn retag(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &BTreeSet<String>,
+) -> Result<(), Refusal> {
+    if kind != Kind::LogGroup {
+        return Ok(());
+    }
+    let arn = log_group_arn(region, &resource.physical_resource_id);
+    let Some(held) = listed_tags(ctx, region, &arn).await? else {
+        return Ok(());
+    };
+    let wanted = storable_tags(declared, propagated);
+    let added: Vec<(String, String)> = wanted
+        .iter()
+        .filter(|(key, value)| {
+            !super::is_reserved_tag_key(key) && held.get(key) != Some(value)
+        })
+        .cloned()
+        .collect();
+    let removed: Vec<String> = held
+        .keys()
+        .filter(|key| {
+            !super::is_reserved_tag_key(key)
+                && applied_before.contains(*key)
+                && !wanted.iter().any(|(wanted, _)| wanted == *key)
+        })
+        .cloned()
+        .collect();
+    if !added.is_empty() {
+        let request = serde_json::json!({
+            "resourceArn": arn.clone(),
+            "tags": added
+                .into_iter()
+                .map(|(key, value)| (key, Value::String(value)))
+                .collect::<Map<String, Value>>(),
+        });
+        call_logs(ctx, region, kind, "TagResource", &request).await?;
+    }
+    if !removed.is_empty() {
+        let request = serde_json::json!({
+            "resourceArn": arn,
+            "tagKeys": removed,
+        });
+        call_logs(ctx, region, kind, "UntagResource", &request).await?;
+    }
+    Ok(())
+}
+
+/// The ARN that service addresses one log group by on its tagging calls:
+/// "`arn:aws:logs:Region:account-id:log-group:log-group-name`"
+/// (`TagResource$resourceArn`), which is this emulator's own ARN for the resource.
+fn log_group_arn(region: &str, name: &str) -> String {
+    ::emulator_server::emulator_arn("logs", region, &format!("log-group:{name}"))
+}
+
+/// The tag set CloudWatch Logs holds for the resource `arn` names, read with its own
+/// `ListTagsForResource` — "the list of tags associated with the requested resource" — or
+/// `None` for a resource that service no longer holds, which has no tag set to reconcile.
+async fn listed_tags(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    arn: &str,
+) -> Result<Option<BTreeMap<String, String>>, Refusal> {
+    let request = serde_json::json!({"resourceArn": arn});
+    let answer = match call_logs(
+        ctx,
+        region,
+        Kind::LogGroup,
+        "ListTagsForResource",
+        &request,
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(refusal) if refusal.code == NOT_FOUND => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    Ok(Some(
+        answer
+            .get("tags")
+            .and_then(Value::as_object)
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(|(key, value)| {
+                        Some((key.clone(), value.as_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    ))
 }
 
 /// Apply a CHANGED declaration to the resource the stack already has, through the owning

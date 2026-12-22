@@ -161,6 +161,17 @@ pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
         resource_type: "AWS::Logs::LogStream",
         declared: &["LogGroupName", "LogStreamName"],
     },
+    // `AWS::Logs::MetricFilter`: the `PutMetricFilter` members the type passes straight through
+    // under the same names up to case — the group the filter is on, the filter's own name, the
+    // pattern it matches, the transformations it publishes its matches as, and whether it reads
+    // the transformed events — and nothing else: the type publishes no `Tags` property at all,
+    // CloudWatch Logs tagging a log group and a destination rather than a filter. The set is
+    // the one the deployment applies ([`crate::state::provisioning::logs_resources`]), so what a
+    // declaration may carry cannot drift from what the provider carries onto the call.
+    DeclaredProperties {
+        resource_type: crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER,
+        declared: crate::state::provisioning::logs_resources::METRIC_FILTER_PROPERTIES,
+    },
     // `AWS::SecretsManager::Secret`: the secret's own configuration — the two alternative
     // forms its value is stated in (`SecretString`, `GenerateSecretString`), the `Name`
     // CloudFormation may generate, the `Description` and `KmsKeyId` `CreateSecret` takes under

@@ -270,6 +270,31 @@ pub const NESTED_REQUIRED_MEMBERS: &[NestedRequiredMembers] = &[
         list: true,
         required: &["Name", "Value"],
     },
+    // An `AWS::Logs::MetricFilter`'s `MetricTransformations` are the metrics the filter
+    // publishes its matches as, each a `MetricTransformation`
+    // (`smithy_query(shape="MetricTransformation")` of the `cloudwatchlogs` model), which
+    // declares the metric's `MetricName`, its `MetricNamespace` and the `MetricValue` each
+    // match publishes required — and the type publishes all three with "Required: Yes": a
+    // transformation stating one of them names no metric the filter could ever publish to.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER,
+        structure: &[crate::state::provisioning::logs_resources::METRIC_TRANSFORMATIONS],
+        list: true,
+        required: &["MetricName", "MetricNamespace", "MetricValue"],
+    },
+    // ...and each `Dimension` one of them publishes its metric with is the dimension's name
+    // and the field of the log event its value is taken from, both required: the API's own
+    // member is a MAP from the one to the other, so an entry stating either alone is half of a
+    // pair that cannot be carried.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER,
+        structure: &[
+            crate::state::provisioning::logs_resources::METRIC_TRANSFORMATIONS,
+            crate::state::provisioning::logs_resources::TRANSFORMATION_DIMENSIONS,
+        ],
+        list: true,
+        required: crate::state::provisioning::logs_resources::DIMENSION_MEMBERS,
+    },
     // An alarm's `ActionConfiguration` carries "settings that change the content of the
     // notifications and events that an alarm sends", whose one member is the
     // `AlarmTagsPropagation` that "includes the alarm's tags in the notifications that the alarm

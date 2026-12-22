@@ -328,8 +328,12 @@ async fn a_replaced_metric_filter_reports_the_delete_and_create_of_every_attempt
              {reported:?}"
         );
         if !row.creatable {
-            // ...and the create that failed reports the refusal as the exception its provider
-            // raises for a refused request, which is the class such a failure falls in.
+            // ...and the create that failed reports the refusal of the REQUEST as the validator
+            // that holds a request to the constraints its call's model declares words it: the
+            // value it rejected, the member of the call it was built onto and the expression
+            // that member admits, under the class such a failure falls in. Nothing was asked of
+            // the owning service — the request never reached it
+            // (`logs_metric_filter_declaration_rules.rs` owns that rule).
             let reason =
                 resource_event_reason(&router, row.stack, FILTER, "CREATE_FAILED").await;
             let (quoted, class) = quoted_and_class(case, &reason);
@@ -337,9 +341,14 @@ async fn a_replaced_metric_filter_reports_the_delete_and_create_of_every_attempt
                 class, INVALID_REQUEST,
                 "case {case:?}: expected the {INVALID_REQUEST} class, got {class:?} in {reason:?}"
             );
-            assert!(
-                quoted.starts_with("Invalid request provided: AWS::Logs::MetricFilter"),
-                "case {case:?}: expected the provider's own exception for the refused request, \
+            let expected = format!(
+                "1 validation error detected: Value '{INVALID_FILTER_NAME}' at 'filterName' \
+                 failed to satisfy constraint: Member must satisfy regular expression pattern: \
+                 [^:*]*"
+            );
+            assert_eq!(
+                quoted, expected,
+                "case {case:?}: expected the refused request to be reported as {expected:?}, \
                  got {quoted:?}"
             );
         }

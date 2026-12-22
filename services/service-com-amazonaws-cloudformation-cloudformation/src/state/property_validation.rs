@@ -67,7 +67,12 @@
 //!   ([`ranged_properties::RANGED_PROPERTIES`]), which is the schema validator's own
 //!   `#/<member>: <value> is not less or equal to <maximum>`
 //!   ([`ranged_properties::maximum_failure_reason`]) and its counterpart for the other end of
-//!   the range ([`ranged_properties::minimum_failure_reason`]).
+//!   the range ([`ranged_properties::minimum_failure_reason`]);
+//! * a LIST-valued member whose type's REGISTRY SCHEMA states the most items it may hold,
+//!   carrying more than that, over the rows this emulator holds
+//!   ([`counted_members::COUNTED_MEMBERS`]), which is that same validator's
+//!   `#/<member>: expected maximum item count: <maximum>, found: <count>`
+//!   ([`counted_members::maximum_item_count_reason`]).
 //!
 //! A resource is judged in that order, because a property that is not there has no value to
 //! hold to a set, a member the type does not have has no set to hold one to and a value of the
@@ -168,6 +173,10 @@ pub mod patterned_properties;
 /// How LONG a property's value may be, which is the question its schema's `minLength` and
 /// `maxLength` make decidable about that value.
 pub mod bounded_properties;
+
+/// How MANY items a list-valued member may hold, which is the question its schema's `maxItems`
+/// makes decidable about that list.
+pub mod counted_members;
 
 /// How the one question both catalogues below ask — the TYPE a property's value has to have —
 /// is worded, and how the type a value IS is named in it.
@@ -383,6 +392,18 @@ pub struct RequiredProperties {
 /// row, whatever that reference publishes, and is deployed as written so that API's refusal
 /// reaches the resource's own failed event — see the module docs.
 pub const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
+    // `AWS::Logs::MetricFilter`: a metric filter IS the pattern it extracts its metric data
+    // from, so `FilterPattern` is published "Required: Yes" and is the member
+    // `PutMetricFilter` declares required beside the group the filter is on. It is judged
+    // HERE, before anything is provisioned, which is where the recorded deployment of a
+    // declaration stating none reports it — the log group the filter names is left to the
+    // PROVIDER's own model validation, which is where the recorded deployment of a
+    // declaration stating no group reports that one
+    // ([`super::provisioning::model_validation`]).
+    RequiredProperties {
+        resource_type: crate::state::provisioning::logs_resources::LOGS_METRIC_FILTER,
+        required: &[crate::state::provisioning::logs_resources::METRIC_FILTER_PATTERN],
+    },
     // `AWS::Pipes::Pipe`: `CreatePipe` declares `Source`, `Target` and `RoleArn` required
     // beside the `Name` CloudFormation generates, so a pipe cannot be created without the
     // source it reads, the target it delivers to and the role it acts as.
@@ -859,6 +880,7 @@ fn resource_failures(resource: &StoredResource) -> Vec<PropertyFailure> {
     [
         enum_properties::values_outside_their_enums(resource),
         bounded_properties::values_outside_their_lengths(resource),
+        counted_members::lists_past_their_item_counts(resource),
         patterned_properties::values_outside_their_patterns(resource),
         ranged_properties::values_outside_their_ranges(resource),
     ]
