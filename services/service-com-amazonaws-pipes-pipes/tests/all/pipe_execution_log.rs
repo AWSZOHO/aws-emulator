@@ -8,8 +8,9 @@
 //! The RULE asserted over the table below: a RUNNING pipe writes, for every execution it
 //! takes, the records its configured `Level` admits to the destination its
 //! `LogConfiguration` names — `OFF` none, `ERROR` only the failures, `INFO` those plus the
-//! execution's own start and verdict, `TRACE` those plus a record per stage the execution
-//! reached — each naming the executing pipe in `resourceArn`, sharing one `executionId`
+//! execution's own start and verdict AND the entry and success of each stage it reached,
+//! `TRACE` every record of all — each naming the executing pipe in `resourceArn`, sharing one
+//! `executionId`
 //! across the records of one execution and reporting its own `logLevel`, and carrying what
 //! the stage was handed in its own `payload` field exactly when `IncludeExecutionData`
 //! contains `ALL`. An execution that never happened leaves no record, and a destination the
@@ -21,9 +22,10 @@
 //! group's streams lets it write nothing.
 //!
 //! A record per STAGE is a record per stage the execution HANDS A BATCH TO — the enrichment
-//! and the target; what the source poll took is the `ExecutionStarted` record's own payload,
-//! and a stage that failed the execution is named by its failure record whichever stage it
-//! was.
+//! and the target — and it is named FOR that stage and what became of it
+//! (`TargetStageEntered`, `TargetStageSucceeded`, `TargetStageFailed`); what the source poll
+//! took is the `ExecutionStarted` record's own payload, and a stage that failed the execution
+//! is named by its failure record whichever stage it was.
 //!
 //! The rows differ along what the rule generalises over — the configured level, whether the
 //! execution data was asked for, whether the execution SUCCEEDS or its target stage fails,
@@ -41,8 +43,16 @@
 //! rest: the refusal belongs to that service, so the record names which service refused the
 //! pipe's call, with what status, under which class and request id, over which resource and
 //! in whose words.
+//!
+//! The third table ([`the_bucket_holds_for`]) is about the AMAZON S3 destination, with the
+//! object store mounted beside the rest: `Level` "applies to all log destinations for the
+//! pipe", so the very records the group receives are DELIVERED into the bucket
+//! `S3LogDestination` names as gzipped newline-delimited JSON, under
+//! `<Prefix>/AWSLogs/<account-id>/PipesLogs/<region>/<pipe-name>/` with keys ending
+//! `.log.gz`.
 
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -74,9 +84,12 @@ const REFUSAL_BUDGET: Duration = Duration::from_secs(150);
 const EXECUTION_STARTED: &str = "ExecutionStarted";
 const EXECUTION_SUCCEEDED: &str = "ExecutionSucceeded";
 const EXECUTION_FAILED: &str = "ExecutionFailed";
-const EXECUTION_STAGE_STARTED: &str = "ExecutionStageStarted";
-const EXECUTION_STAGE_SUCCEEDED: &str = "ExecutionStageSucceeded";
-const EXECUTION_STAGE_FAILED: &str = "ExecutionStageFailed";
+/// The kinds a record about ONE STAGE of an execution takes, named for that stage and what
+/// became of it. The rows below configure no enrichment, so the stage they drive is the
+/// TARGET.
+const TARGET_STAGE_ENTERED: &str = "TargetStageEntered";
+const TARGET_STAGE_SUCCEEDED: &str = "TargetStageSucceeded";
+const TARGET_STAGE_FAILED: &str = "TargetStageFailed";
 /// The kinds that report the INVOCATION a stage made being refused by the service it was
 /// made to, one per stage that makes one.
 const ENRICHMENT_INVOCATION_FAILED: &str = "EnrichmentInvocationFailed";
@@ -84,9 +97,9 @@ const TARGET_INVOCATION_FAILED: &str = "TargetInvocationFailed";
 
 /// Pipes, plus every service this rule is observed through, on ONE engine — the shape
 /// `core/router/src/lib.rs` mounts them in: the source and target queues, the IAM role the
-/// stages act as, the CloudWatch Logs group the records are read back from, and the Step
+/// stages act as, the CloudWatch Logs group the records are read back from, the Step
 /// Functions state machine the rows about a REFUSED INVOCATION name as a pipe's enrichment
-/// or target.
+/// or target, and the Amazon S3 bucket the rows about the OBJECT destination read back.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -110,6 +123,9 @@ fn emulator() -> MultiServiceRouter {
     router.register_service(
         service_com_amazonaws_sfn_awsstepfunctions::EmulatedService::new(Arc::clone(&engine)),
     );
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
     router
 }
 
@@ -250,6 +266,32 @@ enum LogGrant {
     /// Every stream of ANOTHER group of the same account: a grant that does not reach the
     /// destination this pipe names.
     AnotherGroupsStreams,
+}
+
+/// The record levels a pipe configured at `level` admits — `LogLevel`'s values ordered by the
+/// detail each carries, a record being written when its own level is no finer than the pipe's.
+///
+/// `OFF` admits none, which is why it carries no entry of its own.
+fn admitted_levels(level: &str) -> &'static [&'static str] {
+    match level {
+        "TRACE" => &["ERROR", "INFO", "TRACE"],
+        "INFO" => &["ERROR", "INFO"],
+        "ERROR" => &["ERROR"],
+        _ => &[],
+    }
+}
+
+/// The level one record KIND is written at: a failure is an `ERROR` record, and everything
+/// else an execution reports about itself — its start, its verdict, and the entry and success
+/// of each stage it reached — is an `INFO` one.
+fn level_of(kind: &str) -> &'static str {
+    match kind {
+        EXECUTION_FAILED
+        | TARGET_STAGE_FAILED
+        | ENRICHMENT_INVOCATION_FAILED
+        | TARGET_INVOCATION_FAILED => "ERROR",
+        _ => "INFO",
+    }
 }
 
 /// One row of the table: how the pipe is configured to log, and what the group then holds.
@@ -471,16 +513,31 @@ async fn the_rule_holds_for(row: Row) {
                 row.case
             );
         }
-        // The finest level the configuration admits is one the records actually carry: a
-        // TRACE pipe writes TRACE records, and an ERROR pipe writes ERROR ones.
-        let finest = match row.level {
-            "TRACE" => "TRACE",
-            "INFO" => "INFO",
-            _ => "ERROR",
-        };
+        // Every record reports its OWN level — the one its KIND is written at — and that
+        // level is one the configuration admits: a pipe writes no record finer than its
+        // configured `Level`, which is what the level governing its destinations means.
+        let admitted = admitted_levels(row.level);
+        for record in &held {
+            let kind = record["messageType"].as_str().unwrap_or_default();
+            let level = record["logLevel"].as_str().unwrap_or_default();
+            assert_eq!(
+                level,
+                level_of(kind),
+                "case {:?}: expected a {kind} record at {}, got {record}",
+                row.case,
+                level_of(kind)
+            );
+            assert!(
+                admitted.contains(&level),
+                "case {:?}: expected every record at a level {} admits ({admitted:?}), got \
+                 {record}",
+                row.case,
+                row.level
+            );
+        }
         assert!(
-            levels.contains(finest),
-            "case {:?}: expected a record at the configured level {finest}, got {levels:?}",
+            !levels.is_empty(),
+            "case {:?}: expected the records to report their own level, got {held:?}",
             row.case
         );
 
@@ -573,18 +630,19 @@ async fn a_trace_pipe_asking_for_the_execution_data_logs_every_stage_with_the_pa
         may_deliver: true,
         expect: &[
             EXECUTION_STARTED,
-            EXECUTION_STAGE_STARTED,
-            EXECUTION_STAGE_SUCCEEDED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
-        forbid: &[EXECUTION_STAGE_FAILED, EXECUTION_FAILED],
+        forbid: &[TARGET_STAGE_FAILED, EXECUTION_FAILED],
     })
     .await;
 }
 
-/// One level coarser: the execution's own records, and none of the per-stage ones.
+/// One level coarser: the same records, because the entry and success of a stage are part of
+/// what this level reports about an execution.
 #[tokio::test]
-async fn an_info_pipe_logs_the_executions_own_records_and_no_stage_record() {
+async fn an_info_pipe_logs_the_executions_own_records_and_each_stage_it_reached() {
     the_rule_holds_for(Row {
         case: "info-with-execution-data",
         level: "INFO",
@@ -593,13 +651,13 @@ async fn an_info_pipe_logs_the_executions_own_records_and_no_stage_record() {
         destination: GroupArn::OnItsOwn,
         log_grant: LogGrant::EverythingUnderTheGroup,
         may_deliver: true,
-        expect: &[EXECUTION_STARTED, EXECUTION_SUCCEEDED],
-        forbid: &[
-            EXECUTION_STAGE_STARTED,
-            EXECUTION_STAGE_SUCCEEDED,
-            EXECUTION_STAGE_FAILED,
-            EXECUTION_FAILED,
+        expect: &[
+            EXECUTION_STARTED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
+            EXECUTION_SUCCEEDED,
         ],
+        forbid: &[TARGET_STAGE_FAILED, EXECUTION_FAILED],
     })
     .await;
 }
@@ -618,11 +676,11 @@ async fn a_trace_pipe_asking_for_no_execution_data_logs_every_stage_without_the_
         may_deliver: true,
         expect: &[
             EXECUTION_STARTED,
-            EXECUTION_STAGE_STARTED,
-            EXECUTION_STAGE_SUCCEEDED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
-        forbid: &[EXECUTION_STAGE_FAILED, EXECUTION_FAILED],
+        forbid: &[TARGET_STAGE_FAILED, EXECUTION_FAILED],
     })
     .await;
 }
@@ -642,9 +700,9 @@ async fn an_error_pipe_logs_nothing_for_an_execution_that_succeeds() {
         forbid: &[
             EXECUTION_STARTED,
             EXECUTION_SUCCEEDED,
-            EXECUTION_STAGE_STARTED,
-            EXECUTION_STAGE_SUCCEEDED,
-            EXECUTION_STAGE_FAILED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
+            TARGET_STAGE_FAILED,
             EXECUTION_FAILED,
         ],
     })
@@ -663,12 +721,12 @@ async fn an_error_pipe_logs_the_stage_that_failed_its_execution() {
         destination: GroupArn::OnItsOwn,
         log_grant: LogGrant::TheGroupsStreams,
         may_deliver: false,
-        expect: &[EXECUTION_STAGE_FAILED, EXECUTION_FAILED],
+        expect: &[TARGET_STAGE_FAILED, EXECUTION_FAILED],
         forbid: &[
             EXECUTION_STARTED,
             EXECUTION_SUCCEEDED,
-            EXECUTION_STAGE_STARTED,
-            EXECUTION_STAGE_SUCCEEDED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
         ],
     })
     .await;
@@ -689,9 +747,9 @@ async fn a_pipe_whose_logging_is_off_writes_nothing() {
         forbid: &[
             EXECUTION_STARTED,
             EXECUTION_SUCCEEDED,
-            EXECUTION_STAGE_STARTED,
-            EXECUTION_STAGE_SUCCEEDED,
-            EXECUTION_STAGE_FAILED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
+            TARGET_STAGE_FAILED,
             EXECUTION_FAILED,
         ],
     })
@@ -750,11 +808,11 @@ async fn a_destination_naming_the_group_with_everything_under_it_is_written_to()
         may_deliver: true,
         expect: &[
             EXECUTION_STARTED,
-            EXECUTION_STAGE_STARTED,
-            EXECUTION_STAGE_SUCCEEDED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
-        forbid: &[EXECUTION_STAGE_FAILED, EXECUTION_FAILED],
+        forbid: &[TARGET_STAGE_FAILED, EXECUTION_FAILED],
     })
     .await;
 }
@@ -774,11 +832,11 @@ async fn a_role_granted_the_groups_streams_writes_the_log() {
         may_deliver: true,
         expect: &[
             EXECUTION_STARTED,
-            EXECUTION_STAGE_STARTED,
-            EXECUTION_STAGE_SUCCEEDED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
             EXECUTION_SUCCEEDED,
         ],
-        forbid: &[EXECUTION_STAGE_FAILED, EXECUTION_FAILED],
+        forbid: &[TARGET_STAGE_FAILED, EXECUTION_FAILED],
     })
     .await;
 }
@@ -1197,6 +1255,497 @@ async fn an_express_enrichment_is_refused_by_nothing_and_reports_no_failure() {
         message_type: None,
         opening: "",
         reason: None,
+    })
+    .await;
+}
+
+/// One Amazon S3 request, over that service's own REST, path-style wire: the addressing the
+/// emulated object store routes on.
+async fn s3(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: bytes::Bytes,
+) -> (u16, Vec<u8>) {
+    let host = format!("s3.{REGION}.amazonaws.com");
+    let request = http::Request::builder()
+        .method(method)
+        .uri(format!("https://{host}{path}"))
+        .header("host", host)
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTTESTTEST/20260101/{REGION}/s3/aws4_request, \
+                 SignedHeaders=host, Signature=0000"
+            ),
+        )
+        .body(body)
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    (
+        response.status().as_u16(),
+        response.into_body().to_vec(),
+    )
+}
+
+/// A bucket called `name`, created the way a client creates one — in the Region every request
+/// here is signed for, which a `CreateBucketConfiguration` has to state for any Region but
+/// Amazon S3's own default one.
+async fn given_bucket(router: &MultiServiceRouter, name: &str) {
+    let configuration = format!(
+        "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
+         <LocationConstraint>{REGION}</LocationConstraint></CreateBucketConfiguration>"
+    );
+    let (status, body) = s3(
+        router,
+        "PUT",
+        &format!("/{name}"),
+        bytes::Bytes::from(configuration),
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "case {name}: CreateBucket answered {status} {:?}",
+        String::from_utf8_lossy(&body)
+    );
+}
+
+/// Every object key `bucket` holds under `prefix`, read the way the report reads them —
+/// `ListObjectsV2` with that prefix.
+async fn keys_under(router: &MultiServiceRouter, bucket: &str, prefix: &str) -> Vec<String> {
+    let (status, body) = s3(
+        router,
+        "GET",
+        &format!("/{bucket}?list-type=2&prefix={prefix}"),
+        bytes::Bytes::new(),
+    )
+    .await;
+    let listing = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(
+        status, 200,
+        "ListObjectsV2({bucket}, {prefix}) answered {status} {listing:?}"
+    );
+    listing
+        .split("<Key>")
+        .skip(1)
+        .filter_map(|tail| tail.split("</Key>").next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The records the object `key` of `bucket` carries: its bytes, decompressed, read as the
+/// newline-delimited JSON a delivered log file is.
+async fn records_in_object(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+    key: &str,
+) -> Vec<Value> {
+    let (status, body) = s3(
+        router,
+        "GET",
+        &format!("/{bucket}/{key}"),
+        bytes::Bytes::new(),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetObject({bucket}/{key}) answered {status}"
+    );
+    let mut decoded = String::new();
+    flate2::read::GzDecoder::new(body.as_slice())
+        .read_to_string(&mut decoded)
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: the object {key:?} must be a gzip stream: {error}")
+        });
+    decoded
+        .lines()
+        .map(|line| {
+            serde_json::from_str(line).unwrap_or_else(|error| {
+                panic!("case {case:?}: every line of {key:?} must be JSON ({error}): {line:?}")
+            })
+        })
+        .collect()
+}
+
+/// Wait until `bucket` holds an object under `prefix`, answering every key it then holds.
+async fn objects_under(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+    prefix: &str,
+) -> Vec<String> {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let keys = keys_under(router, bucket, prefix).await;
+        if !keys.is_empty() {
+            return keys;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected an execution-log object under {prefix} of {bucket}, got none"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// Watch `bucket` for the whole of [`QUIET`], failing the row at the first look that finds any
+/// object under `prefix`.
+///
+/// A bucket that stays empty is an invariant rather than something to wait for, so it is
+/// LOOKED AT repeatedly across the span instead of once at the end of a sleep.
+async fn bucket_stays_empty(router: &MultiServiceRouter, case: &str, bucket: &str, prefix: &str) {
+    let deadline = Instant::now() + QUIET;
+    loop {
+        let keys = keys_under(router, bucket, prefix).await;
+        assert!(
+            keys.is_empty(),
+            "case {case:?}: expected no execution-log object under {prefix} of {bucket}, got \
+             {keys:?}"
+        );
+        if Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// One row of the Amazon S3 table: how the pipe is configured to log, and what the bucket then
+/// holds.
+struct Delivered {
+    /// Also the pipe's, the queues', the bucket's and the group's name, so every row is
+    /// independent.
+    case: &'static str,
+    /// `LogConfiguration.Level`.
+    level: &'static str,
+    /// `S3LogDestination.Prefix`, when the destination names one.
+    prefix: Option<&'static str>,
+    /// Whether the pipe ALSO names a CloudWatch Logs destination: the level governs both
+    /// alike, so both carry the same records.
+    group_too: bool,
+    /// The message types the delivered records have to carry; empty for a row that delivers
+    /// nothing at all.
+    expect: &'static [&'static str],
+}
+
+/// RULE: a RUNNING pipe whose `LogConfiguration` names an `S3LogDestination` DELIVERS the
+/// records its configured `Level` admits into that bucket — one gzipped object of
+/// newline-delimited JSON per execution's records, under
+/// `<Prefix>/AWSLogs/<account-id>/PipesLogs/<region>/<pipe-name>/` with a key ending
+/// `.log.gz`, every record naming the executing pipe in `resourceArn`, reporting its own
+/// `logLevel`, sharing one `executionId` and carrying a `messageType` — and the level governs
+/// that destination exactly as it governs the log group, so `OFF` delivers nothing and a pipe
+/// naming both destinations delivers the same records to each.
+///
+/// The rows differ along what the rule generalises over: whether a prefix was configured and
+/// what it is, the configured level, and whether a second destination is named beside the
+/// bucket.
+async fn the_bucket_holds_for(row: Delivered) {
+    let router = emulator();
+    let (source_url, source_arn) = given_queue(&router, &format!("{}-source", row.case)).await;
+    let (target_url, target_arn) = given_queue(&router, &format!("{}-target", row.case)).await;
+    let bucket = format!("{}-logs", row.case);
+    given_bucket(&router, &bucket).await;
+    let group = format!("/aws/vendedlogs/pipes/{}", row.case);
+    let group_arn = if row.group_too {
+        Some(given_log_group(&router, &group).await)
+    } else {
+        None
+    };
+    // The role the stages act as grants the SOURCE and TARGET calls and nothing else: the
+    // delivery into the bucket is EventBridge's own, as every vended-logs object write is,
+    // so a role that names no object-store action still has its pipe's log delivered.
+    let mut statements = vec![
+        json!({
+            "Effect": "Allow",
+            "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
+            "Resource": source_arn,
+        }),
+        json!({ "Effect": "Allow", "Action": "sqs:SendMessage", "Resource": target_arn }),
+    ];
+    if let Some(group_arn) = group_arn.as_ref() {
+        statements.push(json!({
+            "Effect": "Allow",
+            "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+            "Resource": format!("{group_arn}:log-stream:*"),
+        }));
+    }
+    let role_arn = given_role_stating(
+        &router,
+        &format!("{}-role", row.case),
+        SERVICE_PRINCIPAL,
+        Value::Array(statements),
+    )
+    .await;
+    let mut s3_destination = json!({
+        "BucketName": bucket,
+        "BucketOwner": engine::emulator_account_id(),
+    });
+    if let Some(prefix) = row.prefix {
+        s3_destination["Prefix"] = json!(prefix);
+    }
+    let mut log_configuration = json!({
+        "S3LogDestination": s3_destination,
+        "Level": row.level,
+        "IncludeExecutionData": ["ALL"],
+    });
+    if let Some(group_arn) = group_arn.as_ref() {
+        log_configuration["CloudwatchLogsLogDestination"] = json!({ "LogGroupArn": group_arn });
+    }
+    let created = call(
+        &router,
+        "POST",
+        &format!("/v1/pipes/{}", row.case),
+        Some(json!({
+            "Source": source_arn,
+            "Target": target_arn,
+            "RoleArn": role_arn,
+            "SourceParameters": { "SqsQueueParameters": { "BatchSize": 1 } },
+            "LogConfiguration": log_configuration,
+            "DesiredState": "RUNNING",
+        })),
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case {:?}: CreatePipe answered {} {}",
+        row.case, created.status, created.body
+    );
+    let pipe_arn = created.string("Arn");
+
+    // The record the execution is about, carrying a marker no other row sends.
+    let marker = format!("{}-marker", row.case);
+    send(&router, &source_url, std::slice::from_ref(&marker)).await;
+    // The delivery is the EVIDENCE that the execution happened, so every read of the bucket
+    // below is about a pipe that has already run.
+    let moved = collect_at_least(&router, &target_url, 1, BUDGET).await;
+    assert_eq!(
+        moved.len(),
+        1,
+        "case {:?}: expected the target to hold the record the pipe moved, got {moved:?}",
+        row.case
+    );
+
+    // The area the documented layout puts this pipe's objects under, which is also what a
+    // client lists the bucket by.
+    let prefix = format!(
+        "{}AWSLogs/{}/PipesLogs/{REGION}/{}/",
+        row.prefix.map(|at| format!("{at}/")).unwrap_or_default(),
+        engine::emulator_account_id(),
+        row.case
+    );
+    if row.expect.is_empty() {
+        bucket_stays_empty(&router, row.case, &bucket, &prefix).await;
+        return;
+    }
+
+    let keys = objects_under(&router, row.case, &bucket, &prefix).await;
+    let mut records: Vec<Value> = Vec::new();
+    for key in &keys {
+        assert!(
+            key.starts_with(&prefix),
+            "case {:?}: expected every key under {prefix}, got {key:?}",
+            row.case
+        );
+        assert!(
+            key.ends_with(".log.gz"),
+            "case {:?}: expected every key to end .log.gz, got {key:?}",
+            row.case
+        );
+        records.extend(records_in_object(&router, row.case, &bucket, key).await);
+    }
+    let kinds: BTreeSet<&str> = records
+        .iter()
+        .filter_map(|record| record["messageType"].as_str())
+        .collect();
+    for wanted in row.expect {
+        assert!(
+            kinds.contains(wanted),
+            "case {:?}: expected a {wanted} record in {bucket}, got {kinds:?} from {records:?}",
+            row.case
+        );
+    }
+    let executions: BTreeSet<&str> = records
+        .iter()
+        .filter_map(|record| record["executionId"].as_str())
+        .collect();
+    assert_eq!(
+        executions.len(),
+        1,
+        "case {:?}: expected the records of ONE execution to share one id, got {executions:?}",
+        row.case
+    );
+    for record in &records {
+        assert_eq!(
+            record["resourceArn"],
+            json!(pipe_arn),
+            "case {:?}: expected every record to name the executing pipe, got {record}",
+            row.case
+        );
+        let level = record["logLevel"].as_str().unwrap_or_default();
+        let kind = record["messageType"].as_str().unwrap_or_default();
+        assert_eq!(
+            level,
+            level_of(kind),
+            "case {:?}: expected a {kind} record at {}, got {record}",
+            row.case,
+            level_of(kind)
+        );
+        assert!(
+            admitted_levels(row.level).contains(&level),
+            "case {:?}: expected every delivered record at a level {} admits, got {record}",
+            row.case,
+            row.level
+        );
+        assert!(
+            record["messageType"]
+                .as_str()
+                .is_some_and(|kind| !kind.is_empty()),
+            "case {:?}: expected every record to carry a messageType, got {record}",
+            row.case
+        );
+    }
+    // The execution DATA: `IncludeExecutionData` carries `ALL`, so the record the source poll
+    // took travels in the `ExecutionStarted` record's own payload — the batch envelope, whose
+    // `Records` name the very message the pipe moved.
+    let started = records
+        .iter()
+        .find(|record| record["messageType"] == json!(EXECUTION_STARTED))
+        .unwrap_or_else(|| panic!("case {:?}: no {EXECUTION_STARTED} record", row.case));
+    let payload: Value = serde_json::from_str(started["payload"].as_str().unwrap_or_default())
+        .unwrap_or_else(|error| {
+            panic!(
+                "case {:?}: the started record's payload must parse ({error}): {started}",
+                row.case
+            )
+        });
+    let sourced: Vec<&Value> = payload["Records"].as_array().map(Vec::from_iter).unwrap_or_default();
+    assert_eq!(
+        sourced.len(),
+        1,
+        "case {:?}: expected the one source record under Records, got {payload}",
+        row.case
+    );
+    assert!(
+        sourced
+            .iter()
+            .all(|record| record["messageId"].as_str().is_some_and(|id| !id.is_empty())),
+        "case {:?}: expected every source record to name the message it came from, got \
+         {payload}",
+        row.case
+    );
+    assert!(
+        sourced
+            .iter()
+            .any(|record| record["body"].as_str() == Some(marker.as_str())),
+        "case {:?}: expected the sent record in the started record's payload, got {payload}",
+        row.case
+    );
+
+    // And the level governs BOTH destinations alike: a pipe naming a group as well has the
+    // same kinds of record there.
+    if row.group_too {
+        let held = records_carrying(&router, &group, row.expect).await;
+        let in_group: BTreeSet<&str> = held
+            .iter()
+            .filter_map(|record| record["messageType"].as_str())
+            .collect();
+        assert_eq!(
+            in_group, kinds,
+            "case {:?}: expected the group and the bucket to carry the same records, got \
+             {in_group:?} and {kinds:?}",
+            row.case
+        );
+    }
+}
+
+/// The row the report is about: an `INFO` pipe with a prefix, whose one execution is
+/// delivered into the bucket as the documented key layout and record schema.
+#[tokio::test]
+async fn an_info_pipe_delivers_its_execution_records_into_the_configured_bucket() {
+    the_bucket_holds_for(Delivered {
+        case: "an-s3-destination-with-a-prefix",
+        level: "INFO",
+        prefix: Some("pipe-logs"),
+        group_too: false,
+        expect: &[
+            EXECUTION_STARTED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
+            EXECUTION_SUCCEEDED,
+        ],
+    })
+    .await;
+}
+
+/// The same destination with NO prefix: the layout begins at the bucket's root.
+#[tokio::test]
+async fn a_destination_naming_no_prefix_delivers_at_the_buckets_root() {
+    the_bucket_holds_for(Delivered {
+        case: "an-s3-destination-without-a-prefix",
+        level: "INFO",
+        prefix: None,
+        group_too: false,
+        expect: &[
+            EXECUTION_STARTED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
+            EXECUTION_SUCCEEDED,
+        ],
+    })
+    .await;
+}
+
+/// The finest level over a nested prefix: every record of all, under a prefix of more than
+/// one segment.
+#[tokio::test]
+async fn a_trace_pipe_delivers_under_a_nested_prefix() {
+    the_bucket_holds_for(Delivered {
+        case: "an-s3-destination-under-a-nested-prefix",
+        level: "TRACE",
+        prefix: Some("logs/pipes"),
+        group_too: false,
+        expect: &[
+            EXECUTION_STARTED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
+            EXECUTION_SUCCEEDED,
+        ],
+    })
+    .await;
+}
+
+/// Both destinations on one pipe: the level governs them alike, so the group and the bucket
+/// carry the same records of the same execution.
+#[tokio::test]
+async fn a_pipe_naming_both_destinations_delivers_the_same_records_to_each() {
+    the_bucket_holds_for(Delivered {
+        case: "an-s3-destination-beside-a-group",
+        level: "INFO",
+        prefix: Some("pipe-logs"),
+        group_too: true,
+        expect: &[
+            EXECUTION_STARTED,
+            TARGET_STAGE_ENTERED,
+            TARGET_STAGE_SUCCEEDED,
+            EXECUTION_SUCCEEDED,
+        ],
+    })
+    .await;
+}
+
+/// Logging turned off: the bucket stays as it was however much the pipe runs — the level
+/// governs the object destination exactly as it governs the group.
+#[tokio::test]
+async fn a_pipe_whose_logging_is_off_delivers_no_object() {
+    the_bucket_holds_for(Delivered {
+        case: "an-s3-destination-with-logging-off",
+        level: "OFF",
+        prefix: Some("pipe-logs"),
+        group_too: false,
+        expect: &[],
     })
     .await;
 }

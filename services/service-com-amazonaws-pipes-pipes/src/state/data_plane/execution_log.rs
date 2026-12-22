@@ -12,19 +12,24 @@
 //! stage of each execution, to the destination the configuration names. The rule this module
 //! implements: a RUNNING pipe writes, for every execution it takes, the records its
 //! configured `Level` admits — [`Level::Off`] none, [`Level::Error`] only the failures,
-//! [`Level::Info`] those plus the execution's own start and verdict, [`Level::Trace`] those
-//! plus a record per stage the execution reached — each naming the executing pipe
+//! [`Level::Info`] those plus the execution's own start and verdict AND the entry and success
+//! of each stage it reached, [`Level::Trace`] every record of all, which is those — each
+//! naming the executing pipe
 //! ([`RESOURCE_ARN_FIELD`]), the one id shared by every record of that execution
 //! ([`EXECUTION_ID_FIELD`]) and the record's own level ([`LOG_LEVEL_FIELD`]), and carrying
 //! what the stage was handed in its own [`PAYLOAD_FIELD`] exactly when
 //! `IncludeExecutionData` contains [`ALL_EXECUTION_DATA`]. An execution that did not happen
-//! leaves no record at all, so a group's records are the executions the pipe took.
+//! leaves no record at all, so a destination's records are the executions the pipe took.
 //!
 //! A record per STAGE is a record per stage the execution HANDS A BATCH TO — the enrichment
-//! and the target ([`Execution::stage_started`]). What the SOURCE poll took is the
-//! [`EXECUTION_STARTED`] record's own payload rather than a stage record of its own, because
-//! that record is what the execution beginning IS; a stage that failed the execution is named
-//! by its failure record ([`Execution::verdict`]) whichever stage it was.
+//! and the target ([`Execution::stage_started`]) — and it is named FOR THAT STAGE and what
+//! became of it (`EnrichmentStageEntered`, `TargetStageSucceeded`, and their siblings
+//! [`stage_entered`], [`stage_succeeded`], [`stage_failed`]), the same naming the pipe's own
+//! per-stage counters carry ([`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]), so one
+//! stage is never called two things. What the SOURCE poll took is the [`EXECUTION_STARTED`]
+//! record's own payload rather than a stage record of its own, because that record is what the
+//! execution beginning IS; a stage that failed the execution is named by its failure record
+//! ([`Execution::verdict`]) whichever stage it was.
 //!
 //! A stage whose INVOCATION the service it calls REFUSED writes one record more, at
 //! [`Level::Error`] ([`Execution::invocation_failed`]): the refusal belongs to the called
@@ -33,12 +38,13 @@
 //! and what it said ([`invocation_error`]) — the only signal a client has that its enrichment
 //! or its target is failing, and the reason `ERROR` is a level an operator alarms on.
 //!
-//! WHICH destination is written to is the one surface of the three
-//! `PipeLogConfigurationParameters` carries that this emulator serves: the CloudWatch Logs
-//! group `CloudwatchLogsLogDestination.LogGroupArn` names ([`Destination`]). A pipe
-//! configuring only the Amazon S3 or the Amazon Data Firehose destination has nowhere here
-//! to write, and writes nothing, rather than having its records diverted to a destination it
-//! did not name.
+//! WHICH destinations are written to are the ones the configuration NAMES, and the level
+//! governs them alike — `Level` "applies to all log destinations for the pipe": the
+//! CloudWatch Logs group `CloudwatchLogsLogDestination.LogGroupArn` names ([`Destination`])
+//! and the Amazon S3 bucket `S3LogDestination` names ([`object_destination`]), each receiving
+//! the very same records this module admitted. A pipe configuring only the Amazon Data
+//! Firehose destination has nowhere here to write, and writes nothing, rather than having its
+//! records diverted to a destination it did not name.
 //!
 //! The group is the ACCOUNT's, named by a pipe that was pointed at it, so the write goes
 //! into the group CloudWatch Logs already holds and creates none
@@ -52,7 +58,10 @@
 //! So a role granted those two actions over the group's streams may write however the
 //! destination was spelled, and a role granted neither writes nothing; the execution itself is
 //! unaffected either way — logging a pass is never what decides whether its records were
-//! moved.
+//! moved. The Amazon S3 leg is the delivery EventBridge itself makes into the bucket, framed
+//! and addressed by [`object_destination`].
+
+mod object_destination;
 
 use ::serde_json::{json, Value};
 
@@ -92,10 +101,15 @@ const LOG_LEVEL_FIELD: &str = "logLevel";
 const MESSAGE_TYPE_FIELD: &str = "messageType";
 
 /// The field the EXECUTION DATA travels in: "the `payload`, `awsRequest`, and `awsResponse`
-/// fields", of which this is the one a pipe's own stages produce — the payload the stage the
+/// fields", of which this is the one a pipe's own stages produce — the batch the stage the
 /// record is about was handed, or answered, as the text it was handed over as. Written
 /// exactly when `IncludeExecutionData` contains [`ALL_EXECUTION_DATA`].
 const PAYLOAD_FIELD: &str = "payload";
+
+/// The member the batch's own records travel under inside [`PAYLOAD_FIELD`]: the envelope a
+/// batch of event-source records is carried in, so a reader parses one field and walks one
+/// list whichever source the batch came from and however many records it holds.
+const RECORDS_MEMBER: &str = "Records";
 
 /// The stage of the pipe a stage record is about, as [`Stage::reported_stage`] names it —
 /// the same naming the record of a discarded batch uses ([`super::dead_letter`]), so one
@@ -127,12 +141,26 @@ const EXECUTION_STARTED: &str = "ExecutionStarted";
 const EXECUTION_SUCCEEDED: &str = "ExecutionSucceeded";
 /// See [`EXECUTION_STARTED`].
 const EXECUTION_FAILED: &str = "ExecutionFailed";
-/// See [`EXECUTION_STARTED`].
-const EXECUTION_STAGE_STARTED: &str = "ExecutionStageStarted";
-/// See [`EXECUTION_STARTED`].
-const EXECUTION_STAGE_SUCCEEDED: &str = "ExecutionStageSucceeded";
-/// See [`EXECUTION_STARTED`].
-const EXECUTION_STAGE_FAILED: &str = "ExecutionStageFailed";
+
+/// The kinds of record ONE STAGE of an execution writes, named for that stage and what
+/// became of it: the stage was entered, it took what it was handed, or it failed.
+///
+/// One set per stage a pipe hands a batch to ([`stage_entered`], [`stage_succeeded`],
+/// [`stage_failed`]) — the naming the pipe's own per-stage counters already carry
+/// ([`super::super::metrics::ENRICHMENT_STAGE_FAILED_METRIC`],
+/// [`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]), so one stage is never called two
+/// things.
+const ENRICHMENT_STAGE_ENTERED: &str = "EnrichmentStageEntered";
+/// See [`ENRICHMENT_STAGE_ENTERED`].
+const ENRICHMENT_STAGE_SUCCEEDED: &str = "EnrichmentStageSucceeded";
+/// See [`ENRICHMENT_STAGE_ENTERED`].
+const ENRICHMENT_STAGE_FAILED: &str = "EnrichmentStageFailed";
+/// See [`ENRICHMENT_STAGE_ENTERED`].
+const TARGET_STAGE_ENTERED: &str = "TargetStageEntered";
+/// See [`ENRICHMENT_STAGE_ENTERED`].
+const TARGET_STAGE_SUCCEEDED: &str = "TargetStageSucceeded";
+/// See [`ENRICHMENT_STAGE_ENTERED`].
+const TARGET_STAGE_FAILED: &str = "TargetStageFailed";
 
 /// The kind of record the INVOCATION a stage made being refused is reported by, one per
 /// stage that makes one: the enrichment's and the target's
@@ -172,8 +200,8 @@ const MAX_LOGGED_PAYLOAD_BYTES: usize = 32 * 1024;
 ///
 /// The order is the detail each admits: a record is written when its own level is no finer
 /// than the pipe's ([`Level::admits`]), so `ERROR` carries only the failures, `INFO` those
-/// plus the execution's start and verdict, and `TRACE` those plus the per-stage records.
-/// `OFF` admits nothing.
+/// plus the execution's start and verdict and the entry and success of each stage it reached,
+/// and `TRACE` — the finest — every record of all. `OFF` admits nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Level {
     /// No record at all.
@@ -181,9 +209,10 @@ pub(super) enum Level {
     Off,
     /// Only what failed.
     Error,
-    /// The execution's own start and verdict, and the failures.
+    /// The execution's own start and verdict, the entry and success of each stage it
+    /// reached, and the failures.
     Info,
-    /// Every record, including one per stage the execution reached.
+    /// Every record of all, finer than which this data plane produces none.
     Trace,
 }
 
@@ -247,7 +276,7 @@ impl Destination {
 }
 
 /// What a pipe's `LogConfiguration` asks this data plane to WRITE: at which level, with the
-/// execution data or without it, and into which group.
+/// execution data or without it, and into which destinations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Logging {
     level: Level,
@@ -257,19 +286,28 @@ pub(super) struct Logging {
     /// The CloudWatch Logs destination, when the configuration names one this emulator
     /// writes to.
     destination: Option<Destination>,
+    /// The Amazon S3 destination, when the configuration names one: the records of each
+    /// execution are delivered there as well, because `Level` "applies to all log
+    /// destinations for the pipe".
+    bucket: Option<object_destination::Bucket>,
 }
 
 impl Logging {
     /// Whether a pipe configured this way writes anything at all: a level above `OFF` AND a
     /// destination to write to.
     fn writes(&self) -> bool {
-        self.level != Level::Off && self.destination.is_some()
+        self.level != Level::Off && self.has_destination()
     }
 
     /// Whether a record of level `level` is one this configuration writes: the level admits
     /// it AND there is a destination for it to go to.
     fn admits_record(&self, level: Level) -> bool {
-        self.destination.is_some() && self.level.admits(level)
+        self.has_destination() && self.level.admits(level)
+    }
+
+    /// Whether the configuration names any destination this emulator delivers into.
+    fn has_destination(&self) -> bool {
+        self.destination.is_some() || self.bucket.is_some()
     }
 }
 
@@ -290,6 +328,7 @@ pub(super) fn resolve(configuration: Option<&PipeLogConfiguration>) -> Logging {
             .unwrap_or_default(),
         execution_data: includes_execution_data(configuration),
         destination: cloudwatch_destination(configuration),
+        bucket: object_destination::destination(configuration),
     }
 }
 
@@ -380,11 +419,17 @@ impl<'a> Execution<'a> {
         self.record(Level::Info, EXECUTION_STARTED, None, Some(batch), None);
     }
 
-    /// `stage` was handed `payload`.
+    /// `stage` was handed `payload`: that stage was ENTERED.
+    ///
+    /// Named for the stage it is about ([`stage_entered`]), and at [`Level::Info`] — the entry
+    /// of a stage is part of what a pipe logging at that level reports about an execution.
     pub(super) fn stage_started(&mut self, stage: Stage, payload: &[Value]) {
+        let Some(message_type) = stage_entered(stage) else {
+            return;
+        };
         self.record(
-            Level::Trace,
-            EXECUTION_STAGE_STARTED,
+            Level::Info,
+            message_type,
             Some(stage),
             Some(payload),
             None,
@@ -394,13 +439,10 @@ impl<'a> Execution<'a> {
     /// `stage` took what it was handed and answered `answered` — the events an enrichment
     /// handed back, and nothing at all for a stage that answers nothing about them.
     pub(super) fn stage_succeeded(&mut self, stage: Stage, answered: Option<&[Value]>) {
-        self.record(
-            Level::Trace,
-            EXECUTION_STAGE_SUCCEEDED,
-            Some(stage),
-            answered,
-            None,
-        );
+        let Some(message_type) = stage_succeeded(stage) else {
+            return;
+        };
+        self.record(Level::Info, message_type, Some(stage), answered, None);
     }
 
     /// The INVOCATION `stage` made was REFUSED by the service it was made to: the record
@@ -454,20 +496,27 @@ impl<'a> Execution<'a> {
         }
     }
 
-    /// The execution FAILED at `stage`, for `detail`: the stage's own failure record and the
-    /// execution's.
+    /// The execution FAILED at `stage`, for `detail`: the stage's own failure record, when
+    /// that stage has one, and the execution's.
+    ///
+    /// The execution's own record names the stage that failed it as well, so the stage is
+    /// reported whether or not it is one that writes a failure record of its own — the source
+    /// POLL is not ([`stage_failed`]), and a failed poll would otherwise be an execution that
+    /// failed with nothing saying where.
     fn failed(&mut self, stage: Stage, detail: &str) {
-        self.record(
-            Level::Error,
-            EXECUTION_STAGE_FAILED,
-            Some(stage),
-            None,
-            Some(json!(detail)),
-        );
+        if let Some(message_type) = stage_failed(stage) {
+            self.record(
+                Level::Error,
+                message_type,
+                Some(stage),
+                None,
+                Some(json!(detail)),
+            );
+        }
         self.record(
             Level::Error,
             EXECUTION_FAILED,
-            None,
+            Some(stage),
             None,
             Some(json!(detail)),
         );
@@ -515,12 +564,15 @@ impl<'a> Execution<'a> {
         self.records.push(record);
     }
 
-    /// Write the records this execution produced to the pipe's configured destination.
+    /// Write the records this execution produced to EVERY destination the pipe's
+    /// `LogConfiguration` names — `Level` "applies to all log destinations for the pipe", so
+    /// each of them receives the very records this execution admitted.
     ///
     /// Best effort, as every vended-logs delivery is: a role that may not write them, a group
-    /// the account does not hold and a put CloudWatch Logs refuses each lose the records and
-    /// are reported in tracing — the execution itself has already happened, and whether its
-    /// log was written is never what decides what its stages did.
+    /// or bucket the account does not hold and a put the owning service refuses each lose the
+    /// records and are reported in tracing — the execution itself has already happened, and
+    /// whether its log was written is never what decides what its stages did. One destination
+    /// that cannot take them is never a reason the other is skipped.
     ///
     /// Call it with NO store guard held: it awaits.
     pub(super) async fn write(
@@ -531,6 +583,28 @@ impl<'a> Execution<'a> {
         if self.records.is_empty() {
             return;
         }
+        let messages = self.record_lines();
+        self.write_to_group(callback, record, &messages).await;
+        self.write_to_bucket(callback, &messages).await;
+    }
+
+    /// The records as the text each one travels as: one line per record, which is both what a
+    /// log event carries and what a line of a delivered object is.
+    fn record_lines(&self) -> Vec<String> {
+        self.records
+            .iter()
+            .map(::std::string::ToString::to_string)
+            .collect()
+    }
+
+    /// Deliver `messages` into the CloudWatch Logs group the configuration names, when it
+    /// names one.
+    async fn write_to_group(
+        &self,
+        callback: &smithy_server_runtime::EmbeddedEmulator,
+        record: &LiveRecord<'_>,
+        messages: &[String],
+    ) {
         let Some(destination) = self.run.logging.destination.as_ref() else {
             return;
         };
@@ -550,17 +624,12 @@ impl<'a> Execution<'a> {
                 return;
             }
         }
-        let messages: Vec<String> = self
-            .records
-            .iter()
-            .map(::std::string::ToString::to_string)
-            .collect();
         if !::service_common::cloudwatch_logs::delivered_into_held_group_over(
             callback,
             &destination.region,
             &destination.group,
             &stream,
-            &messages,
+            messages,
         )
         .await
         {
@@ -571,6 +640,91 @@ impl<'a> Execution<'a> {
                 "a pipe's execution log could not be written to its configured destination"
             );
         }
+    }
+
+    /// Deliver `messages` into the Amazon S3 bucket the configuration names, when it names
+    /// one: one object carrying this execution's records, under the key layout a reader of a
+    /// bucket of vended logs walks ([`object_destination`]).
+    ///
+    /// The destination is a BUCKET of this emulator's own object store and nothing else: the
+    /// write goes over the in-process transport every vended-logs object delivery in this tree
+    /// takes ([`::service_common::vended_logs::delivered_object_over`]), which is addressed
+    /// from the Region alone — no part of a configuration is a host, no socket is opened and
+    /// no name is resolved.
+    ///
+    /// The account, the Region and the pipe name the key carries are the PIPE's own, read off
+    /// the ARN of the pipe that ran — the configuration says where the objects go, the pipe
+    /// says whose logs they are. A pipe whose ARN cannot be read names no such area, so
+    /// nothing is delivered rather than delivered somewhere guessed at.
+    async fn write_to_bucket(
+        &self,
+        callback: &smithy_server_runtime::EmbeddedEmulator,
+        messages: &[String],
+    ) {
+        let Some(bucket) = self.run.logging.bucket.as_ref() else {
+            return;
+        };
+        let Some(pipe) = ::service_common::arn::parse(&self.run.pipe_arn) else {
+            return;
+        };
+        let key = bucket.key_for(
+            pipe.account,
+            pipe.region,
+            &self.run.pipe_name,
+            ::std::time::SystemTime::now(),
+            &object_destination::unique_field(),
+        );
+        if !::service_common::vended_logs::delivered_object_over(
+            callback,
+            pipe.region,
+            bucket.name(),
+            &key,
+            messages,
+        )
+        .await
+        {
+            ::tracing::warn!(
+                pipe = %self.run.pipe_arn,
+                bucket = %bucket.name(),
+                key = %key,
+                records = messages.len(),
+                "a pipe's execution log could not be delivered to its destination bucket"
+            );
+        }
+    }
+}
+
+/// The kind of record the ENTRY of `stage` is reported by.
+///
+/// `None` for a stage the execution does not hand a batch TO — the source POLL is the
+/// execution beginning rather than a stage the pipe enters, so what it took is the
+/// [`EXECUTION_STARTED`] record's own payload and nothing narrower.
+fn stage_entered(stage: Stage) -> Option<&'static str> {
+    match stage {
+        Stage::Source => None,
+        Stage::Enrichment => Some(ENRICHMENT_STAGE_ENTERED),
+        Stage::Target => Some(TARGET_STAGE_ENTERED),
+    }
+}
+
+/// The kind of record `stage` TAKING what it was handed is reported by, as
+/// [`stage_entered`] is for entering it.
+fn stage_succeeded(stage: Stage) -> Option<&'static str> {
+    match stage {
+        Stage::Source => None,
+        Stage::Enrichment => Some(ENRICHMENT_STAGE_SUCCEEDED),
+        Stage::Target => Some(TARGET_STAGE_SUCCEEDED),
+    }
+}
+
+/// The kind of record `stage` FAILING the execution is reported by, as [`stage_entered`] is
+/// for entering it — a failed source poll is named by the execution's own failure record,
+/// which carries the stage ([`Execution::failed`]).
+fn stage_failed(stage: Stage) -> Option<&'static str> {
+    match stage {
+        Stage::Source => None,
+        Stage::Enrichment => Some(ENRICHMENT_STAGE_FAILED),
+        Stage::Target => Some(TARGET_STAGE_FAILED),
     }
 }
 
@@ -642,22 +796,22 @@ fn written_at() -> String {
     .unwrap_or_default()
 }
 
-/// `payload` as a record carries it: the TEXT of what the stage was handed — the one event
-/// when it was handed exactly one, the array itself otherwise — or `None` when that text is
-/// longer than one log event may carry.
+/// `payload` as a record carries it: the TEXT of the BATCH that record is about, as a batch
+/// of event-source records travels — one [`RECORDS_MEMBER`] entry per record of it — or
+/// `None` for a stage handed nothing and when that text is longer than one log event may
+/// carry.
 ///
 /// The execution data travels as TEXT rather than as a nested document: what a pipe hands
 /// from one stage to the next is a payload, and the record reports the payload it handed
-/// over, so a reader looking for the source record's own data finds it in this field rather
-/// than having to walk a structure the record invented around it. A stage handed one event
-/// is the common case of a batching pipe (`BatchSize: 1`), and the data of such an execution
-/// IS that event.
+/// over, so a reader looking for the batch's own records finds them by parsing this one field
+/// rather than by walking a structure the record invented around it. What it parses to is the
+/// batch ENVELOPE and not a bare event even for a pipe batching one record at a time
+/// (`BatchSize: 1`), so one reader reads the batch of every pipe the same way.
 fn logged_payload(payload: &[Value]) -> Option<Value> {
-    let text = match payload {
-        [] => return None,
-        [one] => one.to_string(),
-        many => Value::Array(many.to_vec()).to_string(),
-    };
+    if payload.is_empty() {
+        return None;
+    }
+    let text = json!({ RECORDS_MEMBER: payload }).to_string();
     (text.len() <= MAX_LOGGED_PAYLOAD_BYTES).then_some(Value::String(text))
 }
 
@@ -665,9 +819,12 @@ fn logged_payload(payload: &[Value]) -> Option<Value> {
 mod tests {
     use super::super::test_support::kinesis_run;
     use super::{
-        logged_payload, resolve, Level, Logging, MAX_LOGGED_PAYLOAD_BYTES, PAYLOAD_FIELD,
+        logged_payload, object_destination, resolve, Level, Logging, MAX_LOGGED_PAYLOAD_BYTES,
+        PAYLOAD_FIELD, RECORDS_MEMBER,
     };
-    use crate::ops::types::{CloudwatchLogsLogDestination, PipeLogConfiguration};
+    use crate::ops::types::{
+        CloudwatchLogsLogDestination, PipeLogConfiguration, S3LogDestination,
+    };
 
     /// RULE: the resource the execution-log write is authorized on is the ARN of the STREAM
     /// the records go into, inside the group the destination resolves to, whichever published
@@ -702,7 +859,12 @@ mod tests {
             ),
         ];
         for (case, configured, group_arn) in rows {
-            let logging = resolve(Some(&configuration(Some("TRACE"), Some(configured), true)));
+            let logging = resolve(Some(&configuration(
+                Some("TRACE"),
+                Some(configured),
+                None,
+                true,
+            )));
             let destination = logging
                 .destination
                 .as_ref()
@@ -717,12 +879,21 @@ mod tests {
         }
     }
 
-    /// A stored configuration naming `level`, the group `arn` when it names one, and asking
-    /// for the execution data when `data` says so.
-    fn configuration(level: Option<&str>, arn: Option<&str>, data: bool) -> PipeLogConfiguration {
+    /// A stored configuration naming `level`, the group `arn` when it names one, the Amazon
+    /// S3 `bucket` when it names one, and asking for the execution data when `data` says so.
+    fn configuration(
+        level: Option<&str>,
+        arn: Option<&str>,
+        bucket: Option<&str>,
+        data: bool,
+    ) -> PipeLogConfiguration {
         PipeLogConfiguration {
             cloudwatch_logs_log_destination: arn.map(|arn| CloudwatchLogsLogDestination {
                 log_group_arn: Some(arn.to_string()),
+            }),
+            s3_log_destination: bucket.map(|bucket| S3LogDestination {
+                bucket_name: Some(bucket.to_string()),
+                ..S3LogDestination::default()
             }),
             level: level.map(ToString::to_string),
             include_execution_data: data.then(|| vec!["ALL".to_string()]),
@@ -731,8 +902,9 @@ mod tests {
     }
 
     /// RULE: a pipe writes the records its configured `Level` admits — `OFF` none, `ERROR`
-    /// only the failures, `INFO` those plus the execution's own records, `TRACE` those plus
-    /// the per-stage ones — and writes nothing at all without a destination to write to.
+    /// only the failures, `INFO` those plus the execution's own records and the per-stage
+    /// ones, `TRACE` every record of all — and writes nothing at all without a destination to
+    /// write to.
     ///
     /// The rows differ along the configured level and the record's own level, which is what
     /// the rule generalises over.
@@ -742,11 +914,11 @@ mod tests {
         let rows: [(&str, Level, Level, bool); 12] = [
             ("off admits no failure", Level::Off, Level::Error, false),
             ("off admits no verdict", Level::Off, Level::Info, false),
-            ("off admits no stage record", Level::Off, Level::Trace, false),
+            ("off admits no trace record", Level::Off, Level::Trace, false),
             ("error admits a failure", Level::Error, Level::Error, true),
             ("error admits no verdict", Level::Error, Level::Info, false),
             (
-                "error admits no stage record",
+                "error admits no trace record",
                 Level::Error,
                 Level::Trace,
                 false,
@@ -754,7 +926,7 @@ mod tests {
             ("info admits a failure", Level::Info, Level::Error, true),
             ("info admits a verdict", Level::Info, Level::Info, true),
             (
-                "info admits no stage record",
+                "info admits no trace record",
                 Level::Info,
                 Level::Trace,
                 false,
@@ -762,7 +934,7 @@ mod tests {
             ("trace admits a failure", Level::Trace, Level::Error, true),
             ("trace admits a verdict", Level::Trace, Level::Info, true),
             (
-                "trace admits a stage record",
+                "trace admits a trace record",
                 Level::Trace,
                 Level::Trace,
                 true,
@@ -779,7 +951,7 @@ mod tests {
             let logging = Logging {
                 level: configured,
                 execution_data: true,
-                destination: None,
+                ..Logging::default()
             };
             assert!(
                 !logging.admits_record(record),
@@ -801,17 +973,23 @@ mod tests {
         level: Option<&'static str>,
         /// `CloudwatchLogsLogDestination.LogGroupArn`, when the record carries one.
         arn: Option<&'static str>,
+        /// `S3LogDestination.BucketName`, when the record carries one.
+        bucket: Option<&'static str>,
         /// Whether `IncludeExecutionData` carries `ALL`.
         data: bool,
-        /// The level, group and execution-data answer the reading has to come to.
+        /// The level, group, bucket and execution-data answer the reading has to come to.
         want_level: Level,
         want_group: Option<&'static str>,
+        want_bucket: Option<&'static str>,
         want_data: bool,
     }
 
     /// RULE: what a pipe logs is read from its stored configuration — the level it names, the
-    /// group its CloudWatch Logs destination's ARN names in both published forms, and the
-    /// execution data exactly when `IncludeExecutionData` carries `ALL`.
+    /// group its CloudWatch Logs destination's ARN names in both published forms, the bucket
+    /// its Amazon S3 destination names, and the execution data exactly when
+    /// `IncludeExecutionData` carries `ALL`. The level governs every destination it names
+    /// alike, and a pipe writes exactly when it has a level above `OFF` and any destination at
+    /// all.
     ///
     /// The rows differ along the level, the form and kind of the configured destination and
     /// whether the execution data was asked for.
@@ -824,9 +1002,11 @@ mod tests {
                 arn: Some(
                     "arn:aws:logs:us-east-1:000000000000:log-group:/aws/vendedlogs/pipes/one",
                 ),
+                bucket: None,
                 data: true,
                 want_level: Level::Trace,
                 want_group: Some("/aws/vendedlogs/pipes/one"),
+                want_bucket: None,
                 want_data: true,
             },
             Stored {
@@ -835,60 +1015,105 @@ mod tests {
                 arn: Some(
                     "arn:aws:logs:eu-west-1:000000000000:log-group:/aws/vendedlogs/pipes/two:*",
                 ),
+                bucket: None,
                 data: false,
                 want_level: Level::Info,
                 want_group: Some("/aws/vendedlogs/pipes/two"),
+                want_bucket: None,
                 want_data: false,
             },
             Stored {
                 case: "an error pipe",
                 level: Some("ERROR"),
                 arn: Some("arn:aws:logs:us-east-1:000000000000:log-group:errors-only"),
+                bucket: None,
                 data: false,
                 want_level: Level::Error,
                 want_group: Some("errors-only"),
+                want_bucket: None,
                 want_data: false,
             },
             Stored {
                 case: "logging turned off",
                 level: Some("OFF"),
                 arn: Some("arn:aws:logs:us-east-1:000000000000:log-group:quiet"),
+                bucket: None,
                 data: true,
                 want_level: Level::Off,
                 want_group: Some("quiet"),
+                want_bucket: None,
                 want_data: true,
             },
             Stored {
                 case: "a level this emulator cannot read",
                 level: Some("VERBOSE"),
                 arn: Some("arn:aws:logs:us-east-1:000000000000:log-group:quiet"),
+                bucket: None,
                 data: false,
                 want_level: Level::Off,
                 want_group: Some("quiet"),
+                want_bucket: None,
                 want_data: false,
             },
             Stored {
                 case: "no destination at all",
                 level: Some("TRACE"),
                 arn: None,
+                bucket: None,
                 data: true,
                 want_level: Level::Trace,
                 want_group: None,
+                want_bucket: None,
                 want_data: true,
             },
             Stored {
                 case: "a destination that names no log group",
                 level: Some("TRACE"),
                 arn: Some("arn:aws:s3:::pipe-logs"),
+                bucket: None,
                 data: true,
                 want_level: Level::Trace,
                 want_group: None,
+                want_bucket: None,
+                want_data: true,
+            },
+            Stored {
+                case: "an Amazon S3 destination on its own",
+                level: Some("INFO"),
+                arn: None,
+                bucket: Some("pipe-log-bucket"),
+                data: true,
+                want_level: Level::Info,
+                want_group: None,
+                want_bucket: Some("pipe-log-bucket"),
+                want_data: true,
+            },
+            Stored {
+                case: "both destinations at one level",
+                level: Some("INFO"),
+                arn: Some("arn:aws:logs:us-east-1:000000000000:log-group:both"),
+                bucket: Some("pipe-log-bucket"),
+                data: false,
+                want_level: Level::Info,
+                want_group: Some("both"),
+                want_bucket: Some("pipe-log-bucket"),
+                want_data: false,
+            },
+            Stored {
+                case: "an Amazon S3 destination with logging turned off",
+                level: Some("OFF"),
+                arn: None,
+                bucket: Some("pipe-log-bucket"),
+                data: true,
+                want_level: Level::Off,
+                want_group: None,
+                want_bucket: Some("pipe-log-bucket"),
                 want_data: true,
             },
         ];
         for row in rows {
             let case = row.case;
-            let stored = configuration(row.level, row.arn, row.data);
+            let stored = configuration(row.level, row.arn, row.bucket, row.data);
             let logging = resolve(Some(&stored));
             assert_eq!(
                 logging.level, row.want_level,
@@ -902,13 +1127,20 @@ mod tests {
                 row.want_group
             );
             assert_eq!(
+                logging.bucket.as_ref().map(object_destination::Bucket::name),
+                row.want_bucket,
+                "case {case:?}: expected the bucket {:?}, got {logging:?}",
+                row.want_bucket
+            );
+            assert_eq!(
                 logging.execution_data, row.want_data,
                 "case {case:?}: expected execution_data={}, got {logging:?}",
                 row.want_data
             );
             assert_eq!(
                 logging.writes(),
-                row.want_level != Level::Off && row.want_group.is_some(),
+                row.want_level != Level::Off
+                    && (row.want_group.is_some() || row.want_bucket.is_some()),
                 "case {case:?}: a pipe writes exactly when it has a level and a destination, \
                  got {logging:?}"
             );
@@ -921,9 +1153,10 @@ mod tests {
         }
     }
 
-    /// RULE: the execution data a record carries is the TEXT of what the stage was handed —
-    /// the one event when it was handed one, the array itself otherwise — and a batch past
-    /// what one log event may carry is reported without it rather than not at all.
+    /// RULE: the execution data a record carries is the TEXT of the batch that record is
+    /// about, as a batch of event-source records travels — one `Records` entry per record of
+    /// it, whatever the batch holds and however many records it has — and a batch past what
+    /// one log event may carry is reported without it rather than not at all.
     ///
     /// The rows differ along how many events the stage was handed and how large they are.
     #[test]
@@ -936,13 +1169,15 @@ mod tests {
             (
                 "one event",
                 vec![one.clone()],
-                Some(::serde_json::Value::String(one.to_string())),
+                Some(::serde_json::Value::String(
+                    ::serde_json::json!({ RECORDS_MEMBER: [one.clone()] }).to_string(),
+                )),
             ),
             (
                 "two events",
                 vec![one.clone(), one.clone()],
                 Some(::serde_json::Value::String(
-                    ::serde_json::json!([one, one]).to_string(),
+                    ::serde_json::json!({ RECORDS_MEMBER: [one, one] }).to_string(),
                 )),
             ),
             ("an event past the bound", vec![big], None),
@@ -954,15 +1189,16 @@ mod tests {
                 "case {case:?}: expected the record's {PAYLOAD_FIELD} to be {want:?}, got \
                  {got:?}"
             );
-            // Whatever it holds, a reader of the field finds the data the stage was handed
-            // IN it rather than around it.
-            if let (Some(::serde_json::Value::String(text)), Some(first)) =
-                (got.as_ref(), handed.first())
-            {
-                assert!(
-                    text.contains("a-marker") || first["body"].as_str().is_none(),
-                    "case {case:?}: expected the handed event's own data in the field, got \
-                     {text:?}"
+            // Whatever it holds, a reader PARSES the field and finds the batch's own records
+            // under the one member, in the order the stage was handed them.
+            if let Some(::serde_json::Value::String(text)) = got.as_ref() {
+                let parsed: ::serde_json::Value = ::serde_json::from_str(text)
+                    .unwrap_or_else(|error| panic!("case {case:?}: not JSON ({error}): {text:?}"));
+                assert_eq!(
+                    parsed[RECORDS_MEMBER],
+                    ::serde_json::Value::Array(handed.clone()),
+                    "case {case:?}: expected the handed batch under {RECORDS_MEMBER}, got \
+                     {parsed}"
                 );
             }
         }

@@ -68,6 +68,10 @@ base64 = "0.22"
 # (`state::data_plane::execution_log`): minted per execution, in the form AWS reports an
 # execution by.
 uuid = { version = "1", features = ["v4"] }
+# The UTC calendar the key of a delivered execution-log object carries
+# (`state::data_plane::execution_log::object_destination`): the day a delivery's records
+# belong to, read as calendar fields rather than by slicing a rendered stamp.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # The CloudWatch store a RUNNING pipe publishes its own metrics to (the
 # `AWS/EventBridge/Pipes` namespace, `state::metrics`). CloudWatch refuses a
 # `PutMetricData` into a reserved `AWS/` namespace, so a service's own metrics never
@@ -133,6 +137,13 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 # suite: the group is created the way a client creates one and the records are read back
 # with `FilterLogEvents`.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# The same log is DELIVERED into the Amazon S3 bucket its `LogConfiguration` names, so the
+# object store is mounted beside pipes in that suite too: the bucket is created the way a
+# client creates one and the objects are read back with `ListObjectsV2`/`GetObject`.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
+# A delivered execution-log object IS a gzip stream, so the suite decompresses what the
+# bucket holds rather than asserting on opaque bytes.
+flate2 = "1"
 # A request signed by an assumed-role session is what the caller-authorization suite drives
 # the identity gate with, so the token service is mounted beside pipes there and the session
 # is minted the way a client mints one (`sts:AssumeRole`).
