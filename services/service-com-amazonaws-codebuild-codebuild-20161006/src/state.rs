@@ -140,6 +140,8 @@ mod vpc_network;
 /// The refusal this service words itself, whose wire identity no operation's modelled
 /// error list expresses.
 pub mod wire_refusals;
+mod reported_resources;
+pub use reported_resources::*;
 
 pub use arn_fields::*;
 pub use artifact_upload::*;
@@ -3772,39 +3774,6 @@ pub fn webhook_access_token_violation(
             source.r#type.to_ascii_lowercase()
         )
     })
-}
-
-/// One project as a READ reports it: the stored record with its webhook's `secret`
-/// withheld.
-///
-/// `Webhook$secret` is "the secret token of the associated repository" — the value the
-/// repository provider signs its payloads with. AWS hands it to the call that MINTED it
-/// and to no other: the webhook-creating call (documented under `manualCreation` as
-/// returning "payloadUrl and secret values for the webhook"), and an update that rotated
-/// it. Every other projection of a project is a REPORT of the resource, and a report does
-/// not carry a secret, so a principal holding only a reporting permission is never handed
-/// the hook's signing secret. The stored record keeps the secret, so the webhook goes on
-/// being the one the provider signs for; only what is reported drops it.
-pub fn project_without_webhook_secret(mut project: Project) -> Project {
-    if let Some(webhook) = project.webhook.as_mut() {
-        webhook.secret = None;
-    }
-    project
-}
-
-/// One project as `BatchGetProjects` REPORTS it: the stored record with its webhook's
-/// `secret` withheld ([`project_without_webhook_secret`]) and its tag set stated.
-///
-/// `Project$tags` is a `TagList` the model bounds at `@length(min: 0, max: 50)`, so the
-/// empty list is a tag set a project may hold, and the report of a resource states the
-/// set it holds rather than leaving a client to tell "no tags" from "tags not reported":
-/// a project created with no tags reads back with `tags` present and EMPTY. The calls
-/// that WRITE the project echo the record they stored and nothing more, which is why the
-/// member is materialised here, on the read, rather than when the project is persisted.
-pub fn reported_project(project: Project) -> Project {
-    let mut project = project_without_webhook_secret(project);
-    project.tags = Some(project.tags.unwrap_or_default());
-    project
 }
 
 /// What CodeBuild states as the reason a value handed to a source-credential-addressing

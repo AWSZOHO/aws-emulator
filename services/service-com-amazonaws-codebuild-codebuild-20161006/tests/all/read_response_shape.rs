@@ -296,19 +296,21 @@ async fn an_unresolvable_identifier_lands_in_the_not_found_half() {
     }
 }
 
-/// RULE 1, for a resource's tag set: a WRITE of the resource answers the set as it was
+/// RULE 1, for a resource's tag set: a CREATE of the resource answers the set as it was
 /// STORED — no `tags` member at all when the create named none, and the list the create named
-/// otherwise, the empty one included — while a READ of a PROJECT states the set the project
-/// holds, which for one holding no tag is the empty list rather than no member at all
-/// (`crate::state::reported_project`).
+/// otherwise, the empty one included — while a READ of a PROJECT or a REPORT GROUP states the
+/// set the resource holds, which for one holding no tag is the empty list rather than no
+/// member at all (`crate::state::reported_project`,
+/// `crate::state::reported_report_group`). The report an UPDATE gives of the record it
+/// changed is such a read.
 ///
 /// The rows span the taggable resources this service creates and the tag lists
 /// `TagList`'s `@length(min: 0, max: 50)` allows at the interesting counts: no `tags`
 /// member at all, an explicitly empty list, one tag and several.
 #[tokio::test]
 async fn a_resources_tag_set_is_stated_as_held_and_empty_when_it_holds_none() {
-    // (case, what the request carried for tags, what a write must answer, what a read of a
-    // project must report)
+    // (case, what the request carried for tags, what a create must answer, what a read of a
+    // project or a report group must report)
     let tag_cases: Vec<(&str, Option<Value>, Value, Value)> = vec![
         ("no tags member at all", None, Value::Null, json!([])),
         (
@@ -381,8 +383,8 @@ async fn a_resources_tag_set_is_stated_as_held_and_empty_when_it_holds_none() {
         )
         .await;
         assert_eq!(
-            fetched["reportGroups"][0]["tags"], expected,
-            "{case}: BatchGetReportGroups must report the stored tag set, got {fetched}"
+            fetched["reportGroups"][0]["tags"], reported,
+            "{case}: BatchGetReportGroups must report the tag set the group holds, got {fetched}"
         );
 
         // A compute fleet, read back through BatchGetFleets.
@@ -404,6 +406,33 @@ async fn a_resources_tag_set_is_stated_as_held_and_empty_when_it_holds_none() {
         assert_eq!(
             fetched["fleets"][0]["tags"], expected,
             "{case}: BatchGetFleets must report the stored tag set, got {fetched}"
+        );
+
+        // The report an UPDATE gives of the record it changed is a read of that record, so
+        // it states the tag set the same way: an update naming no `tags` leaves the set the
+        // resource holds and states it, the empty list included.
+        let updated = read(
+            &router,
+            "UpdateProject",
+            json!({"name": name, "description": "updated"}),
+        )
+        .await;
+        assert_eq!(
+            updated["project"]["tags"], reported,
+            "{case}: UpdateProject must report the tag set the project holds, got {updated}"
+        );
+        let updated = read(
+            &router,
+            "UpdateReportGroup",
+            json!({
+                "arn": expected_arn(&format!("report-group/{name}")),
+                "exportConfig": {"exportConfigType": "NO_EXPORT"},
+            }),
+        )
+        .await;
+        assert_eq!(
+            updated["reportGroup"]["tags"], reported,
+            "{case}: UpdateReportGroup must report the tag set the group holds, got {updated}"
         );
     }
 }

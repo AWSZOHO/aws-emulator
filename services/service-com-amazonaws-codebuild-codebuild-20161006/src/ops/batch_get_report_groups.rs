@@ -181,13 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A read: it reports what CreateReportGroup stored, in the order the request
         // named the ARNs, and splits the ARNs it does not hold into
-        // `reportGroupsNotFound`.
+        // `reportGroupsNotFound`. Each record is reported as a read of it reports it, so
+        // a group holding no tag states an empty tag set
+        // ([`crate::state::reported_report_group`]).
         let guard = state.lock();
         let mut report_groups = Vec::new();
         let mut not_found = Vec::new();
         for arn in &input.report_group_arns {
             match guard.report_group_by_arn(arn) {
-                Some(stored) => report_groups.push(stored.report_group.clone()),
+                Some(stored) => report_groups.push(crate::state::reported_report_group(
+                    stored.report_group.clone(),
+                )),
                 None => not_found.push(arn.clone()),
             }
         }

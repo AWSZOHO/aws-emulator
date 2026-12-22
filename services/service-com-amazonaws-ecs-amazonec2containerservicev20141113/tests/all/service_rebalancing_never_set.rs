@@ -3,7 +3,8 @@
 //! What an UPDATE that names no `availabilityZoneRebalancing` leaves a service with, whatever
 //! else that update carries.
 //!
-//! RULE: `availabilityZoneRebalancing` changes only when a request names a value — as the
+//! RULE: `availabilityZoneRebalancing` changes only when a request names a value, or when an
+//! update settles a service that never had one set — as the
 //! member's own documentation says
 //! (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`):
 //!
@@ -12,12 +13,11 @@
 //! > AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! A create that named no value leaves the service carrying the create's own default ("when no
-//! value is specified ... Amazon ECS defaults the value to ENABLED"), which is the "existing
-//! service's AvailabilityZoneRebalancing value" the first sentence sends the update to; the
-//! closing sentence is about a service that carries no such value at all, which no create of
-//! this API leaves behind. So an update that names none keeps what the service has, whether a
-//! request named it or the create defaulted it.
+//! A create that named no value reports the create's own default ("when no
+//! value is specified ... Amazon ECS defaults the value to ENABLED") without the service ever
+//! having a value SET, which is what the closing sentence is about: the first update that
+//! names none settles such a service at `DISABLED`, while a service a REQUEST named a value
+//! for keeps that value.
 //!
 //! The rows span what the rule generalises over: whether the create named a value and which of
 //! the two the enum declares (`smithy_query(query="shape",
@@ -59,8 +59,8 @@ struct Row {
     update_carries: fn() -> Value,
     /// What the create, and a read taken before the update, must report.
     expect_created: &'static str,
-    /// What the update, and every read after it, must report: the value the service carries,
-    /// whether its create named one or defaulted it.
+    /// What the update, and every read after it, must report: the value a REQUEST set, else
+    /// the off position of a service that never had one set.
     expect_updated: &'static str,
 }
 
@@ -92,28 +92,28 @@ const ROWS: &[Row] = &[
         created_with: None,
         update_carries: desired_count,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that named no value, re-rolled by the update",
         created_with: None,
         update_carries: force_new_deployment,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that named no value, given a grace period by the update",
         created_with: None,
         update_carries: grace_period,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that named no value, re-configured by the update",
         created_with: None,
         update_carries: deployment_configuration,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that SET the on position, scaled by the update",
@@ -183,11 +183,11 @@ fn reported_for(records: &[(String, String)], name: &str, case: &str) -> String 
         .unwrap_or_else(|| panic!("case {case:?}: no record for {name:?} in {records:?}"))
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` leaves the value the service
-/// carries, whichever request resolved it — whatever else that
-/// update carries, and for every service independently.
+/// RULE: an update that names no `availabilityZoneRebalancing` leaves the value a REQUEST set
+/// on the service, and settles a service that never had one set at the off position —
+/// whatever else that update carries, and for every service independently.
 #[tokio::test]
-async fn an_update_that_names_none_keeps_the_value_the_service_reports() {
+async fn an_update_that_names_none_keeps_the_value_a_request_set() {
     let router = service();
     let setup = "setup";
     create_cluster(&router, CLUSTER, setup).await;

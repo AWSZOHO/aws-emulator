@@ -27,7 +27,15 @@
 //! and only after ALL of them what the write says about its PAYLOAD (the comparison of a
 //! declared digest against the bytes received) and about the state it writes into (the
 //! preconditions it carries). The same order on every write that states those arguments, so a
-//! client repairing one header at a time is told about the header S3 would name.
+//! client repairing one header at a time is told about the header S3 would name — except that
+//! the multipart INITIATION judges the ENCRYPTION before its tag set, which is what the
+//! recorded initiation carrying the two answers for.
+//!
+//! A COPY states its tag set only in conjunction with the directive that says the destination
+//! takes it ("this value must be used in conjunction with the x-amz-tagging-directive",
+//! `CopyObjectRequest$Tagging`), so every copy row that states a tag set sends
+//! `x-amz-tagging-directive: REPLACE` beside it; a copy whose directive leaves the SOURCE's
+//! tag set in place states none, and its header is not judged at all.
 //!
 //! The rows differ along what the rule generalises over: WHICH PAIR of arguments the request
 //! gets wrong (every adjacent pair of the order, plus a pair spanning it), the OPERATION (and
@@ -295,6 +303,11 @@ async fn send_call(
         Call::PutObject => ("PUT", format!("/{BUCKET}/{key}")),
         Call::CopyObject => {
             all.push(("x-amz-copy-source", &source));
+            // A copy states a tag set only in conjunction with the directive that says the
+            // destination takes it (`CopyObjectRequest$Tagging`), so a row stating one says so.
+            if headers.iter().any(|(header, _)| *header == "x-amz-tagging") {
+                all.push(("x-amz-tagging-directive", "REPLACE"));
+            }
             ("PUT", format!("/{BUCKET}/{key}?x-id=CopyObject"))
         }
         Call::CreateMultipartUpload => ("POST", format!("/{BUCKET}/{key}?uploads")),
@@ -424,6 +437,16 @@ fn pairs() -> Vec<Pair> {
             first: CHECKSUM_TYPE_WITHOUT_ALGORITHM,
             second: TAGGING,
             answered: TAGGING,
+        },
+        Pair {
+            // The one place an initiation's order differs from the writes above: the
+            // encryption is judged before the tag set, which is what the recorded initiation
+            // carrying both an unsupported method and a tag-set header answers for.
+            case: "the encryption before the tag set, on an initiation",
+            call: Call::CreateMultipartUpload,
+            first: TAGGING,
+            second: ENCRYPTION,
+            answered: ENCRYPTION,
         },
         Pair {
             case: "the declared digest's shape before the tag set",
@@ -644,7 +667,8 @@ async fn each_argument_alone_earns_its_own_refusal() {
 
     for (call, arguments) in rows {
         for argument in arguments {
-            // A copy's tag set is stated by the header whatever the directive says.
+            // A copy's tag set is stated by the header together with the REPLACE directive
+            // [`send_call`] adds for it.
             let headers: Vec<(&str, &str)> = argument.headers.to_vec();
             let case = format!("{call:?} stating {:?} alone", argument.name);
             let answered = send_call(&router, call, &headers, &upload_id).await;

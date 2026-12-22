@@ -19,7 +19,8 @@
 //!    scales away from a count the scheduler has already taken on still sees it.
 //! 3. `Service$availabilityZoneRebalancing` on a create that names none is the member's
 //!    documented create default, `ENABLED`, wherever the service is placed — and an update
-//!    that names none keeps the value the service already carries.
+//!    that names none keeps the value a request SET, settling a service that never had one
+//!    set at `DISABLED`.
 //! 4. An Auto Scaling group capacity provider is stored with the managed-scaling members
 //!    and the managed-draining option Amazon ECS applies to a create that names none.
 //! 5. Moving a service onto a capacity provider strategy replaces the tasks it placed
@@ -312,10 +313,11 @@ struct RebalancingRow {
 /// `Service$availabilityZoneRebalancing`: "For create service requests, when no value is
 /// specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For
 /// update service requests, when no value is specified ... Amazon ECS defaults to the
-/// existing service's AvailabilityZoneRebalancing value." The create
+/// existing service's AvailabilityZoneRebalancing value. If the service never had an
+/// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The create
 /// default carries no condition on it, so a create that names no value is answered ENABLED
-/// wherever its tasks are placed, and that value is the service's from then on: an update
-/// that names none keeps whatever the create resolved. The rows span which of
+/// wherever its tasks are placed; an update that names none keeps the value a REQUEST set and
+/// settles a service whose create only defaulted at the off position. The rows span which of
 /// the two calls names a value, each value of the enum
 /// (`smithy_query(query="shape", shape="AvailabilityZoneRebalancing")` = [ENABLED,
 /// DISABLED]), and where the service is placed — which neither default depends
@@ -329,7 +331,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "ENABLED",
+            expect_updated: "DISABLED",
         },
         RebalancingRow {
             case: "neither call names a value, on Fargate",
@@ -337,7 +339,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "ENABLED",
+            expect_updated: "DISABLED",
         },
         RebalancingRow {
             case: "the create sets it and the update names none",

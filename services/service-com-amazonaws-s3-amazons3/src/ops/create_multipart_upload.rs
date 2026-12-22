@@ -521,6 +521,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
+        // it is outside the published set, so this is where such a value is answered, exactly
+        // as `PutObject`'s own does — through the one envelope every write and the
+        // boundary itself refuse an unsupported encryption method with
+        // ([`crate::service::object_write::rejected_encryption_method`]). An initiation
+        // carrying BOTH an encryption method S3 does not support and a tag-set header outside
+        // its grammar is answered for the ENCRYPTION METHOD, which is what the recorded
+        // initiation carrying the two answers, so it is asked before the tag set below and
+        // after the class and the checksum headers above.
+        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
+
         // "The tag-set for the object. The tag-set must be encoded as URL query
         // parameters" (`CreateMultipartUploadRequest$Tagging`) — read as the URL-encoded
         // query string it is declared to be and judged against an OBJECT's published
@@ -567,20 +583,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
         ) {
             return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
-        }
-
-        // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
-        // it is outside the published set, so this is where such a value is answered, exactly
-        // as `PutObject`'s own does — through the one envelope every write and the
-        // boundary itself refuse an unsupported encryption method with
-        // ([`crate::service::object_write::rejected_encryption_method`]), and after the
-        // class, the checksum headers, the tag set and the redirect above, which S3 answers
-        // for an initiation carrying two of them.
-        if let Some(refusal) = crate::service::object_write::rejected_encryption_method(
-            ctx.parts(),
-            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
-        ) {
-            return Err(refusal);
         }
 
         // And the two CHECKSUM headers have to arrive TOGETHER: the type states how the

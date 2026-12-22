@@ -15,9 +15,10 @@
 //! > DISABLED."
 //!
 //! So the create answers with the value it resolves, and an update that names none keeps the
-//! value the service already carries — whatever else that update changes, the placement it
-//! states included: no later call recomputes the create's own default, and none falls back to
-//! the closing sentence, which is about a service that has no such value at all.
+//! value a REQUEST set on the service — whatever else that update changes, the placement it
+//! states included: no later call recomputes the create's own default. A service whose create
+//! named none never had a value SET, so the first update that names none settles it at the
+//! closing sentence's `DISABLED`.
 //! `CreateService`,
 //! `DescribeServices`, `UpdateService`
 //! and `DeleteService` all answer with the same `Service` record, so all four report the one
@@ -68,8 +69,8 @@ struct Row {
     update_also: fn() -> Value,
     /// What the create, and the read taken before the update, must report.
     expect_created: &'static str,
-    /// What the update, the read after it and the delete must report: the value the service
-    /// carries, or the one this update named.
+    /// What the update, the read after it and the delete must report: the value a REQUEST
+    /// set, the off position where none ever was, or the one this update named.
     expect_after_update: &'static str,}
 
 /// A row that states nothing beyond the members every row carries.
@@ -125,7 +126,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: desired_count,
         expect_created: ENABLED,
-        expect_after_update: ENABLED,
+        expect_after_update: DISABLED,
     },
     Row {
         case: "a create that names no value, the update stating a placement strategy",
@@ -134,7 +135,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: spread,
         expect_created: ENABLED,
-        expect_after_update: ENABLED,
+        expect_after_update: DISABLED,
     },
     Row {
         case: "a create that names no value, the update changing nothing but the deployment",
@@ -143,7 +144,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: deployment_configuration,
         expect_created: ENABLED,
-        expect_after_update: ENABLED,
+        expect_after_update: DISABLED,
     },
     Row {
         case: "a create that states where its tasks pack, moved onto another revision",

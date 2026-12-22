@@ -175,6 +175,51 @@ pub const AI_RECOMMENDATION_TARGET_ONLY_METRICS: &[&str] = &[
     "requests-per-second",
 ];
 
+/// The `AIRecommendationMetric` member recommendations are ranked by with or without a
+/// `Target`: "`ttft-ms` is in neither list" of the two above
+/// ([`AI_RECOMMENDATION_RANKING_ONLY_METRICS`],
+/// [`AI_RECOMMENDATION_TARGET_ONLY_METRICS`]), so it is admissible in every context.
+const AI_RECOMMENDATION_ALWAYS_METRIC: &str = "ttft-ms";
+
+/// The `AIRecommendationMetric` members ONE constraint of a `PerformanceTarget` may name,
+/// in the context the request puts that constraint in.
+///
+/// The member's own doc states the gating: "You can use the last three [`request-latency-ms`,
+/// `requests-per-second`, `cost-per-million-tokens`] where numeric performance targets are
+/// enabled, and you must set a `Target` on them"
+/// (`smithy_query(query="doc",shape="AIRecommendationConstraint",member="Metric")`), with
+/// "A `Target` on `throughput` or `cost` is rejected there" and "Numeric targets can't be
+/// combined with `AdapterSource` (LoRA adapters) yet" (`…,member="Target"`). So WHICH metrics
+/// one constraint may name follows from what that constraint IS:
+///
+/// * a constraint carrying NO `Target` ranks the recommendations by its metric, and a metric
+///   a `Target` is required on cannot be named without one: it admits `ttft-ms` and the
+///   ranking metrics;
+/// * a constraint carrying a `Target`, on a job with no `AdapterSource`, is a numeric
+///   performance target, which `throughput` and `cost` are rejected on: it admits `ttft-ms`
+///   and the target-only metrics;
+/// * on a job carrying `AdapterSource` no numeric performance target is supported at all, so
+///   a constraint there admits the ranking metrics whichever way it is written — a `Target`
+///   on one of them is simply not applied.
+///
+/// This is the set the create ENFORCES
+/// ([`ai_recommendation_performance_target_refusal`], which words each of those refusals for
+/// a metric the model declares) and the set a refusal of a value OUTSIDE the enum lists, so a
+/// client reading the admissible values out of that refusal is told the metrics this request
+/// could have named.
+pub fn ai_recommendation_admissible_metrics(
+    carries_target: bool,
+    has_adapter_source: bool,
+) -> Vec<&'static str> {
+    let mut admissible = vec![AI_RECOMMENDATION_ALWAYS_METRIC];
+    if carries_target && !has_adapter_source {
+        admissible.extend_from_slice(AI_RECOMMENDATION_TARGET_ONLY_METRICS);
+    } else {
+        admissible.extend_from_slice(AI_RECOMMENDATION_RANKING_ONLY_METRICS);
+    }
+    admissible
+}
+
 /// Why `CreateAIRecommendationJob` cannot accept this `PerformanceTarget`, or `None` when
 /// the service can apply every constraint in it.
 ///

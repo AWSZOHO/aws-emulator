@@ -282,8 +282,8 @@ async fn create_report_group_persists_every_member_it_was_given() {
         );
         assert_eq!(
             created["tags"],
-            // A resource's tag set is reported AS HELD: a request that named no tag stored
-            // none, so the read carries no `tags` member at all.
+            // A create answers the tag set as it STORED it: a request that named no tag
+            // stored none, so the create's own answer carries no `tags` member at all.
             tags.clone().unwrap_or(Value::Null),
             "{case}: expected tags {tags:?}, got {created}"
         );
@@ -302,8 +302,11 @@ async fn create_report_group_persists_every_member_it_was_given() {
              got {created}"
         );
 
-        // The read path reports the stored record, not a recomputed one — and reading
+        // The read path reports the stored record, not a recomputed one — with the group's
+        // TAG SET stated, which a create that named no tag answered without — and reading
         // it twice changes nothing a later caller sees.
+        let mut reported = created.clone();
+        reported["tags"] = tags.clone().unwrap_or_else(|| json!([]));
         for read in ["first", "second"] {
             let (status, fetched) = call(
                 &router,
@@ -316,7 +319,7 @@ async fn create_report_group_persists_every_member_it_was_given() {
                 "{case}: {read} BatchGetReportGroups expected 200, got {status} with {fetched}"
             );
             assert_eq!(
-                fetched["reportGroups"][0], created,
+                fetched["reportGroups"][0], reported,
                 "{case}: {read} BatchGetReportGroups must report the stored report group, \
                  got {fetched}"
             );

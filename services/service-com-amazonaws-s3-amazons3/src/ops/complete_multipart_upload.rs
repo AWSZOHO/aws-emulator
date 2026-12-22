@@ -683,10 +683,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         let mut assembled: Vec<&crate::state::StoredBytes> = Vec::with_capacity(named_parts.len());
         // What this list stated about the parts that only their BYTES can answer, noted as the
         // list is walked and judged once the guard is released ([`StatedPartDigest`]): the
-        // digests it stated under an algorithm the part does not hold a checksum under, and the
-        // first part whose own checksum a composed upload requires and the list left out.
+        // digests it stated under an algorithm the part does not hold a checksum under. The
+        // first part whose own checksum a composed upload requires and the list left out is
+        // noted beside them and answered as soon as the list has been walked.
         let mut stated_part_digests: Vec<StatedPartDigest> = Vec::new();
         let mut unstated_part_checksum: Option<(String, i32)> = None;
+        // What each part's bytes come to, with the number and tag a refusal of its size names,
+        // in the order the list named them: the floor one part is exempt from is the LAST
+        // one's, so the sizes are judged once the whole list has been walked.
+        let mut part_sizes: Vec<(i32, &str, usize)> = Vec::with_capacity(named_parts.len());
         for (position, named) in named_parts.iter().enumerate() {
             let number = named.part_number.unwrap_or_default();
             let named_etag = crate::state::etag_value(named.e_tag.as_deref().unwrap_or_default());
@@ -776,9 +781,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             // S3 refuses `InvalidRequest` (400) with the sentence below
             // ([`missing_part_checksum_message`]) — before anything is assembled, so the
             // upload and every part it holds are still there for the caller to re-send the
-            // completion with the checksums it left out. Noted rather than answered here: a
-            // digest this list DID state and that does not describe its part is answered
-            // first, and that comparison is made below.
+            // completion with the checksums it left out. Noted rather than answered here, so
+            // that the FIRST part the list left a checksum out for is the one the refusal
+            // names: it is answered once the digests the list DID state have been compared,
+            // and before any part is judged by its bytes.
             if let Some(algorithm) = required_part_checksum.as_deref() {
                 if part_checksums(named).for_algorithm(algorithm).is_none()
                     && unstated_part_checksum.is_none()
@@ -786,30 +792,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                     unstated_part_checksum = Some((algorithm.to_string(), number));
                 }
             }
-            // "Part size: 5 MiB to 5 GiB. There is no minimum size limit on the last part of
-            // your multipart upload" (Amazon S3 User Guide, Amazon S3 multipart upload
-            // limits) — the LAST part of the list being assembled, whatever its number, is
-            // the one that is exempt. A smaller part anywhere else is `EntityTooSmall` (400),
-            // which is why a part is judged against this ceiling at completion rather than
-            // when it was uploaded: nothing knows which part is last until this list says so.
-            //
-            // The refusal's document carries the two sizes the caller has to reconcile — the
-            // part's own, and the floor it was judged against — beside the number and tag
-            // that say WHICH part to resize, because the message states neither.
-            let last = position + 1 == named_parts.len();
-            if !last && held.body.len() < crate::state::MIN_MULTIPART_PART_BYTES {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    ENTITY_TOO_SMALL_CODE,
-                    ENTITY_TOO_SMALL_STATUS,
-                    ENTITY_TOO_SMALL_MESSAGE,
-                )
-                .naming_part_size(
-                    number,
-                    named_etag,
-                    i64::try_from(held.body.len()).unwrap_or(i64::MAX),
-                    i64::try_from(crate::state::MIN_MULTIPART_PART_BYTES).unwrap_or(i64::MAX),
-                ));
-            }
+            // What this part's BYTES come to, judged once the whole list has been walked: the
+            // part that is exempt from the floor is the LAST of the list, which nothing knows
+            // until the list says so.
+            part_sizes.push((number, named_etag, held.body.len()));
             assembled.push(&held.body);
         }
 
@@ -878,6 +864,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                 crate::state::INVALID_REQUEST_STATUS,
                 missing_part_checksum_message(&algorithm, part_number),
             ));
+        }
+
+        // "Part size: 5 MiB to 5 GiB. There is no minimum size limit on the last part of
+        // your multipart upload" (Amazon S3 User Guide, Amazon S3 multipart upload
+        // limits) — the LAST part of the list being assembled, whatever its number, is
+        // the one that is exempt. A smaller part anywhere else is `EntityTooSmall` (400),
+        // which is why a part is judged against this ceiling at completion rather than
+        // when it was uploaded: nothing knows which part is last until this list says so.
+        //
+        // Judged after everything the LIST states about its parts' checksums — a digest it
+        // stated that is not its part's, and a checksum a composed upload requires that it
+        // left out — because those are faults of the request document, which S3 answers for
+        // before what the parts it names come to: a completion that both left a part's
+        // checksum out and named a part under the floor is answered for the checksum.
+        //
+        // The refusal's document carries the two sizes the caller has to reconcile — the
+        // part's own, and the floor it was judged against — beside the number and tag
+        // that say WHICH part to resize, because the message states neither.
+        for (position, (number, named_etag, size)) in part_sizes.iter().enumerate() {
+            let last = position + 1 == part_sizes.len();
+            if !last && *size < crate::state::MIN_MULTIPART_PART_BYTES {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    ENTITY_TOO_SMALL_CODE,
+                    ENTITY_TOO_SMALL_STATUS,
+                    ENTITY_TOO_SMALL_MESSAGE,
+                )
+                .naming_part_size(
+                    *number,
+                    named_etag,
+                    i64::try_from(*size).unwrap_or(i64::MAX),
+                    i64::try_from(crate::state::MIN_MULTIPART_PART_BYTES).unwrap_or(i64::MAX),
+                ));
+            }
         }
         // The object's bytes, its entity tag, its checksum and the record of how it was
         // assembled, taken OFF the thread the runtime is serving other requests on

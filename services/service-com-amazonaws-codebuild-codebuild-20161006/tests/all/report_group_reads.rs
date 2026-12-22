@@ -85,7 +85,8 @@ fn engine_holding(name: &str) -> Arc<engine::InMemoryEngine> {
 }
 
 /// RULE: the read reports the record the store holds, whoever wrote it — every member
-/// as persisted, nothing recomputed from the request — and a repeated read answers the
+/// as persisted, with the resource's tag set stated as held, nothing recomputed from the
+/// request — and a repeated read answers the
 /// same thing, so reading changes nothing a later caller sees.
 #[tokio::test]
 async fn a_read_reports_the_stored_record_verbatim() {
@@ -101,9 +102,11 @@ async fn a_read_reports_the_stored_record_verbatim() {
             "name": "seeded",
             "type": "CODE_COVERAGE",
             // awsJson1_1 renders a timestamp as epoch SECONDS; the absent
-            // `exportConfig` and `tags` of the stored record stay absent.
+            // `exportConfig` of the stored record stays absent, while the tag set the
+            // record holds none of is stated as the empty list.
             "created": SEEDED_CREATED_MILLIS / 1_000,
             "lastModified": SEEDED_LAST_MODIFIED_MILLIS / 1_000,
+            "tags": [],
             "status": "ACTIVE",
         }]),
         "the read must report the stored record verbatim, got {read}"

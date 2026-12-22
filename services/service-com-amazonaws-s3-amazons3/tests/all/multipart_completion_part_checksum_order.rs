@@ -25,6 +25,12 @@
 //! what the row pins is which of the two is answered. The last two rows are the controls: the
 //! composition requirement still answers for a list that gets nothing else wrong, and a list
 //! stating the digest the part really has completes.
+//!
+//! One rule beyond the checksums, stated here because it is the same order: everything the
+//! request DOCUMENT states about its parts is judged before what those parts COME TO, so a
+//! list that both left a part's checksum out and names a part under the published minimum part
+//! size is answered for the checksum, and the same list with every checksum stated is answered
+//! for the size.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -339,6 +345,156 @@ async fn a_checksum_type_outside_the_published_set_is_refused_and_assembles_noth
         "InvalidRequest",
         INVALID_CHECKSUM_TYPE_MESSAGE,
         &staged.key,
+    )
+    .await;
+}
+
+/// One part of a two-part upload: the entity tag it answered and the digest it really has.
+struct StagedPart {
+    etag: String,
+    digest: String,
+}
+
+/// Initiate an upload under [`ALGORITHM`] at `key` and upload TWO parts to it, each a few
+/// dozen bytes — so the first of them, which the list below does not end with, is under the
+/// published minimum a part other than the last is held to.
+async fn staged_two_parts(
+    router: &MultiServiceRouter,
+    key: &str,
+) -> (String, Vec<StagedPart>) {
+    let initiated = send(
+        router,
+        "POST",
+        &format!("/{BUCKET}/{key}?uploads"),
+        &[("x-amz-checksum-algorithm", ALGORITHM)],
+        "",
+    )
+    .await;
+    assert_eq!(
+        initiated.status,
+        200,
+        "case {key:?}: the initiation must answer HTTP 200, got {} with body {:?}",
+        initiated.status,
+        text(&initiated)
+    );
+    let upload_id = initiated
+        .element("UploadId")
+        .expect("an initiation must report an UploadId");
+    let mut parts = Vec::new();
+    for number in 1..=2 {
+        let uploaded = send_bytes(
+            router,
+            "PUT",
+            &format!(
+                "/{BUCKET}/{key}?partNumber={number}&uploadId={upload_id}&x-id=UploadPart"
+            ),
+            &[],
+            PART_BODY,
+        )
+        .await;
+        assert_eq!(
+            uploaded.status,
+            200,
+            "case {key:?}: part {number} must answer HTTP 200, got {} with body {:?}",
+            uploaded.status,
+            text(&uploaded)
+        );
+        parts.push(StagedPart {
+            etag: uploaded
+                .header("etag")
+                .expect("a part upload must report an ETag header"),
+            digest: uploaded
+                .header("x-amz-checksum-crc32")
+                .expect("a part of an upload initiated under CRC32 must report its digest"),
+        });
+    }
+    (upload_id, parts)
+}
+
+/// One part of a list this suite completes with: its number, the entity tag it answered and
+/// the `(element, value)` checksum pairs the row states for it.
+type ListedPart<'a> = (i32, &'a str, Vec<(&'a str, String)>);
+
+/// The parts list naming each of `parts` in order, each with the `(element, value)` pairs the
+/// row states for it.
+fn multi_parts_list(parts: &[ListedPart<'_>]) -> String {
+    let mut payload = String::from("<CompleteMultipartUpload>");
+    for (number, etag, checksums) in parts {
+        payload.push_str(&format!(
+            "<Part><PartNumber>{number}</PartNumber><ETag>{etag}</ETag>"
+        ));
+        for (element, value) in checksums {
+            payload.push_str(&format!("<{element}>{value}</{element}>"));
+        }
+        payload.push_str("</Part>");
+    }
+    payload.push_str("</CompleteMultipartUpload>");
+    payload
+}
+
+/// The sentence S3 refuses a part other than the last one below the published minimum part
+/// size with.
+const ENTITY_TOO_SMALL_MESSAGE: &str = "Your proposed upload is smaller than the minimum allowed size";
+
+/// RULE: what the request DOCUMENT states about its parts is judged before what those parts
+/// COME TO — so a completion that both left a part's checksum out and names a part under the
+/// published minimum part size is answered for the checksum it left out, and the same list
+/// with every part's checksum stated is answered for the size.
+#[tokio::test]
+async fn a_list_that_left_a_checksum_out_is_told_that_before_a_part_under_the_floor() {
+    let router = router();
+    bucket(&router, BUCKET).await;
+
+    // Both parts named, neither stating the checksum the composition needs: the first part is
+    // also under the floor, and the checksum answers.
+    let key = "missing-digest-and-small-part.txt";
+    let (upload_id, parts) = staged_two_parts(&router, key).await;
+    let answered = complete(
+        &router,
+        BUCKET,
+        key,
+        &upload_id,
+        &multi_parts_list(&[
+            (1, &parts[0].etag, Vec::new()),
+            (2, &parts[1].etag, Vec::new()),
+        ]),
+        &[],
+    )
+    .await;
+    assert_refused(
+        &router,
+        "a list leaving a checksum out and naming a part under the floor",
+        &answered,
+        "InvalidRequest",
+        &missing_part_checksum_message(ALGORITHM, 1),
+        key,
+    )
+    .await;
+
+    // The control: the same list, with each part's own digest stated, is answered for the part
+    // that is under the floor — so the row above is about the ORDER and not about the size
+    // check having gone missing.
+    let key = "small-part-with-digests.txt";
+    let (upload_id, parts) = staged_two_parts(&router, key).await;
+    let answered = complete(
+        &router,
+        BUCKET,
+        key,
+        &upload_id,
+        &multi_parts_list(&[
+            (1, &parts[0].etag, vec![(PART_ELEMENT, parts[0].digest.clone())]),
+            (2, &parts[1].etag, vec![(PART_ELEMENT, parts[1].digest.clone())]),
+        ]),
+        &[],
+    )
+    .await;
+    assert_refused(
+        &router,
+        "a list naming a part under the floor with every checksum stated",
+        &answered,
+        "EntityTooSmall",
+        ENTITY_TOO_SMALL_MESSAGE,
+        key,
     )
     .await;
 }

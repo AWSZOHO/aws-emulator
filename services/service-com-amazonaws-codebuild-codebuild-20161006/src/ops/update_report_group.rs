@@ -281,8 +281,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(&arn),
         );
 
+        // The answer REPORTS the record this call changed, read back from the store, so
+        // it states the group's tag set the way the batch read does: a group holding no
+        // tag reports an empty list ([`crate::state::reported_report_group`]).
         Ok(UpdateReportGroupOutput {
-            report_group: Some(report_group),
+            report_group: Some(crate::state::reported_report_group(report_group)),
         })
     }
 }

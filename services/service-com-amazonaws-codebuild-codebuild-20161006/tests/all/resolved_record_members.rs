@@ -245,8 +245,12 @@ async fn a_report_group_states_the_owner_of_its_export_bucket() {
             status, 200,
             "case {case:?}: BatchGetReportGroups expected 200, got {status} with {read}"
         );
+        // A read states the group's TAG SET, which a create that named no tag answered
+        // without; everything else is the stored record verbatim.
+        let mut expected = created.clone();
+        expected["tags"] = json!([]);
         assert_eq!(
-            read["reportGroups"][0], created,
+            read["reportGroups"][0], expected,
             "case {case:?}: BatchGetReportGroups must report the stored record verbatim, got \
              {read}"
         );
@@ -378,8 +382,12 @@ async fn a_report_group_states_the_packaging_and_key_of_its_export_destination()
             "case {case:?} / BatchGetReportGroups: expected the encryption key {key}, got \
              {reported}"
         );
+        // A read states the group's TAG SET, which a create that named no tag answered
+        // without; everything else is the stored record verbatim.
+        let mut expected = record.clone();
+        expected["tags"] = json!([]);
         assert_eq!(
-            reported, record,
+            reported, &expected,
             "case {case:?}: BatchGetReportGroups must report the stored record verbatim, got \
              {read}"
         );

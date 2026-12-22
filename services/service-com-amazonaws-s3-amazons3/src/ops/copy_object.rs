@@ -677,12 +677,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // refused copy leaves the destination key as it was and the source object is never
         // even resolved.
         //
-        // Judged whenever the HEADER is there, whatever the directive says: what the header
-        // encodes is a property of the header, so one encoding no tag set at all is a bad
-        // argument of the request either way. WHICH set the destination is stored with is the
-        // directive's answer — `REPLACE` writes the set stated here, and a copy stating no
-        // directive carries the SOURCE's over, which is resolved with that source below.
-        let stated_tags = match input.tagging.as_deref() {
+        // Read ONLY where the directive says the copy states the destination's tag set: "this
+        // value must be used in conjunction with the x-amz-tagging-directive"
+        // (`CopyObjectRequest$Tagging`), and a copy whose directive is `COPY` carries the
+        // SOURCE's set over, so the header states nothing about the destination and S3 judges
+        // nothing about it — a header naming more tags than an object may hold, or one outside
+        // the grammar, is served exactly as the same copy without it is.
+        let stated_tags = match input.tagging.as_deref().filter(|_| replaces_tags) {
             Some(header) => {
                 // The GRAMMAR that header is declared to be in comes first, through the
                 // one rule every write delivering a tag set in a header is judged by

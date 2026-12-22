@@ -16,11 +16,11 @@
 //!   service requests, when no value is specified for AvailabilityZoneRebalancing, Amazon
 //!   ECS defaults to the existing service's AvailabilityZoneRebalancing value. If the service
 //!   never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
-//!   So the value the create RESOLVES is resolved once and every later view of the service —
-//!   the update's own answer, the read after it, the delete's answer and the read of the
-//!   deleted service — reports that one value, whatever else the update changed; the closing
-//!   sentence is about a service that carries no such value at all, which no create of this
-//!   API leaves behind.
+//!   So the value the create resolves is what the create and the reads before the update
+//!   report, and the value the update leaves — the one a request SET, else the off position of
+//!   the closing sentence, for a service whose create only defaulted it — is what the update's
+//!   own answer, the read after it, the delete's answer and the read of the deleted service
+//!   report, whatever else the update changed.
 //! * the progress of the deployment the service was handed over to. `Deployment$rolloutState`
 //!   (`smithy_query(query="shape", shape="Deployment")`): "When a service deployment is
 //!   started, it begins in an IN_PROGRESS state. When the service reaches a steady state, the
@@ -87,7 +87,7 @@ struct Row {
     /// The count the create asks the scheduler for.
     desired_count: i64,
     /// What the update changes — it never names a rebalancing value, so the service keeps the
-    /// value it carries, whichever request resolved it.
+    /// value a request SET on it and settles at the off position where none ever was.
     update: fn() -> Value,
     /// The value the create and the read before the update have to report.
     expect: &'static str,
@@ -128,7 +128,7 @@ const ROWS: &[Row] = &[
         desired_count: 0,
         update: nothing,
         expect: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that names no value, the update forcing a new rollout",
@@ -136,7 +136,7 @@ const ROWS: &[Row] = &[
         desired_count: 0,
         update: forced_rollout,
         expect: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that names no value, the update moving it onto another revision",
@@ -144,7 +144,7 @@ const ROWS: &[Row] = &[
         desired_count: 0,
         update: other_revision,
         expect: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that asks for a task, given up by the update",
@@ -152,7 +152,7 @@ const ROWS: &[Row] = &[
         desired_count: 1,
         update: give_up_the_task,
         expect: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that asks for rebalancing, the update changing the deployment",

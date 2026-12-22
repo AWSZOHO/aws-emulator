@@ -267,8 +267,8 @@ pub fn key_pair_id_is_well_formed(key_pair_id: &str) -> bool {
 /// ([`invalid_key_pair_id_not_found`]).
 ///
 /// WHICH of the two readings an operation gives the id is a fact of that operation, recorded
-/// with it — the same split the volume id kind carries ([`volume_id_is_readable`] against
-/// [`volume_id_is_well_formed`]): the DELETE of a key pair serves a request naming an id no key
+/// with it — the same split other id kinds carry ([`key_pair_id_is_well_formed`] is this
+/// kind's printed-form reader): the DELETE of a key pair serves a request naming an id no key
 /// pair was issued rather than refusing it at all, so it keeps the printed-form reading
 /// ([`key_pair_selector`]), and the tag plane resolves a key pair as a RESOURCE rather than
 /// through this parameter ([`tagged_key_pair_id_not_found`]).

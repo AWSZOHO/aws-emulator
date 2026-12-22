@@ -508,8 +508,9 @@ async fn a_plain_name_is_the_projects_own_group_and_the_build_creates_it() {
             json!(TYPE_TEST),
             json!("ACTIVE"),
             json!({"exportConfigType": "NO_EXPORT"}),
-            // A group the BUILD created carries no tag, so it reports no `tags` member.
-            Value::Null,
+            // A group the BUILD created carries no tag, so a read of it states the empty
+            // tag set.
+            json!([]),
         ),
         "the group a build created takes the kind of report the build produced for it and is \
          configured by nobody, got {read}"

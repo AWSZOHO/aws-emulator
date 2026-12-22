@@ -192,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             default_trim_on_attach, default_volume_iops, provisions_throughput, request_region,
-            require_decodable_volume, require_service_state,
+            require_volume, require_service_state,
             system_time_to_date_time, tag_list, unmanaged_operator, validate_tag_size,
             volume_iops_range, volume_limit_exceeded,
             volume_payload_bytes, volume_size_range, volume_types_phrase, VolumeRecord, VolumeView,
@@ -236,13 +236,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::Instant::now();
 
         // "The ID of the source EBS volume to copy" (`CopyVolumesRequest$SourceVolumeId`):
-        // this validator DECODES the id before it resolves anything, so a value that is not
-        // shaped like a volume id AND a long-form value whose identifier no mint of this
-        // account ever allotted are both answered as malformed, and only an id it can decode
-        // that the account holds no volume for is answered as not found
-        // ([`crate::state::require_decodable_volume`], where that reading and its evidence
-        // live).
-        let source = require_decodable_volume(&store, &input.source_volume_id)?.clone();
+        // the id is read the way every operation that RESOLVES a volume of this Region reads
+        // it — the printed form question before the existence question, so a value that is not
+        // shaped like a volume id is answered as malformed and a `vol-` id of that form the
+        // account holds no volume under is answered as not found, whether or not this
+        // process's own mint ever handed that identifier out
+        // ([`crate::state::require_volume`], where that reading and its evidence live).
+        let source = require_volume(&store, &input.source_volume_id)?.clone();
         let Some(source_size) = source.view.size else {
             return Err(Scaffolded::internal_error(format!(
                 "the volume '{}' is stored without a size",

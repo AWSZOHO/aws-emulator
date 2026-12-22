@@ -526,11 +526,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         Ok(UpdateProjectOutput {
-            // The updated project as it is REPORTED: this call changes a project's
-            // settings and mints no webhook secret, so the webhook it reports withholds
-            // the stored one exactly as `BatchGetProjects` does
-            // ([`crate::state::project_without_webhook_secret`]).
-            project: Some(crate::state::project_without_webhook_secret(project)),
+            // The updated project as a READ of the record REPORTS it: this call changes a
+            // project's settings and mints no webhook secret, so the webhook it reports
+            // withholds the stored one and the tag set is stated as held, exactly as
+            // `BatchGetProjects` does ([`crate::state::reported_project`]).
+            project: Some(crate::state::reported_project(project)),
             // What the update did to the project's webhook
             // (`crate::state::webhook_deleted_status`, the same disposition the delete of
             // a project reports): a client that updates a project reads this to find out

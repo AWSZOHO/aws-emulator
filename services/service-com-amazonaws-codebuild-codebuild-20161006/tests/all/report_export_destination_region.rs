@@ -171,8 +171,12 @@ async fn an_export_destination_states_the_managed_key_of_the_region_it_was_confi
             "case {case:?} / BatchGetReportGroups read in {reading_region}: expected the \
              encryption key {key}, got {reported}"
         );
+        // A read states the group's TAG SET, which a create that named no tag answered
+        // without; everything else is the stored record verbatim.
+        let mut expected = record.clone();
+        expected["tags"] = json!([]);
         assert_eq!(
-            reported, record,
+            reported, &expected,
             "case {case:?}: BatchGetReportGroups must report the stored record verbatim, got \
              {read}"
         );

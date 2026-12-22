@@ -342,14 +342,14 @@ async fn every_copy_type_accepts_its_published_size_bounds_and_refuses_one_past_
     }
 }
 
-/// RULE 1: `SourceVolumeId` must name a volume of the account, and the copy's validator
-/// DECODES the id before it resolves anything: a value outside the published volume-id forms
-/// AND a long-form value whose identifier no mint of this account ever allotted are both the
-/// volume id kind's malformed class, while an id it can decode that the account holds no
-/// volume for is the not-found class.
+/// RULE 1: `SourceVolumeId` must name a volume of the account, and the copy reads the id the
+/// way every operation that RESOLVES a volume of this Region reads it: a value outside the
+/// published volume-id forms is the volume id kind's malformed class, while a `vol-` id OF
+/// those forms that the account holds no volume for is the not-found class — whether or not
+/// this process's own mint ever handed that identifier out.
 ///
 /// The rows differ along WHAT makes the id unresolvable — its width, its alphabet, its case,
-/// its prefix, the leading digit of its long form, and, for the ids the service CAN decode,
+/// its prefix, the leading digit of its long form, and, for the ids inside the printed form,
 /// whether the account ever held a volume under it — so no row is the specification.
 #[tokio::test]
 async fn the_source_volume_must_be_one_the_account_holds() {
@@ -365,16 +365,17 @@ async fn the_source_volume_must_be_one_the_account_holds() {
     let rows: [(&str, &str, Refusal); 8] = [
         (
             // The `vol-0123456789abcdef0` shape documentation examples reach for: inside the
-            // printed long form, but above every identifier this account's mint has issued, so
-            // it names no volume the account could ever have held.
+            // printed long form, and above every identifier this account's mint has issued —
+            // which the copy reads as the volume the account does not hold, the printed form
+            // being the whole of what it asks of the value.
             "a long id whose identifier no mint of this account allotted",
             "vol-0123456789abcdef0",
-            Refusal::Malformed,
+            Refusal::NotFound,
         ),
         (
             "another long id above the mint",
             "vol-0b40dcc22096bb199",
-            Refusal::Malformed,
+            Refusal::NotFound,
         ),
         (
             "a long form whose leading digit no issued id carries",

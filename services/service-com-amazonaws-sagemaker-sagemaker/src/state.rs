@@ -179,7 +179,8 @@ use crate::ops::types::{
 pub mod ai_recommendation_job;
 
 pub use ai_recommendation_job::{
-    ai_recommendation_compute_spec_refusal, ai_recommendation_job_not_deletable,
+    ai_recommendation_admissible_metrics, ai_recommendation_compute_spec_refusal,
+    ai_recommendation_job_not_deletable,
     ai_recommendation_job_not_found, ai_recommendation_job_not_running,
     ai_recommendation_performance_target_refusal, AIRecommendationJob,
     AI_RECOMMENDATION_JOB_ENDS_AFTER, AI_RECOMMENDATION_JOB_ENTITY, AI_RECOMMENDATION_JOB_KIND,

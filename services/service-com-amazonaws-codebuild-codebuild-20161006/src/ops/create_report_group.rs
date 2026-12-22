@@ -252,10 +252,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing has changed the record yet, so it was last modified when it was
             // created; `UpdateReportGroup` is what moves this on.
             last_modified: Some(created),
-            // A resource's tag set is reported AS HELD: a create that named no tag stored
-            // none, so the read reports no `tags` member at all, and one that named an
-            // empty list stored that list and reports it — recorded behaviour, stated once
-            // here for every taggable resource of this service.
+            // A resource's tag set is stored AS NAMED: a create that named no tag stores
+            // none and echoes the record it stored, while a READ of that record states
+            // the set as an empty list ([`crate::state::reported_report_group`]).
             tags: input.tags,
             // `status` is read-only and a created report group is usable at once, so
             // it is `ACTIVE` from this call: there is no non-terminal status here for

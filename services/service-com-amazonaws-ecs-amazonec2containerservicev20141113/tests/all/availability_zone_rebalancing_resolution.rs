@@ -12,10 +12,10 @@
 //! > to the existing service's AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! So an update that names no value keeps the value the service HAS — the value its create
-//! resolved, whether the create named one or took the create default. The closing sentence
-//! is about a service that never had the member at all, which no create of this API leaves
-//! behind. An update
+//! So an update that names no value keeps the value a REQUEST set on the service, and settles
+//! at `DISABLED` a service that never had one set — one whose create named none and so carried
+//! the create's own default, which is the closing sentence of the doc and what the recorded
+//! updates of such a service answer. An update
 //! that names a value sets it, whatever the service carried, and a further update that names
 //! none changes nothing.
 //!
@@ -65,12 +65,12 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "neither call names the member: the update keeps the create's default",
+        case: "neither call names the member: the update settles a never-set service off",
         created_with: None,
         updated_with: None,
         update_also: None,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "neither call names the member, the update carrying a desired count",
@@ -78,7 +78,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "the create STATES the create default, so the update keeps it",
@@ -155,10 +155,11 @@ fn reported(document: &Value, case: &str) -> String {
     string(document, "availabilityZoneRebalancing", case)
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` keeps the value the service
-/// HAS, the one its create resolved; the value it leaves is what every later read reports.
+/// RULE: an update that names no `availabilityZoneRebalancing` keeps the value a request SET
+/// on the service and settles a service that never had one set off; the value it leaves is
+/// what every later read reports.
 #[tokio::test]
-async fn an_update_that_names_no_rebalancing_keeps_the_value_the_service_carries() {
+async fn an_update_that_names_no_rebalancing_keeps_the_value_a_request_set() {
     let router = service();
     create_cluster(&router, CLUSTER, "setup").await;
     register_definition(&router, FAMILY, "setup").await;

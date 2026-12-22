@@ -33,6 +33,15 @@
 //! ([`super::validation::refusal`]) rather than in any handler: nothing here re-checks
 //! anything, and a request the framework would accept is never refused by it.
 //!
+//! **The VALUE SET a gated enum member's refusal lists.** `AIRecommendationConstraint$Metric`
+//! admits the metrics the constraint's own CONTEXT allows — whether that constraint carries a
+//! `Target` and whether the job carries an `AdapterSource`
+//! ([`crate::state::ai_recommendation_admissible_metrics`], which states the gating and its
+//! sources) — so a refusal of a value outside the enum lists those metrics rather than every
+//! member the model declares. The context is in the REQUEST and nowhere else: a violation
+//! carries the member path and the value, not the sibling members of the structure the value
+//! sat in. Nothing is re-checked here either; the gating itself is enforced by the create.
+//!
 //! The grouping, the nested set and the envelope are shared with the rest of the tree —
 //! the set is read off the MODEL (the operation's own input schema, since the refusal
 //! carries only the constraints that FAILED) through
@@ -92,6 +101,7 @@ use std::collections::HashMap;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_schema::{Schema, ShapeType};
+use ::aws_smithy_schema_server::constraints::ViolationKind;
 use ::aws_smithy_schema_server::ProtocolError;
 use ::service_common::submitted_collections::submitted_scalar_map_entries_at;
 use ::service_common::validation::{
@@ -231,16 +241,106 @@ fn stated_from_collected(
     // own unordered map, so the member's own value is in the REQUEST and nowhere else.
     let maps = submitted_maps(input, &found, req);
     let violations = super::validation::quoting_collections(found.clone(), &echoes);
+    // And the VALUE SET a refusal of a performance constraint's metric lists, narrowed to
+    // the metrics that constraint could have named — which is a fact of the request too.
+    let (violations, narrowed) = admissible_metric_sets(violations, req);
     // Only these classes are reworded here. A refusal this layer restored nothing for
     // is handed back to the centralized seam untouched — an absent required member, a bound
     // on a plain member, a value outside an enum a plain member targets — which words it
     // through the SAME renderers, so the wording cannot differ between the two paths.
-    if !stated_at_the_list && maps.is_empty() && quotes_the_same_values(&found, &violations) {
+    if !stated_at_the_list && maps.is_empty() && !narrowed && quotes_the_same_values(&found, &violations)
+    {
         return None;
     }
     let quoted = super::list_element_refusals::quotable_lists(&violations, submitted);
     let stated = super::validation::refusal(&violations, &[input], &quoted, &maps)?;
     Some((violations, stated))
+}
+
+/// The dotted path a refusal of one performance constraint's `Metric` carries, as the
+/// framework's walk builds it: the member path of the list, the 1-based position of the
+/// element in it, and the element member the value sat at.
+const PERFORMANCE_CONSTRAINTS_PATH: &str = "performanceTarget.constraints.";
+/// See [`PERFORMANCE_CONSTRAINTS_PATH`].
+const METRIC_ELEMENT_PATH: &str = ".member.metric";
+
+/// `violations` with the value set of a refusal of a performance constraint's `Metric`
+/// narrowed to the metrics THAT constraint could have named, and whether any was narrowed.
+///
+/// `AIRecommendationConstraint$Metric`'s admissible values are gated by the constraint's own
+/// context ([`crate::state::ai_recommendation_admissible_metrics`], which states the gating
+/// and its sources), so a refusal of a value outside the enum lists the metrics the request
+/// could have named there rather than every member the model declares: a constraint that
+/// carries no `Target` can name only the metrics recommendations are ranked by, and a job
+/// carrying `AdapterSource` supports no numeric performance target at all.
+///
+/// The context is in the REQUEST and nowhere else — a violation carries the member path and
+/// the value, not the sibling members of the structure the value sat in — which is why this
+/// is stated from here. Only a violation whose set IS the whole modelled enum is narrowed, so
+/// a set this layer did not recognise is handed on exactly as the walk found it.
+fn admissible_metric_sets(violations: Vec<Violation>, req: &RtRequest) -> (Vec<Violation>, bool) {
+    let declared = crate::ops::types::A_I_RECOMMENDATION_METRIC_VALUES;
+    if !violations.iter().any(|violation| {
+        constraint_position(&violation.path).is_some() && states_the_whole_set(violation, declared)
+    }) {
+        return (violations, false);
+    }
+    let body: serde_json::Value =
+        serde_json::from_slice(req.body().bytes().unwrap_or_default()).unwrap_or_default();
+    let has_adapter_source = !body["AdapterSource"].is_null();
+    let mut narrowed = false;
+    let violations = violations
+        .into_iter()
+        .map(|violation| {
+            let Some(position) = constraint_position(&violation.path) else {
+                return violation;
+            };
+            if !states_the_whole_set(&violation, declared) {
+                return violation;
+            }
+            // The position the path carries is 1-based, as the framework's walk writes it.
+            let constraint = &body["PerformanceTarget"]["Constraints"][position.saturating_sub(1)];
+            let carries_target = !constraint["Target"].is_null();
+            narrowed = true;
+            Violation {
+                path: violation.path,
+                kind: ViolationKind::EnumValue(
+                    crate::state::ai_recommendation_admissible_metrics(
+                        carries_target,
+                        has_adapter_source,
+                    )
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+                ),
+                value: violation.value,
+                sensitive: violation.sensitive,
+            }
+        })
+        .collect();
+    (violations, narrowed)
+}
+
+/// The 1-based position of the performance constraint `path` is the `Metric` of, or `None`
+/// when the path is about another member.
+fn constraint_position(path: &str) -> Option<usize> {
+    path.strip_prefix(PERFORMANCE_CONSTRAINTS_PATH)?
+        .strip_suffix(METRIC_ELEMENT_PATH)?
+        .parse()
+        .ok()
+}
+
+/// Whether `violation` is a refusal of a value outside the whole modelled set `declared`.
+fn states_the_whole_set(violation: &Violation, declared: &[&str]) -> bool {
+    match &violation.kind {
+        ViolationKind::EnumValue(values) => {
+            values.len() == declared.len()
+                && declared
+                    .iter()
+                    .all(|wanted| values.iter().any(|value| value == wanted))
+        }
+        _ => false,
+    }
 }
 
 /// The most distinct MAP members one refusal reads the request's body for.
