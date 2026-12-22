@@ -44,7 +44,7 @@ use crate::intents_and_builds::{build_uri, create_intent, intent_body};
 
 /// The locale every bot and target of this suite names, which [`state::SUPPORTED_LOCALES`]
 /// carries.
-const LOCALE_ID: &str = "en_US";
+pub(crate) const LOCALE_ID: &str = "en_US";
 
 /// The working copy a locale is authored and built in (`CreateBotLocale`'s `botVersion` label
 /// is `@pattern(^DRAFT$)`), which the alias Amazon Lex keeps for testing a bot points at.
@@ -68,7 +68,7 @@ const UNKNOWN_ID: &str = "nosuchid00";
 /// One emulator holding this service and the Amazon Lex V2 runtime on the single shared
 /// engine, with the engine handed back for a test that seeds a test set or reads what a run
 /// recorded.
-fn emulator_with_runtime() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator_with_runtime() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -83,7 +83,7 @@ fn emulator_with_runtime() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) 
 
 /// `StartTestExecution`'s URI: `POST /testsets/{testSetId}/testexecutions`
 /// (`smithy_query(query="operation",operation="StartTestExecution")`).
-fn start_uri(test_set_id: &str) -> String {
+pub(crate) fn start_uri(test_set_id: &str) -> String {
     format!("/testsets/{test_set_id}/testexecutions")
 }
 
@@ -112,7 +112,7 @@ fn start_body(bot_id: &str, alias_id: &str, locale_id: &str, api_mode: &str) -> 
 /// The turns are read with this service's OWN reader ([`state::read_test_set_records`]), the
 /// one a test-set import reads a staged file with, so what the set holds is what that file
 /// defines rather than records written by hand.
-fn seed_test_set(
+pub(crate) fn seed_test_set(
     engine: &engine::InMemoryEngine,
     name: &str,
     status: &str,
@@ -168,7 +168,7 @@ fn seed_test_set_of_modality(
 
 /// Create a bot whose `DRAFT` locale holds `intents` and has been BUILT, and answer its minted
 /// `botId` — the target a turn can actually be taken against.
-async fn built_bot(router: &MultiServiceRouter, bot_name: &str, intents: &[(&str, &str)]) -> String {
+pub(crate) async fn built_bot(router: &MultiServiceRouter, bot_name: &str, intents: &[(&str, &str)]) -> String {
     let bot_id = create_bot(router, &create_body(bot_name, 300, json!({}))).await;
     let (status, created) = call(
         router,
@@ -226,7 +226,7 @@ async fn built_bot(router: &MultiServiceRouter, bot_name: &str, intents: &[(&str
 
 /// Read the execution back until it reports a status nothing further is owed from, and answer
 /// what that read reported.
-async fn settled_execution(
+pub(crate) async fn settled_execution(
     router: &MultiServiceRouter,
     case: &str,
     test_execution_id: &str,
@@ -278,9 +278,9 @@ enum Outcome {
 
 /// What the stored execution holds for each turn, in the order the test set lays them out.
 ///
-/// Read from the store because the operation that SERVES these items,
-/// `ListTestExecutionResultItems`, is still a scaffold with its own stub issue — the records
-/// themselves are what the run wrote.
+/// Read from the store rather than through the operation that SERVES these items, so these
+/// assertions are about what the RUN wrote; what `ListTestExecutionResultItems` makes of the
+/// same records is asserted in `tests/all/test_execution_results.rs`.
 fn turn_outcomes(engine: &engine::InMemoryEngine, test_execution_id: &str) -> Vec<(i64, Outcome)> {
     let store = state::service_state(engine).expect("the Lex Models V2 store is there");
     let store = store.lock();

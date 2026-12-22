@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTestExecutionResultItems
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTestExecutionResultItems`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTestExecutionResultItems::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Serves the results of the test set execution the `testExecutionId` names, out of
+//! [`crate::state`]: the run of that execution recorded what each turn of the test set came to
+//! when it was taken against the target bot, and every view this operation serves is an
+//! aggregate of those turns ([`crate::state::test_execution_results`] is where each one is
+//! computed).
+//!
+//! `resultFilterBy.resultTypeFilter` picks the view — the tally over whole conversations, the
+//! per-conversation items, the tally per intent, the tally per slot of each intent, or the turns
+//! themselves — and `conversationLevelTestResultsFilterBy.endToEndResult` narrows the
+//! per-conversation items to those that came to that status. Only the member of
+//! `testExecutionResults` the request asked for is reported.
+//!
+//! The items of a view are served in a total order (the conversation's first turn, or the intent
+//! and slot name), so the `nextToken` paging of them is stable across calls; `maxResults`
+//! carries the modelled range 1..1000 and a request that asks for no page size is served the
+//! modelled maximum, so no single response is unbounded.
+//!
+//! A `testExecutionId` the store holds no execution under is reported as the resource this
+//! service does not hold ([`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]).
+//!
+//! Reads only.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +174,177 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTestExecutionResultItems` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTestExecutionResultItemsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTestExecutionResultItems"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTestExecutionResultItemsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Lex Models V2 store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // `maxResults` carries the modelled range 1..1000. A value outside it is refused, not
+        // reinterpreted; a request that asks for no page size is served the modelled maximum,
+        // which keeps every response bounded.
+        let page_size = page_size(input.max_results)?;
+        let result_type = input.result_filter_by.result_type_filter.as_str();
+        // The conversation-level filter carries a modelled enum, which the wire renders as a
+        // plain string: a value outside the enum is refused rather than silently filtering
+        // nothing out, the way the sibling listings of this service refuse one.
+        let end_to_end_filter = input
+            .result_filter_by
+            .conversation_level_test_results_filter_by
+            .as_ref()
+            .and_then(|filter| filter.end_to_end_result.as_deref());
+        if let Some(wanted) = end_to_end_filter {
+            if !TEST_RESULT_MATCH_STATUS_VALUES.contains(&wanted) {
+                return Err(invalid(format!(
+                    "resultFilterBy.conversationLevelTestResultsFilterBy.endToEndResult must be \
+                     one of [{}]; received {wanted}",
+                    TEST_RESULT_MATCH_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+        // The cursor a `nextToken` carries is the position in the SAME view the page it opens
+        // starts at: a token minted for another view resumes nothing here.
+        let resume_at = match input.next_token.as_deref() {
+            Some(token) => cursor(token, result_type)
+                .ok_or_else(|| invalid(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()))?,
+            None => 0,
+        };
+
+        let store = state.lock();
+        let Some(execution) = store.test_executions.get(&input.test_execution_id) else {
+            return Err(
+                ListTestExecutionResultItemsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // The sentence this service states for a read of a resource it does not
+                        // hold, whatever the resource and whatever identified it.
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let results = execution.results.as_slice();
+
+        let mut test_execution_results = TestExecutionResultItems::default();
+        let next_token = match result_type {
+            crate::state::TEST_RESULT_TYPE_OVERALL => {
+                let items = crate::state::overall_test_results(results).items;
+                let (page, next) = window(items.len(), page_size, resume_at);
+                test_execution_results.overall_test_results = Some(OverallTestResults {
+                    items: items[page].to_vec(),
+                });
+                next
+            }
+            crate::state::TEST_RESULT_TYPE_CONVERSATION_LEVEL => {
+                let items =
+                    crate::state::conversation_level_test_results(results, end_to_end_filter).items;
+                let (page, next) = window(items.len(), page_size, resume_at);
+                test_execution_results.conversation_level_test_results =
+                    Some(ConversationLevelTestResults {
+                        items: items[page].to_vec(),
+                    });
+                next
+            }
+            crate::state::TEST_RESULT_TYPE_INTENT_CLASSIFICATION => {
+                let items = crate::state::intent_classification_test_results(results).items;
+                let (page, next) = window(items.len(), page_size, resume_at);
+                test_execution_results.intent_classification_test_results =
+                    Some(IntentClassificationTestResults {
+                        items: items[page].to_vec(),
+                    });
+                next
+            }
+            crate::state::TEST_RESULT_TYPE_SLOT_RESOLUTION => {
+                let items =
+                    crate::state::intent_level_slot_resolution_test_results(results).items;
+                let (page, next) = window(items.len(), page_size, resume_at);
+                test_execution_results.intent_level_slot_resolution_test_results =
+                    Some(IntentLevelSlotResolutionTestResults {
+                        items: items[page].to_vec(),
+                    });
+                next
+            }
+            crate::state::TEST_RESULT_TYPE_UTTERANCE_LEVEL => {
+                // The items of this view are the TURNS, of which a test set holds up to
+                // `crate::state::MAX_TEST_SET_RECORDS`, so the page is resolved before they are
+                // read rather than after.
+                let (page, next) = window(results.len(), page_size, resume_at);
+                test_execution_results.utterance_level_test_results =
+                    Some(crate::state::utterance_level_test_results(results, page));
+                next
+            }
+            // A value outside the modelled enum names no view of the results at all.
+            other => {
+                return Err(invalid(format!(
+                    "resultFilterBy.resultTypeFilter must be one of [{}]; received {other}",
+                    TEST_RESULT_TYPE_FILTER_VALUES.join(", ")
+                )))
+            }
+        };
+
+        Ok(ListTestExecutionResultItemsOutput {
+            test_execution_results: Some(test_execution_results),
+            next_token: next_token.map(|at| page_token(result_type, at)),
+        })
     }
+}
+
+/// How many items one page carries: the size the request asked for, inside the modelled range,
+/// or the modelled maximum for a request that asked for none.
+fn page_size(max_results: Option<i32>) -> Result<usize, ListTestExecutionResultItemsError> {
+    let Some(max_results) = max_results else {
+        return Ok(crate::state::MAX_LIST_PAGE);
+    };
+    usize::try_from(max_results)
+        .ok()
+        .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size))
+        .ok_or_else(|| {
+            invalid(format!(
+                "maxResults must be between 1 and {}; received {max_results}",
+                crate::state::MAX_LIST_PAGE
+            ))
+        })
+}
+
+/// The slice of a view of `len` items this request is served, and the position the remainder
+/// starts at where there is one.
+fn window(
+    len: usize,
+    page_size: usize,
+    resume_at: usize,
+) -> (::std::ops::Range<usize>, Option<usize>) {
+    let start = resume_at.min(len);
+    let end = start.saturating_add(page_size).min(len);
+    (start..end, (end < len).then_some(end))
+}
+
+/// The opaque `nextToken` that resumes the view `result_type` at its `at`th item.
+///
+/// The view is carried in the token because each view is a different list: a token minted for
+/// one resumes no other.
+fn page_token(result_type: &str, at: usize) -> String {
+    crate::state::encode_page_token(&format!("{result_type}/{at}"))
+}
+
+/// The position a `nextToken` resumes the view `result_type` at, or `None` when it is not a
+/// token this operation issued for that view.
+fn cursor(token: &str, result_type: &str) -> Option<usize> {
+    let cursor = crate::state::decode_page_token(token)?;
+    let (view, at) = cursor.rsplit_once('/')?;
+    if view != result_type {
+        return None;
+    }
+    at.parse().ok()
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListTestExecutionResultItemsError {
+    ListTestExecutionResultItemsErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

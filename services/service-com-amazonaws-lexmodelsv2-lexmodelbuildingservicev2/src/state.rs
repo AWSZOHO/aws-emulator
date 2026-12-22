@@ -70,7 +70,9 @@
 //! `ListTestExecutions` — see [`test_executions`]. What such an execution DOES is take the
 //! turns of its test set against the target bot through the Amazon Lex V2 runtime of this
 //! emulator, which is [`test_execution_run`]: the status the execution reaches and the result
-//! it holds for each turn are that run's.
+//! it holds for each turn are that run's. Every other view of those results —
+//! what `ListTestExecutionResultItems` serves — is an aggregate OF those turns, computed from
+//! them on each read and stored nowhere beside them; see [`test_execution_results`].
 //!
 //! The generation slice is served out of `bot_resource_generations`: one record per request
 //! made for the descriptive bot builder of one locale of one bot version, which is what
@@ -114,6 +116,7 @@ mod imports;
 mod prompt_defaults;
 mod resource_policies;
 mod resource_tags;
+mod test_execution_results;
 mod test_execution_run;
 mod test_executions;
 mod test_set_records;
@@ -134,6 +137,7 @@ pub use imported_resources::*;
 pub use imports::*;
 pub use resource_policies::*;
 pub use resource_tags::*;
+pub use test_execution_results::*;
 pub use test_execution_run::*;
 pub use test_executions::*;
 pub use test_set_records::*;

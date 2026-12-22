@@ -437,7 +437,12 @@ fn compared(
 }
 
 /// Does the slot value the bot filled in carry what the test set expected of it?
-fn slot_matches(expected: &UserTurnSlotOutput, actual: Option<&UserTurnSlotOutput>) -> bool {
+///
+/// The comparison one SLOT of a turn is graded by, which is also what the per-slot views of an
+/// execution's results report ([`super::test_execution_results`]): a slot is read the same way
+/// there as it was when the turn was taken.
+#[must_use]
+pub fn slot_matches(expected: &UserTurnSlotOutput, actual: Option<&UserTurnSlotOutput>) -> bool {
     slot_matches_within(expected, actual, MAX_SLOT_NESTING)
 }
 
