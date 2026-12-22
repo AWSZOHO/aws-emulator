@@ -169,6 +169,14 @@ pub use trust_stores::*;
 pub mod ca_certificates_bundle;
 pub use ca_certificates_bundle::*;
 
+/// Reading the IMPORT SOURCE a key value store's pairs are loaded from, in the one object
+/// store this emulator holds, and PUTTING those pairs into the key value store data plane
+/// that serves them: a store created from an import serves the document's pairs, so they are
+/// read there rather than invented here. A SUBMODULE for the same reason [`functions`] is one;
+/// `pub use` keeps every name reachable as `crate::state::<name>`.
+pub mod key_value_store_import;
+pub use key_value_store_import::*;
+
 /// Whether the bucket a `DistributionConfig`'s `Logging` names can receive the
 /// distribution's STANDARD ACCESS LOGS, and the log-delivery grant that lets CloudFront
 /// write them into it. A SUBMODULE for the same reason [`functions`] is one — it is the one

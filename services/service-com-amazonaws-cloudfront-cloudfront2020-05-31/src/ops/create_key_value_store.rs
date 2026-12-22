@@ -10,6 +10,13 @@
 //! store names must be unique"), so a name the store already holds is refused with
 //! `EntityAlreadyExists` rather than creating a second store.
 //!
+//! A create carrying an `ImportSource` serves the store from the pairs the named Amazon S3
+//! object holds: the document is read and parsed before anything is minted
+//! ([`crate::state::key_value_store_import`]), and its pairs are written into the record the
+//! key value store DATA PLANE serves — so a `GetKey` or `ListKeys` over the new store's ARN
+//! answers with exactly those pairs, and a create whose source could not be read stores
+//! nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -84,7 +91,7 @@ use super::types::*;
 
 use std::time::SystemTime;
 
-use crate::state::StoredKeyValueStore;
+use crate::state::{ImportedPairs, StoredKeyValueStore};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -162,25 +169,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::state::store_unavailable());
         };
-        let _ = ctx;
 
         // "You can also import key value store data in JSON format from an S3 bucket by
-        // providing a valid ImportSource that you own." Importing means reading the S3
-        // object's contents into the store's DATA plane, which this emulator cannot do
-        // faithfully from here — so the request is answered honestly with the 501 rather
-        // than by creating a store whose contents were never imported.
-        if let Some(import_source) = &input.import_source {
-            return Err(crate::scaffolded::Scaffolded::NotImplemented(
-                crate::scaffolded::NotImplemented {
-                    message: format!(
-                        "CreateKeyValueStore with an ImportSource ({} {}) is not implemented in \
-                         this emulator: the source object's contents are not loaded into the key \
-                         value store",
-                        import_source.source_type, import_source.source_arn
-                    ),
-                },
-            ));
-        }
+        // providing a valid ImportSource that you own": the pairs the new store serves are
+        // the ones that object holds, so the document is READ first, before the store is
+        // touched at all — there is nothing to persist until the pairs are known, and no
+        // store lock is held across the read.
+        let imported = match &input.import_source {
+            None => ImportedPairs::Loaded(::std::collections::BTreeMap::new()),
+            Some(source) => crate::state::resolve_import_source(ctx, source).await,
+        };
+        let imported = match imported {
+            ImportedPairs::Loaded(pairs) => pairs,
+            // The object store answered that it holds nothing at the address the request
+            // named, so the `ImportSource` the request carried is the argument that is
+            // unusable: this operation models no not-found refusal.
+            ImportedPairs::Absent => {
+                return Err(CreateKeyValueStoreErrorModeled::InvalidArgument(InvalidArgument {
+                    message: Some(crate::state::invalid_argument_message(
+                        crate::state::IMPORT_SOURCE_ABSENT_REASON,
+                    )),
+                })
+                .into())
+            }
+            // The object store answered that the document may not be read, which is not a
+            // statement about whether it is there.
+            ImportedPairs::Denied => {
+                return Err(CreateKeyValueStoreErrorModeled::AccessDenied(AccessDenied {
+                    message: Some("Access denied.".to_string()),
+                })
+                .into())
+            }
+            // The source addresses no object, the object is empty or past what this emulator
+            // reads, or its bytes are no key value store import document: there are no pairs
+            // to load, so nothing is created and the argument is what is refused.
+            ImportedPairs::Invalid => {
+                return Err(CreateKeyValueStoreErrorModeled::InvalidArgument(InvalidArgument {
+                    message: Some(crate::state::invalid_argument_message(
+                        crate::state::IMPORT_SOURCE_INVALID_REASON,
+                    )),
+                })
+                .into())
+            }
+            // "The entity size limit was exceeded": the document holds more than one key
+            // value store may, so no store could serve what it carries.
+            ImportedPairs::TooLarge => {
+                return Err(CreateKeyValueStoreErrorModeled::EntitySizeLimitExceeded(
+                    EntitySizeLimitExceeded {
+                        message: Some(crate::state::IMPORT_SOURCE_TOO_LARGE_REASON.to_string()),
+                    },
+                )
+                .into())
+            }
+            // NOTHING answered the read: no object store is mounted to ask, or the bytes
+            // never arrived. The caller's import source may well name a good document, so the
+            // request is neither refused as invalid nor answered with a store whose pairs were
+            // never loaded — this emulator simply cannot serve the operation as assembled,
+            // which is what the scaffold's 501 channel states.
+            ImportedPairs::Unanswered => {
+                return Err(crate::scaffolded::Scaffolded::NotImplemented(
+                    crate::scaffolded::NotImplemented {
+                        message: crate::state::IMPORT_SOURCE_UNREAD.to_string(),
+                    },
+                ))
+            }
+        };
 
         let now = SystemTime::now();
         let mut store = state.lock();
@@ -254,6 +307,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // segment is the `Id` the payload reports — never by the caller-supplied `Name`.
         let location =
             crate::state::location_uri(ctx, &crate::state::key_value_store_path(&stored.arn));
+        // The imported pairs go into the record that OWNS a store's data — the key value
+        // store DATA PLANE's, addressed by the ARN just minted — so the store this create
+        // reports as created really holds them, and a later `GetKey` or `ListKeys` serves
+        // them out of that record. Written BEFORE this store is inserted, so a data plane
+        // that cannot hold the pairs leaves no store record behind reporting an import that
+        // never happened; the id and the version token this mint drew are spent either way,
+        // which is what a minted identifier is — never handed out twice.
+        if let Err(refused) =
+            crate::state::seed_imported_pairs(&*self.engine, &stored.arn, &imported, now)
+        {
+            return Err(match refused {
+                crate::state::ImportRefused::StoreLimitReached => {
+                    CreateKeyValueStoreErrorModeled::EntityLimitExceeded(EntityLimitExceeded {
+                        message: Some(format!(
+                            "This emulator serves the data of at most {} key value stores",
+                            crate::state::MAX_DATA_PLANE_STORES
+                        )),
+                    })
+                    .into()
+                }
+                crate::state::ImportRefused::DataPlaneUnavailable => {
+                    crate::state::store_unavailable()
+                }
+            });
+        }
         store.key_value_stores.insert(input.name, stored);
 
         Ok(CreateKeyValueStoreOutput {
