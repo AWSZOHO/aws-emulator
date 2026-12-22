@@ -45,6 +45,8 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub(crate) mod validation;
+
 /// The `com-amazonaws-agentdiscovery-belfryglobaldp` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -116,15 +118,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // This service states a constraint violation by naming the member path and
+        // the constraint that member violated, and NOT the value that violated it.
+        // See [`validation`] for the whole rule. Code and message are replaced
+        // together, and the code stays the modelled `ValidationException` (HTTP 400)
+        // a client branches on — only the wording changes.
+        validation::refused(refusal)
     }
 
     fn override_routing_error(

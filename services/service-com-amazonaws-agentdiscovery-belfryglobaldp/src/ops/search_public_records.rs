@@ -86,6 +86,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::validation;
 use crate::state::{identifier_value, invalid_argument, store_unavailable};
 use ::aws_smithy_types::Document;
 use ::service_common::document_text_search::{query_terms, SearchableText};
@@ -176,9 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let terms = query_terms(input.search_query.as_deref().unwrap_or_default());
 
         // The sequence a `nextToken` names is the ordered result set ONE set of criteria
-        // produces, so the token carries that sequence's identity: a token replayed
-        // against other criteria names no position in the set being walked and is refused
-        // rather than seeking into a different one.
+        // produces, so the token carries that sequence's identity: a token offered against
+        // other criteria names no position in the set being walked, and so names none of
+        // its records.
         let criteria = criteria_scope(input.search_query.as_deref(), filters, max_results);
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -192,8 +193,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let index = state.lock();
         let key = index.page_token_key();
         let resume_at = match input.next_token.as_deref() {
-            Some(token) => resume_offset(token, &key, &criteria)?,
-            None => FIRST_PAGE,
+            Some(token) => resume_offset(token, &key, &criteria),
+            None => Some(FIRST_PAGE),
+        };
+        // A token is OPAQUE to its caller, and the only bound this surface states on it is
+        // the modelled `@length` the boundary walk already applied: a value inside that
+        // length is admitted. One this search cannot resolve to a position in the sequence
+        // being walked names no record of it, so the page it asks for carries none and no
+        // token follows it — which is how a walk of a sequence that no longer exists ends
+        // rather than failing permanently.
+        let Some(resume_at) = resume_at else {
+            return Ok(SearchPublicRecordsOutput {
+                records: Vec::new(),
+                next_token: None,
+            });
         };
 
         // The whole result set, most relevant first: every record the filter admits and
@@ -244,25 +257,47 @@ const MIN_MAX_RESULTS: usize = 1;
 const MAX_MAX_RESULTS: usize = 100;
 const DEFAULT_MAX_RESULTS: usize = 20;
 
+/// The member the documented page size arrives in, as a refusal names it.
+const MAX_RESULTS_MEMBER: &str = "maxResults";
+
 /// How many records one page carries: the documented default when the caller names no
 /// page size, and the requested value when the documented range admits it.
 ///
-/// The modelled `@range` already refuses a value outside it at the boundary; the check
-/// is restated here so the page this handler cuts is bounded by the documented numbers
-/// wherever the value came from.
+/// The modelled `@range` already refuses a value outside it at the boundary; the check is
+/// restated here so the page this handler cuts is bounded by the documented numbers
+/// wherever the value came from, and it is worded through the SAME formatter the boundary
+/// walk is ([`crate::service::validation`]), so one page size outside the range reads the
+/// same however it reached this operation.
 fn page_size(requested: Option<i32>) -> Result<usize, SearchPublicRecordsError> {
     let Some(requested) = requested else {
         return Ok(DEFAULT_MAX_RESULTS);
     };
-    match usize::try_from(requested) {
-        Ok(page) if (MIN_MAX_RESULTS..=MAX_MAX_RESULTS).contains(&page) => Ok(page),
-        _ => Err(SearchPublicRecordsErrorModeled::ValidationException(invalid_argument(
-            format!(
-                "maxResults: {requested} is outside the valid range {MIN_MAX_RESULTS} through {MAX_MAX_RESULTS}."
-            ),
-        ))
-        .into()),
+    let page = usize::try_from(requested).ok();
+    if let Some(page) = page {
+        if (MIN_MAX_RESULTS..=MAX_MAX_RESULTS).contains(&page) {
+            return Ok(page);
+        }
     }
+    // The bound the value broke, stated as the boundary walk states one: above the
+    // documented maximum, or below the documented minimum, which a value too large for the
+    // page index is not.
+    let kind = if page.is_some_and(|page| page > MAX_MAX_RESULTS) {
+        ::smithy_server_runtime::ViolationKind::MaxValue(MAX_MAX_RESULTS.to_string())
+    } else {
+        ::smithy_server_runtime::ViolationKind::MinValue(MIN_MAX_RESULTS.to_string())
+    };
+    let broken = ::smithy_server_runtime::Violation {
+        path: MAX_RESULTS_MEMBER.to_string(),
+        kind,
+        value: Some(requested.to_string()),
+        sensitive: false,
+    };
+    Err(
+        SearchPublicRecordsErrorModeled::ValidationException(invalid_argument(
+            validation::stated_constraint(&broken),
+        ))
+        .into(),
+    )
 }
 
 /// A 400 `ValidationException` refusing the request's `filters` member, carrying the
@@ -296,6 +331,17 @@ fn array_bound_refusal(
 const UNIT_OBJECTS: &str = "objects";
 const UNIT_VALUES: &str = "values";
 
+/// How a filter VALUE outside the documented character bound is refused: the field whose
+/// condition carries the value, and the documented bounds. The bound sits on every value
+/// of the grammar, whichever operator compares against it, so this sentence names the
+/// field the condition is on rather than the operator — and, like every other bound
+/// refusal, neither the member the expression arrived in nor the length actually sent.
+fn value_bound_refusal(field: &str) -> String {
+    format!(
+        "Filter values for '{field}' are strings of {MIN_VALUE_CHARS}-{MAX_VALUE_CHARS} characters."
+    )
+}
+
 /// How many conditions one filter expression may carry: the `filters` member documents
 /// "at most 10 conditions". It bounds the breadth of the walk as well — a `$and` / `$or`
 /// cannot carry more branches than the whole expression may carry conditions, and carries
@@ -312,6 +358,12 @@ const MAX_IN_VALUES: usize = 25;
 /// 1-512 characters".
 const MIN_VALUE_CHARS: usize = 1;
 const MAX_VALUE_CHARS: usize = 512;
+
+/// How an expression naming no condition at all is refused: the `filters` member documents
+/// that "`{}` is invalid", and the way to search without narrowing is to leave the member
+/// out, which is what this sentence tells the caller.
+const EMPTY_FILTER_REFUSAL: &str =
+    "filters must hold at least one condition; omit it to search without a filter.";
 
 /// The fields a filter may name, from the `filters` member's own documentation: "Fields
 /// are `identifier`, `domain`, `recordType`, `descriptorType`, `provenance` and
@@ -468,11 +520,11 @@ impl Filter<'_> {
             }
             holds &= match operator.as_str() {
                 OPERATOR_EQ => {
-                    let wanted = text_operand(operator, operand)?;
+                    let wanted = text_operand(field, operand)?;
                     carries(held.as_deref(), |value| value == wanted)
                 }
                 OPERATOR_NE => {
-                    let unwanted = text_operand(operator, operand)?;
+                    let unwanted = text_operand(field, operand)?;
                     held.as_deref()
                         .is_some_and(|values| !values.iter().any(|value| value == unwanted))
                 }
@@ -487,7 +539,7 @@ impl Filter<'_> {
                     ))
                 }
                 OPERATOR_PREFIX => {
-                    let prefix = text_operand(operator, operand)?;
+                    let prefix = text_operand(field, operand)?;
                     carries(held.as_deref(), |value| value.starts_with(prefix.as_str()))
                 }
                 unsupported => {
@@ -525,16 +577,15 @@ fn branches<'a>(operator: &str, value: &'a Document) -> Result<&'a Vec<Document>
 
 /// The one string `$eq`, `$ne` and `$prefix` compare against: a filter value is a string
 /// of [`MIN_VALUE_CHARS`] to [`MAX_VALUE_CHARS`] characters, counted in characters
-/// because that is the unit the documented limit is stated in.
-fn text_operand<'a>(operator: &str, operand: &'a Document) -> Result<&'a String, String> {
+/// because that is the unit the documented limit is stated in. A value that is not a
+/// string is outside that rule too, so it is refused by the same sentence.
+fn text_operand<'a>(field: &str, operand: &'a Document) -> Result<&'a String, String> {
     let Document::String(text) = operand else {
-        return Err(format!("{operator} takes a string value."));
+        return Err(value_bound_refusal(field));
     };
     let characters = text.chars().count();
     if !(MIN_VALUE_CHARS..=MAX_VALUE_CHARS).contains(&characters) {
-        return Err(format!(
-            "{operator} takes a value of {MIN_VALUE_CHARS} to {MAX_VALUE_CHARS} characters, got {characters}."
-        ));
+        return Err(value_bound_refusal(field));
     }
     Ok(text)
 }
@@ -559,7 +610,7 @@ fn in_operands<'a>(field: &str, operand: &'a Document) -> Result<Vec<&'a String>
     }
     candidates
         .iter()
-        .map(|candidate| text_operand(OPERATOR_IN, candidate))
+        .map(|candidate| text_operand(field, candidate))
         .collect()
 }
 
@@ -603,9 +654,7 @@ fn validate_filter(expression: &Document) -> Result<(), String> {
     };
     filter.expression(expression, Position::Expression)?;
     if filter.conditions == 0 {
-        return Err(format!(
-            "a filter names between 1 and {MAX_CONDITIONS} conditions; this one names none."
-        ));
+        return Err(EMPTY_FILTER_REFUSAL.to_string());
     }
     Ok(())
 }
@@ -733,32 +782,18 @@ fn page_position(criteria: &str, offset: usize) -> String {
     format!("{criteria}:{offset}")
 }
 
-/// The position a `nextToken` resumes at, or the modelled refusal for a value this
-/// service did not issue for these criteria.
+/// The position a `nextToken` resumes at, or `None` for a value that names no position in
+/// the sequence these criteria produce.
 ///
-/// One refusal for every way a token can fail to name a position — not minted under
-/// this store's key, not shaped like a cursor, minted for other criteria — because they
-/// are one failure to the caller: the token does not name a page of the search it was
-/// handed back with.
-fn resume_offset(
-    token: &str,
-    key: &PageTokenKey,
-    criteria: &str,
-) -> Result<usize, SearchPublicRecordsError> {
-    let refused = || -> SearchPublicRecordsError {
-        SearchPublicRecordsErrorModeled::ValidationException(invalid_argument(
-            "nextToken: the token is not one this service issued for these search criteria.",
-        ))
-        .into()
-    };
-    let Some(cursor) = page_cursor(key, token) else {
-        return Err(refused());
-    };
-    let Some((sequence, offset)) = cursor.split_once(':') else {
-        return Err(refused());
-    };
+/// One answer for every way a token can fail to name a position — not minted under this
+/// store's key, not shaped like a cursor, minted for other criteria — because they are one
+/// fact to the caller: the token does not name a page of the sequence being walked, so it
+/// names none of its records.
+fn resume_offset(token: &str, key: &PageTokenKey, criteria: &str) -> Option<usize> {
+    let cursor = page_cursor(key, token)?;
+    let (sequence, offset) = cursor.split_once(':')?;
     if sequence != criteria {
-        return Err(refused());
+        return None;
     }
-    offset.parse::<usize>().map_err(|_| refused())
+    offset.parse::<usize>().ok()
 }

@@ -28,6 +28,8 @@ use service_com_amazonaws_agentdiscovery_belfryglobaldp::state::{
 use service_com_amazonaws_agentdiscovery_belfryglobaldp::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::filter_bound_refusal_wording::value_refusal;
+
 /// The route `SearchPublicRecords` is bound to (`POST /records/search`).
 const SEARCH: &str = "/records/search";
 
@@ -737,7 +739,8 @@ async fn a_malformed_filter_is_refused_as_an_invalid_argument() {
         (
             "an empty filter",
             json!({}),
-            "a filter names between 1 and 10 conditions; this one names none.".to_string(),
+            "filters must hold at least one condition; omit it to search without a filter."
+                .to_string(),
         ),
         (
             "a filter that is not an object",
@@ -777,17 +780,17 @@ async fn a_malformed_filter_is_refused_as_an_invalid_argument() {
         (
             "a value that is not a string",
             json!({ "recordType": { "$eq": 7 } }),
-            "$eq takes a string value.".to_string(),
+            value_refusal("recordType"),
         ),
         (
             "an empty value",
             json!({ "recordType": { "$eq": "" } }),
-            "$eq takes a value of 1 to 512 characters, got 0.".to_string(),
+            value_refusal("recordType"),
         ),
         (
             "a value past the documented length",
             json!({ "recordType": { "$eq": too_long } }),
-            "$eq takes a value of 1 to 512 characters, got 513.".to_string(),
+            value_refusal("recordType"),
         ),
         (
             "$in that is not a list",
@@ -807,7 +810,7 @@ async fn a_malformed_filter_is_refused_as_an_invalid_argument() {
         (
             "$in carrying a value that is not a string",
             json!({ "recordType": { "$in": ["AGENT", 7] } }),
-            "$in takes a string value.".to_string(),
+            value_refusal("recordType"),
         ),
         (
             "$and nested inside $or",
@@ -1016,8 +1019,9 @@ async fn the_page_size_outside_the_documented_range_is_refused() {
 }
 
 /// A `nextToken` names a position in the result set of the search that issued it: the
-/// same token replayed answers the same page, and a token offered against other
-/// criteria — or one a caller assembled — is refused.
+/// same token replayed answers the same page, and a token that names no position in the
+/// sequence being walked — one offered against other criteria, or one a caller assembled —
+/// names none of its records, so the page it asks for is empty.
 #[tokio::test]
 async fn a_token_names_a_page_of_the_search_that_issued_it() {
     let router = seeded_router();
@@ -1049,7 +1053,9 @@ async fn a_token_names_a_page_of_the_search_that_issued_it() {
     );
 
     // The rows differ along which component of the criteria the replay changed, plus a
-    // value the service never issued at all.
+    // value the service never issued at all. A token is opaque, and the only bound this
+    // surface states on it is its modelled `@length`: one inside that length is admitted,
+    // and simply names no record of the sequence being walked.
     let cases: Vec<(&str, Value)> = vec![
         (
             "a token replayed against another query",
@@ -1069,6 +1075,14 @@ async fn a_token_names_a_page_of_the_search_that_issued_it() {
             json!({ "query": "", "maxResults": 2, "nextToken": "not-a-token" }),
         ),
         (
+            "a token at the modelled maximum length",
+            json!({ "query": "", "maxResults": 2, "nextToken": "t".repeat(2048) }),
+        ),
+        (
+            "a token at the modelled minimum length",
+            json!({ "query": "", "maxResults": 2, "nextToken": "t" }),
+        ),
+        (
             "a token with a character changed",
             json!({ "query": "", "maxResults": 2,
                     "nextToken": format!("{}x", &token[..token.len() - 1]) }),
@@ -1077,19 +1091,17 @@ async fn a_token_names_a_page_of_the_search_that_issued_it() {
     for (case, body) in cases {
         let (status, response) = search(&router, &body).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected 400, got {status}: {response}"
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {response}"
         );
         assert_eq!(
-            response["errorCode"].as_str(),
-            Some(ERROR_CODE_INVALID_ARGUMENT),
-            "case {case:?}: expected the errorCode {ERROR_CODE_INVALID_ARGUMENT}, got {response}"
+            response["records"].as_array().map(Vec::len),
+            Some(0),
+            "case {case:?}: a token naming no position names no record, got {response}"
         );
         assert!(
-            response["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("nextToken")),
-            "case {case:?}: the refusal must name the member it refused, got {response}"
+            response["nextToken"].is_null(),
+            "case {case:?}: no page follows a token that names no position, got {response}"
         );
     }
 

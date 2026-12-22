@@ -33,6 +33,18 @@ const CONDITION_BOUNDS: (usize, usize) = (1, 10);
 /// values".
 const IN_VALUE_BOUNDS: (usize, usize) = (1, 25);
 
+/// How long one filter value may be: the `filters` member documents "values are strings of
+/// 1-512 characters".
+pub const VALUE_CHAR_BOUNDS: (usize, usize) = (1, 512);
+
+/// The sentence refusing a value of a condition on `field` that is not a string within the
+/// documented character bound. Shared with the grammar table in
+/// [`crate::public_record_search`], which drives the same rule through the other operators.
+pub fn value_refusal(field: &str) -> String {
+    let (min, max) = VALUE_CHAR_BOUNDS;
+    format!("Filter values for '{field}' are strings of {min}-{max} characters.")
+}
+
 /// A router serving this service over the index it stands up for itself: whether a filter
 /// operand is within its bound never depends on what the index holds.
 fn router() -> MultiServiceRouter {
@@ -184,13 +196,103 @@ async fn a_filter_operand_past_a_documented_bound_is_refused_in_the_rules_own_wo
     }
 }
 
+/// A filter VALUE outside the documented character bound is refused with that rule's own
+/// sentence, which names the field the condition is on — whichever operator compares
+/// against the value, and whether the value is too short, too long or not a string at all.
+#[tokio::test]
+async fn a_filter_value_outside_the_documented_length_is_refused_in_the_rules_own_words() {
+    let (min_chars, max_chars) = VALUE_CHAR_BOUNDS;
+    let too_long = "a".repeat(max_chars + 1);
+    let far_too_long = "b".repeat(max_chars * 4);
+    let too_short = "c".repeat(min_chars - 1);
+    let cases: Vec<Refused> = vec![
+        Refused {
+            case: "$eq on recordType one character past the documented maximum",
+            filters: json!({ "recordType": { "$eq": too_long } }),
+            message: value_refusal("recordType"),
+        },
+        Refused {
+            case: "$ne on domain far past the documented maximum",
+            filters: json!({ "domain": { "$ne": far_too_long } }),
+            message: value_refusal("domain"),
+        },
+        Refused {
+            case: "$prefix on identifier one character past the documented maximum",
+            filters: json!({ "identifier": { "$prefix": too_long } }),
+            message: value_refusal("identifier"),
+        },
+        Refused {
+            case: "$eq on provenance one character short of the documented minimum",
+            filters: json!({ "provenance": { "$eq": too_short } }),
+            message: value_refusal("provenance"),
+        },
+        Refused {
+            case: "$in on descriptorType carrying one value past the documented maximum",
+            filters: json!({ "descriptorType": { "$in": ["mcpServer", too_long] } }),
+            message: value_refusal("descriptorType"),
+        },
+        Refused {
+            case: "$eq on recordVersion whose value is a number, not a string",
+            filters: json!({ "recordVersion": { "$eq": 7 } }),
+            message: value_refusal("recordVersion"),
+        },
+        Refused {
+            case: "$in on recordType carrying a value that is not a string",
+            filters: json!({ "recordType": { "$in": ["AGENT", true] } }),
+            message: value_refusal("recordType"),
+        },
+        Refused {
+            case: "$eq on domain inside a branch, past the documented maximum",
+            filters: json!({ "$or": [{ "domain": { "$eq": too_long } }] }),
+            message: value_refusal("domain"),
+        },
+    ];
+
+    let router = router();
+    for Refused {
+        case,
+        filters,
+        message,
+    } in cases
+    {
+        let (status, response) = search(&router, &json!({ "filters": filters })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {response}"
+        );
+        assert_eq!(
+            response["errorCode"].as_str(),
+            Some(ERROR_CODE_INVALID_ARGUMENT),
+            "case {case:?}: expected the errorCode {ERROR_CODE_INVALID_ARGUMENT}, got {response}"
+        );
+        assert_eq!(
+            response["message"].as_str(),
+            Some(message.as_str()),
+            "case {case:?}: expected the message {message:?}, got {response}"
+        );
+    }
+}
+
 /// An operand AT a documented bound is admitted: the bounds are inclusive, so the refusal
 /// wording above is only ever the answer to an operand genuinely outside them.
 #[tokio::test]
 async fn an_operand_at_a_documented_bound_is_admitted() {
     let (min_branches, max_branches) = CONDITION_BOUNDS;
     let (min_values, max_values) = IN_VALUE_BOUNDS;
+    let (min_chars, max_chars) = VALUE_CHAR_BOUNDS;
     let cases: Vec<(String, Value)> = vec![
+        (
+            format!("$eq on recordType over a value of {max_chars} characters"),
+            json!({ "recordType": { "$eq": "a".repeat(max_chars) } }),
+        ),
+        (
+            format!("$prefix on identifier over a value of {min_chars} character"),
+            json!({ "identifier": { "$prefix": "a".repeat(min_chars) } }),
+        ),
+        (
+            format!("$in on domain over a value of {max_chars} characters"),
+            json!({ "domain": { "$in": ["acme.example", "a".repeat(max_chars)] } }),
+        ),
         (
             format!("$or over {max_branches} branches"),
             json!({ "$or": conditions(max_branches) }),
