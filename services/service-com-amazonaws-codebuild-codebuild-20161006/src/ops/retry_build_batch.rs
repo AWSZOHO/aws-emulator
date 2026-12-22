@@ -183,6 +183,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::build_batch_store_id`), so the retry resolves either form.
         let batch_id = crate::state::build_batch_store_id(&requested_id).to_string();
 
+        // The TOKEN this request would make itself idempotent by, judged before anything is
+        // read: the member takes a plain string, so the ceiling the service holds a token to
+        // is its own (`crate::state::idempotency_token_violation`, the rule every operation of
+        // this service that takes such a token applies). A refused request retries nothing and
+        // records no token.
+        if let Some(message) =
+            crate::state::idempotency_token_violation(input.idempotency_token.as_deref())
+        {
+            return Err(invalid_input(message));
+        }
+
         // The runs the clock owes are performed BEFORE the critical section, from here,
         // where the object store those runs reach can be reached: the record this retry is
         // derived from — and whose outcome decides whether it HAS failed — is the one the

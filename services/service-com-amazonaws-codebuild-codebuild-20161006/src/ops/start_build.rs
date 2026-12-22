@@ -333,6 +333,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let project_name = named.name().to_string();
         let project_quoted = named.arn(&region);
 
+        // The TOKEN this request would make itself idempotent by, judged before any state of
+        // this project is touched: the member takes a plain string, so the ceiling the service
+        // holds a token to is its own (`crate::state::idempotency_token_violation`, the rule
+        // every operation of this service that takes such a token applies). A refused request
+        // starts no build — it spends neither a build id nor a build number — and records no
+        // token.
+        if let Some(message) =
+            crate::state::idempotency_token_violation(input.idempotency_token.as_deref())
+        {
+            return Err(StartBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Refused BEFORE the state lock is taken, because the model puts no `@length`
         // on `EnvironmentVariables`: the count is the caller's alone, and it is the
         // one factor of the per-request work below that nothing else bounds. The
@@ -365,6 +382,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .environment_variables_override
             .as_deref()
             .and_then(crate::state::environment_variables_violation)
+        {
+            return Err(StartBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A build ADDRESSES each secondary destination by its own `artifactIdentifier`
+        // (`crate::state::secondary_artifacts_violation`, the rule `CreateProject` applies to
+        // the destinations a project stores), so an override of them is judged by their FORM
+        // first — before the destinations below are resolved against the service that owns
+        // buckets — and refused before any state of this project is touched.
+        if let Some(message) = input
+            .secondary_artifacts_override
+            .as_deref()
+            .and_then(crate::state::secondary_artifacts_violation)
         {
             return Err(StartBuildErrorModeled::InvalidInputException(
                 InvalidInputException {
@@ -499,6 +534,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             project.environment.clone().unwrap_or_default(),
             &input,
         ));
+        // The environment the build would RUN IN, once this request's overrides have been
+        // applied, has to be one a build could run: the image it names has to be an image
+        // reference and the compute it asks for has to be compute that environment can have
+        // (`crate::state::project_environment_violation`, the rules `CreateProject` applies to
+        // the environment a project is stored with). The RESOLVED environment is what is
+        // judged, because `imageOverride` and `computeTypeOverride` are what this build would
+        // run with; nothing has been written for this build yet, so a refused request still
+        // starts no build.
+        if let Some(message) = crate::state::project_environment_violation(&environment) {
+            return Err(StartBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         let logs_config = crate::state::effective_logs_config(
             input
                 .logs_config_override

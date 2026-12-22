@@ -883,6 +883,32 @@ fn enforce_report_ceiling(state: &mut CodeBuildState) {
 /// unresolvable report ARN is refused with the same words and a client can key on them.
 pub const REPORT_NOT_FOUND_MESSAGE: &str = "Report does not exist or is in DELETING status";
 
+/// The statuses a test-case filter may name, from `TestCaseFilter$status`: "The status used
+/// to filter test cases. A `TestCaseFilter` can have one status. Valid values are:
+/// `SUCCEEDED`, `FAILED`, `ERROR`, `SKIPPED`, `UNKNOWN`" — which is also the set
+/// `TestCase$status` reports a case's own result from.
+pub const TEST_CASE_FILTER_STATUSES: [&str; 5] =
+    ["SUCCEEDED", "FAILED", "ERROR", "SKIPPED", "UNKNOWN"];
+
+/// Why `filter` is not a test-case filter, as the message the modelled
+/// `InvalidInputException` carries — or `None` when it is one.
+///
+/// One rule: the filter holds ONE status, and that status is one a test case is in
+/// ([`TEST_CASE_FILTER_STATUSES`]) — the member targets a plain `String`, so any text reaches
+/// the handler, and a value outside the set (several statuses at once, a spelling in another
+/// case, a word no case is in) selects nothing that could ever be reported and is refused
+/// rather than answered with an empty page. The sentence names the kind of value CodeBuild
+/// could not read and quotes the rejected status exactly as the request wrote it, which is
+/// how this service words every filter value it judges itself.
+///
+/// A filter stating no status, and a request carrying no filter, constrain nothing.
+#[must_use]
+pub fn test_case_filter_violation(filter: Option<&TestCaseFilter>) -> Option<String> {
+    let status = filter.and_then(|filter| filter.status.as_deref())?;
+    (!TEST_CASE_FILTER_STATUSES.contains(&status))
+        .then(|| format!("Invalid test case filter status type: {status}"))
+}
+
 /// The cases of one report `filter` selects, in the order the report holds them.
 ///
 /// `TestCaseFilter` is "a filter used to return specific types of test cases. In order to

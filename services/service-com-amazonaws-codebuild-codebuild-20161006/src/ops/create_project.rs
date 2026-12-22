@@ -277,6 +277,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A build of this project ADDRESSES each secondary destination by its own
+        // `artifactIdentifier`, so every secondary entry has to carry one — the rule in
+        // `crate::state::secondary_artifacts_violation`, which `UpdateProject` applies to the
+        // configuration one of its requests would leave behind and the starts apply to an
+        // override of it. Needs no state, so it is checked beside the rule above.
+        if let Some(message) = input
+            .secondary_artifacts
+            .as_deref()
+            .and_then(crate::state::secondary_artifacts_violation)
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A build of this project RUNS the environment the project declares, so that
+        // environment has to be one a build could run: the image it names has to be an image
+        // reference, and the compute it asks for has to be compute the environment can have —
+        // the rules `crate::state::project_environment_violation` states, which `UpdateProject`
+        // applies to the environment one of its requests would leave behind and the starts
+        // apply to the environment a build of it would run with. Needs no state either.
+        if let Some(message) = crate::state::project_environment_violation(&input.environment) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A batch build configuration states the wait the batch it configures is held
         // to, so a `timeoutInMins` outside the window AWS documents is refused wherever
         // one is accepted — here, `UpdateProject` and `StartBuildBatch`'s override —

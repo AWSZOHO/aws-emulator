@@ -35,8 +35,10 @@ use super::project_build_lifecycle::{call, create_project, emulator, error_type}
 /// `computeConfiguration` is carried for the two compute types AWS documents as described
 /// by attributes rather than named by the compute type itself
 /// (`state::COMPUTE_TYPES_NEEDING_CONFIGURATION`), so one table can span every declared
-/// value.
-fn environment(environment_type: &str, compute_type: &str) -> Value {
+/// value — and so is the FLEET those two run on, because a machine described by attributes
+/// is reserved capacity, which only a fleet holds (`state::project_environment_violation`).
+/// `fleet_arn` is the fleet such an environment is attached to.
+fn environment(environment_type: &str, compute_type: &str, fleet_arn: Option<&str>) -> Value {
     let mut environment = json!({
         "type": environment_type,
         "image": "aws/codebuild/standard:7.0",
@@ -48,6 +50,9 @@ fn environment(environment_type: &str, compute_type: &str) -> Value {
                 "computeConfiguration".to_string(),
                 json!({"vCpu": 2, "memory": 4, "disk": 64, "machineType": "GENERAL"}),
             );
+            if let Some(fleet_arn) = fleet_arn {
+                members.insert("fleet".to_string(), json!({"fleetArn": fleet_arn}));
+            }
         }
     }
     environment
@@ -77,7 +82,7 @@ async fn every_declared_environment_type_is_stored_and_reported() {
         let created = create_project(
             &router,
             &name,
-            json!({"environment": environment(declared, "BUILD_GENERAL1_SMALL")}),
+            json!({"environment": environment(declared, "BUILD_GENERAL1_SMALL", None)}),
         )
         .await;
         assert_eq!(
@@ -102,13 +107,21 @@ async fn every_declared_environment_type_is_stored_and_reported() {
 #[tokio::test]
 async fn every_declared_compute_type_is_stored_and_reported() {
     let router = emulator();
+    // The reserved capacity the attribute-driven compute types run on: a fleet of this
+    // account, named by the ARN its own create minted.
+    let fleet = super::fleet_lifecycle::create_fleet(&router, "declared-compute-fleet", json!({}))
+        .await;
+    let fleet_arn = fleet["arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateFleet must mint an ARN, got {fleet}"))
+        .to_string();
     for (index, declared) in COMPUTE_TYPE_VALUES.iter().enumerate() {
         let case = format!("compute type {declared:?}");
         let name = format!("compute-type-{index}");
         let created = create_project(
             &router,
             &name,
-            json!({"environment": environment("LINUX_CONTAINER", declared)}),
+            json!({"environment": environment("LINUX_CONTAINER", declared, Some(&fleet_arn))}),
         )
         .await;
         assert_eq!(
@@ -177,9 +190,9 @@ async fn a_value_outside_the_declared_set_is_refused_listing_that_set() {
     for (position, rejected, declared) in rows {
         let case = format!("{position} {rejected:?}");
         let asked = if position == "environment.type" {
-            environment(&rejected, "BUILD_GENERAL1_SMALL")
+            environment(&rejected, "BUILD_GENERAL1_SMALL", None)
         } else {
-            environment("LINUX_CONTAINER", &rejected)
+            environment("LINUX_CONTAINER", &rejected, None)
         };
         let (status, answer) = call(
             &router,

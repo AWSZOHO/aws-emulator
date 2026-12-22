@@ -196,6 +196,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The FILTER the request asks the cases to be selected by, judged before anything is
+        // looked up: `TestCaseFilter$status` holds ONE status a test case is in, and the
+        // member targets a plain `String`, so a value outside that set selects nothing that
+        // could ever be reported (`crate::state::test_case_filter_violation`) and the call is
+        // refused with the operation's own input error rather than answered with an empty page
+        // a caller would read as "no matching cases".
+        if let Some(message) = crate::state::test_case_filter_violation(input.filter.as_ref()) {
+            return Err(DescribeTestCasesErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The runs the clock owes are produced BEFORE this read reports anything: a build
         // reads its source and writes its output through the account's object store, so it
         // is run from here, where that store can be reached

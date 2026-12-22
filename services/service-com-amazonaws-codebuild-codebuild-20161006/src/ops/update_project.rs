@@ -457,6 +457,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same discipline for the resulting SECONDARY destinations: each is addressed by
+        // its own `artifactIdentifier` (`crate::state::secondary_artifacts_violation`), so an
+        // update that would leave the project with a destination no build could address is
+        // refused and the project stays as it was.
+        if let Some(message) = project
+            .secondary_artifacts
+            .as_deref()
+            .and_then(crate::state::secondary_artifacts_violation)
+        {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The same discipline for the resulting ENVIRONMENT: a build of the project runs it,
+        // so the image it names has to be an image reference and the compute it asks for has
+        // to be compute that environment can have (`crate::state::project_environment_violation`,
+        // the rules `CreateProject` applies to the environment a project is stored with). The
+        // member replaces the stored environment WHOLE, so the merged record IS the
+        // environment this update would leave behind.
+        if let Some(message) = project
+            .environment
+            .as_ref()
+            .and_then(crate::state::project_environment_violation)
+        {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The same discipline for the resulting batch build configuration: the window
         // `crate::state::build_batch_config_violation` describes holds wherever a
         // `ProjectBuildBatchConfig` is accepted, so an update that would leave the

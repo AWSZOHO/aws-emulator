@@ -182,7 +182,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A client token makes the request idempotent: the key is the project and the
-        // token, which together cover every member of this request.
+        // token, which together cover every member of this request. The TOKEN's own length is
+        // judged first, before anything is resolved: the member takes a plain string, so the
+        // ceiling the service holds a token to is its own
+        // (`crate::state::idempotency_token_violation`, the rule every operation of this
+        // service that takes such a token applies), and a refused request starts no sandbox.
+        if let Some(message) =
+            crate::state::idempotency_token_violation(input.idempotency_token.as_deref())
+        {
+            return Err(StartSandboxErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         let token_key = input
             .idempotency_token
             .clone()

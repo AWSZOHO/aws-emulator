@@ -311,6 +311,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(message.to_string()));
         }
 
+        // The TOKEN this request would make itself idempotent by, judged before any state of
+        // this service is touched: the member takes a plain string, so the ceiling the service
+        // holds a token to is its own (`crate::state::idempotency_token_violation`, the rule
+        // every operation of this service that takes such a token applies). A refused request
+        // starts nothing and records no token.
+        if let Some(message) =
+            crate::state::idempotency_token_violation(input.idempotency_token.as_deref())
+        {
+            return Err(invalid_input(message));
+        }
+
+        // A build of this batch ADDRESSES each secondary destination by its own
+        // `artifactIdentifier` (`crate::state::secondary_artifacts_violation`, the rule
+        // `CreateProject` applies to the destinations a project stores), so an override of
+        // them is refused here too.
+        if let Some(message) = input
+            .secondary_artifacts_override
+            .as_deref()
+            .and_then(crate::state::secondary_artifacts_violation)
+        {
+            return Err(invalid_input(message.to_string()));
+        }
+
         // Refused BEFORE the state lock is taken, for the same reason the environment
         // variable ceiling above is: a batch configuration the request carries is the
         // caller's alone and needs nothing out of the store to be judged. The window
@@ -424,6 +447,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             project.environment.clone().unwrap_or_default(),
             &input,
         ));
+        // The environment each build of this batch would RUN IN, once this request's
+        // overrides have been applied, has to be one a build could run — the rules
+        // `crate::state::project_environment_violation` states, applied to the RESOLVED
+        // environment exactly as `crate::ops::start_build` applies them to its own.
+        if let Some(message) = crate::state::project_environment_violation(&environment) {
+            return Err(invalid_input(message));
+        }
 
         // The builds this batch is made of, as the project's buildspec declares them.
         // The buildspec read is the EFFECTIVE one — the project's, with this request's

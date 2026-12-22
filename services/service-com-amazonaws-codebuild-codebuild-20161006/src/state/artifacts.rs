@@ -61,6 +61,41 @@ pub fn artifacts_location_violation(artifacts: &ProjectArtifacts) -> Option<&'st
         .then_some(ARTIFACTS_LOCATION_REQUIRED_MESSAGE)
 }
 
+/// What CodeBuild states as the reason a SECONDARY artifacts destination carries no
+/// identifier, carried by the modelled `InvalidInputException`.
+///
+/// Wholly fixed text — recorded behaviour, as the model states no message for the error: it
+/// names the member at fault and quotes nothing of the request.
+pub const SECONDARY_ARTIFACT_IDENTIFIER_REQUIRED_MESSAGE: &str =
+    "Invalid input: artifactIdentifier is required for secondary artifacts";
+
+/// Why `secondary` cannot be a build's secondary output destinations, as the message the
+/// modelled `InvalidInputException` carries — or `None` when it can.
+///
+/// One rule: a SECONDARY destination is addressed by its own `artifactIdentifier` ("an
+/// identifier for this artifact definition") rather than by the project's name, which is how
+/// a buildspec's `secondary-artifacts` section names the destination each artifact goes to
+/// and how a build record reports one destination apart from another. A destination carrying
+/// none could never be addressed, so CodeBuild stores no project and starts no build with
+/// one. An identifier of nothing but whitespace names no destination either, the way
+/// [`artifacts_bucket_of`] reads an all-whitespace location as absent.
+///
+/// The model leaves the member optional because the same shape also describes the PRIMARY
+/// destination, which is addressed by being the primary one, so the combination passes the
+/// boundary validator and is refused here.
+#[must_use]
+pub fn secondary_artifacts_violation(secondary: &[ProjectArtifacts]) -> Option<&'static str> {
+    secondary
+        .iter()
+        .any(|artifacts| {
+            artifacts
+                .artifact_identifier
+                .as_deref()
+                .is_none_or(|identifier| identifier.trim().is_empty())
+        })
+        .then_some(SECONDARY_ARTIFACT_IDENTIFIER_REQUIRED_MESSAGE)
+}
+
 /// The bucket the artifacts `artifacts` describes are uploaded to, or `None` when they
 /// name none — because they are of a type that uploads nothing, or because the location
 /// is absent or blank.

@@ -2295,6 +2295,22 @@ async fn the_clock_settles_propagation_and_invalidation() {
         "case settled: expected {DEPLOYED}, got {:?}",
         settled.root().text_at("Status")
     );
+    // The invalidation's own settle is a span of its own, so the batch count is WAITED for
+    // rather than read off the moment the distribution reached its own status: the condition
+    // is what the loop ends on, and the deadline is only there so a count that never falls
+    // fails the test instead of hanging it.
+    let settled = loop {
+        let read = get_distribution(&router, &id).await;
+        if read.root().text_at("InProgressInvalidationBatches") == Some("0") {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case settled: the invalidation batch never left the distribution, last answer {}",
+            read.raw
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         settled.root().text_at("InProgressInvalidationBatches"),
         Some("0"),

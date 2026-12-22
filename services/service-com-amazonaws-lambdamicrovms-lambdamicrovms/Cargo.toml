@@ -93,7 +93,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 #   at build time and the bindings are `unsafe`. That is accepted because the engine is
 #   what makes a guest's code run at all, and it is the engine four other service crates of
 #   this workspace already embed for the same purpose;
-# * no advisory is open against the 0.14 line (`cargo_audit` at the merge gate reads the
+# * the 0.15 line is the one with no advisory open against it: it vendors the QuickJS
+#   sources carrying the engine's memory-safety fixes, which an embedder that runs code
+#   in-process depends on (`cargo_audit` at the merge gate reads the
 #   locked tree).
 rquickjs = "0.15"
 # The PYTHON half of the same execution substrate: an image whose container specification

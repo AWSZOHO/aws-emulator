@@ -73,6 +73,10 @@ mod build_concurrency;
 mod build_events;
 /// The IMAGE a build runs in: the variable naming it and the filesystem it presents.
 mod build_image;
+/// What a build ENVIRONMENT has to be: the image it names, and the compute it runs on.
+mod project_environment;
+/// The token a caller makes a repeat of its request idempotent with.
+mod idempotency_token;
 /// The elastic network interface a build of a VPC-configured project runs on, as Amazon VPC
 /// holds it.
 mod build_network_interface;
@@ -157,6 +161,8 @@ pub use build_cache::*;
 pub use build_concurrency::*;
 pub use build_events::*;
 pub use build_image::*;
+pub use idempotency_token::*;
+pub use project_environment::*;
 pub use build_logs::*;
 pub use build_network_interface::*;
 pub use build_metrics::{publish_completed_builds, CompletedBuild};
