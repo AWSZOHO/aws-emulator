@@ -17,6 +17,11 @@
 //! in a combination of successful and unsuccessful entries, check the Failed list even when
 //! the call returns an HTTP status code of 200".
 //!
+//! A bound declared on a member INSIDE an entry is reported for THAT entry the same way, after
+//! the entry's receipt handle is resolved: a timeout outside the range its member admits leaves
+//! every sibling entry of the batch served and the record it named untouched
+//! ([`crate::state::VisibilityChange`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -238,26 +243,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?;
             for entry in &input.entries {
                 let handle = entry.receipt_handle.clone();
-                if queue.change_visibility_on(
+                // The entry's two requirements in the one order this service reads them in
+                // ([`crate::state::VisibilityChange`]): the handle first, the timeout the
+                // entry carries only for a handle that names a record this queue can act on.
+                match queue.change_visibility_on(
                     crate::state::QueueRecordPath::Queue,
                     &handle,
                     entry.visibility_timeout_seconds,
                     now,
                 ) {
-                    successful.push(UpdateQueueRecordsVisibilityResultEntry {
-                        receipt_handle: handle,
-                    });
-                } else {
+                    crate::state::VisibilityChange::Changed => {
+                        successful.push(UpdateQueueRecordsVisibilityResultEntry {
+                            receipt_handle: handle,
+                        });
+                    }
                     // The sentence the LIVE record path states this fault in
                     // ([`crate::state::RECEIPT_HANDLE_INVALID_MESSAGE`]): it quotes nothing of
                     // the entry, so the handle is simply moved into the entry below.
-                    failed.push(UpdateQueueRecordsVisibilityErrorEntry {
-                        receipt_handle: handle,
-                        error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT.to_string(),
-                        error_message: Some(
-                            crate::state::RECEIPT_HANDLE_INVALID_MESSAGE.to_string(),
-                        ),
-                    });
+                    crate::state::VisibilityChange::HandleNotValid => {
+                        failed.push(UpdateQueueRecordsVisibilityErrorEntry {
+                            receipt_handle: handle,
+                            error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
+                                .to_string(),
+                            error_message: Some(
+                                crate::state::RECEIPT_HANDLE_INVALID_MESSAGE.to_string(),
+                            ),
+                        });
+                    }
+                    // A bound broken INSIDE an entry is the entry's own failure, reported in
+                    // `Failed` inside a 200 rather than refusing the batch
+                    // ([`crate::state::visibility_timeout_outside_its_range_message`]).
+                    crate::state::VisibilityChange::TimeoutOutsideItsRange => {
+                        failed.push(UpdateQueueRecordsVisibilityErrorEntry {
+                            receipt_handle: handle,
+                            error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
+                                .to_string(),
+                            error_message: Some(
+                                crate::state::visibility_timeout_outside_its_range_message(
+                                    entry.visibility_timeout_seconds,
+                                ),
+                            ),
+                        });
+                    }
                 }
             }
         }

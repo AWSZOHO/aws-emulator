@@ -6,8 +6,9 @@
 //! RULE: `ListShards` reports the STORED shard map of the stream its request addresses, in
 //! shard-map order, carrying for each shard exactly what `DescribeStream` reports for it;
 //! the shards it reports are the ones the request's `ShardFilter` selects (every shard
-//! inside the retention window when the request carries none), started after the shard an
-//! `ExclusiveStartShardId` — or an `AFTER_SHARD_ID` filter's `ShardId` — names, and served
+//! inside the retention window when the request carries none), started after where an
+//! `ExclusiveStartShardId` — or an `AFTER_SHARD_ID` filter's `ShardId` — SORTS in shard-id
+//! order, whether or not the stream carries a shard under it, and served
 //! one page of at most `MaxResults` (default and maximum 1000) at a time, with an opaque
 //! `NextToken` exactly when a selected shard is left over, which resumes precisely where
 //! the page stopped. It resolves its stream by `StreamName`, by `StreamARN`, by both or by
@@ -59,6 +60,11 @@ const TARGET_PREFIX: &str = "Kinesis_20131202";
 /// (`smithy_query(query="operation",operation="ListShards")` -> `MaxResults` range
 /// 1..10000).
 const MAX_RESULTS_BOUNDS: (i64, i64) = (1, 10_000);
+
+/// The published bounds of the `ShardId` a cursor is carried as
+/// (`smithy_query(query="operation",operation="ListShards")` -> `ExclusiveStartShardId` targets
+/// `ShardId`, `@length` 1..128, `@pattern` `^[a-zA-Z0-9_.-]+$`).
+const SHARD_ID_LENGTH_BOUNDS: (usize, usize) = (1, 128);
 
 /// The `ShardFilterType` values the model declares
 /// (`smithy_query(query="shape",shape="ShardFilterType")`).
@@ -754,21 +760,6 @@ async fn list_shards_refuses_what_it_cannot_serve() {
             expected_message: None,
         },
         RefusalCase {
-            label: "an ExclusiveStartShardId that is no shard of the stream",
-            body: json!({ "StreamName": stream, "ExclusiveStartShardId": shard_id(99) }),
-            expected_code: "InvalidArgumentException",
-            expected_message: None,
-        },
-        RefusalCase {
-            label: "an AFTER_SHARD_ID filter naming no shard of the stream",
-            body: json!({
-                "StreamName": stream,
-                "ShardFilter": { "Type": "AFTER_SHARD_ID", "ShardId": shard_id(99) },
-            }),
-            expected_code: "InvalidArgumentException",
-            expected_message: None,
-        },
-        RefusalCase {
             label: "an AFTER_SHARD_ID filter carrying no ShardId",
             body: json!({ "StreamName": stream, "ShardFilter": { "Type": "AFTER_SHARD_ID" } }),
             expected_code: "InvalidArgumentException",
@@ -1004,22 +995,88 @@ async fn an_exclusive_start_shard_id_starts_after_it_and_a_matching_creation_tim
     let emulator = Emulator::new();
     let stream = "cursors";
     emulator.active_stream("cursors", stream, Some(4)).await;
+    let map = [shard_id(0), shard_id(1), shard_id(2), shard_id(3)];
 
-    for (start, expected) in [
-        (shard_id(0), vec![shard_id(1), shard_id(2), shard_id(3)]),
-        (shard_id(2), vec![shard_id(3)]),
-        (shard_id(3), Vec::new()),
+    // RULE: a cursor is the EXCLUSIVE START of the listing in shard-id order and not a
+    // reference to a shard of the stream, so every value inside `ShardId`'s own `@length` 1..128
+    // and `^[a-zA-Z0-9_.-]+$` (`smithy_query(query="operation",operation="ListShards")` ->
+    // `ExclusiveStartShardId`) is served and the shards sorting after it are reported.
+    //
+    // (case, the cursor, the shard ids the listing must report). The rows differ along where the
+    // cursor sorts relative to the stream's own shard ids — before all of them, at one of them,
+    // between two of them, after all of them — and along its LENGTH, at both published bounds of
+    // the member.
+    let cursors: Vec<(&str, String, Vec<String>)> = vec![
+        (
+            "the shortest cursor the member admits, sorting before every shard id",
+            "0".to_string(),
+            map.to_vec(),
+        ),
+        (
+            "the first shard's own id",
+            map[0].clone(),
+            map[1..].to_vec(),
+        ),
+        (
+            "a cursor between two shard ids",
+            format!("{}0", map[0]),
+            map[1..].to_vec(),
+        ),
+        ("the third shard's own id", map[2].clone(), map[3..].to_vec()),
+        ("the last shard's own id", map[3].clone(), Vec::new()),
+        (
+            "a well-formed id this stream carries no shard under",
+            shard_id(99),
+            Vec::new(),
+        ),
+        (
+            "the longest cursor the member admits, sorting after every shard id",
+            "z".repeat(SHARD_ID_LENGTH_BOUNDS.1),
+            Vec::new(),
+        ),
+    ];
+
+    // Both members a listing takes a cursor in: "The ShardId property is identical in
+    // fuctionality to the ExclusiveStartShardId parameter of the ListShards API"
+    // (`ShardFilter$ShardId`), so each is read the same way.
+    for (case, cursor, expected) in &cursors {
+        for carrier in ["ExclusiveStartShardId", "ShardFilter.ShardId"] {
+            let body = if carrier == "ExclusiveStartShardId" {
+                json!({ "StreamName": stream, "ExclusiveStartShardId": cursor })
+            } else {
+                json!({
+                    "StreamName": stream,
+                    "ShardFilter": { "Type": "AFTER_SHARD_ID", "ShardId": cursor },
+                })
+            };
+            let answer = emulator.list(case, &body).await;
+            assert_eq!(
+                shard_ids(&answer),
+                *expected,
+                "case {case} through {carrier}: expected {expected:?}, got {answer}"
+            );
+        }
+    }
+
+    // One step PAST each published bound of that member is still refused, by the constraint walk
+    // ahead of the handler: the cursor rule widens what is served, not what the member admits.
+    for (case, cursor) in [
+        ("one character under the minimum", String::new()),
+        (
+            "one character over the maximum",
+            "z".repeat(SHARD_ID_LENGTH_BOUNDS.1 + 1),
+        ),
     ] {
-        let answer = emulator
-            .list(
-                "exclusive start",
-                &json!({ "StreamName": stream, "ExclusiveStartShardId": start }),
+        let (status, response) = emulator
+            .call(
+                "ListShards",
+                &json!({ "StreamName": stream, "ExclusiveStartShardId": cursor }),
             )
             .await;
         assert_eq!(
-            shard_ids(&answer),
-            expected,
-            "case start after {start}: expected {expected:?}, got {answer}"
+            status, 400,
+            "case {case}: a cursor outside the member's own length is refused, got {status} \
+             with body {response}"
         );
     }
 

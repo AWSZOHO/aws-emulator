@@ -484,7 +484,9 @@ fn a_refusal_outside_the_surfaces_parameter_bounds_is_not_stated_here() {
     let cases: Vec<(&str, Stated, Vec<Violation>)> = vec![
         (
             // The one bound broken inside an entry that IS stated here is the entry's receipt
-            // handle length, the test above this one.
+            // handle length, the test above this one; an entry's visibility timeout is reported
+            // for the ENTRY instead ([`super::super::entry_reported_bounds`]), so a request
+            // breaking only that one is never refused at all.
             "a visibility timeout inside one entry of a batch",
             refusal::<crate::ops::update_queue_records_visibility::UpdateQueueRecordsVisibility<Eng>>
                 as Stated,

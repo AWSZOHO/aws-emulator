@@ -89,6 +89,15 @@ pub const TARGET_TYPE_NONE: &str = "NONE";
 /// the doc states.
 pub const DEFAULT_VISIBILITY_TIMEOUT_SECONDS: i32 = 30;
 
+/// The shortest visibility timeout a request may name, as the modelled type every member
+/// carrying one targets declares (`smithy_query(query="shape",shape="VisibilityTimeoutSeconds")`
+/// -> `@range` 0..43200): "Specify 0 to make the record visible in the queue immediately"
+/// (`UpdateQueueRecordsVisibilityRequestEntry$VisibilityTimeoutSeconds`).
+pub const MIN_VISIBILITY_TIMEOUT_SECONDS: i32 = 0;
+
+/// The longest visibility timeout a request may name, from the same modelled range: 12 hours.
+pub const MAX_VISIBILITY_TIMEOUT_SECONDS: i32 = 43_200;
+
 /// The receive count a queue created without a `DeadLetterConfiguration` carries: "A queue
 /// that you create without DeadLetterConfiguration gets a MaxReceiveCount of 6"
 /// (`DeadLetterConfiguration$MaxReceiveCount`).
@@ -180,6 +189,28 @@ pub enum QueueRecordPath {
     /// `AcknowledgeDeadLetterQueueRecords` / `UpdateDeadLetterQueueRecordsVisibility` /
     /// `RestoreDeadLetterQueueRecords` address.
     DeadLetter,
+}
+
+/// How ONE entry of a visibility-update batch ended, which is what the operation reports for
+/// that entry: "The result for each entry is reported individually in the response", and
+/// "because the request can result in a combination of successful and unsuccessful entries,
+/// check the Failed list even when the call returns an HTTP status code of 200"
+/// (`UpdateQueueRecordsVisibility`).
+///
+/// The two failures are reported for the ENTRY rather than refusing the request, so a
+/// well-formed sibling entry of the same batch is still served, and they are read in the order
+/// the variants are declared in ([`Queue::change_visibility_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisibilityChange {
+    /// The record the entry named is in flight for the timeout it asked for.
+    Changed,
+    /// The receipt handle the entry carried names no record of this queue on that path
+    /// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`], [`RECEIPT_HANDLE_INVALID_MESSAGE`]).
+    HandleNotValid,
+    /// The handle named a record the queue can act on, and the timeout the entry asked for is
+    /// outside the range its member admits
+    /// ([`visibility_timeout_outside_its_range_message`]).
+    TimeoutOutsideItsRange,
 }
 
 /// What ONE receive out of a queue asks for: which of the queue's records it serves, how many
@@ -545,21 +576,32 @@ impl Queue {
     /// duration, in seconds, that the record is in flight and not visible to any consumer
     /// instance, measured from when this request is processed. Specify 0 to make the record
     /// visible in the queue immediately"
-    /// (`UpdateQueueRecordsVisibilityRequestEntry$VisibilityTimeoutSeconds`). `true` when the
-    /// handle named a record on that path.
+    /// (`UpdateQueueRecordsVisibilityRequestEntry$VisibilityTimeoutSeconds`).
+    ///
+    /// The ORDER the entry's two requirements are read in is the rule
+    /// ([`VisibilityChange`]): the receipt handle is resolved FIRST, so an entry whose handle
+    /// names no record of this queue reports that whatever timeout it asked for, and the
+    /// timeout the entry carries is read only for an entry naming a record the queue can act
+    /// on. One place for both paths, so the live and the dead-letter batch cannot order them
+    /// differently.
     pub fn change_visibility_on(
         &mut self,
         path: QueueRecordPath,
         handle: &str,
         visibility_timeout_seconds: i32,
         now: SystemTime,
-    ) -> bool {
+    ) -> VisibilityChange {
         let timeout = visibility_timeout(visibility_timeout_seconds);
         let Some(delivery) = self.delivery_on_path_mut(path, handle, now) else {
-            return false;
+            return VisibilityChange::HandleNotValid;
         };
+        if !(MIN_VISIBILITY_TIMEOUT_SECONDS..=MAX_VISIBILITY_TIMEOUT_SECONDS)
+            .contains(&visibility_timeout_seconds)
+        {
+            return VisibilityChange::TimeoutOutsideItsRange;
+        }
         delivery.visible_at = now.checked_add(timeout).unwrap_or(now);
-        true
+        VisibilityChange::Changed
     }
 
     /// Restore the dead-letter record `handle` names: "Restoring a record clears its

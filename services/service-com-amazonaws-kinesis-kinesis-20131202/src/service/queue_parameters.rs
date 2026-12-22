@@ -67,9 +67,11 @@
 //!   an entry that is stated here, because a value that long is no handle an entry can report a
 //!   fault for: the per-ENTRY report (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`, "One of
 //!   ResourceNotFoundException, InvalidArgumentException, ThrottlingException, or
-//!   InternalFailureException") is about handles the request was ADMITTED to carry. Every other
-//!   bound broken inside an entry (an entry's `VisibilityTimeoutSeconds`) keeps the shared
-//!   constraint envelope.
+//!   InternalFailureException") is about handles the request was ADMITTED to carry. The other bound
+//!   broken inside an entry — an entry's `VisibilityTimeoutSeconds` — is no refusal of this service
+//!   at all: it is reported for that ENTRY inside a 200 ([`super::entry_reported_bounds`]), so a
+//!   request breaking only that one never reaches this layer, and a refusal still carrying such a
+//!   violation beside a bound stated here keeps the shared constraint envelope for it.
 
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};

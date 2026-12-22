@@ -559,32 +559,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // "The ShardId property is identical in fuctionality to the ExclusiveStartShardId
-        // parameter of the ListShards API" (`ShardFilter$ShardId`) — each names a shard the
-        // listing starts AFTER, so a request carrying both starts after the later of the
-        // two, and either one has to name a shard of this stream.
-        let mut exclusive_start: Option<&str> = None;
-        for candidate in [
+        // "Specify this parameter to indicate that you want to list the shards starting with
+        // the shard whose ID immediately follows ExclusiveStartShardId"
+        // (`ListShardsInput$ExclusiveStartShardId`), and "The ShardId property is identical in
+        // fuctionality to the ExclusiveStartShardId parameter of the ListShards API"
+        // (`ShardFilter$ShardId`): each is the EXCLUSIVE START of the listing in shard-id order
+        // rather than a reference to a shard of the stream, so a value this stream carries no
+        // shard under resumes the listing after where it sorts — the cursor rule
+        // `DescribeStream` reads its own member by — and a request carrying both starts after
+        // the later of the two. Only a value outside the member's own `@length` and `@pattern`
+        // is refused, by the constraint walk ahead of this handler.
+        let exclusive_start: Option<&str> = [
             selection.after_shard_id(),
             input.exclusive_start_shard_id.as_deref(),
         ]
         .into_iter()
         .flatten()
-        {
-            if !stream
-                .shards
-                .iter()
-                .any(|shard| shard.shard_id == candidate)
-            {
-                return Err(invalid_argument(format!(
-                    "shard {candidate} is not a shard of stream {}",
-                    stream.name
-                )));
-            }
-            if exclusive_start.is_none_or(|current| current < candidate) {
-                exclusive_start = Some(candidate);
-            }
-        }
+        .max();
 
         // "The maximum number of shards to return in a single call. The default value is
         // 1000. If you specify a value greater than 1000, at most 1000 results are

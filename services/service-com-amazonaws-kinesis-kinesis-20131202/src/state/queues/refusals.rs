@@ -203,6 +203,34 @@ pub const MAX_RECEIPT_HANDLE_LENGTH: usize = 1024;
 /// own argument and not a missing resource.
 pub const ENTRY_ERROR_CODE_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
+/// The member a batch entry of a visibility update carries its new timeout in, as the API
+/// spells it (`UpdateQueueRecordsVisibilityRequestEntry$VisibilityTimeoutSeconds` and its
+/// dead-letter sibling).
+pub const VISIBILITY_TIMEOUT_SECONDS_PARAMETER: &str = "VisibilityTimeoutSeconds";
+
+/// How a batch entry of a visibility update states that the timeout it carried is outside the
+/// range its member admits ([`MIN_VISIBILITY_TIMEOUT_SECONDS`],
+/// [`MAX_VISIBILITY_TIMEOUT_SECONDS`]).
+///
+/// The parameter-value sentence this tree states a refused parameter value in
+/// (`service_common::validation_message::parameter_value_refusal`), carrying the value the entry
+/// asked for — a caller comparing the echo against what it sent reads its own value — the member
+/// as the API spells it, and the interval that member publishes, which comes off the model and
+/// never off one request. Reported for the ENTRY beside
+/// [`ENTRY_ERROR_CODE_INVALID_ARGUMENT`], because the bound belongs to a member INSIDE an entry
+/// and "the result for each entry is reported individually in the response"
+/// (`UpdateQueueRecordsVisibility`).
+pub fn visibility_timeout_outside_its_range_message(visibility_timeout_seconds: i32) -> String {
+    ::service_common::validation_message::parameter_value_refusal(
+        VISIBILITY_TIMEOUT_SECONDS_PARAMETER,
+        &visibility_timeout_seconds.to_string(),
+        &format!(
+            "{VISIBILITY_TIMEOUT_SECONDS_PARAMETER} must be an integer between \
+             {MIN_VISIBILITY_TIMEOUT_SECONDS} and {MAX_VISIBILITY_TIMEOUT_SECONDS}."
+        ),
+    )
+}
+
 /// The stored instant the timestamp `at` a REQUEST carried names, or `None` when that
 /// timestamp names no instant this emulator can hold.
 ///

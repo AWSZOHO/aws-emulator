@@ -20,6 +20,8 @@
 //! * [`served_past_the_walk`] — the same three steps that sequence runs, with the walk between
 //!   the read and the handler left out: read the input through the service's protocol, call the
 //!   operation's `handle`, serialize its output or its modelled error.
+//!   [`served_past_the_walk_through`] is the same for a service that serves its protocol in more
+//!   than one ENCODING and answers a request in the encoding it arrived in.
 //!
 //! Nothing here decides anything about a model. A service passes the predicate that names its
 //! own unapplied requirements and the operation to serve; the body, the bound on how many
@@ -82,14 +84,43 @@ pub async fn served_past_the_walk<Op: Operation>(
     }?;
     let answered = operation.handle(input, ctx).await;
     let protocol = svc.definition().protocol();
-    Some(match answered {
+    Some(answered_through::<Op>(protocol, svc, req, answered))
+}
+
+/// [`served_past_the_walk`] through the protocol `protocol` rather than the service's
+/// model-derived one: the same three steps, for a service that serves one protocol in more than
+/// one ENCODING and answers a request in the encoding it arrived in.
+///
+/// The protocol is held across the await, so the caller passes one that outlives the request —
+/// a process-wide codec built once — rather than one borrowed from the service definition,
+/// which is not `Sync`.
+pub async fn served_past_the_walk_through<Op: Operation>(
+    protocol: &(dyn ServerHttpProtocol + Sync),
+    operation: &Op,
+    svc: &dyn Service,
+    req: &RtRequest,
+    ctx: &OperationContext<'_>,
+) -> Option<RtResponse> {
+    let input = read_input::<Op>(protocol, req)?;
+    let answered = operation.handle(input, ctx).await;
+    Some(answered_through::<Op>(protocol, svc, req, answered))
+}
+
+/// What the operation answered, encoded through `protocol`: its output, or its modelled error
+/// through the shared renderer, so a failure answered here and the same failure answered from
+/// the framework's sequence are one response.
+fn answered_through<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    svc: &dyn Service,
+    req: &RtRequest,
+    answered: Result<Op::Output, Op::Error>,
+) -> RtResponse {
+    match answered {
         Ok(output) => protocol
             .serialize_output(&output, Op::OUTPUT_SCHEMA, Op::NAME, Op::SUCCESS_STATUS)
             .unwrap_or_else(|error| svc.definition().framework_error_response(error, req)),
-        // The modelled error through the shared renderer, so a failure answered here and the
-        // same failure answered from the framework's sequence are one response.
         Err(error) => crate::event_stream::error_response(protocol, &error),
-    })
+    }
 }
 
 /// `req` read into `Op`'s input shape through the service's own protocol, or `None` when it

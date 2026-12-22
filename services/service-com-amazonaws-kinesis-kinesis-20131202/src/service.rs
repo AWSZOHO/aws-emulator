@@ -131,10 +131,19 @@
 //! route alike — because it is a fact of the ENDPOINT the request reached rather than of the
 //! operation it named, and the opt-in itself is read from the service that owns it
 //! ([`crate::state::region_opt_in`]).
+//!
+//! ## This service's eighth edited seam: the bound an ENTRY of a batch reports for itself
+//!
+//! An operation whose response reports the outcome of each entry it was given answers a fault
+//! about one entry INSIDE a 200, in its `Failed` list, so a request-level refusal for a bound
+//! declared on a member of a request ENTRY would discard every well-formed sibling entry of the
+//! same batch. The framework's constraint walk refuses such a request ahead of every handler, so
+//! [`entry_reported_bounds`] serves it past that walk and the handler applies the rule.
 
 mod applied_patterns;
 mod authorization;
 mod cbor;
+mod entry_reported_bounds;
 mod front_door;
 mod queue_parameters;
 mod region_admission;
@@ -537,6 +546,20 @@ where
             // the request — what refuses it, what reads its body, what its answer is encoded
             // as — is that one encoding.
             let wire = Wire::of(req);
+            // A request the walk refuses only for a bound an ENTRY of its batch reports for
+            // itself is served PAST that walk, so the per-entry report the api is shaped
+            // around is produced instead of a request-level refusal
+            // ([`entry_reported_bounds`]). The definition is read and dropped inside this one
+            // statement: `&dyn ErasedServiceDefinition` is not `Sync`.
+            let past_the_walk =
+                entry_reported_bounds::serves_past_the_walk::<O>(svc.definition(), wire, req);
+            if past_the_walk {
+                if let Some(served) =
+                    entry_reported_bounds::served(&self.operation, svc, wire, req, ctx).await
+                {
+                    return served;
+                }
+            }
             let answer = match wire {
                 // The framework's own per-request sequence, read in the encoding the caller
                 // asked for: the operation, its state and its modelled errors are the same.
