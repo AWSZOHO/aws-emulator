@@ -7,10 +7,13 @@
 //! member of the same configuration, a `CreateOriginEndpoint` or `UpdateOriginEndpoint`
 //! request whose members break that requirement is refused with
 //! `UnprocessableEntityException` (HTTP 422), keyed by the member the caller has to change
-//! and stating that member's requirement, and persists nothing — the create stores no
-//! endpoint and the update leaves the stored one exactly as it was. A request whose members
-//! satisfy it is stored and rendered back by every projection of the endpoint. The two
-//! requirements this suite covers, one group of cases each:
+//! and stating that member's requirement — under that member's key in `errors` and as the
+//! `message` sentence, which is the member path followed by the same requirement — and
+//! persists nothing: the create stores no endpoint, so NO projection reports it (neither
+//! the endpoint's own read nor `ListOriginEndpoints`, filtered by its channel or not), and
+//! the update leaves the stored one exactly as it was. A request whose members satisfy it
+//! is stored and rendered back by every projection of the endpoint. The two requirements
+//! this suite covers, one group of cases each:
 //!
 //! 1. AD MARKERS. `AdMarkers`' DATERANGE option "inserts EXT-X-DATERANGE tags to signal ad
 //!    and program transition events in HLS and CMAF manifests. For this option, you must set
@@ -121,8 +124,38 @@ fn create_body(body: &Value, id: &str) -> Value {
     body
 }
 
+/// The ids `ListOriginEndpoints` reports, from the listing `uri` answers.
+async fn listed_ids(router: &MultiServiceRouter, case: &str, uri: &str) -> Vec<String> {
+    let (status, listed) = call(router, "GET", uri, None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListOriginEndpoints at {uri:?} expected 200, got {status} {listed:?}"
+    );
+    listed
+        .get("originEndpoints")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the listing must carry originEndpoints, got {listed:?}")
+        })
+        .iter()
+        .map(|endpoint| {
+            endpoint
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
 /// Assert that `body` is refused on create with the service's 422 envelope keyed by
 /// `member` and stating `requirement`, and that nothing was stored.
+///
+/// The envelope states the requirement TWICE — as the sole reason under the member's key in
+/// `errors`, and as the `message` sentence, which is the member path followed by that same
+/// requirement — and a refused create writes nothing, so neither the endpoint's own read nor
+/// the COLLECTION reads report it: `ListOriginEndpoints` holds exactly the endpoints a
+/// create stored, whether or not the listing is filtered by the channel the request named.
 async fn refused_on_create(
     router: &MultiServiceRouter,
     case: &str,
@@ -153,6 +186,12 @@ async fn refused_on_create(
         "case {case:?}: the refusal must be keyed by {member:?} and state the requirement, \
          got {refusal:?}"
     );
+    assert_eq!(
+        refusal.get("message").and_then(Value::as_str),
+        Some(format!("{member} {requirement}").as_str()),
+        "case {case:?}: expected message {:?}, got {refusal:?}",
+        format!("{member} {requirement}")
+    );
 
     // Nothing was persisted: the endpoint the refused create named is unreadable.
     let (status, described) = call(router, "GET", &format!("/origin_endpoints/{id}"), None).await;
@@ -160,6 +199,19 @@ async fn refused_on_create(
         status, 404,
         "case {case:?}: the refused create must store no endpoint, got {status} {described:?}"
     );
+
+    // And it is in no collection either, filtered by its channel or not.
+    for uri in [
+        "/origin_endpoints".to_string(),
+        format!("/origin_endpoints?channelId={CHANNEL_ID}"),
+    ] {
+        let ids = listed_ids(router, case, &uri).await;
+        assert!(
+            !ids.contains(&id),
+            "case {case:?}: the refused create must contribute no element to the listing at \
+             {uri:?}, got {ids:?}"
+        );
+    }
 }
 
 /// Assert that `body` is accepted on create, and that the stored endpoint a later read
