@@ -47,6 +47,10 @@
 //! so it is completed at the two layers every response passes through: the per-operation
 //! wrapper `override_operation` hands back, for everything an operation answers, and the
 //! definition wrapper `definition` hands back, for a response no operation produced.
+//!
+//! `override_operation` is taken for ONE further fact, stated in [`submitted_values`]: a
+//! constraint clause of this service quotes the value the REQUEST carried, which the
+//! wording seam cannot do because it is handed the violations alone.
 
 /// How this service names, in `x-amzn-errortype`, the error shape a failure is refused
 /// with — the one form every failure of this service carries, whichever operation answered
@@ -238,6 +242,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `[a-zA-Z0-9-_]+`). That wording is shared by every service on a JSON
         // protocol, so it lives in `service-common`; the check itself still uses the
         // model's pattern as written, so only the RENDERING changes.
+        //
+        // The VALUE half of a clause is restored around the operation, where the request
+        // still is ([`submitted_values`]): this seam is handed the violations alone, so the
+        // value the framework's walk elided cannot be recovered here.
         service_common::aws_validation_refusal(refusal)
     }
 
@@ -267,5 +275,66 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The one thing about the wiring above that no wire test can see: that the
+    //! hand-maintained list in [`submitted_values`] is the WHOLE surface.
+
+    use super::*;
+
+    /// This service's Smithy model, as it ships beside this crate. Read at test time rather
+    /// than embedded: it is megabytes of JSON no non-test build needs.
+    const MODEL_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-lambdamicrovms-lambdamicrovms.json"
+    );
+
+    /// RULE over the whole surface: every operation the MODEL declares is served behind the
+    /// quoted-refusals wrapper and the locator layer ([`submitted_values`]), under the same key
+    /// the generated routing table is keyed by.
+    ///
+    /// The names come from the model rather than from a second hand-written list, so an
+    /// operation added to the model and not to that one fails here — instead of silently
+    /// falling back to the generated table, where its refusals would quote the framework's
+    /// elision of a value and its failures would name their error shape unqualified — and a key
+    /// spelled differently from the generated table's fails here rather than silently never
+    /// being reached by `override_operation`.
+    #[test]
+    fn every_modelled_operation_is_served_with_its_submitted_values() {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let operations: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter_map(|(id, _)| id.rsplit('#').next())
+            .collect();
+        assert!(
+            operations.len() > 10,
+            "case the model's surface: expected this service's operations, got {operations:?}"
+        );
+
+        let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
+        for operation in operations {
+            assert!(
+                service.entry.routing_table().get(operation).is_some(),
+                "case {operation}: the generated table keys an operation by its shape name; \
+                 this one resolved to nothing, so the wrapper's key spelling is wrong"
+            );
+            assert!(
+                service.submitted_values.get(operation).is_some(),
+                "case {operation}: every modelled operation is served behind the \
+                 quoted-refusals wrapper; this one is missing from the list in \
+                 `submitted_values`, so a constraint refusal of it would quote the \
+                 framework's elision of a value instead of the value the caller submitted"
+            );
+        }
     }
 }

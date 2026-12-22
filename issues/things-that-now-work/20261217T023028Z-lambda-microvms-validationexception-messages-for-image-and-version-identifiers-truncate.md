@@ -120,3 +120,33 @@ Smithy grounding: MicrovmImageIdentifier @length {min:1, max:256}; ValidationExc
 3. Observe the response is 400 as expected, but $.message quotes a shortened value ending `... [257 bytes]` instead of the identifier exactly as sent.
 4. Repeat for each bundled cause using the fixture#step pairs in trace_ids: lambda-microvms-image-version-list-bound-edges#task#3, lambda-microvms-image-version-read-length-edges#task#1, lambda-microvms-image-version-update-length-edges#task#1, lambda-microvms-list-images-page-size-and-filter-length-edges#task#3, lambda-microvms-list-tags-resource-length-edge#task#1, lambda-microvms-managed-image-version-list-bounds#task#3, lambda-microvms-update-image-base-length-edges#task#1, lambdamicrovms-delete-image-identifier-length-edge#task#1, lambdamicrovms-image-version-delete-length-edge#task#1.
 5. All ten must echo the rejected value verbatim with no `... [N bytes]` marker before this is closed.
+
+## Resolution
+
+The rule this issue states — a constraint clause quotes the value the request carried, whole,
+wherever it arrived and in every clause of a multi-constraint refusal — is implemented for every
+one of this service's 24 modelled operations (`src/service/submitted_values.rs`, the shared
+quoted-refusals wrapper) and pinned by `tests/all/refused_identifier_echo.rs` (the positions a
+value arrives at and the maxima this model declares), `tests/all/refused_value_is_quoted_whole.rs`
+(a member with two broken requirements, and a value whose characters outnumber its bytes) and the
+surface guard in `src/service.rs` (every operation the model declares is served behind that
+wrapper). Per key:
+
+* `GetMicrovmImage`, `ListMicrovmImageVersions`, `ListMicrovmImages`,
+  `ListManagedMicrovmImageVersions`, `UpdateMicrovmImage`, `DeleteMicrovmImage`,
+  `DeleteMicrovmImageVersion` — FIXED, those seven replay keys report `fixed`.
+* `GetMicrovmImageVersion`, `UpdateMicrovmImageVersion` — the steps this issue names
+  (`…-image-version-read-length-edges#task#1`/`#task#3`,
+  `…-image-version-update-length-edges#task#1`/`#task#3`, the over-long `imageIdentifier` label)
+  are FIXED. Both fixtures still fail at `task#5`, on the over-long `imageVersion` LABEL
+  answered 404 instead of 400 `Invalid microVMImageVersion '<value>'` — a different cause, filed
+  as
+  `things-that-do-not-work/20261217T061416Z-lambda-microvms-over-long-imageversion-path-label-answered-404-instead.md`,
+  so those two keys stay open there and not here.
+* `ListTags` — the rule is implemented and tested for this service's own ListTags, but the
+  recorded step (`lambda-microvms-list-tags-resource-length-edge#task#1`) carries a label that
+  is no ARN and is therefore served by the Lambda control-plane crate, whose clause already
+  quotes the whole value; the residual `$.message` difference there is a different cause, filed
+  as
+  `things-that-do-not-work/20261222T090000Z-lambda-listtags-two-clause-resource-refusal-is-worded-differently.md`,
+  so that key stays open there.
