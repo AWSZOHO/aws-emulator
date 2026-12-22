@@ -255,13 +255,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // be unique for your account"), so a `jobId` that store does not hold has no
         // job execution to delete — which is also what keeps a COMMAND execution, keyed
         // in the shared execution store by its own minted `executionId` and deleted
-        // through `DeleteCommandExecution`, from being deleted here as a job execution.
-        if !jobs.lock().contains(&input.job_id) {
-            return Err(DeleteJobExecutionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::missing_job_execution_job_message(
-                        &input.job_id,
-                    )),
+        // through `DeleteCommandExecution`, from being deleted here as a job execution. A
+        // job another control plane MANAGES carries its executions with it: the deployment
+        // that owns the job is what removes them, so this call removes none
+        // (`crate::state::managed_job_ownership`).
+        let managed = {
+            let registry = jobs.lock();
+            let Some(job) = registry.job(&input.job_id) else {
+                return Err(DeleteJobExecutionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::missing_job_execution_job_message(
+                            &input.job_id,
+                        )),
+                    },
+                )
+                .into());
+            };
+            crate::state::managed_elsewhere_refusal(job)
+        };
+        if let Some(message) = managed {
+            return Err(DeleteJobExecutionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
                 },
             )
             .into());

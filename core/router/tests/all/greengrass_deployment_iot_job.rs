@@ -24,7 +24,10 @@
 //!
 //! The same rule runs the other way at the create: a deployment's TARGET is a record of
 //! the IoT control plane, so each deployment below is preceded by the thing or thing
-//! group it targets being created there.
+//! group it targets being created there — and a target that plane holds nothing under is
+//! refused, which is the last row-set in this suite (merged here from the former
+//! `all/greengrass_deployment_target_resolution.rs`, whose harness was a second copy of
+//! this one's).
 //!
 //! Rows span what the rule generalises over: a deployment with and without an IoT job
 //! configuration, a second revision for one target,
@@ -59,6 +62,12 @@ const IOT_DATA: &str = "iotdata";
 const JOB_IN_PROGRESS: &str = "IN_PROGRESS";
 const JOB_CANCELED: &str = "CANCELED";
 const JOB_COMPLETED: &str = "COMPLETED";
+
+/// The `JobExecutionStatus` values these rows name
+/// (`smithy_query(query="shape",shape="JobExecutionStatus")`): the one a device that has
+/// been handed work and not started it is in, and the one a cancel moves it to.
+const EXECUTION_QUEUED: &str = "QUEUED";
+const EXECUTION_CANCELED: &str = "CANCELED";
 
 /// The `DeploymentStatus` values these rows name, from the modelled enum
 /// (`smithy_query(query="shape",shape="DeploymentStatus")`: `ACTIVE`, `COMPLETED`,
@@ -222,6 +231,18 @@ impl Emulator {
             GREENGRASS,
             "POST",
             &format!("/greengrass/v2/deployments/{deployment_id}/cancel"),
+            None,
+        )
+        .await
+    }
+
+    /// `greengrassv2:DeleteDeployment` — the management feature the jobs plane's refusal
+    /// points a caller at.
+    async fn delete_deployment(&self, deployment_id: &str) -> Answer {
+        self.call(
+            GREENGRASS,
+            "DELETE",
+            &format!("/greengrass/v2/deployments/{deployment_id}"),
             None,
         )
         .await
@@ -487,13 +508,21 @@ async fn a_deployments_iot_job_is_resolvable_in_the_iot_jobs_plane() {
 
 /// RULE: the job's lifecycle follows the deployment's — "cancels the deployment for
 /// devices that haven't yet received it" is what cancelling its IoT job does, so the
-/// job reads back terminal in the plane that owns it.
+/// deployment, the job that applies it and the work each device has not yet started all
+/// read back cancelled in the planes that own them, while a deployment nobody cancelled is
+/// untouched.
 #[tokio::test]
 async fn cancelling_a_deployment_cancels_the_job_that_applies_it() {
     let emulator = Emulator::new();
 
     let target_arn = thing_group_arn("CancelledGroup");
     emulator.ensure_target(&target_arn).await;
+    emulator
+        .ensure_target(&thing_arn("cancelled-group-member"))
+        .await;
+    emulator
+        .add_thing_to_thing_group("CancelledGroup", "cancelled-group-member")
+        .await;
     let created = emulator
         .create_deployment(json!({
             "targetArn": target_arn,
@@ -508,12 +537,80 @@ async fn cancelling_a_deployment_cancels_the_job_that_applies_it() {
     let deployment_id = created.text("/deploymentId");
     let iot_job_id = created.text("/iotJobId");
 
+    // An untouched TWIN for another group, so what the cancel moves is this deployment's
+    // records and not every deployment's.
+    let twin_target = thing_group_arn("UntouchedGroup");
+    emulator.ensure_target(&twin_target).await;
+    emulator
+        .ensure_target(&thing_arn("untouched-group-member"))
+        .await;
+    emulator
+        .add_thing_to_thing_group("UntouchedGroup", "untouched-group-member")
+        .await;
+    let twin = emulator
+        .create_deployment(json!({
+            "targetArn": twin_target,
+            "deploymentName": "left-alone",
+        }))
+        .await;
+    let twin_deployment_id = twin.text("/deploymentId");
+    let twin_job_id = twin.text("/iotJobId");
+
     let before = emulator.describe_job(&iot_job_id).await;
     assert_eq!(
         before.text("/job/status"),
         JOB_IN_PROGRESS,
         "case \"before the cancel\": expected {JOB_IN_PROGRESS}, got {:?}",
         before.body
+    );
+    let execution_before = emulator
+        .describe_job_execution("cancelled-group-member", &iot_job_id)
+        .await;
+    assert_eq!(
+        (
+            execution_before.status,
+            execution_before.text("/execution/status")
+        ),
+        (200, EXECUTION_QUEUED.to_string()),
+        "case \"before the cancel\": the member's execution is {EXECUTION_QUEUED}, got {} {:?}",
+        execution_before.status,
+        execution_before.body
+    );
+
+    // The job is the DEPLOYMENT's: the jobs plane refuses a caller's mutation of it and
+    // names the surface that manages it, leaving the job as it stands. (The whole mutation
+    // surface is tabled in the iot crate's own suite `tests/all/managed_job_mutations.rs`;
+    // what needs BOTH services is that a deployment is what marks the job as managed.)
+    let refused_delete = emulator
+        .call(IOT, "DELETE", &format!("/jobs/{iot_job_id}?force=true"), None)
+        .await;
+    assert_eq!(
+        (
+            refused_delete.status,
+            refused_delete.error_code.starts_with("InvalidRequestException"),
+            refused_delete.text("/message"),
+        ),
+        (
+            400,
+            true,
+            format!(
+                "The job {iot_job_id} is fully managed by AWS IoT Greengrass Deployment. \
+                 Please retry the operation using management feature provided by AWS IoT \
+                 Greengrass Deployment."
+            ),
+        ),
+        "case \"a direct delete of the deployment's job\": expected the managed-job refusal, \
+         got {} {:?}",
+        refused_delete.status,
+        refused_delete.body
+    );
+    let unmoved = emulator.describe_job(&iot_job_id).await;
+    assert_eq!(
+        (unmoved.status, unmoved.text("/job/status")),
+        (200, JOB_IN_PROGRESS.to_string()),
+        "case \"after the refused delete\": expected the job untouched, got {} {:?}",
+        unmoved.status,
+        unmoved.body
     );
 
     let cancelled = emulator.cancel_deployment(&deployment_id).await;
@@ -537,6 +634,72 @@ async fn cancelling_a_deployment_cancels_the_job_that_applies_it() {
         "case \"the cancelled deployment's job\": expected 200 {JOB_CANCELED}, got {} {:?}",
         after.status,
         after.body
+    );
+    let execution_after = emulator
+        .describe_job_execution("cancelled-group-member", &iot_job_id)
+        .await;
+    assert_eq!(
+        (
+            execution_after.status,
+            execution_after.text("/execution/status")
+        ),
+        (200, EXECUTION_CANCELED.to_string()),
+        "case \"the cancelled deployment's member execution\": expected 200 \
+         {EXECUTION_CANCELED}, got {} {:?}",
+        execution_after.status,
+        execution_after.body
+    );
+
+    // The twin is untouched, in all three records.
+    let twin_deployment = emulator.get_deployment(&twin_deployment_id).await;
+    let twin_job = emulator.describe_job(&twin_job_id).await;
+    let twin_execution = emulator
+        .describe_job_execution("untouched-group-member", &twin_job_id)
+        .await;
+    assert_eq!(
+        (
+            twin_deployment.text("/deploymentStatus"),
+            twin_job.text("/job/status"),
+            twin_execution.text("/execution/status"),
+        ),
+        (
+            DEPLOYMENT_ACTIVE.to_string(),
+            JOB_IN_PROGRESS.to_string(),
+            EXECUTION_QUEUED.to_string(),
+        ),
+        "case \"the untouched twin\": expected it left as it was, got {:?} / {:?} / {:?}",
+        twin_deployment.body,
+        twin_job.body,
+        twin_execution.body
+    );
+
+    // The management feature the jobs plane's refusal points the caller at DOES reach the
+    // job: deleting the cancelled deployment deletes the job it was applying and the
+    // devices' executions of it, while the twin's job is untouched.
+    let removed = emulator.delete_deployment(&deployment_id).await;
+    assert_eq!(
+        removed.status, 204,
+        "DeleteDeployment must answer 204, got {} {:?}",
+        removed.status, removed.body
+    );
+    let job_gone = emulator.describe_job(&iot_job_id).await;
+    let execution_gone = emulator
+        .describe_job_execution("cancelled-group-member", &iot_job_id)
+        .await;
+    let twin_still_there = emulator.describe_job(&twin_job_id).await;
+    assert_eq!(
+        (
+            job_gone.status,
+            job_gone.error_code.as_str(),
+            execution_gone.status,
+            twin_still_there.status,
+        ),
+        (404, "ResourceNotFoundException", 404, 200),
+        "case \"after the deployment was deleted\": expected its job and executions gone and \
+         the twin's job kept, got {:?} / {:?} / {:?}",
+        job_gone.body,
+        execution_gone.body,
+        twin_still_there.body
     );
 }
 
@@ -636,4 +799,177 @@ async fn a_jobs_progress_is_counted_from_the_executions_its_devices_report() {
             after.body
         );
     }
+}
+
+/// The sentence `CreateDeployment` answers for a target the IoT control plane holds nothing
+/// under, written here as the literal AWS answers rather than read from the implementation,
+/// so a wording that drifts away from it fails this suite.
+const TARGET_NOT_FOUND_MESSAGE: &str = "Invalid Input: Target not found";
+
+/// RULE: a deployment is recorded only for a target the plane that OWNS that record answers
+/// for — a `targetArn` naming a thing or thing group the IoT control plane holds is
+/// accepted (201) and reads back in that target's history, one it holds nothing under is
+/// refused 400 `ValidationException` with the fixed sentence and records nothing, and the
+/// identical call follows that plane's records: refused before the target is created,
+/// served after, refused again once it is deleted. A subdeployment's `parentTargetArn`
+/// names a target the same way, so it is resolved the same way.
+///
+/// The rows span what the rule generalises over: both target forms, the parent member, and
+/// a target that exists against one that does not.
+#[tokio::test]
+async fn a_deployment_is_recorded_only_for_a_target_iot_holds() {
+    let emulator = Emulator::new();
+
+    // Each row's target is created in IoT first, in the form that row names.
+    for existing in [
+        thing_arn("RegisteredCore"),
+        thing_group_arn("RegisteredFleet"),
+        thing_group_arn("RegisteredParent"),
+    ] {
+        emulator.ensure_target(&existing).await;
+    }
+
+    // (case, the request, whether IoT holds the target it names)
+    let rows = vec![
+        (
+            "a thing IoT holds",
+            json!({ "targetArn": thing_arn("RegisteredCore") }),
+            true,
+        ),
+        (
+            "a thing group IoT holds",
+            json!({ "targetArn": thing_group_arn("RegisteredFleet") }),
+            true,
+        ),
+        (
+            "a subdeployment whose parent IoT holds",
+            json!({
+                "targetArn": thing_group_arn("RegisteredFleet"),
+                "parentTargetArn": thing_group_arn("RegisteredParent"),
+            }),
+            true,
+        ),
+        (
+            "a thing IoT holds nothing under",
+            json!({ "targetArn": thing_arn("NeverCreatedCore") }),
+            false,
+        ),
+        (
+            "a thing group IoT holds nothing under",
+            json!({ "targetArn": thing_group_arn("NeverCreatedFleet") }),
+            false,
+        ),
+        (
+            "a subdeployment whose parent IoT holds nothing under",
+            json!({
+                "targetArn": thing_group_arn("RegisteredFleet"),
+                "parentTargetArn": thing_group_arn("NeverCreatedParent"),
+            }),
+            false,
+        ),
+    ];
+
+    for (case, request, target_exists) in rows {
+        let target_arn = request
+            .pointer("/targetArn")
+            .and_then(Value::as_str)
+            .expect("every row names a target")
+            .to_string();
+        let query = format!("targetArn={}", target_arn.replace(':', "%3A"));
+        let before = emulator.list_deployments(&query).await.list("/deployments");
+        let created = emulator.create_deployment(request).await;
+
+        if target_exists {
+            assert_eq!(
+                created.status, 201,
+                "case {case:?}: CreateDeployment must answer 201, got {} {:?}",
+                created.status, created.body
+            );
+            let deployment_id = created.text("/deploymentId");
+            let stored = emulator.get_deployment(&deployment_id).await;
+            assert_eq!(
+                (stored.status, stored.text("/targetArn")),
+                (200, target_arn.clone()),
+                "case {case:?}: the deployment must read back for the target it names, got \
+                 {} {:?}",
+                stored.status,
+                stored.body
+            );
+            let history = emulator.list_deployments(&query).await;
+            assert!(
+                history
+                    .body
+                    .pointer("/deployments")
+                    .and_then(Value::as_array)
+                    .is_some_and(|entries| entries.iter().any(|entry| {
+                        entry.pointer("/deploymentId").and_then(Value::as_str)
+                            == Some(deployment_id.as_str())
+                    })),
+                "case {case:?}: the created deployment must be in its target's history, got \
+                 {:?}",
+                history.body
+            );
+        } else {
+            assert_eq!(
+                (
+                    created.status,
+                    created.error_code.as_str(),
+                    created.text("/message"),
+                ),
+                (
+                    400,
+                    "ValidationException",
+                    TARGET_NOT_FOUND_MESSAGE.to_string(),
+                ),
+                "case {case:?}: expected the fixed refusal AWS answers, got {} {:?}",
+                created.status,
+                created.body
+            );
+            assert_eq!(
+                emulator.list_deployments(&query).await.list("/deployments"),
+                before,
+                "case {case:?}: a refused create must record no deployment"
+            );
+        }
+    }
+
+    // The resolution reads that plane's records rather than remembering what it once
+    // answered: the identical call is refused before the target exists, served once it is
+    // created, and refused again once it is deleted.
+    let late = thing_arn("LateCore");
+    let request = json!({ "targetArn": late, "deploymentName": "same-request" });
+    let refused = emulator.create_deployment(request.clone()).await;
+    assert_eq!(
+        (refused.status, refused.text("/message")),
+        (400, TARGET_NOT_FOUND_MESSAGE.to_string()),
+        "case \"before the target exists\": expected the fixed refusal, got {} {:?}",
+        refused.status,
+        refused.body
+    );
+    emulator.ensure_target(&late).await;
+    let served = emulator.create_deployment(request.clone()).await;
+    assert_eq!(
+        (served.status, served.text("/deploymentId").is_empty()),
+        (201, false),
+        "case \"once the target exists\": the identical call must be served with a \
+         deploymentId, got {} {:?}",
+        served.status,
+        served.body
+    );
+    let gone = emulator
+        .call(IOT, "DELETE", "/things/LateCore", None)
+        .await;
+    assert_eq!(
+        gone.status, 200,
+        "deleting the thing must answer 200, got {} {:?}",
+        gone.status, gone.body
+    );
+    let refused_again = emulator.create_deployment(request).await;
+    assert_eq!(
+        (refused_again.status, refused_again.text("/message")),
+        (400, TARGET_NOT_FOUND_MESSAGE.to_string()),
+        "case \"a deleted thing\": expected the fixed refusal, got {} {:?}",
+        refused_again.status,
+        refused_again.body
+    );
 }

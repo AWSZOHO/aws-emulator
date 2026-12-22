@@ -1904,6 +1904,15 @@ pub use job_targets::target_list_over_limit_message;
 pub mod job_deletion;
 pub use job_deletion::undeletable_job_status_message;
 
+/// Which jobs this plane may MUTATE on a caller's behalf, and how a mutation of one
+/// another control plane manages is refused.
+pub mod managed_job_ownership;
+pub use managed_job_ownership::{greengrass_managed_job_message, managed_elsewhere_refusal};
+
+/// The executions a CONTINUOUS job gains when a thing JOINS a group it targets.
+pub mod continuous_group_jobs;
+pub use continuous_group_jobs::queue_continuous_group_job_executions;
+
 /// WHICH `executionNumber` a request may address a job execution by.
 pub mod job_execution_number;
 pub use job_execution_number::{check_execution_number, INVALID_EXECUTION_NUMBER_MESSAGE};

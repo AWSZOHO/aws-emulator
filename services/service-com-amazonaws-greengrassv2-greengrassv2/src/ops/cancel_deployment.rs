@@ -191,9 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         drop(store);
 
         // "Cancels a deployment. This operation cancels the deployment for devices that
-        // haven't yet received it" — which is what cancelling the IoT job that rolls it
-        // out does, so the job this deployment reported is moved to the terminal
-        // `CANCELED` status in the plane that owns jobs, where a client reads it. A
+        // haven't yet received it. If a device already received the deployment, this
+        // operation doesn't change anything for that device" — which is what cancelling
+        // the IoT job that rolls it out does, so the job this deployment reported is moved
+        // to the terminal `CANCELED` status in the plane that owns jobs, where a client
+        // reads it, and so are the executions of that job the devices have not started:
+        // the deployment, its job and each device's work all report the cancel. A
         // deployment whose job is no longer there (deleted through the jobs plane), and
         // one that never had a job because it was deployed to a single core device, are
         // each cancelled on their own.
@@ -204,6 +207,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(job) = iot_jobs.lock().job_mut(iot_job_id) {
                 job.set_status(::service_common::iot_jobs::JOB_STATUS_CANCELED, now);
             }
+            // A device that has already STARTED its execution keeps it: the cancel
+            // reaches the devices that "haven't yet received it", which is the set an
+            // unforced cancel of the job reaches
+            // (`st::deployment_delivery::cancel_group_member_executions`).
+            st::deployment_delivery::cancel_group_member_executions(
+                &*self.engine,
+                iot_job_id,
+                now,
+            );
         }
 
         // Audit record for a state-changing call: who asked, what changed, and how it

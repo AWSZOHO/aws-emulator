@@ -211,6 +211,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // call: that move was owed at the deadline whether or not anybody called.
         pending.time_out_due_executions_of_job(&input.job_id, now);
 
+        // A job another control plane MANAGES is not cancelled here: the deployment that
+        // owns it is what cancels it, so the job and its executions are left exactly as
+        // they stand (`crate::state::managed_job_ownership`).
+        if let Some(message) = crate::state::managed_elsewhere_refusal(job) {
+            return Err(CancelJobErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Which status the job IS in is the status a reader reports for it, counted from
         // its executions (`crate::state::job_progress`) and not only from the record — so
         // a snapshot job every target has completed is as terminal here as a job that was

@@ -223,6 +223,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // A job another control plane MANAGES is not retargeted here: the deployment that
+        // owns it is what decides what it rolls out to
+        // (`crate::state::managed_job_ownership`).
+        if let Some(message) = crate::state::managed_elsewhere_refusal(job) {
+            return Err(invalid(message));
+        }
+
         // The two criteria this operation documents on the JOB: "The job must have been
         // created with the targetSelection field set to CONTINUOUS" — a snapshot job is
         // complete once the things it was created for are done, so nothing joins it later
@@ -333,6 +340,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a device listening there learns of work added by either call. Published with every
         // store released, and bounded by the targets one job may name.
         drop(registry);
+        drop(store);
         for thing_name in &fresh {
             crate::state::notify_next(&*self.engine, thing_name);
         }

@@ -384,7 +384,8 @@ async fn a_group_deployment_queues_its_members_work_and_writes_them_no_shadow() 
 
 /// RULE: Greengrass takes no target whose thing or thing-group NAME carries a `:`, however
 /// readily the IoT control plane holds a record under that name: the refusal is the
-/// modelled `ValidationException` (HTTP 400), and nothing is recorded or published for it.
+/// modelled `ValidationException` (HTTP 400) naming the rejected `targetArn` at the head of
+/// the sentence and again at its close, and nothing is recorded or published for it.
 ///
 /// The rows differ along what the rule generalises over: both target kinds, a colon at
 /// either end of a name and inside it, beside the colon-free names of both kinds, which are
@@ -435,8 +436,9 @@ async fn a_target_whose_name_carries_a_colon_is_refused() {
             );
             let message = created.text("/message");
             let expected = format!(
-                "targetArn is invalid: we currently do not support `:` in the Greengrass \
-                 core device name or the Iot thing group name{target_arn}"
+                "targetArn is invalid: {target_arn}. Please note that we currently do not \
+                 support `:` in the Greengrass core device name or the Iot thing group \
+                 name{target_arn}"
             );
             assert_eq!(
                 message, expected,
@@ -445,25 +447,48 @@ async fn a_target_whose_name_carries_a_colon_is_refused() {
             );
         }
 
-        // Nothing is recorded for a refused target, and a refused core device keeps no
-        // managed deployment shadow; an accepted one has exactly its own deployment.
+        // A colon-named target is no ARN this service addresses deployments by either, so
+        // the LISTING scoped to one is refused the same way rather than answered with an
+        // empty page; an accepted target has exactly its own deployment. A refused core
+        // device keeps no managed deployment shadow.
         let listed = emulator
             .list_deployments(&format!("targetArn={}", target_arn.replace(':', "%3A")))
             .await;
-        let deployments = listed
-            .body
-            .pointer("/deployments")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or_default();
-        assert_eq!(
-            (listed.status, deployments),
-            (200, usize::from(accepted)),
-            "case {case:?}: expected {} deployment(s) for the target, got {} {:?}",
-            usize::from(accepted),
-            listed.status,
-            listed.body
-        );
+        if accepted {
+            let deployments = listed
+                .body
+                .pointer("/deployments")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or_default();
+            assert_eq!(
+                (listed.status, deployments),
+                (200, 1),
+                "case {case:?}: expected the target's one deployment, got {} {:?}",
+                listed.status,
+                listed.body
+            );
+        } else {
+            assert_eq!(
+                (listed.status, listed.error_code.as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected the listing refused 400 ValidationException, got \
+                 {} {:?}",
+                listed.status,
+                listed.body
+            );
+            let expected = format!(
+                "targetArn is invalid: {target_arn}. Please note that we currently do not \
+                 support `:` in the Greengrass core device name or the Iot thing group \
+                 name{target_arn}"
+            );
+            assert_eq!(
+                listed.text("/message"),
+                expected,
+                "case {case:?}: expected the listing to state the same restriction, got {:?}",
+                listed.body
+            );
+        }
         if !is_group {
             let shadow = emulator.get_thing_shadow(name, MANAGED_SHADOW).await;
             let expected_status = if accepted { 200 } else { 404 };
@@ -475,4 +500,53 @@ async fn a_target_whose_name_carries_a_colon_is_refused() {
             );
         }
     }
+
+    // The restriction belongs to the ARN a request names a TARGET by, so the other member
+    // that names one — a subdeployment's PARENT — is held to it as well, and the refusal
+    // names the member the request bound the ARN to.
+    let parent = thing_group_arn("parent:fleet");
+    let child = thing_group_arn("child-fleet");
+    emulator.ensure_target(&parent).await;
+    emulator.ensure_target(&child).await;
+    let expected_parent = format!(
+        "parentTargetArn is invalid: {parent}. Please note that we currently do not support \
+         `:` in the Greengrass core device name or the Iot thing group name{parent}"
+    );
+    let subdeployment = emulator
+        .create_deployment(json!({
+            "targetArn": child,
+            "parentTargetArn": parent,
+            "deploymentName": "colon-parent",
+        }))
+        .await;
+    assert_eq!(
+        (
+            subdeployment.status,
+            subdeployment.error_code.as_str(),
+            subdeployment.text("/message"),
+        ),
+        (400, "ValidationException", expected_parent.clone()),
+        "case \"a colon-named parent target\": expected 400 ValidationException naming the \
+         parent member, got {} {:?}",
+        subdeployment.status,
+        subdeployment.body
+    );
+    let listed_by_parent = emulator
+        .list_deployments(&format!(
+            "parentTargetArn={}",
+            parent.replace(':', "%3A")
+        ))
+        .await;
+    assert_eq!(
+        (
+            listed_by_parent.status,
+            listed_by_parent.error_code.as_str(),
+            listed_by_parent.text("/message"),
+        ),
+        (400, "ValidationException", expected_parent),
+        "case \"a listing scoped to a colon-named parent\": expected the same refusal, got \
+         {} {:?}",
+        listed_by_parent.status,
+        listed_by_parent.body
+    );
 }

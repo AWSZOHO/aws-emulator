@@ -210,8 +210,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // Drops the deployment and every index entry that referred to it, promoting
         // whichever revision of that target survives it to latest for the target.
+        let iot_job_id = entry.iot_job_id.clone();
         store.remove_deployment(&input.deployment_id);
         drop(store);
+
+        // The IoT job this deployment was rolled out by is the deployment's own — the jobs
+        // plane refuses a caller's delete of it — so it is deleted here, with the devices'
+        // executions of it (`st::deployment_delivery`).
+        if let Some(iot_job_id) = iot_job_id.as_deref() {
+            st::deployment_delivery::delete_deployment_job(&*self.engine, iot_job_id);
+        }
 
         // Audit record for a state-changing call: who asked, what changed, and how it
         // ended. The presented access-key id is an identifier, never a secret.

@@ -259,6 +259,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A job another control plane MANAGES is not updated here: the deployment that
+        // owns it is what changes it, so the job is left exactly as it stands
+        // (`crate::state::managed_job_ownership`).
+        if let Some(message) = crate::state::managed_elsewhere_refusal(job) {
+            return Err(UpdateJobErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Each member the request carries is written as supplied; one it omits names no
         // change, which is what makes this a partial update (`PATCH /jobs/{jobId}`)
         // rather than a replace.

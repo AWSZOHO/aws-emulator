@@ -221,15 +221,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         st::authorization::authorize(&*self.engine, ctx, Self::NAME, &input.target_arn)
             .map_err(CreateDeploymentErrorModeled::AccessDeniedException)?;
 
-        // A `:` in the target's NAME is a target Greengrass does not deploy to, however
+        // A `:` in a target's NAME is a target Greengrass does not deploy to, however
         // readily the IoT control plane holds a record under that name: the refusal is
         // this service's own, taken on the request alone, so no deployment and no shadow
-        // is left behind for a name no deployment could be delivered to.
-        if st::iot_target::name_carries_colon(&input.target_arn) {
-            return Err(CreateDeploymentErrorModeled::ValidationException(
-                st::unsupported_target_name(&input.target_arn),
-            )
-            .into());
+        // is left behind for a name no deployment could be delivered to. It is the ARN a
+        // request names a TARGET by that carries the restriction, so both members that
+        // name one are held to it.
+        for (member, target_arn) in [
+            (st::TARGET_ARN_MEMBER, Some(&input.target_arn)),
+            (st::PARENT_TARGET_ARN_MEMBER, input.parent_target_arn.as_ref()),
+        ] {
+            let Some(target_arn) = target_arn else {
+                continue;
+            };
+            if st::iot_target::name_carries_colon(target_arn) {
+                return Err(CreateDeploymentErrorModeled::ValidationException(
+                    st::unsupported_target_name(member, target_arn),
+                )
+                .into());
+            }
         }
 
         // A deployment is applied TO a target, so the target has to exist: the record
@@ -333,6 +343,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ::service_common::iot_jobs::TARGET_SELECTION_CONTINUOUS.to_string(),
                 ),
                 in_progress_timeout_minutes,
+                // The job IS this deployment's rollout, so the record says which
+                // deployment owns it: the jobs plane reads that and leaves the job to the
+                // deployment surface that manages it.
+                greengrass_deployment_id: Some(deployment_id.clone()),
                 ..::service_common::iot_jobs::IotJob::in_progress(
                     iot_job_id.clone(),
                     iot_job_arn.clone(),

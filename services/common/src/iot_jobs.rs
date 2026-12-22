@@ -198,6 +198,15 @@ pub struct IotJob {
     /// execution for another attempt until the criterion's `numberOfRetries` is spent.
     /// Empty for a job that names none, which is a job whose failures are never retried.
     pub retry_criteria: Vec<crate::iot_job_rollout::RetryCriterion>,
+    /// The id of the IoT Greengrass deployment whose rollout this job IS, for a job a
+    /// Greengrass deployment minted; `None` for a job created directly through the IoT
+    /// jobs plane.
+    ///
+    /// A job minted for a deployment has its lifecycle owned by that deployment — the
+    /// deployment is what cancels it and what deletes it — so the record says which
+    /// deployment owns it and the jobs plane reads that before it mutates the job
+    /// ([`IotJob::is_managed_externally`]).
+    pub greengrass_deployment_id: Option<String>,
 }
 
 impl IotJob {
@@ -226,7 +235,15 @@ impl IotJob {
             destination_package_versions: Vec::new(),
             abort_criteria: Vec::new(),
             retry_criteria: Vec::new(),
+            greengrass_deployment_id: None,
         }
+    }
+
+    /// Whether another control plane owns this job's lifecycle, so the jobs plane does
+    /// not mutate it on a caller's behalf.
+    #[must_use]
+    pub fn is_managed_externally(&self) -> bool {
+        self.greengrass_deployment_id.is_some()
     }
 
     /// Whether the job's own status is one it never leaves, so no count of its

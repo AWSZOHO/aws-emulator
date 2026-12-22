@@ -174,6 +174,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The same restriction `CreateDeployment` takes on the ARN a request names a target
+        // by: Greengrass does not address a core device or a thing group whose NAME carries
+        // a `:`, so a listing scoped to one is refused rather than answered with the empty
+        // page a target nothing was ever deployed to would produce
+        // (`st::unsupported_target_name`).
+        for (member, target_arn) in [
+            (st::TARGET_ARN_MEMBER, input.target_arn.as_ref()),
+            (st::PARENT_TARGET_ARN_MEMBER, input.parent_target_arn.as_ref()),
+        ] {
+            let Some(target_arn) = target_arn else {
+                continue;
+            };
+            if st::iot_target::name_carries_colon(target_arn) {
+                return Err(ListDeploymentsErrorModeled::ValidationException(
+                    st::unsupported_target_name(member, target_arn),
+                )
+                .into());
+            }
+        }
+
         // "Default: LATEST_ONLY" (`ListDeployments$historyFilter`): a caller that names
         // no filter is listing the current deployment of each target, not its history.
         let history_filter = input

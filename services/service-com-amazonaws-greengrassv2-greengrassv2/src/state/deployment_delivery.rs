@@ -173,6 +173,61 @@ pub fn queue_group_member_executions<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Cancel the executions of `iot_job_id` a cancel of the deployment reaches, in the plane
+/// that OWNS them.
+///
+/// `CancelDeployment` "cancels the deployment for devices that haven't yet received it. If
+/// a device already received the deployment, this operation doesn't change anything for
+/// that device", so the executions a device has not STARTED are the ones it moves — the
+/// very set an unforced cancel of the job reaches
+/// ([`::service_common::iot_job_executions::JobExecutionStore::cancel_job_executions`]) —
+/// and an execution a device is already running, or has finished, is left as it stands.
+///
+/// LOCK ORDER: this service's store is released first; then the shared execution store, as
+/// [`super::iot_job_store`] documents. A store this process cannot read cancels nothing.
+pub fn cancel_group_member_executions<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    iot_job_id: &str,
+    now: i64,
+) {
+    let Some(executions) =
+        ::service_com_amazonaws_iot_awsiotservice::state::job_execution_store(engine)
+    else {
+        return;
+    };
+    executions
+        .lock()
+        .cancel_job_executions(iot_job_id, false, now);
+}
+
+/// Delete the IoT job `iot_job_id` names and the executions it created, in the planes that
+/// OWN them.
+///
+/// The counterpart of the create: the job a deployment is rolled out by is the deployment's
+/// own — the jobs plane refuses a caller's mutation of it and directs that caller back to
+/// this surface — so when the deployment is deleted the job it was applying goes with it,
+/// and the devices' records of that work go with the job, exactly as deleting a job through
+/// the jobs plane takes "its related job executions" with it. A deployment that never had a
+/// job, and one whose job is no longer there, delete on their own.
+///
+/// LOCK ORDER: this service's store is released first; then the shared jobs store and the
+/// shared execution store, the order every writer of them takes.
+pub fn delete_deployment_job<Eng: Send + Sync + 'static>(engine: &Eng, iot_job_id: &str) {
+    let Some(jobs) = super::iot_job_store(engine) else {
+        return;
+    };
+    let removed = jobs.lock().remove(iot_job_id);
+    if !removed {
+        return;
+    }
+    let Some(executions) =
+        ::service_com_amazonaws_iot_awsiotservice::state::job_execution_store(engine)
+    else {
+        return;
+    };
+    executions.lock().remove_job_executions(iot_job_id);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

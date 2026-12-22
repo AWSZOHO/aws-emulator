@@ -191,7 +191,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &thing_groups_to_remove,
         );
         match refusal {
-            Ok(()) => Ok(UpdateThingGroupsForThingOutput {}),
+            Ok(()) => {
+                // A CONTINUOUS job "may also be run on a thing when a change is detected
+                // in a target", so the thing is targeted by every continuous job over a
+                // group it has just joined: this service's store is released first, and
+                // the execution is written to the shared store the Jobs planes serve.
+                crate::state::queue_continuous_group_job_executions(
+                    &*self.engine,
+                    &thing_groups_to_add,
+                    thing_name,
+                    ::service_common::iot_job_executions::now_epoch_seconds(),
+                );
+                Ok(UpdateThingGroupsForThingOutput {})
+            }
             Err(
                 refusal @ (crate::state::MembershipRefusal::MissingThing(_)
                 | crate::state::MembershipRefusal::MissingThingGroup(_)),

@@ -823,3 +823,79 @@ async fn a_due_timeout_is_reported_and_a_command_execution_is_not_listed() {
         started.entries().first()
     );
 }
+
+/// RULE: a `status` outside `JobExecutionStatus` is refused `InvalidRequestException` (400)
+/// with the constraint envelope, and the clause QUOTES the value the request sent beside the
+/// set it had to be in — the rejected value is what tells the client which input was wrong.
+///
+/// The rows differ along what the rule generalises over: the form of the value that missed
+/// the set (a value of another IoT enum, a declared value in the wrong case, a value with a
+/// trailing character, one carrying a separator the type never uses) and the operation that
+/// binds the filter — the listing for one JOB and the listing for one THING, which carry the
+/// same member against the same type.
+#[tokio::test]
+async fn a_status_filter_outside_the_value_set_is_refused_quoting_it() {
+    let emulator = Emulator::new();
+    let job_id = "enum-filter-job";
+    emulator.create_thing("enum-filter-device").await;
+    emulator.create_job(job_id, &["enum-filter-device"]).await;
+
+    // The set as the front door advertises it, over the model's own declared values.
+    let advertised =
+        service_common::validation_message::hashed_enum_order(JOB_EXECUTION_STATUSES).join(", ");
+
+    // (case, the value the request sends)
+    let rows: [(&str, &str); 4] = [
+        ("a value of another IoT enum", "ACTIVE"),
+        ("a declared value in the wrong case", "queued"),
+        ("a declared value with a suffix", "QUEUEDX"),
+        ("a value carrying a separator the type never uses", "IN-PROGRESS"),
+    ];
+
+    for (case, rejected) in rows {
+        let expected = format!(
+            "1 validation error detected: Value '{rejected}' at 'status' failed to satisfy \
+             constraint: Member must satisfy enum value set: [{advertised}]"
+        );
+        // Both listings that bind this filter, so the rule is the member's and not one
+        // operation's.
+        let paths = [
+            format!("/jobs/{job_id}/things?status={rejected}"),
+            format!("/things/enum-filter-device/jobs?status={rejected}"),
+        ];
+        for path in paths {
+            let refused = emulator.call("GET", &path, None).await;
+            assert_eq!(
+                refused.status, 400,
+                "case {case:?} at {path:?}: expected 400, got {} {:?}",
+                refused.status, refused.body
+            );
+            assert!(
+                refused
+                    .error_code
+                    .as_deref()
+                    .is_some_and(|code| code.starts_with("InvalidRequestException")),
+                "case {case:?} at {path:?}: expected InvalidRequestException, got {:?}",
+                refused.error_code
+            );
+            assert_eq!(
+                refused.message(),
+                expected,
+                "case {case:?} at {path:?}: expected {expected:?}, got {:?}",
+                refused.message()
+            );
+        }
+    }
+
+    // The other side of the same decision: a value the set DOES hold is no refusal at all.
+    let accepted = emulator
+        .list_with_query(job_id, &format!("?status={STATUS_QUEUED}"))
+        .await;
+    assert_eq!(
+        (accepted.status, accepted.thing_arns()),
+        (200, vec![thing_arn("enum-filter-device")]),
+        "case \"a declared value\": expected the execution listed, got {} {:?}",
+        accepted.status,
+        accepted.body
+    );
+}

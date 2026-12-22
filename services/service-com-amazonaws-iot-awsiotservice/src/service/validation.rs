@@ -67,9 +67,10 @@
 //!   service advertises alone ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]): the status
 //!   a registration of a certificate proposes, whose recorded refusal states the set and no
 //!   value, against the recorded refusals that quote a log target type, the status an
-//!   update moves a certificate to and the status a listing of command executions filters on —
-//!   the last of which carries the very member name of the first against another enumerated
-//!   type, which is why that row is held per member AND type;
+//!   update moves a certificate to, the status a listing of command executions filters on and
+//!   the job-execution status a Jobs listing filters by — the last two of which carry the very
+//!   member name of the first against another enumerated type, which is why that row is held
+//!   per member AND type;
 //! * a constraint a list's ELEMENTS broke is ONE clause stated at the COLLECTION member —
 //!   quoting the list the request submitted and listing the element shape's whole declared
 //!   constraint set, `Value '<list>' at '<member>' failed to satisfy constraint: Member must
@@ -345,7 +346,8 @@ const LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
 /// The enumerated class is the one whose requirement is a set of admissible values, which
 /// every other member of this service is stated BESIDE the value that was rejected — a log
 /// target type outside its set, a certificate status an update would move a certificate TO
-/// (`newStatus`), a command execution's status a listing filters on — and this service's
+/// (`newStatus`), a command execution's status a listing filters on, a job execution's status
+/// a listing of a job's or a thing's executions filters on — and this service's
 /// recorded refusal of a `status` outside `CertificateStatus` states the advertised set alone.
 /// Which half such a clause states is therefore the same kind of reference data about the
 /// MEMBER the three lists above hold, held for the member AND the type it targets rather than
@@ -361,6 +363,7 @@ const ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[(&str, &[&str])] = &[(
     "status",
     crate::ops::types::shared_types::CERTIFICATE_STATUS_VALUES,
 )];
+
 
 /// Whether the set a clause's requirement advertises is the set `declared` holds, whatever
 /// ORDER each is in: the admissible values are stated in the order this service's front door
@@ -813,7 +816,8 @@ mod tests {
             (
                 // A member outside its value set keeps the value the request submitted,
                 // except at the status a registration proposes, whose clause states the
-                // advertised set alone.
+                // advertised set alone — the row for which is the enumerated-class table
+                // below, where the sets are the types' own.
                 "a member outside its value set",
                 violation(
                     "newStatus",
@@ -927,6 +931,111 @@ mod tests {
                 super::super::INVALID_REQUEST_EXCEPTION,
                 "case {case:?}: expected this service's own refusal class, got {:?}",
                 stated.code
+            );
+            assert_eq!(
+                stated.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stated.message
+            );
+        }
+    }
+
+    /// One row of the enumerated-class table: the case, the member the model binds, the
+    /// values its type declares, the value the request sent, and whether the clause states
+    /// that value.
+    struct EnumCase {
+        case: &'static str,
+        member_path: &'static str,
+        declared: &'static [&'static str],
+        submitted: &'static str,
+        states_the_value: bool,
+    }
+
+    /// RULE: a value outside an enumerated set is refused with the rejected value quoted
+    /// beside the set it had to be in; the members whose recorded refusals state the set
+    /// ALONE are read off the enumerated TYPE the member targets and not off the member's
+    /// bare name, so one name bound to two enums is stated each way.
+    ///
+    /// The rows differ along what the rule generalises over: the member name, the type it
+    /// targets (including the one member name this model binds to two different enums),
+    /// the size of the value set, and the value the request sent.
+    #[test]
+    fn the_enum_clause_quotes_the_value_except_for_the_type_it_is_withheld_for() {
+        // The value sets are this crate's own declarations of the model's enumerated types
+        // (`crate::ops::types::shared_types`), so a model revision moves the rows with it.
+        use crate::ops::types::shared_types::{
+            CERTIFICATE_STATUS_VALUES as CERTIFICATE_STATUS,
+            JOB_EXECUTION_STATUS_VALUES as JOB_EXECUTION_STATUS,
+            LOG_TARGET_TYPE_VALUES as LOG_TARGET_TYPE,
+        };
+
+        let rows: [EnumCase; 5] = [
+            EnumCase {
+                // The one member whose recorded refusal names the advertised set alone.
+                case: "the status a certificate registration proposes",
+                member_path: "status",
+                declared: CERTIFICATE_STATUS,
+                submitted: "MAYBE",
+                states_the_value: false,
+            },
+            EnumCase {
+                // The SAME member name against another type: a Jobs listing's filter,
+                // whose recorded refusal quotes what was asked for.
+                case: "the status a job-execution listing filters by",
+                member_path: "status",
+                declared: JOB_EXECUTION_STATUS,
+                submitted: "ACTIVE",
+                states_the_value: true,
+            },
+            EnumCase {
+                case: "the status an update moves a certificate to",
+                member_path: "newStatus",
+                declared: CERTIFICATE_STATUS,
+                submitted: "MAYBE",
+                states_the_value: true,
+            },
+            EnumCase {
+                case: "a log target type",
+                member_path: "targetType",
+                declared: LOG_TARGET_TYPE,
+                submitted: "NOT_A_REAL_TYPE",
+                states_the_value: true,
+            },
+            EnumCase {
+                case: "a job-execution status reached inside a carried shape",
+                member_path: "jobExecutionSummary.status",
+                declared: JOB_EXECUTION_STATUS,
+                submitted: "NOT_A_STATUS",
+                states_the_value: true,
+            },
+        ];
+
+        for EnumCase {
+            case,
+            member_path,
+            declared,
+            submitted,
+            states_the_value,
+        } in rows
+        {
+            let stated = refused(&Refusal::Invalid(vec![violation(
+                member_path,
+                ViolationKind::EnumValue(declared.iter().map(|value| (*value).to_owned()).collect()),
+                Some(submitted),
+            )]))
+            .unwrap_or_else(|| panic!("case {case:?}: expected a stated refusal"));
+            // The set is listed in the order the front door walks its table in, which is
+            // the shared reading of it and belongs to the TYPE.
+            let set =
+                ::service_common::validation_message::hashed_enum_order(declared).join(", ");
+            let value_half = if states_the_value {
+                format!("Value '{submitted}' ")
+            } else {
+                "Value ".to_string()
+            };
+            let expected = format!(
+                "1 validation error detected: {value_half}at '{member_path}' failed to satisfy \
+                 constraint: Member must satisfy enum value set: [{set}]"
             );
             assert_eq!(
                 stated.message, expected,

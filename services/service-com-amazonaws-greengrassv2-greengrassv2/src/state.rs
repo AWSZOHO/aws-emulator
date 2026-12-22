@@ -1107,31 +1107,43 @@ pub fn target_not_found() -> ValidationException {
     }
 }
 
-/// What `CreateDeployment` reports for a target whose thing or thing-group NAME carries a
-/// `:`.
+/// What an operation that names a deployment TARGET reports for one whose thing or
+/// thing-group NAME carries a `:`.
 ///
 /// The IoT control plane admits such a name and holds the record under it, so the target
-/// exists; Greengrass does not deploy to one, which is this service's own refusal: the
-/// modelled `ValidationException` (HTTP 400) stating the restriction and closing with the
-/// `targetArn` the request sent, which is the one thing the caller has to change. The
-/// refusal names no `reason` and no field, like every other refusal on this surface.
-pub fn unsupported_target_name(target_arn: &str) -> ValidationException {
+/// exists; Greengrass neither deploys to one nor addresses deployments by one, which is
+/// this service's own refusal: the modelled `ValidationException` (HTTP 400) naming the
+/// member that carried the ARN, then the rejected ARN at the head of the sentence, then the
+/// restriction, and closing with that same ARN again — the service interpolates it in BOTH
+/// positions. The refusal names no `reason` and no field, like every other refusal on this
+/// surface.
+///
+/// `member` is the member the request bound the ARN to, which is what a caller has to
+/// change: the restriction belongs to the ARN a Greengrass request names a target by, so it
+/// is stated the same way wherever this model binds one.
+pub fn unsupported_target_name(member: &str, target_arn: &str) -> ValidationException {
     ValidationException {
-        message: format!("{TARGET_ARN_INVALID_PREFIX}{COLON_IN_TARGET_NAME}{target_arn}"),
+        message: format!(
+            "{member} is invalid: {target_arn}{COLON_IN_TARGET_NAME}{target_arn}"
+        ),
         reason: None,
         fields: None,
     }
 }
 
-/// How a refusal of the `targetArn` a request sent opens.
-const TARGET_ARN_INVALID_PREFIX: &str = "targetArn is invalid: ";
+/// The member `CreateDeployment` and `ListDeployments` name the deployment's own target by.
+pub const TARGET_ARN_MEMBER: &str = "targetArn";
+
+/// The member both of them name a subdeployment's PARENT target by.
+pub const PARENT_TARGET_ARN_MEMBER: &str = "parentTargetArn";
 
 /// The restriction [`unsupported_target_name`] states: Greengrass takes neither a core
-/// device nor a thing group whose name carries a `:` as a deployment target. The
-/// `targetArn` the request sent follows it directly, with no separator between them, which
-/// is how the service words this refusal.
-const COLON_IN_TARGET_NAME: &str = "we currently do not support `:` in the Greengrass core \
-                                    device name or the Iot thing group name";
+/// device nor a thing group whose name carries a `:` as a deployment target. It follows
+/// the rejected ARN, and the ARN follows it again directly, with no
+/// separator between them, which is how the service words this refusal.
+const COLON_IN_TARGET_NAME: &str = ". Please note that we currently do not support `:` in \
+                                    the Greengrass core device name or the Iot thing group \
+                                    name";
 
 /// What `DeleteDeployment` reports for a deployment that is still being applied: the
 /// modelled `ValidationException` (HTTP 400) carrying

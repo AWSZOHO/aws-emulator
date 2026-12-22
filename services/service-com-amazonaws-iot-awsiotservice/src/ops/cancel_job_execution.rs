@@ -252,13 +252,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account's jobs store, so a `jobId` that store does not hold has no job
         // execution to cancel — which is also what keeps a COMMAND execution, keyed in
         // the shared execution store by its own minted `executionId`, from being
-        // cancelled here as a job execution.
-        if !jobs.lock().contains(&input.job_id) {
-            return Err(CancelJobExecutionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::missing_job_execution_job_message(
-                        &input.job_id,
-                    )),
+        // cancelled here as a job execution. A job another control plane MANAGES carries
+        // its executions with it: the deployment that owns the job is what cancels them,
+        // so this call moves none of them (`crate::state::managed_job_ownership`).
+        let managed = {
+            let registry = jobs.lock();
+            let Some(job) = registry.job(&input.job_id) else {
+                return Err(CancelJobExecutionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::missing_job_execution_job_message(
+                            &input.job_id,
+                        )),
+                    },
+                )
+                .into());
+            };
+            crate::state::managed_elsewhere_refusal(job)
+        };
+        if let Some(message) = managed {
+            return Err(CancelJobExecutionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
                 },
             )
             .into());

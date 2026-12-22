@@ -234,6 +234,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            // A job another control plane MANAGES is not deleted here, however the
+            // request sets `force`: the deployment that owns it is what deletes it, so
+            // the job and its executions are left exactly as they stand
+            // (`crate::state::managed_job_ownership`).
+            if let Some(message) = crate::state::managed_elsewhere_refusal(job) {
+                return Err(DeleteJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             crate::state::job_progress(job, &pending).status
         };
         if !::service_common::iot_jobs::is_terminal_job_status(&reported_status) && !input.force {
