@@ -44,10 +44,9 @@ const CONFIGURATION_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+";
 
 /// The expression this service publishes for `KinesisVideoStreamPoolName`, whose model text
 /// is the very SAME one (`smithy_query(query="operation",
-/// operation="CreateMediaPipelineKinesisVideoStreamPool")`) and which is published as the
-/// model declares it, anchors and all — the form every shape the published-pattern tables do
-/// not name takes.
-const POOL_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+$";
+/// operation="CreateMediaPipelineKinesisVideoStreamPool")`): the name grammar of this model,
+/// published without the anchor that CLOSES it, as the configuration name is.
+const POOL_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+";
 
 /// The `@pattern` of the `Arn` shape `ResourceAccessRoleArn` targets, from the same query,
 /// quoted the same way.

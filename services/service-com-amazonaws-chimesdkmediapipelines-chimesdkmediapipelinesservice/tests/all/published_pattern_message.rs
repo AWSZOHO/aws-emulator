@@ -11,13 +11,12 @@
 //!
 //! > A clause of a boundary constraint refusal quotes the expression the SERVICE PUBLISHES
 //! > for the violated member's shape — reference data about the shape rather than the
-//! > modelled expression re-serialized, and not readable off the text, so where two shapes
-//! > of one model declare the SAME expression the form follows the member the value arrived
-//! > at: the bare grammar without either of the anchors the model wraps it in for this
-//! > service's `GuidString` identifier shape, that text less the anchor that CLOSES it for
-//! > its media-insights configuration name, and the model's own text for every other — with
-//! > the rejected value and the member's lowerCamel wire path taken from the request. A value
-//! > breaking SEVERAL constraints at once carries one clause per violation under AWS's plural
+//! > modelled expression re-serialized, and not readable off the text: the bare grammar
+//! > without either of the anchors the model wraps it in for this service's `GuidString`
+//! > identifier shape, that text less the anchor that CLOSES it for the name grammar both of
+//! > its name shapes declare, and the model's own text for every other — with the rejected
+//! > value and the member's lowerCamel wire path taken from the request. A value breaking
+//! > SEVERAL constraints at once carries one clause per violation under AWS's plural
 //! > envelope.
 //!
 //! The tables span what the rule generalises over: the SHAPE whose expression is quoted, the
@@ -41,8 +40,9 @@ const CONFIGURATION_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+";
 /// The expression this service publishes for `KinesisVideoStreamPoolName`, which the model
 /// declares with the very SAME text (`smithy_query(query="shape",
 /// shape="MediaInsightsPipelineConfigurationNameString,KinesisVideoStreamPoolName")`, both
-/// `^[0-9a-zA-Z._-]+$`) and which is published as the model declares it, anchors and all.
-const POOL_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+$";
+/// `^[0-9a-zA-Z._-]+$`) and which is therefore published in the same form, that text less the
+/// anchor that closes it.
+const POOL_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+";
 
 /// The expression this service publishes for `Arn`
 /// (`smithy_query(query="shape",shape="Arn")`), quoted the same way.
@@ -258,9 +258,9 @@ async fn a_label_breaking_two_constraints_carries_both_clauses() {
 
 /// RULE (the other half): a shape this service does NOT publish the bare grammar of is
 /// quoted in the form published for THAT shape — the model's text less its closing anchor for
-/// the configuration name, and the model's text as declared for every other — so one API
-/// quotes several forms, two shapes declaring one expression take different ones, and which
-/// form a member takes follows its shape whatever binding carried the value.
+/// the name grammar, and the model's text as declared for every other — so one API quotes
+/// several forms, and which form a member takes follows its shape whatever binding carried
+/// the value.
 #[tokio::test]
 async fn every_other_shape_is_quoted_in_the_form_published_for_it() {
     let emulator = Emulator::new();
@@ -307,7 +307,7 @@ async fn every_other_shape_is_quoted_in_the_form_published_for_it() {
     assert_eq!(
         message,
         envelope(&[pattern_clause("pool name", "poolName", POOL_NAME_PATTERN)]),
-        "case {case:?}: expected the model's own text, got {message:?}"
+        "case {case:?}: expected the form published for that shape, got {message:?}"
     );
 
     // And an ARN member, whose expression is a different one. The `Arn` shape is

@@ -213,14 +213,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names, so the real service resolves that bucket's policy before it mints
         // anything: a destination the object store says carries no policy is one nothing can
         // be written to, and the create is refused as the modelled `BadRequestException`
-        // carrying what the store answered. Asked with no store guard held, and before
-        // anything is written, so a refused create persists nothing.
+        // stating that the destination is not a valid bucket for the sink. Asked with no
+        // store guard held, and before anything is written, so a refused create persists
+        // nothing.
         let answered =
             crate::state::sink_bucket::sink_bucket_policy(ctx, &region, &destination).await;
-        if let crate::state::sink_bucket::SinkBucketPolicy::Absent(said) = answered {
+        if answered == crate::state::sink_bucket::SinkBucketPolicy::Unusable {
             return Err(
                 CreateMediaConcatenationPipelineErrorModeled::BadRequestException(
-                    crate::state::bad_request(said),
+                    crate::state::bad_request(
+                        crate::state::sink_bucket::UNUSABLE_DESTINATION_MESSAGE.to_string(),
+                    ),
                 )
                 .into(),
             );

@@ -10,19 +10,27 @@
 //! constraint: …` — whatever shape that member targets: the message is the only place the
 //! boundary reports the offending input back, and it is built from the request rather than
 //! from the model, so a trait about how the shape's values are TREATED does not change which
-//! value the clause names. The clause names no value only where there is none to name: a
-//! member the request left out, and a collection, which has no scalar rendering.
+//! value the clause names. A COLLECTION member is stated the same way, as the list or map the
+//! request carried — `[]` for an empty one, and otherwise its elements, a structure element
+//! printed under its shape's name over the members that shape declares. The clause names no
+//! value only where there is none to name: a member the request left out.
 //!
 //! The framework's own constraint walk
-//! (`vendor/smithy-schema-server/src/constraints.rs`) decides it the other way for one class
-//! of member: it DROPS the value as it records a violation about a member whose shape carries
-//! `@sensitive`, so the clause reads `Value at '<member path>' …`. Every ARN member of this
-//! model targets a shape that does carry it (`smithy_query(query="shape",shape="Arn")` —
-//! `@length` 1..1024, `@pattern` `^arn[\/\:\-\_\.a-zA-Z0-9]+$`, `@sensitive`), and so does
-//! every idempotency token (`ClientRequestToken`), so a refusal of an ARN or a token named
-//! the member and the requirement and nothing of what was submitted — a sentence the service
-//! does not word that way, leaving a caller that sent several of them unable to tell which
-//! value was refused.
+//! (`vendor/smithy-schema-server/src/constraints.rs`) decides it the other way for two classes
+//! of member:
+//!
+//! * it DROPS the value as it records a violation about a member whose shape carries
+//!   `@sensitive`, so the clause reads `Value at '<member path>' …`. Every ARN member of this
+//!   model targets a shape that does carry it (`smithy_query(query="shape",shape="Arn")` —
+//!   `@length` 1..1024, `@pattern` `^arn[\/\:\-\_\.a-zA-Z0-9]+$`, `@sensitive`), and so does
+//!   every idempotency token (`ClientRequestToken`), so a refusal of an ARN or a token named
+//!   the member and the requirement and nothing of what was submitted — a sentence the service
+//!   does not word that way, leaving a caller that sent several of them unable to tell which
+//!   value was refused;
+//! * it checks a collection's own `@length` BEFORE it descends into the elements, so the only
+//!   rendering it has for a refused list or map is its own size summary (`<n> items`,
+//!   `<n> entries`) — wire text no caller sent, and which the shared envelope then drops
+//!   altogether, leaving `Value at 'sinks' …` where this service states the sinks themselves.
 //!
 //! ## Where it is applied
 //!
@@ -36,8 +44,8 @@
 //! envelope, the clause count, the member paths, the requirements and the published `@pattern`
 //! expressions ([`super::published_patterns`]) are therefore untouched; only the value half of
 //! a clause changes, and only where the framework wrote something other than the submitted
-//! value — a value it withheld for a `@sensitive` member, or one it elided past its own echo
-//! ceiling.
+//! value — a value it withheld for a `@sensitive` member, one it elided past its own echo
+//! ceiling, or a collection it could only summarise.
 //!
 //! The wrapper sits INSIDE this service's authorization gate
 //! ([`super::authorization::Gated`], the one layer every operation of this service is served
@@ -55,17 +63,71 @@ use ::smithy_server_runtime::{ErasedOperation, Operation};
 /// what the request carried.
 pub type Quoting = QuotedRefusals;
 
+/// The most elements a refused collection of this model can hold: the largest maximum it
+/// publishes for one (`TagList` and `TagKeyList`, `@length` 1..200 —
+/// `smithy_query(query="shape",shape="TagList,TagKeyList")`) plus the one element that breaks
+/// that maximum, which is the smallest request the bound refuses.
+const MAX_REFUSED_ELEMENTS: usize = 200 + 1;
+
+/// How many member positions the collecting walk may visit before it stops: a composite
+/// renders only from the children the walk reached, so the largest refusable collection needs
+/// one position per element plus one per member that element carries, and the rest of the
+/// input needs the slack beside it. A request that fills it leaves the clause stating the
+/// validating walk's own size summary, which is the fail-safe direction.
+const MAX_RENDERED_POSITIONS: usize =
+    MAX_REFUSED_ELEMENTS * (MAX_ELEMENT_MEMBERS + 1) + POSITION_SLACK;
+
+/// The most members an element of a refusable collection of this model declares: a `Tag`
+/// carries two (`Key`, `Value`) and a `MediaStreamSink` four (`SinkArn`, `SinkType`,
+/// `ReservedStreamCapacity`, `MediaStreamType`) — `smithy_query(query="shape",
+/// shape="Tag,MediaStreamSink")`.
+const MAX_ELEMENT_MEMBERS: usize = 4;
+
+/// The positions the members BESIDE the refused collection are given, so a request carrying a
+/// whole collection is still rendered when the input holds other members and other lists.
+const POSITION_SLACK: usize = 256;
+
+/// The text ONE element's printed form carries BESIDE the values: the shape name, the member
+/// names the form writes and the `(`, `=`, `, ` and `)` between them — under 128 characters
+/// for every element shape of this model, with room for a model that renames one of them. The
+/// one figure here not read off a declared maximum, and the direction past it is fail-safe: a
+/// rendering over the ceiling leaves the validating walk's own size summary standing.
+const MAX_RENDERED_ELEMENT_FRAME: usize = 128;
+
+/// The longest text ONE element of a refusable collection renders to: the frame
+/// ([`MAX_RENDERED_ELEMENT_FRAME`]) plus a value at each member held to the maximum the MODEL
+/// declares for it — a `TagKey` len 1..128 beside a `TagValue` len 0..256, and a `SinkArn`
+/// (`Arn`) len 1..1024 beside two enums and one integer, so the ARN's own maximum is the
+/// larger of the two (`smithy_query(query="shape",shape="TagKey,TagValue,Arn")`).
+const MAX_RENDERED_ELEMENT: usize = MAX_RENDERED_ELEMENT_FRAME + 1024 + 128 + 256;
+
+/// The ceiling the rendering of ONE refused collection is kept up to: every element such a
+/// collection can hold ([`MAX_REFUSED_ELEMENTS`]) at [`MAX_RENDERED_ELEMENT`].
+///
+/// Read off the model's own maxima, so the text one refusal carries is bounded by the MODEL
+/// rather than by the request. Past it the validating walk's own size summary stands and the
+/// clause states no value, which is the fail-safe direction.
+const MAX_RENDERED_COLLECTION: usize = MAX_REFUSED_ELEMENTS * MAX_RENDERED_ELEMENT;
+
 /// Serve `operation` behind a refusal whose clauses quote the submitted value.
 ///
-/// [`QuotedRefusals::restoring_elided_values`] is the mode whose clause quotes the value at a
-/// member the validating walk WITHHELD one for, which is this service's recorded sentence, and
-/// which leaves every clause the framework wrote from something that is not a value of the
-/// request — a collection's element count — as that walk wrote it.
+/// [`QuotedRefusals::over_restoring_elided_values_and_declared_collections_rendering_up_to`]
+/// is the mode whose clause quotes the value at a member the validating walk WITHHELD one for
+/// AND the COLLECTION at a member whose own `@length` that walk could only summarise, with a
+/// structure element printed over the members its shape declares — the three renderings this
+/// service's recorded clauses show. Both ceilings it is given are read off the model
+/// ([`MAX_RENDERED_POSITIONS`], [`MAX_RENDERED_COLLECTION`]), because a composite renders only
+/// from the children the walk reached and the largest collection this model declares is past
+/// the shared defaults.
 #[must_use]
 pub fn quoting_submitted_values<Op: Operation + ErasedOperation + 'static>(
     operation: Op,
 ) -> Quoting {
-    QuotedRefusals::restoring_elided_values(operation)
+    QuotedRefusals::over_restoring_elided_values_and_declared_collections_rendering_up_to::<
+        MAX_RENDERED_POSITIONS,
+        MAX_RENDERED_COLLECTION,
+        Op,
+    >(::std::boxed::Box::new(operation))
 }
 
 #[cfg(test)]

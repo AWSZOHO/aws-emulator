@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which FORM of an expression a `@pattern` refusal of this service quotes, for the two
-//! shapes of this model that declare the SAME expression text, end to end over HTTP.
+//! Which FORM of an expression a `@pattern` refusal of this service quotes, at each MEMBER
+//! targeting the two shapes of this model that declare the SAME expression text, end to end
+//! over HTTP.
 //!
 //! The wire harness is the configuration lifecycle suite's
 //! ([`crate::media_insights_pipeline_configuration_lifecycle`]): one `MultiServiceRouter`
@@ -12,17 +13,18 @@
 //!
 //! > A `@pattern` clause quotes the expression the SERVICE PUBLISHES for the violated
 //! > member's shape, which is reference data about that shape and not the modelled
-//! > expression re-serialized. The form therefore cannot be read off the expression: two
-//! > shapes of one model declaring the same text are published differently, so the form
-//! > follows the MEMBER the value arrived at, holds for every value that member refuses, and
-//! > changes nothing about WHICH values are refused — the check is the model's expression as
-//! > written, so every value outside it is refused and every value inside it is served.
+//! > expression re-serialized. The form therefore cannot be read off the expression: the
+//! > name grammar of this model is published without the anchor that CLOSES it, so every
+//! > member targeting a shape that declares it quotes that form — in any operation, in
+//! > whatever binding carried the value — and the form changes nothing about WHICH values are
+//! > refused, the check being the model's expression as written, so every value outside it is
+//! > refused and every value inside it is served.
 //!
 //! The table spans what the rule generalises over: the OPERATION and the MEMBER (the two of
-//! this model whose shapes declare that one expression, published in two different forms),
-//! the FORM of the rejected value (which character outside the class, and where in the value
-//! it sits), and, in the other direction, values the expression admits — including at both
-//! published `@length` bounds of each shape.
+//! this model whose shapes declare that one expression), the FORM of the rejected value
+//! (which character outside the class, and where in the value it sits), and, in the other
+//! direction, values the expression admits — including at both published `@length` bounds of
+//! each shape.
 
 use serde_json::{json, Value};
 
@@ -35,6 +37,10 @@ use crate::media_insights_pipeline_configuration_lifecycle::{
 /// shape="MediaInsightsPipelineConfigurationNameString,KinesisVideoStreamPoolName")` — both
 /// `@pattern "^[0-9a-zA-Z._-]+$"`.
 const DECLARED: &str = "^[0-9a-zA-Z._-]+$";
+
+/// The form this service publishes that expression in: the model's text less the anchor that
+/// CLOSES it, its opening anchor kept.
+const PUBLISHED: &str = "^[0-9a-zA-Z._-]+";
 
 /// One name member of this model, the collection route it arrives on, and the expression
 /// this service publishes for the shape it targets.
@@ -55,21 +61,21 @@ struct Named {
 /// (`smithy_query(query="operation",
 /// operation="CreateMediaInsightsPipelineConfiguration,
 /// CreateMediaPipelineKinesisVideoStreamPool")`), with the form each is published in: the
-/// configuration name's shape less the anchor that CLOSES the model's text, the pool name's
-/// shape exactly as the model declares it.
+/// one form this service publishes that expression in, since both shapes declare it and both
+/// are published alike.
 const NAMED: &[Named] = &[
     Named {
         operation: "CreateMediaInsightsPipelineConfiguration",
         path: "/media-insights-pipeline-configurations",
         member: "mediaInsightsPipelineConfigurationName",
-        published: "^[0-9a-zA-Z._-]+",
+        published: PUBLISHED,
         length: (2, 64),
     },
     Named {
         operation: "CreateMediaPipelineKinesisVideoStreamPool",
         path: "/media-pipeline-kinesis-video-stream-pools",
         member: "poolName",
-        published: "^[0-9a-zA-Z._-]+$",
+        published: PUBLISHED,
         length: (1, 128),
     },
 ];
@@ -154,11 +160,10 @@ const REJECTED: &[&str] = &[
 ];
 
 /// RULE: every value outside the one declared expression is refused with the form published
-/// for the MEMBER it arrived at — the two members declaring that one expression quoting two
-/// different forms — under AWS's envelope, with the value and the member path taken from the
-/// request.
+/// for the SHAPE it arrived at — the same form at both members declaring that one expression
+/// — under AWS's envelope, with the value and the member path taken from the request.
 #[tokio::test]
-async fn a_name_outside_the_shared_expression_quotes_its_members_published_form() {
+async fn a_name_outside_the_shared_expression_quotes_its_shapes_published_form() {
     let emulator = Emulator::new();
     for row in NAMED {
         for rejected in REJECTED {
@@ -181,18 +186,17 @@ async fn a_name_outside_the_shared_expression_quotes_its_members_published_form(
             assert_eq!(
                 message,
                 envelope(&[pattern_clause(rejected, row.member, row.published)]),
-                "case {case:?}: expected the form published for that member, got {message:?}"
+                "case {case:?}: expected the form published for that shape, got {message:?}"
             );
         }
     }
 }
 
-/// RULE (what the form is NOT): the published form is per member and not the declared
-/// expression re-serialized, so the two members quoting the same declared text differ in
-/// exactly the anchor each publishes — and neither is the text the model declares for the
-/// one that drops it.
+/// RULE (what the form is NOT): the published form is not the declared expression
+/// re-serialized — it keeps the anchor that OPENS the model's text and drops the one that
+/// CLOSES it, and it drops nothing else of that text.
 #[tokio::test]
-async fn the_published_form_differs_per_member_for_one_declared_expression() {
+async fn the_published_form_drops_the_closing_anchor_of_the_declared_expression() {
     let emulator = Emulator::new();
     for row in NAMED {
         let case = format!("{} / the quoted form", row.operation);
@@ -215,14 +219,14 @@ async fn the_published_form_differs_per_member_for_one_declared_expression() {
             "case {case:?}: every form published here keeps the model's opening anchor, got \
              {quoted:?}"
         );
-        assert_eq!(
-            quoted.ends_with('$'),
-            row.published == DECLARED,
-            "case {case:?}: the closing anchor must be quoted only where the member's shape \
-             is published with it, got {quoted:?}"
-        );
         assert!(
-            DECLARED.starts_with(&quoted),
+            !quoted.ends_with('$'),
+            "case {case:?}: the anchor that closes the declared text must not be quoted, got \
+             {quoted:?}"
+        );
+        assert_eq!(
+            DECLARED.strip_suffix('$'),
+            Some(quoted.as_str()),
             "case {case:?}: a published form only drops anchors of the declared text \
              {DECLARED:?}, got {quoted:?}"
         );
@@ -253,7 +257,7 @@ async fn which_values_are_refused_is_still_the_declared_expression() {
             );
         }
         // And one the class excludes at each of those lengths: still refused, and the clause
-        // still quotes that member's published form.
+        // still quotes that shape's published form.
         for rejected in [format!("@{}", "n".repeat(min - 1)), format!("@{}", "n".repeat(max - 1))] {
             let case = format!("{} / {} characters outside the class", row.operation, rejected.len());
             let refused = emulator

@@ -7,8 +7,8 @@
 //! RULE: a media concatenation pipeline is minted only for a sink whose bucket the object
 //! store serves a policy for and a source that names a media capture pipeline this account
 //! holds; the sink is resolved first, and a create that fails either is refused with the
-//! modelled `BadRequestException` (HTTP 400) — relaying what the object store answered about
-//! the policy, and naming the unresolved source otherwise — with nothing persisted. Only a
+//! modelled `BadRequestException` (HTTP 400) — stating that the specified bucket is not valid
+//! for the sink, and naming the unresolved source otherwise — with nothing persisted. Only a
 //! create that passes both is stored, and every later read renders from that record.
 //!
 //! The rows below span the dimensions the rule generalises over rather than one recorded
@@ -17,9 +17,9 @@
 //! bucket whose policy was deleted again, a name nothing ever created) and what the source ARN
 //! names (a held capture pipeline, one since deleted, a well-formed id nothing was created
 //! under, another resource type of this service, and a value that is no media pipeline ARN at
-//! all). The policy refusal's sentence is the OWNER's — the text S3 itself answers for each of
-//! those conditions — so this suite imports S3's own constants rather than restating them, and
-//! a drift in either fails here.
+//! all). The sink refusal's sentence is the MEDIA PIPELINES service's own fixed text — one
+//! sentence however the object store accounts for that address — so this suite imports that
+//! service's own constant rather than restating it, and a drift in it fails here.
 //!
 //! Two services over ONE engine, dispatched through the real `MultiServiceRouter`, so what is
 //! pinned is the emulator's HTTP behaviour across the hop and not an internal helper.
@@ -28,9 +28,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_s3_amazons3::state::{
-    NO_SUCH_BUCKET_MESSAGE, NO_SUCH_BUCKET_POLICY_MESSAGE,
-};
+use service_com_amazonaws_chimesdkmediapipelines_chimesdkmediapipelinesservice::state::sink_bucket::UNUSABLE_DESTINATION_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The region every request below is signed for, and the region the buckets land in.
@@ -337,22 +335,22 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a bucket carrying no policy",
             destination: format!("arn:aws:s3:::{BUCKET_WITHOUT_POLICY}"),
-            refusal: Some(NO_SUCH_BUCKET_POLICY_MESSAGE),
+            refusal: Some(UNUSABLE_DESTINATION_MESSAGE),
         },
         Row {
             case: "a prefix under a bucket carrying no policy",
             destination: format!("arn:aws:s3:::{BUCKET_WITHOUT_POLICY}/meetings"),
-            refusal: Some(NO_SUCH_BUCKET_POLICY_MESSAGE),
+            refusal: Some(UNUSABLE_DESTINATION_MESSAGE),
         },
         Row {
             case: "a bucket whose policy was deleted again",
             destination: format!("arn:aws:s3:::{BUCKET_POLICY_REMOVED}"),
-            refusal: Some(NO_SUCH_BUCKET_POLICY_MESSAGE),
+            refusal: Some(UNUSABLE_DESTINATION_MESSAGE),
         },
         Row {
             case: "a bucket the object store does not hold",
             destination: format!("arn:aws:s3:::{BUCKET_ABSENT}"),
-            refusal: Some(NO_SUCH_BUCKET_MESSAGE),
+            refusal: Some(UNUSABLE_DESTINATION_MESSAGE),
         },
     ]
 }
@@ -636,7 +634,7 @@ async fn the_source_must_name_a_capture_pipeline_this_account_holds() {
     );
     assert_eq!(
         message_of(&payload),
-        NO_SUCH_BUCKET_POLICY_MESSAGE,
+        UNUSABLE_DESTINATION_MESSAGE,
         "case both-unresolved: expected the sink to be resolved first, got {payload}"
     );
 

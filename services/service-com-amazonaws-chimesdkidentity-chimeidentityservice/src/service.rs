@@ -197,8 +197,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // This service answers the `ValidationException` envelope the framework already
         // renders — same 400, same code, same `N validation error(s) detected:` prefix,
-        // same member paths, same echoed value — with ONE rendering of its own: a
-        // `@pattern` requirement is quoted as the expression a value has to satisfy,
+        // same member paths, same echoed value — with TWO renderings of its own.
+        //
+        // One: a `@pattern` requirement is quoted as the expression a value has to satisfy,
         // WITHOUT the `^` / `$` the model wraps it in to turn Smithy's find into a
         // whole-value match. That wrapping is how the model spells "the whole value
         // matches", not part of the character grammar the service publishes, so a client
@@ -206,12 +207,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // one the service advertises rather than a doubly anchored one. The CHECK is
         // unchanged: it still runs the model's pattern as written, anchors included.
         //
-        // The rendering is shared by every service on a JSON protocol (this one answers
-        // restJson1), so it is reached in `service-common` rather than spelled here, and
-        // it covers every `@pattern`-constrained member of every operation this service
-        // models — not the one `@pattern` a recording happened to break. A pattern the
-        // model does NOT wrap in that pair is quoted exactly as written.
-        ::service_common::validation_message::aws_validation_refusal(refusal)
+        // Two: a clause about a member whose own `@length` a COLLECTION broke states that
+        // collection, which the framework's walk cannot — it checks the bound before it
+        // descends into the elements, so all it has is its own `<n> items` / `<n> entries`
+        // size summary, wire text no caller sent. Where that summary states ZERO the
+        // collection is settled by the summary alone (an empty list is `[]`, an empty map
+        // `{}`), which is the whole of what this seam — handed the violations and not the
+        // request they were found in — can restore, so an EMPTY collection is stated and a
+        // clause about a longer one keeps the framework's own text. It matters on the
+        // family's shared tagging routes above all: this service is their declared owner, so
+        // a tag list or key list sent empty for ANY member's resource is refused here.
+        //
+        // Both renderings are shared by every service on a JSON protocol (this one answers
+        // restJson1), so they are reached in `service-common` rather than spelled here, and
+        // they cover every `@pattern`-constrained and every collection-valued member of
+        // every operation this service models — not the one a recording happened to break. A
+        // pattern the model does NOT wrap in that pair is quoted exactly as written.
+        ::service_common::validation_message::aws_validation_refusal(&stating_empty_collections(
+            refusal,
+        ))
     }
 
     fn override_routing_error(
@@ -241,4 +255,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let _ = error;
         None
     }
+}
+
+/// `refusal` with the value half of a clause about an EMPTY collection restored to the
+/// collection the request carried.
+///
+/// The one half of the collection rule this seam can serve: it is handed the violations and
+/// not the request they were found in, and the framework's own size summary (`0 items`,
+/// `0 entries`) settles an empty collection completely — an empty list renders `[]` and an
+/// empty map `{}` — so the restoring rule itself is the shared
+/// [`::service_common::validation_message::quoting_an_empty_submitted_collection`] and nothing
+/// about how a collection renders is decided here. A summary stating any other size needs the
+/// request's own elements and keeps the framework's text, and so does every clause of another
+/// class. A refusal that is not a constraint refusal is handed back as it came.
+fn stating_empty_collections(refusal: &Refusal) -> Refusal {
+    let Refusal::Invalid(violations) = refusal else {
+        return refusal.clone();
+    };
+    Refusal::Invalid(
+        violations
+            .iter()
+            .cloned()
+            .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
+            .collect(),
+    )
 }

@@ -18,27 +18,31 @@
 //!
 //! Only what the object store ANSWERED establishes anything, which is the rule every
 //! cross-service pre-condition in this tree follows
-//! (`services/common/src/s3_client.rs` states which resolution is which): a policy is absent
-//! only where the store SAID there is none to read at the address the sink named — it holds no
-//! policy for that bucket, or holds no such bucket. A destination that names no bucket of the
-//! object store at all, an emulator assembled with no Amazon S3 to ask, and an answer that
-//! could not be read leave the question OPEN ([`SinkBucketPolicy::Unestablished`]) rather than
-//! refused, because a refusal has to be grounded in what the owning service said. What the
-//! store said is carried back, so the refusal relays the owner's own sentence rather than
-//! inventing an account of it.
+//! (`services/common/src/s3_client.rs` states which resolution is which): the destination is
+//! unusable only where the store SAID there is no policy to read at the address the sink
+//! named — it holds no policy for that bucket, or holds no such bucket. A destination that
+//! names no bucket of the object store at all, an emulator assembled with no Amazon S3 to ask,
+//! and an answer that could not be read leave the question OPEN
+//! ([`SinkBucketPolicy::Unestablished`]) rather than refused, because a refusal has to be
+//! grounded in what the owning service said.
+//!
+//! The SENTENCE the refusal carries is this service's own and the same for every one of those
+//! answers ([`UNUSABLE_DESTINATION_MESSAGE`]): the recorded refusal words the destination as
+//! not being a valid bucket for the sink rather than relaying the object store's account of
+//! that address, so what the store answered is traced and never served.
 //!
 //! Nothing here holds a store guard: the question is awaited.
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
 /// What the object store answered about the policy on a concatenation sink's bucket.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SinkBucketPolicy {
     /// The store served a policy document for the bucket, so a policy is in force on it.
     InForce,
-    /// The store ANSWERED that there is no policy to read at the address the sink named,
-    /// carrying the sentence it answered with — which is what a refusal relays.
-    Absent(String),
+    /// The store ANSWERED that there is no policy to read at the address the sink named, so
+    /// the destination is not one the pipeline could write to.
+    Unusable,
     /// Nothing was established about the policy: the destination names no bucket of the
     /// object store, there is no object store mounted to ask, or the answer could not be
     /// read.
@@ -50,18 +54,19 @@ pub enum SinkBucketPolicy {
 /// none, and the code every operation of that store answers for a bucket it does not hold.
 ///
 /// A bucket the store does not hold carries no policy either, so both answers refuse the
-/// create. Which SENTENCE each refusal carries is the OWNER's and not this service's
-/// invention: the recorded behaviour pins the no-policy wording, and nothing records what
-/// AWS words a destination bucket that does not exist with, so what the object store itself
-/// said about that address is relayed rather than a sentence being made up for it.
+/// create — with the one sentence this service words that refusal in
+/// ([`UNUSABLE_DESTINATION_MESSAGE`]).
 const NO_POLICY_CODES: &[&str] = &["NoSuchBucketPolicy", "NoSuchBucket"];
 
-/// The sentence a refusal carries when the store answered without one of its own.
+/// The sentence a create refused for its sink destination carries: fixed text naming no
+/// bucket, no address and nothing of what the object store answered.
 ///
-/// It is the answer `GetBucketPolicy` is documented to give for a bucket that carries no
-/// policy, so a reader of the refusal is told the same thing whether or not the store worded
-/// its own answer.
-const NO_POLICY_SENTENCE: &str = "The bucket policy does not exist";
+/// The refusal is about the DESTINATION not being a usable sink for the pipeline, which is one
+/// condition however the object store accounts for that address — it holds no such bucket, or
+/// holds one with no policy opening it — so one sentence states all of them. `pub` because the
+/// suites that drive the create over the wire state the same sentence rather than a second
+/// copy of it.
+pub const UNUSABLE_DESTINATION_MESSAGE: &str = "The specified bucket is not valid";
 
 /// What this emulator's Amazon S3 says about the policy on the bucket the sink destination
 /// `destination` names, read in `region`.
@@ -92,7 +97,7 @@ pub async fn sink_bucket_policy(
             // The store served the read and handed over no document: there is nothing in
             // force on the bucket, which is the state a caller who never attached one left
             // it in.
-            _ => SinkBucketPolicy::Absent(NO_POLICY_SENTENCE.to_string()),
+            _ => SinkBucketPolicy::Unusable,
         },
         Err(error) => answered_refusal(&error),
     }
@@ -101,20 +106,15 @@ pub async fn sink_bucket_policy(
 /// What the object store's refusal `error` establishes about the bucket's policy.
 ///
 /// An answer naming one of [`NO_POLICY_CODES`] is the store itself saying there is no policy
-/// to read there, and the sentence it worded that answer with is carried back so the service
-/// relays what the owner said. Any OTHER answer the store gave about that bucket — a read it
-/// refused among them — establishes nothing about whether a policy is in force, and neither
-/// does a failure carrying no error code at all: there was no object store to ask, or the call
-/// could not be dispatched. Both are traced, because an emulator in which no sink bucket can
-/// be resolved is worth noticing.
+/// to read there, which is what establishes that the destination is unusable; the words the
+/// store wrote it with are its own account of that address and are not served on. Any OTHER
+/// answer the store gave about that bucket — a read it refused among them — establishes nothing
+/// about whether a policy is in force, and neither does a failure carrying no error code at
+/// all: there was no object store to ask, or the call could not be dispatched. Both are traced,
+/// because an emulator in which no sink bucket can be resolved is worth noticing.
 fn answered_refusal<E: ProvideErrorMetadata + ::std::fmt::Debug>(error: &E) -> SinkBucketPolicy {
-    let worded = error
-        .message()
-        .filter(|message| !message.trim().is_empty())
-        .unwrap_or(NO_POLICY_SENTENCE)
-        .to_string();
     match error.code() {
-        Some(code) if NO_POLICY_CODES.contains(&code) => SinkBucketPolicy::Absent(worded),
+        Some(code) if NO_POLICY_CODES.contains(&code) => SinkBucketPolicy::Unusable,
         answered => {
             ::tracing::warn!(
                 code = ?answered,
@@ -178,26 +178,26 @@ mod tests {
         }
     }
 
-    /// RULE: a refusal of the policy read says there is no policy only where the store SAID
-    /// there is none to read, worded as the store worded it; every other answer, and a failure
-    /// naming no code at all, establishes nothing.
+    /// RULE: a refusal of the policy read says the destination is unusable only where the
+    /// store SAID there is no policy to read there, whatever words it used; every other
+    /// answer, and a failure naming no code at all, establishes nothing.
     #[test]
     fn only_the_stores_own_no_policy_answer_says_there_is_none() {
         let rows: &[(&str, Answered, SinkBucketPolicy)] = &[
             (
                 "the bucket carries no policy",
                 Answered::new("NoSuchBucketPolicy", "The bucket policy does not exist"),
-                SinkBucketPolicy::Absent("The bucket policy does not exist".to_string()),
+                SinkBucketPolicy::Unusable,
             ),
             (
                 "the store holds no such bucket",
                 Answered::new("NoSuchBucket", "The specified bucket does not exist"),
-                SinkBucketPolicy::Absent("The specified bucket does not exist".to_string()),
+                SinkBucketPolicy::Unusable,
             ),
             (
                 "the store answered no-policy without wording it",
                 Answered::new("NoSuchBucketPolicy", "   "),
-                SinkBucketPolicy::Absent(NO_POLICY_SENTENCE.to_string()),
+                SinkBucketPolicy::Unusable,
             ),
             (
                 "the store refused the read",

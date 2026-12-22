@@ -54,9 +54,9 @@ const TOKEN_PATTERN: &str = "^[-_a-zA-Z0-9]*$";
 const TOKEN_AT_LEAST_2: &str = "Member must have length greater than or equal to 2";
 const TOKEN_AT_MOST_64: &str = "Member must have length less than or equal to 64";
 
-/// The expression `KinesisVideoStreamPoolName` values must match, a shape carrying no
-/// `@sensitive` trait — the contrast row for the rule.
-const POOL_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+$";
+/// The expression `KinesisVideoStreamPoolName` values must match, as this service publishes
+/// it: a shape carrying no `@sensitive` trait — the contrast row for the rule.
+const POOL_NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+";
 
 /// The expression this service publishes for its `GuidString` identifier shape (the bare
 /// grammar, see `crate::published_pattern_message`), whose members are URI path labels.
