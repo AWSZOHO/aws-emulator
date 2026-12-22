@@ -1224,10 +1224,11 @@ pub struct ComAmazonawsApigatewayv2Apigatewayv2State {
     /// Data-plane state, like [`Self::authorizer_cache`], and held beside the apis under the
     /// same lock so an api's records and the socket it announces cannot drift apart.
     pub websocket_transport: websocket_transport::WebSocketTransport,
-    /// The SOCKET each custom domain name is reached at: the address its record publishes as
-    /// its `ApiGatewayDomainName` ([`domain_name_transport::DomainNameTransport`]).
+    /// The SOCKET each custom domain name is reached at: the address the name its record
+    /// publishes as its `ApiGatewayDomainName` STANDS FOR
+    /// ([`domain_name_transport::DomainNameTransport`]).
     /// Data-plane state, like [`Self::websocket_transport`], and held beside the domain names
-    /// under the same lock so a record and the address it publishes cannot drift apart.
+    /// under the same lock so a record and the address it is served at cannot drift apart.
     pub domain_name_transport: domain_name_transport::DomainNameTransport,
     /// The SOCKET each portal's WEBSITE is reached at: the address its record carries as the
     /// base of its URL-typed members ([`portal_transport::PortalTransport`]). Data-plane
@@ -3458,13 +3459,13 @@ pub struct DomainName {
     /// The resource's ARN, built once at create time from the request's region so it
     /// stays stable for the life of the resource.
     pub domain_name_arn: String,
-    /// The ADDRESS this record publishes for the endpoint that serves it, settled by the create
-    /// and stable across every update: it is the endpoint a caller points their own DNS record at
-    /// and then DIALS, so changing a certificate or a routing mode cannot move it. It is the
-    /// `host:port` of the socket the create opened for the record
-    /// ([`domain_name_transport`]), and the address of this emulator's own FRONT DOOR — which
-    /// answers the record for a client that states its name there — for a record this emulator
-    /// could open no socket for ([`api_gateway_domain_address`]).
+    /// The HOST this record publishes for the endpoint that serves it, settled by the create and
+    /// stable across every update: it is the name a caller points their own DNS record at, so
+    /// changing a certificate or a routing mode cannot move it. It is the
+    /// `d-{id}.execute-api.{region}` name of this record's own endpoint, written over the zone
+    /// this emulator may announce a name of its own in
+    /// ([`published_regional_endpoint_host`]) — a portless DNS name, never the `host:port` of
+    /// the socket that name stands for ([`domain_name_transport`], which holds that address).
     pub api_gateway_domain_name: String,
     /// The Region the resource lives in, resolved from the request that CREATED it — the
     /// same Region its ARN and its regional host carry. Held because the hosted zone a
@@ -4220,35 +4221,33 @@ pub fn domain_name_arn(domain_name: &str, region: &str) -> String {
     format!("arn:aws:{ARN_SERVICE}:{region}::/domainnames/{domain_name}")
 }
 
-/// The ADDRESS a custom domain name publishes for the endpoint that serves it
-/// (`DomainNameConfiguration$ApiGatewayDomainName`) where this emulator can open it NO SOCKET at
-/// all.
+/// The HOST a custom domain name publishes for the endpoint that serves it
+/// (`DomainNameConfiguration$ApiGatewayDomainName`): `d-{endpoint-id}.execute-api.{region}`
+/// written over the zone this emulator may announce a name of its own in.
 ///
 /// The member is "the domain name associated with the regional endpoint for this custom domain
-/// name": the value a caller points its own DNS record at and then DIALS, so what a record
-/// publishes is an address the client handed it can REACH — the `host:port` of the socket opened
-/// for it ([`domain_name_transport`], and `crate::ops::create_domain_name`, which states that whole
-/// reading). A record that has no socket of its own is still answered at this emulator's own FRONT
-/// DOOR, for a client that states the record's name as the `Host` of a request made there
-/// (`crate::service::invoke::custom_domain_arrival`), so that door's own address is what such a
-/// record publishes: the address this request reached this emulator at where this process answers
-/// there, and the address it is served at otherwise — the tree's one reading of the address a
-/// service announces for a plane served at the front door
-/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`], the reading
-/// for an address that is STORED and handed to later callers).
+/// name": the value a caller points its own DNS record at — a `CNAME`, or a Route 53 ALIAS whose
+/// target may carry neither a port nor an address literal — so what it carries is a PORTLESS,
+/// MULTI-LABEL DNS name whose parent zone a resolver can be asked for name servers, and never a
+/// transport authority. The composition is the tree's one composer of such a host
+/// ([`::service_common::regional_custom_domain_host::minted_regional_endpoint_host`], which states
+/// that whole reading and is shared with the `DomainName$regionalDomainName` of
+/// `services/service-com-amazonaws-apigateway-backplanecontrolservice`), so the two API Gateway
+/// surfaces cannot drift.
 ///
-/// A NAME of this emulator's own is no value of the member: nothing on the machine a client runs on
-/// resolves one, so a client handed it reaches nothing at all.
-///
-/// Whichever of the two addresses a record publishes is assigned once by the create, recorded as a
-/// plane this emulator answers at, and reported unchanged by every later read.
-///
-/// `parts` is the creating request's own (`OperationContext::parts`) and `served_base` the base
-/// this process reports for itself (`OperationContext::endpoint`), so the reading can be exercised
-/// over both without a request context
-/// (`tests/all/custom_domain_published_address_without_a_socket.rs`).
-pub fn api_gateway_domain_address(parts: &::http::request::Parts, served_base: &str) -> String {
-    ::service_common::data_plane_addressing::announced_bound_emulator_authority(parts, served_base)
+/// `endpoint_id` is the id this store minted for the record ([`DomainName::domain_name_id`]) and
+/// `region` the Region it lives in, both stable for the record's life, so every later read reports
+/// the host its create composed. The PORT of the socket the record is served on travels out of
+/// band — the control plane is where a client of this machine reads it, exactly as DNS carries an
+/// address and never a port — and the name itself is recorded as a plane this emulator answers for
+/// ([`domain_name_transport`]), which is where a resolver of this emulator reads which address it
+/// stands for.
+pub fn published_regional_endpoint_host(endpoint_id: &str, region: &str, zone: &str) -> String {
+    ::service_common::regional_custom_domain_host::minted_regional_endpoint_host(
+        endpoint_id,
+        region,
+        zone,
+    )
 }
 
 /// Resolve a request's whole `DomainNameConfigurations` list into the records to store.

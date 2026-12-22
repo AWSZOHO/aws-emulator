@@ -289,7 +289,7 @@ fn client_certificate(
 
 /// `CreateDomainName` for a REGIONAL endpoint presenting `certificate_arn`, verified as the
 /// account's own with `ownership_arn`, and enforcing the truststore at `truststore`; answers
-/// the ADDRESS the record publishes for its endpoint.
+/// the ADDRESS the name the record publishes for its endpoint stands for.
 ///
 /// The ownership-verification certificate is part of the request because the certificate the
 /// endpoint presents here is one the client IMPORTED: "only required when configuring mutual
@@ -329,12 +329,18 @@ async fn created_domain(
         .unwrap_or_default()
         .to_string();
     let served_at = crate::api_lifecycle::served_domain_name_authority(engine, DOMAIN);
-    assert_eq!(
-        published, served_at,
-        "case {case:?}: expected the record to publish the address it is served at, got \
-         {published:?}"
+    // The member publishes the record's endpoint NAME, and what that name stands for is the
+    // address this emulator serves the record at — which is what the cases below dial.
+    assert!(
+        crate::api_lifecycle::publishes_an_endpoint_host(&published),
+        "case {case:?}: expected the endpoint's own DNS host, got {published:?}"
     );
-    published
+    assert_ne!(
+        published, served_at,
+        "case {case:?}: expected the published host to be a name rather than the address it \
+         stands for, got {published:?}"
+    );
+    served_at
 }
 
 /// `UpdateDomainName`, moving the record onto the truststore at `truststore`.

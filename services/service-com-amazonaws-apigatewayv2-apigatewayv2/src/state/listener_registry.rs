@@ -6,7 +6,7 @@
 //! Two kinds of resource of this service are reached at an address of their own rather than
 //! through this emulator's front door: a WEBSOCKET api, whose data plane is a socket
 //! ([`super::websocket_transport`]), and a custom domain name, whose published
-//! `ApiGatewayDomainName` is an address a client dials
+//! `ApiGatewayDomainName` is the NAME of an endpoint served at such an address
 //! ([`super::domain_name_transport`]). Both need the same three things of the handle the core
 //! hands back — hold it while the record exists, report the `host:port` it landed on, and drop
 //! it when the record goes, which closes the port and severs every connection on it — so the

@@ -5,21 +5,20 @@
 //!
 //! `DomainNameConfiguration$ApiGatewayDomainName` is "the domain name associated with the
 //! regional endpoint for this custom domain name" — the value a CLIENT points its own DNS record
-//! at and then DIALS. A name under API Gateway's own zone resolves nowhere near this process, and
-//! nothing on the machine a client outside this process runs on resolves a name of this
-//! emulator's own either, so what a record publishes is an address of THIS EMULATOR's: the
-//! `host:port` of a socket of its own, opened through the core
-//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface, the port
-//! range and the connection caps) and read as the workspace's one reading of the address a
-//! service publishes for a plane it serves on a core listener of its own
-//! ([`::service_common::data_plane_addressing::published_listener_authority`]).
+//! at, so what a record PUBLISHES is a portless DNS name in the zone this emulator may announce a
+//! name of its own in ([`super::published_regional_endpoint_host`]). What that name STANDS FOR is
+//! the address held here: the `host:port` of a socket of this emulator's own, opened through the
+//! core (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface, the
+//! port range and the connection caps) and read as the workspace's one reading of a listener's
+//! address ([`authority_of`]). A client of this machine reads that port from the control plane,
+//! exactly as DNS carries an address and never a port.
 //!
-//! A record this emulator could open NO socket for has no address of its OWN to hand out, and
-//! publishes the address of this emulator's own FRONT DOOR instead
-//! ([`super::api_gateway_domain_address`]), which answers the record for a client that states its
-//! name there. Whichever of the two a record publishes is announced as one this emulator answers
-//! at, beside the socket's own `host:port`
-//! ([`super::listener_registry::ListenerRegistry::announces`]).
+//! A record this emulator could open NO socket for publishes the same name, and is answered at
+//! this emulator's own FRONT DOOR for a client that states the record's name there
+//! (`crate::service::invoke::custom_domain_arrival`). The published name is announced as one this
+//! emulator answers at either way, beside the socket's own `host:port`
+//! ([`super::listener_registry::ListenerRegistry::announces`]), which is where a resolver of this
+//! emulator reads which address the name stands for.
 //!
 //! The socket is the ADDRESS, not the data plane: what a request it accepts is answered BY —
 //! the api and stage its api mapping names, that stage's routes, authorizers, throttles and

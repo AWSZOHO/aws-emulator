@@ -203,8 +203,8 @@ pub mod log_delivery_authorization;
 // `ApiEndpoint` the address to announce.
 pub mod websocket;
 // `pub` for the same reason: `domain_name_socket::open_for_domain_name` is called by the
-// operation that mints a custom domain name, which is what opens that domain name's socket
-// and gives its `ApiGatewayDomainName` the address to publish.
+// operation that mints a custom domain name, which is what opens the socket the name that
+// record publishes as its `ApiGatewayDomainName` stands for.
 pub mod domain_name_socket;
 // `pub` for the same reason: `portal_socket::open_for_portal` is called by the operation that
 // mints a portal, which is what opens that portal's socket and gives the record the `host:port`

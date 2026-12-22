@@ -10,8 +10,9 @@
 //!
 //! > The value a custom domain name publishes
 //! > (`DomainNameConfiguration$ApiGatewayDomainName`, "the domain name associated with the
-//! > regional endpoint for this custom domain name") is an address a client DIALS, and the
-//! > front door on it terminates TLS under the Certificate Manager certificate the record's
+//! > regional endpoint for this custom domain name") is the NAME of the endpoint a client
+//! > points its own DNS record at, and the front door at the address that name stands for
+//! > terminates TLS under the Certificate Manager certificate the record's
 //! > current `DomainNameConfigurations` name (`DomainNameConfiguration$CertificateArn`) at a
 //! > version no lower than their `SecurityPolicy`, then serves the request from BEHIND that
 //! > terminator exactly as the plaintext front door does: the `ApiMapping` whose
@@ -23,13 +24,14 @@
 //! > no mapping of the record claims is refused `403` with the body `{"message":"Forbidden"}`.
 //! > The certificate is read PER HANDSHAKE off the record, so an `UpdateDomainName` that
 //! > swaps `CertificateArn` swaps the leaf presented on every later handshake while the
-//! > published address, the `SecurityPolicy` and what the address serves all stay as they
+//! > published host, the `SecurityPolicy` and what the address serves all stay as they
 //! > were.
 //!
 //! Why this suite exists beside its siblings: `custom_domain_certificate_presentation` drives
 //! the TLS half of that address with NO api mapping behind it (so every row is the front
 //! door's own `403`), and `custom_domain_mapping_key_prefix` drives the mapping half of it in
-//! the CLEAR. Neither of them shows that a client which dials the published address the way a
+//! the CLEAR. Neither of them shows that a client which dials the address the published name
+//! stands for, the way a
 //! customer of AWS does \u2014 TLS, with the custom name as SNI and `Host` \u2014 reaches the mapped
 //! api at all, nor that it still reaches it after the certificate on that address is rotated.
 //!
@@ -57,7 +59,7 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
     DOMAIN_NAME_STATUS_AVAILABLE, ENFORCED_SECURITY_POLICY,
 };
 
-use crate::api_lifecycle::{publishes_an_endpoint_address, served_domain_name_authority};
+use crate::api_lifecycle::{publishes_an_endpoint_host, served_domain_name_authority};
 use crate::custom_domain_certificate_presentation::{
     at_or_above_the_floor, authority, client_config, mint, Minted,
 };
@@ -175,14 +177,15 @@ async fn imported(certificates: &::aws_sdk_acm::Client, case: &str, minted: &Min
 // ---------------------------------------------------------------------------
 
 /// `CreateDomainName` for a REGIONAL endpoint holding `certificate_arn` under
-/// [`SECURITY_POLICY`], and the ADDRESS the record publishes for it — which is the `host:port`
-/// of the socket this emulator serves the record on, read back out of the shared engine too.
+/// [`SECURITY_POLICY`], the HOST the record publishes for its endpoint, and the `host:port`
+/// that name stands for — the socket this emulator serves the record on, read back out of the
+/// shared engine.
 async fn created_domain(
     emulator: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     certificate_arn: &str,
-) -> String {
+) -> (String, String) {
     let (status, created) = control(
         emulator,
         "POST",
@@ -203,17 +206,19 @@ async fn created_domain(
     );
     let published = member(&created, "apiGatewayDomainName");
     assert!(
-        publishes_an_endpoint_address(&published),
-        "case {case:?}: expected the endpoint's own address as the published name, got \
+        publishes_an_endpoint_host(&published),
+        "case {case:?}: expected the endpoint's own DNS host as the published name, got \
          {published:?}"
     );
+    // What a client handed that name connects to is the address it stands for: the socket this
+    // emulator serves the record at, which is what every case below dials.
     let served_at = served_domain_name_authority(engine, DOMAIN);
-    assert_eq!(
+    assert_ne!(
         published, served_at,
-        "case {case:?}: expected the record to publish the address it is served at, got \
-         {published:?}"
+        "case {case:?}: expected the published host to be a name rather than the address it \
+         stands for, got {published:?}"
     );
-    published
+    (published, served_at)
 }
 
 /// One member of the record's first configuration entry, as text (`""` when it carries none).
@@ -439,7 +444,7 @@ async fn the_published_address_serves_the_mapped_api_behind_the_certificate_it_p
     )
     .await;
 
-    let published = created_domain(&emulator, &engine, case, &leaf_arn).await;
+    let (published, served_at) = created_domain(&emulator, &engine, case, &leaf_arn).await;
     for row in ROWS {
         given_mapping(&emulator, row.case, DOMAIN, &api, "$default", Some(row.key)).await;
     }
@@ -447,11 +452,11 @@ async fn the_published_address_serves_the_mapped_api_behind_the_certificate_it_p
     assert_eq!(
         member(&record, "apiGatewayDomainName"),
         published,
-        "case {case:?}: GetDomainName must report the address the create published, got {record}"
+        "case {case:?}: GetDomainName must report the host the create published, got {record}"
     );
 
     for row in ROWS {
-        let exchange = tls_request(row.case, &published, row.path).await;
+        let exchange = tls_request(row.case, &served_at, row.path).await;
         assert_presented(row.case, &exchange, &leaf);
         assert_served(row.case, &exchange, row.path, row.id);
     }
@@ -459,7 +464,7 @@ async fn the_published_address_serves_the_mapped_api_behind_the_certificate_it_p
     // The same terminator, a path no mapping of the record claims: the front door answers its
     // own refusal, which is also what proves the tunnel carried HTTP for a row no api served.
     let case = "a path no mapping key of the record claims";
-    let exchange = tls_request(case, &published, UNCLAIMED).await;
+    let exchange = tls_request(case, &served_at, UNCLAIMED).await;
     assert_presented(case, &exchange, &leaf);
     assert_eq!(
         exchange.answer.status, NO_MAPPING,
@@ -505,13 +510,13 @@ async fn a_rotated_certificate_is_presented_while_the_same_address_keeps_serving
     )
     .await;
 
-    let published = created_domain(&emulator, &engine, case, &old_arn).await;
+    let (published, served_at) = created_domain(&emulator, &engine, case, &old_arn).await;
     let row = &ROWS[1];
     given_mapping(&emulator, case, DOMAIN, &api, "$default", Some(row.key)).await;
     settled(&emulator, case).await;
 
     // Before the rotation: the certificate the create named, with the mapping served behind it.
-    let before = tls_request("before the rotation", &published, row.path).await;
+    let before = tls_request("before the rotation", &served_at, row.path).await;
     assert_presented("before the rotation", &before, &old);
     assert_served("before the rotation", &before, row.path, row.id);
 
@@ -539,7 +544,7 @@ async fn a_rotated_certificate_is_presented_while_the_same_address_keeps_serving
     assert_eq!(
         member(&record, "apiGatewayDomainName"),
         published,
-        "case {case:?}: expected the published address to survive the rotation, got {record}"
+        "case {case:?}: expected the published host to survive the rotation, got {record}"
     );
     assert_eq!(
         member(&record, "securityPolicy"),
@@ -552,7 +557,7 @@ async fn a_rotated_certificate_is_presented_while_the_same_address_keeps_serving
     // api is served behind it exactly as before.
     for attempt in 1..=3 {
         let row_case = format!("handshake {attempt} after the rotation");
-        let after = tls_request(&row_case, &published, row.path).await;
+        let after = tls_request(&row_case, &served_at, row.path).await;
         assert_presented(&row_case, &after, &new);
         assert_served(&row_case, &after, row.path, row.id);
     }

@@ -36,7 +36,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 // The XML element readers and the query-component encoder this test crate writes ONCE
 // (`tests/all/query_wire.rs`).
@@ -51,10 +50,6 @@ const REGION: &str = "us-west-2";
 /// different.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const POLLS: usize = 1_200;
-
-/// How long one dial and one exchange on the published address may take. All of it is in
-/// this process; a case that cannot finish inside it has found a defect, not a slow machine.
-const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The `domainNameStatus` a custom domain name is usable in.
 const AVAILABLE: &str = "AVAILABLE";
@@ -408,44 +403,31 @@ async fn an_alias_to_a_regional_custom_domain_resolves_to_the_address_it_is_serv
         //    this machine reads it: DNS carries the address alone.)
         //
         //    The core binds its listeners on the loopback interface by default
-        //    (`EMULATOR_BIND_ADDRESS`), so the address Route 53 answered with is the one
-        //    [`exchange`] dials by its loopback literal; asserting that equality here is
-        //    what keeps the dial below about the RESOLVED value.
+        //    (`EMULATOR_BIND_ADDRESS`), so the address Route 53 answered with is the one the
+        //    dial below reaches by its loopback literal; asserting that equality here is
+        //    what keeps the dial about the RESOLVED value.
         assert_eq!(
             address,
             Ipv4Addr::LOCALHOST,
             "case {case:?}: expected the resolved address to be the loopback interface the \
              core binds its listeners on, got {address}"
         );
-        let answer = exchange(case, authority.port(), row.domain_name).await;
-        assert!(
-            answer.starts_with("HTTP/1.1 403"),
+        // The wire work is the ONE raw HTTP/1.1 client the suites of this crate that dial a
+        // published address share
+        // ([`crate::cloudfront_dialled_edge_address_over_a_private_s3_origin::dial`]), so this
+        // target carries one copy of it rather than one per suite.
+        let answer = crate::cloudfront_dialled_edge_address_over_a_private_s3_origin::dial(
+            case,
+            &authority.to_string(),
+            row.domain_name,
+            "/",
+        )
+        .await;
+        assert_eq!(
+            answer.status, 403,
             "case {case:?}: expected the front door at {address} to refuse a Host with no \
-             base path mapping with 403, got {answer:?}"
+             base path mapping with 403, got {:?}",
+            answer.raw
         );
     }
-}
-
-/// Dial this emulator's own `port` on the loopback interface the core binds its listeners on
-/// and send `GET /` for `host`, answering the status line and headers the address replied
-/// with.
-async fn exchange(case: &str, port: u16, host: &str) -> String {
-    let connecting = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port));
-    let mut stream = tokio::time::timeout(EXCHANGE_TIMEOUT, connecting)
-        .await
-        .unwrap_or_else(|_| panic!("case {case:?}: port {port} did not accept a connection"))
-        .unwrap_or_else(|error| {
-            panic!("case {case:?}: port {port} refused a connection: {error}")
-        });
-    let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: the request was not sent: {error}"));
-    let mut raw = Vec::new();
-    tokio::time::timeout(EXCHANGE_TIMEOUT, stream.read_to_end(&mut raw))
-        .await
-        .unwrap_or_else(|_| panic!("case {case:?}: port {port} did not answer in time"))
-        .unwrap_or_else(|error| panic!("case {case:?}: the answer was not read: {error}"));
-    String::from_utf8_lossy(&raw).to_string()
 }

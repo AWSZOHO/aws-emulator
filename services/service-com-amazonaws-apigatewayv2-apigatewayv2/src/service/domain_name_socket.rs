@@ -13,7 +13,8 @@
 //!
 //! A name under API Gateway's own zone resolves to nothing on the machine this emulator runs
 //! on, so each domain name is given a socket of the EMULATOR's own
-//! ([`crate::state::domain_name_transport`]) and publishes the `host:port` that socket
+//! ([`crate::state::domain_name_transport`]), and the name the record publishes
+//! ([`crate::state::published_regional_endpoint_host`]) stands for the `host:port` that socket
 //! answers on. This module is the handler the core hands each connection accepted there:
 //!
 //! 1. encryption is negotiated in band, because the address is published for `https` callers
@@ -160,17 +161,18 @@ const MAX_CERTIFICATES_PRESENTED: usize =
     ::service_common::acm_certificate_associations::MAX_CERTIFICATES_PER_RESOURCE;
 
 /// Open the socket `domain_name` is reached on, answering the socket itself and the
-/// `host:port` it landed on — the address that record publishes as its `ApiGatewayDomainName`.
+/// `host:port` it landed on — the address the name that record publishes as its
+/// `ApiGatewayDomainName` stands for.
 ///
 /// The core owns the socket, the interface, the port and the connection caps; this hands it
 /// the handler and answers the HANDLE, which the caller remembers on this service's own store
 /// once the record is written ([`crate::state::domain_name_transport`]) — so a create that is
 /// refused after this point leaves nothing listening and displaces no socket another domain
 /// name holds. Dropping the handle closes the port. `Err` when this service was mounted on an
-/// engine with no listener surface, or when the core could not bind: the caller then publishes
-/// the address of this emulator's own front door, which answers the record for a client that
-/// states its name there (`crate::state::api_gateway_domain_address`), there being no address of
-/// its own to hand out.
+/// engine with no listener surface, or when the core could not bind: the record then publishes
+/// the same name for its endpoint, and the address that name stands for is this emulator's own
+/// front door, which answers the record for a client that states its name there
+/// (`crate::service::invoke::custom_domain_arrival`).
 ///
 /// `callback` is the in-process transport a request accepted there is served over — the handle
 /// the operation that mints the domain name is given (`OperationContext::callback`), kept for
