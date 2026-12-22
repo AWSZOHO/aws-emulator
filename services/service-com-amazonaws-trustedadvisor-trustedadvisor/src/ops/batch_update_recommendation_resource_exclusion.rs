@@ -354,7 +354,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                     continue;
                 }
-                Some(kind) if kind == crate::state::RECOMMENDATION_TYPE_PRIORITY => {
+                Some(kind) if crate::state::is_priority(kind) => {
                     errors.push(entry_error(
                         &exclusion.arn,
                         "ConflictException",
