@@ -51,8 +51,9 @@
 //!   past which the run is reported as having produced no response the client can be served,
 //!   rather than a prefix of the one the code wrote) and the log lines
 //!   ([`MAX_LOG_ENTRIES`], [`MAX_LOG_ENTRY_BYTES`]);
-//! * bounds on the work the run is driven through: the engine jobs ([`MAX_PENDING_JOBS`])
-//!   and the timer callbacks ([`MAX_TIMER_TICKS`]) one request may spend;
+//! * a bound on the work the run is driven through: the timer callbacks
+//!   ([`MAX_TIMER_TICKS`]) one request may spend, with the engine's own job queue drained
+//!   under the step and wall-clock budget the interrupt handler enforces;
 //! * a LIVE-RUN ceiling ([`MAX_LIVE_RUNS`]) and a CALLER WAIT ceiling
 //!   ([`CALLER_WAIT_CEILING`]) held outside the engine, so however many requests arrive at
 //!   once, what the engines hold is bounded and every caller is answered even where a
@@ -177,9 +178,6 @@ pub const MAX_RESPONSE_BYTES: usize = 6 * 1024 * 1024;
 const MAX_LOG_ENTRIES: usize = 200;
 /// See [`MAX_LOG_ENTRIES`].
 const MAX_LOG_ENTRY_BYTES: usize = 4_096;
-
-/// How many engine jobs (settled promises) one request may spend.
-const MAX_PENDING_JOBS: usize = 20_000;
 
 /// How many timer callbacks one request may spend.
 const MAX_TIMER_TICKS: usize = 10_000;
@@ -499,7 +497,6 @@ fn run_bounded(
     };
 
     let outcome = answer_in(
-        &runtime,
         &context,
         &seams,
         package,
@@ -521,7 +518,6 @@ fn run_bounded(
 /// Start the package and hand it the request, inside an engine that is already built and
 /// bounded.
 fn answer_in(
-    runtime: &Runtime,
     context: &Context,
     seams: &Seams,
     package: &DeploymentPackage,
@@ -541,7 +537,7 @@ fn answer_in(
     }
     // A package whose top-level code is still settling promises is driven through them, so
     // a server registered from one is listening by the time the request arrives.
-    drive_jobs(runtime, &seams.bounds);
+    drive_jobs(context, &seams.bounds);
     if let Some(breach) = seams.bounds.breach() {
         return HandlerOutcome::Stopped(breach);
     }
@@ -576,7 +572,7 @@ fn answer_in(
     // A guest that has not answered yet is still working: its promises are settled by the
     // engine's jobs and its callbacks by its own timers, and nothing but this drives them.
     if seams.answer().is_none() {
-        drain(runtime, context, &seams.bounds, &seams.answered);
+        drain(context, &seams.bounds, &seams.answered);
     }
     context.with(|ctx| drop(ctx.catch()));
 
@@ -755,42 +751,33 @@ fn evaluate_module(ctx: &Ctx<'_>, path: &str, source: &str) -> Result<(), Handle
 }
 
 /// Settle the engine's pending jobs, under the bounds of the work in flight.
-fn drive_jobs(runtime: &Runtime, bounds: &Arc<Bounds>) {
-    let mut jobs = 0usize;
-    while jobs < MAX_PENDING_JOBS {
-        match runtime.execute_pending_job() {
-            Ok(true) => jobs += 1,
-            Ok(false) | Err(_) => break,
-        }
-        if bounds.stop_if_due() {
-            break;
-        }
+///
+/// The engine drains its own queue ([`::rquickjs::Ctx::drain_jobs`]) and the bounds hold
+/// inside that drain: the interrupt handler installed for this run is asked while a job runs,
+/// so a promise chain with no end is stopped by the step and wall-clock budget.
+fn drive_jobs(context: &Context, bounds: &Arc<Bounds>) {
+    if bounds.stop_if_due() {
+        return;
     }
+    let _ = context.with(|ctx| ctx.drain_jobs());
 }
 
 /// Drive the guest until it answers, until it has nothing left to do, or until a bound ends
 /// the run: the engine's jobs first, then the earliest timer callback the guest's own clock
 /// has due.
 fn drain(
-    runtime: &Runtime,
     context: &Context,
     bounds: &Arc<Bounds>,
     answered: &Arc<Mutex<Option<HandlerResponse>>>,
 ) {
-    let mut jobs = 0usize;
     let mut ticks = 0usize;
     loop {
         if bounds.stop_if_due() {
             return;
         }
-        while jobs < MAX_PENDING_JOBS {
-            match runtime.execute_pending_job() {
-                Ok(true) => jobs += 1,
-                Ok(false) | Err(_) => break,
-            }
-            if bounds.stop_if_due() {
-                return;
-            }
+        drive_jobs(context, bounds);
+        if bounds.stop_if_due() {
+            return;
         }
         if answered
             .lock()
@@ -799,7 +786,7 @@ fn drain(
         {
             return;
         }
-        if ticks >= MAX_TIMER_TICKS || jobs >= MAX_PENDING_JOBS {
+        if ticks >= MAX_TIMER_TICKS {
             return;
         }
         ticks += 1;

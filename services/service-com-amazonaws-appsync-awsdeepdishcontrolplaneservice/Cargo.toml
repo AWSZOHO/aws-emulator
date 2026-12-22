@@ -74,7 +74,7 @@ base64 = "0.22"
 # at build time, and the binding code is `unsafe` by nature; that is accepted because it is
 # the engine's own interpreter loop, the same one the tree's other embedded-JavaScript
 # services use, and no advisory is recorded against the locked version.
-rquickjs = { version = "0.14", features = ["loader"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 # The ECMAScript front end the APPSYNC_JS `code` a resolver or a function is DEFINED by is
 # READ with, as the call that would store one is served: a maintained parser produces the
 # compiler diagnostics a definition that does not compile is refused with, and the syntax

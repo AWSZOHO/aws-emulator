@@ -118,7 +118,7 @@ fancy-regex = "0.16"
 # so nothing is fetched or started outside this process. Already in this workspace's
 # build and lockfile (five services run caller-supplied JavaScript in it), so no new
 # capability class arrives with it.
-rquickjs = "0.14"
+rquickjs = "0.15"
 # The maintained Handlebars implementation, which RENDERS the Mustache templates an
 # alerting action's subject and message are written as, and the two values the plugin
 # substitutes into a monitor's own query (`state::message_template`): Handlebars is a

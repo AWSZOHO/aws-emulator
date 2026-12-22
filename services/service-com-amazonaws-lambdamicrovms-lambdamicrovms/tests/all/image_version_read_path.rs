@@ -492,18 +492,18 @@ async fn a_version_the_image_does_not_hold_is_not_found() {
     let arn = expected_image_arn(name);
 
     // Rows differ in HOW the version fails to be one the image holds: a generation never
-    // built, the stored generation written another way, a lower generation, a
-    // three-component version and a name that is no version of this service at all.
-    // `imageVersion` is `@length(1..2048)` with pattern `^[^\s]+$`
-    // (`smithy_query(query="operation", operation="GetMicrovmImageVersion")`), so each
-    // row is a value the boundary validator admits and the lookup must answer for.
+    // built, the stored generation written another way, a lower generation, a generation
+    // with a wide minor and one with a wide major. `imageVersion` is `@length(1..2048)` with
+    // pattern `^[^\s]+$` (`smithy_query(query="operation",
+    // operation="GetMicrovmImageVersion")`) and a version is NAMED `major.minor`, so each
+    // row is a label this read addresses and the lookup must answer for; a label in no such
+    // form is this read's own bad request instead, which `version_label_form` owns.
     let rows: Vec<(&str, &str)> = vec![
         ("a generation never built", "2.0"),
         ("the held generation written another way", "1.00"),
         ("a generation below the first", "0.9"),
-        ("a three-component version", "1.0.1"),
-        ("no version of this service at all", "latest"),
-        ("a bare major with no minor", "9"),
+        ("a generation with a wide minor", "1.000000000000"),
+        ("a generation with a wide major", "999999999999.0"),
     ];
 
     for (case, image_version) in rows {

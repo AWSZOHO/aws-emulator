@@ -237,8 +237,12 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
 
     // Rows differ along what the sentence's version part generalises over: a version the
     // image held until a delete took it, one in this service's own `major.minor` form it
-    // never held, one in no form this service mints at all, and one at the published
-    // maximum length of `imageVersion` (`NonBlankString`, `@length(1..2048)`).
+    // never held, one whose generation is written with a leading zero, and one whose
+    // components are run out to the published maximum length of `imageVersion`
+    // (`NonBlankString`, `@length(1..2048)`). Every row is a label in the `major.minor` form
+    // a version is NAMED in, which is what these calls resolve an address by; a label in no
+    // such form is the version-addressed calls' own bad request, which `version_label_form`
+    // owns.
     let versions: [(&str, String); 4] = [
         (
             "a version a delete has taken",
@@ -246,12 +250,12 @@ async fn a_version_the_image_does_not_hold_is_refused_in_awss_words() {
         ),
         ("a version this image never held", "9.9".to_string()),
         (
-            "a version in no form this service mints",
-            "latest".to_string(),
+            "a version whose generation carries a leading zero",
+            "09.9".to_string(),
         ),
         (
             "a version at the published maximum length",
-            "9".repeat(2048),
+            format!("9.{}", "9".repeat(2046)),
         ),
     ];
     let identifiers = [

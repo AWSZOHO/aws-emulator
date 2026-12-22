@@ -5,7 +5,12 @@
 //! Publishes the `status` the request asks for on one stored
 //! [`crate::state::MicrovmImageVersion`] and moves the image's own
 //! `latestActiveImageVersion` with it — the authorization verdict on the
-//! `imageIdentifier` first, as on every customer-facing call addressed at one.
+//! `imageIdentifier` first, as on every customer-facing call addressed at one, and then
+//! the `imageVersion` LABEL: a version is named `major.minor`
+//! ([`crate::state::is_addressable_image_version`]), so a label in any other form is
+//! refused as a bad request naming it
+//! ([`crate::state::invalid_image_version_message`]) and nothing is written for it, while
+//! a label in that form the resolved image does not hold is the modelled 404.
 //!
 //! ## Shape of an operation
 //!
@@ -211,12 +216,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // DENIED whether or not it names anything, so a refusal never tells a caller
         // with no permission on an identifier whether it exists.
         let name = match store.resolve_image_access(&region, &input.image_identifier) {
-            crate::state::ImageAccess::Granted(name) => name,
-            crate::state::ImageAccess::Absent => {
-                return Err(not_found(crate::state::image_not_found_message(
-                    &input.image_identifier,
-                )));
-            }
+            crate::state::ImageAccess::Granted(name) => Some(name),
+            crate::state::ImageAccess::Absent => None,
             crate::state::ImageAccess::Denied => {
                 return Err(
                     UpdateMicrovmImageVersionErrorModeled::AccessDeniedException(
@@ -242,6 +243,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+        };
+
+        // The VERSION half of the address is answered for next, on the label alone and
+        // before anything is looked up under it — the same check the version read takes,
+        // through the same validator so the two cannot drift: a version of a MicroVM
+        // image is NAMED `major.minor`
+        // ([`crate::state::is_addressable_image_version`]), so a label in any other form
+        // names no generation of any image and can never succeed — a bad REQUEST (400)
+        // that writes nothing, as against a label in that form that no image holds,
+        // which is the modelled 404 below. Its own length is not the question: a
+        // `major.minor` whose components run to any width is a label this call addresses
+        // and simply finds nothing under.
+        if !crate::state::is_addressable_image_version(&input.image_version) {
+            return Err(
+                UpdateMicrovmImageVersionErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::invalid_image_version_message(
+                        &input.image_version,
+                    )),
+                })
+                .into(),
+            );
+        }
+
+        // An identifier of this account's own namespace that names no image record here
+        // is answered about existence: the modelled 404, naming the identifier in the
+        // form the request spelled it.
+        let Some(name) = name else {
+            return Err(not_found(crate::state::image_not_found_message(
+                &input.image_identifier,
+            )));
         };
 
         let Some(image) = store.image_named_mut(&region, &name) else {

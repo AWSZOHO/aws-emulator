@@ -298,7 +298,7 @@ rand = "0.9"
 #   an interrupt seam and a memory ceiling (`boa_engine` has neither, so a run cannot be
 #   bounded), and the same crate at the same version is already locked in this workspace for
 #   the other services that run caller-supplied JavaScript. Its tree carries no advisory.
-rquickjs = "0.14"
+rquickjs = "0.15"
 # `hyper`: the HTTP/1.1 SERVER half, for the connection a client running inside this process
 # opens to a container's own server (`state::task_server_plane`): such a client dials an address
 # rather than invoking a command, so the bytes it writes are framed and answered by the one

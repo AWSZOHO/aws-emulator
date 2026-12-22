@@ -170,11 +170,13 @@ async fn an_absent_own_account_image_version_is_not_found() {
     ];
 
     // `imageVersion` is `@length(1..2048)` with pattern `^[^\s]+$`
-    // (`smithy_query(query="operation", operation="GetMicrovmImageVersion")`), so each label
-    // below is one the boundary admits and the lookup must answer for. The rows differ in
-    // form: the initial generation, a later one, a bare major, and a label that is no version
-    // of this service at all.
-    let versions = [FIRST_IMAGE_VERSION, "2.0", "1", "latest"];
+    // (`smithy_query(query="operation", operation="GetMicrovmImageVersion")`), and a version
+    // is NAMED `major.minor`, so each label below is one this read addresses and must answer
+    // for. The rows differ in form within it: the initial generation, a later one, one below
+    // the first, and the initial generation written with a wider minor. A label in no
+    // `major.minor` form is the read's own bad request instead, which `version_label_form`
+    // owns.
+    let versions = [FIRST_IMAGE_VERSION, "2.0", "0.1", "1.000"];
 
     for (case, identifier) in &identifiers {
         for image_version in versions {

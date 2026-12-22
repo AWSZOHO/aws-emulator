@@ -67,7 +67,7 @@ tracing = { workspace = true }
 # resolves with a checksum in Cargo.lock, so the engine every user runs is the one
 # reviewed here. One version is pinned for the whole workspace, so the binary carries
 # a single QuickJS.
-rquickjs = "0.14"
+rquickjs = "0.15"
 # Two things this crate RUNS caller-supplied Python for need a contained interpreter, and
 # this crate adds NO execution substrate of its own for either: the PYTHON half of the code
 # interpreter's `executeCode`, which runs the program a caller submits, and

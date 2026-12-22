@@ -136,7 +136,7 @@ form_urlencoded = "1"
 # this build, so nothing is fetched or started outside this process, and the C it compiles is
 # the engine's own. 0.14 is the version this workspace's other services already run it at, and
 # it carries no advisory.
-rquickjs = { version = "0.14", features = ["loader"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 # The key value store DATA PLANE's own store: a `cloudfront-js-2.0` function's `cf.kvs()` binds
 # to the store its one `KeyValueStoreAssociation` names, and the pairs that handle reads are
 # the ones `PutKey`/`GetKey` wrote — read out of that service's record over the shared engine

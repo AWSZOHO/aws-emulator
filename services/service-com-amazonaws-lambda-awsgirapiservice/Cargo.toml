@@ -378,7 +378,7 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 #   `cc` at build time, which is outside this crate's forbidden `unsafe_code`; the
 #   version is pinned and resolves with a checksum in Cargo.lock. No advisory stands
 #   against this line.
-rquickjs = { version = "0.14", features = ["loader"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 # The WebAssembly interpreter a `nodejs*` handler's `WebAssembly` global stands on
 # (`crate::state::execution::node::wasm`): the managed runtimes are stock Node.js, where a
 # module a handler compiles RUNS, so the bytes are executed by this engine rather than

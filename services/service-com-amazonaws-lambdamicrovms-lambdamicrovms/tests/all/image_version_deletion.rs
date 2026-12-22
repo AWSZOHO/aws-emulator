@@ -878,8 +878,10 @@ async fn the_bad_request_is_the_image_half_of_the_address_alone() {
     let absent = expected_image_arn("never-created");
 
     // The rows differ in the version label, as above: the resolved image never held any of
-    // them, and each is refused as the resource absence it is.
-    for image_version in ["9.9", "3", "latest"] {
+    // them, and each is refused as the resource absence it is. Each is in the `major.minor`
+    // form a version is NAMED in, so the version READ beside the delete addresses it too
+    // (`version_label_form` owns what that read answers for a label in no such form).
+    for image_version in ["9.9", "3.0", "0.09"] {
         let (status, error_type, body) =
             delete_version_for_error_type(&router, &held, image_version).await;
         assert_eq!(

@@ -9,7 +9,11 @@
 //! address resolving to nothing — no such image of this account, or a resolved image
 //! holding no such version — is the modelled 404 carrying this read's own not-found
 //! sentence for the address the request gave
-//! ([`crate::state::version_address_image_not_found_message`]).
+//! ([`crate::state::version_address_image_not_found_message`]). The `imageVersion` LABEL
+//! itself is answered for before that lookup: a version is named `major.minor`
+//! ([`crate::state::is_addressable_image_version`]), so a label in any other form names no
+//! generation of any image and is refused as a bad request naming it
+//! ([`crate::state::invalid_image_version_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -248,6 +252,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         };
+
+        // The VERSION half of the address is answered for next, on the label alone and
+        // before anything is looked up under it: a version of a MicroVM image is NAMED
+        // `major.minor` ([`crate::state::is_addressable_image_version`]), so a label in
+        // any other form names no generation of any image and can never succeed — a bad
+        // REQUEST (400), as against a label in that form that no image holds, which is
+        // the modelled 404 below. Its own length is not the question: a `major.minor`
+        // whose components run to any width is a label this read addresses and simply
+        // finds nothing under.
+        if !crate::state::is_addressable_image_version(&input.image_version) {
+            return Err(GetMicrovmImageVersionErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::invalid_image_version_message(
+                        &input.image_version,
+                    )),
+                },
+            )
+            .into());
+        }
 
         let Some(image) = image else {
             // This read is addressed at a version, so its refusal names the whole address

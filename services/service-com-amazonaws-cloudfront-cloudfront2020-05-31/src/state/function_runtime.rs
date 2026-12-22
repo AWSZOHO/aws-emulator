@@ -45,7 +45,9 @@
 //! * ceilings on what one run may REPORT: how many log lines ([`MAX_LOG_ENTRIES`]), how long
 //!   one line ([`MAX_LOG_ENTRY_BYTES`]) and how large the returned event object
 //!   ([`MAX_OUTPUT_BYTES`]) may be;
-//! * a bound on the JOBS a returned promise may settle through ([`MAX_PENDING_JOBS`]);
+//! * the JOBS a returned promise settles through, drained under those same bounds: the
+//!   engine's interrupt handler is asked while a job runs, so a promise chain with no end is
+//!   stopped by the step and wall-clock budget rather than running on;
 //! * a CONCURRENCY permit ([`MAX_CONCURRENT_RUNS`]) and a CALLER WAIT ceiling
 //!   ([`CALLER_WAIT_CEILING`]) held outside the engine, so however many callers run
 //!   functions at once, what the engine holds is bounded and each request is answered even
@@ -161,10 +163,6 @@ pub const MAX_LOG_ENTRIES: usize = 100;
 
 /// How long one reported log line may be, in bytes.
 pub const MAX_LOG_ENTRY_BYTES: usize = 4_096;
-
-/// How many engine jobs one run may settle a returned promise through, so an async function
-/// that keeps queueing work cannot make the drain below unbounded.
-const MAX_PENDING_JOBS: usize = 1_000;
 
 /// How many functions this emulator runs AT ONCE.
 ///
@@ -536,7 +534,7 @@ fn run(
     // drives those jobs.
     if matches!(invoked, Invoked::Pending) {
         let started = Instant::now();
-        drain_jobs(&runtime, &bounds);
+        drain_jobs(&context, &bounds);
         elapsed += started.elapsed();
     }
     // A breached bound is the run's answer, whatever the code then said or returned: the
@@ -1015,20 +1013,19 @@ const DECLARED_SOURCE: &str = r#"
 })()
 "#;
 
-/// Run the engine's pending jobs until the returned promise settles, the queue empties, the
-/// job bound is spent or a bound of this run ends it.
-fn drain_jobs(runtime: &Runtime, bounds: &Arc<Bounds>) {
-    for _ in 0..MAX_PENDING_JOBS {
-        if bounds.stop_if_due() {
-            return;
-        }
-        match runtime.execute_pending_job() {
-            // A job that ended on an exception nothing in the function handled leaves the
-            // promise unsettled, which the latch then reports.
-            Ok(true) => {}
-            Ok(false) | Err(_) => return,
-        }
+/// Run the engine's pending jobs until the returned promise settles, the queue empties, or a
+/// bound of this run ends it.
+///
+/// The engine drains its own queue ([`::rquickjs::Ctx::drain_jobs`]), and the bounds of the
+/// run hold inside that drain: the interrupt handler installed for this run is asked while a
+/// job runs, so a promise chain with no end is stopped by the step and wall-clock budget. A
+/// job that ended on an exception nothing in the function handled leaves the promise
+/// unsettled, which the latch then reports.
+fn drain_jobs(context: &Context, bounds: &Arc<Bounds>) {
+    if bounds.stop_if_due() {
+        return;
     }
+    let _ = context.with(|ctx| ctx.drain_jobs());
 }
 
 /// The result `TestResult$FunctionOutput` carries for a function that returned `text`: the

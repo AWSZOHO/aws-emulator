@@ -775,6 +775,51 @@ fn finished_run(
     }
 }
 
+/// What draining the engine's job queue came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobDrain {
+    /// Every queued job ran.
+    Settled,
+    /// A job ended on an exception nothing in the guest handled.
+    Raised,
+    /// A job ended because the ENGINE refused an allocation against the ceiling installed on
+    /// it, which is the run's memory bound doing its job rather than a failure of the guest's.
+    RefusedAllocation,
+}
+
+/// Whether the exception a job ended on is the ENGINE's own refusal of an allocation.
+///
+/// The engine's own error is the only signal there is for it, the same one a handler's
+/// reported failure is read for ([`read_completion`]): the refusal unwinds the guest's
+/// allocation before the host is next outside the engine, so the engine's accounting
+/// ([`memory_exhausted`]) no longer shows the ceiling by the time the host could read it. A
+/// guest can raise an error wearing these same words, which mislabels the failure of its OWN
+/// run and nothing else — every bound here is the host's and none is read from what the guest
+/// says. Where the engine had not even the memory left to BUILD that error it raises the NULL
+/// VALUE instead, which is taken only where the host's own measurement of the run corroborates
+/// it ([`Bounds::held_most_of_its_ceiling`]).
+fn refused_allocation(ctx: &Ctx<'_>, error: &::rquickjs::JobError, bounds: &Arc<Bounds>) -> bool {
+    let Ok(raised) = error.into_value(ctx) else {
+        return false;
+    };
+    if raised.is_null() {
+        return bounds.held_most_of_its_ceiling();
+    }
+    let Some(object) = raised.as_object() else {
+        return false;
+    };
+    let member = |name: &str| -> String {
+        object
+            .get::<_, ::rquickjs::Value<'_>>(name)
+            .ok()
+            .as_ref()
+            .and_then(::rquickjs::Value::as_string)
+            .and_then(|text| text.to_string().ok())
+            .unwrap_or_default()
+    };
+    member("name") == ENGINE_INTERNAL_ERROR && member("message").contains(ENGINE_OUT_OF_MEMORY)
+}
+
 /// Drive the invocation to its answer: the engine's own job queue first, then the timer
 /// queue the handler scheduled work on, until the run settles or one of its bounds ends it.
 ///
@@ -785,25 +830,33 @@ fn drive(engine: &Runtime, context: &Context, bounds: &Arc<Bounds>) -> Completio
     let mut reported_empty_loop = false;
     let mut reported_exhausted = false;
     loop {
-        let mut job_failed = false;
-        loop {
-            match engine.execute_pending_job() {
-                Ok(true) => {}
-                Ok(false) => break,
-                // A job that ended on an exception nothing in the guest handled. The
-                // invocation's own answer is read below; this is only noted, never
-                // reported as a result.
-                Err(_) => {
-                    job_failed = true;
-                    break;
-                }
-            }
-            if bounds.stopped().is_some() {
-                break;
-            }
+        // The engine drains its own queue ([`::rquickjs::Ctx::drain_jobs`]), and the run's
+        // bounds hold inside that drain: the interrupt handler is asked while a job runs, so
+        // a promise chain with no end is stopped by the step budget. A drain that ends on an
+        // error is a job that ended on an exception nothing in the guest handled — which is
+        // either the ENGINE refusing an allocation against the ceiling installed on it
+        // ([`refused_allocation`], the stop) or the guest's own failure, noted here and
+        // reported below only once the invocation's own answer has been read.
+        let drained = context.with(|ctx| match ctx.drain_jobs() {
+            Ok(()) => JobDrain::Settled,
+            Err(error) => match refused_allocation(&ctx, &error, bounds) {
+                true => JobDrain::RefusedAllocation,
+                false => JobDrain::Raised,
+            },
+        });
+        if matches!(drained, JobDrain::RefusedAllocation) {
+            return Completion::Stopped(bounds.breach(bounds.engine_ceiling_stop()));
         }
+        let job_failed = matches!(drained, JobDrain::Raised);
         if let Some(stop) = bounds.stopped() {
             return Completion::Stopped(stop);
+        }
+        // Read from the engine OUTSIDE any context of it: the engine's own accounting is not
+        // reachable while a context of it is entered.
+        if let Some(stop) = memory_exhausted(engine, bounds) {
+            // The host's own reading of the memory bound, which does not depend on what
+            // the guest did with the engine's refusal of an allocation.
+            return Completion::Stopped(bounds.breach(stop));
         }
         // A promise this run rejected with nothing to handle it ends the invocation the way
         // it ends a node process: reported before the handler's own answer is read, because
@@ -812,13 +865,6 @@ fn drive(engine: &Runtime, context: &Context, bounds: &Arc<Bounds>) -> Completio
             context.with(|ctx| runtime_call::<_, ()>(&ctx, "reportUnhandledRejection", ()))
         {
             return Completion::Internal(error);
-        }
-        // Read from the engine OUTSIDE the context below: the engine's own accounting is
-        // not reachable while a context of it is entered.
-        if let Some(stop) = memory_exhausted(engine, bounds) {
-            // The host's own reading of the memory bound, which does not depend on what
-            // the guest did with the engine's refusal of an allocation.
-            return Completion::Stopped(bounds.breach(stop));
         }
         let polled = context.with(|ctx| -> Result<Option<Completion>, String> {
             let answered: Option<String> = runtime_call(&ctx, "poll", ())?;

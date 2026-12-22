@@ -52,7 +52,7 @@ http-body-util = "0.1"
 # so that code is executed rather than interpreted by hand (`state::application_runtime`).
 # It is also a NATIVE component: `rquickjs-sys` compiles the QuickJS C sources with `cc`
 # inside this build, so nothing is fetched or started outside this process.
-rquickjs = "0.14"
+rquickjs = "0.15"
 # Parses the `env.yaml` manifest and the `.ebextensions/*.config` files that
 # pre-processing validates; yaml-rust2 is the pure-Rust YAML 1.2 implementation the
 # other services that read caller-supplied YAML use (YAML 1.2 is a superset of JSON,

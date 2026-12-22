@@ -95,7 +95,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 #   this workspace already embed for the same purpose;
 # * no advisory is open against the 0.14 line (`cargo_audit` at the merge gate reads the
 #   locked tree).
-rquickjs = "0.14"
+rquickjs = "0.15"
 # The PYTHON half of the same execution substrate: an image whose container specification
 # starts `python3` on a module holds a Python guest, so the response a client reads from that
 # MicroVM's endpoint has to be the one that program produced (`src/state/guest_python.rs`).

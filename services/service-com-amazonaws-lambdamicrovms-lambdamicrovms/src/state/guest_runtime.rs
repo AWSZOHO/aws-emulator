@@ -43,9 +43,9 @@
 //!   ([`MAX_RESPONSE_BYTES`]), the log lines ([`MAX_LOG_ENTRIES`],
 //!   [`MAX_LOG_ENTRY_BYTES`]) and the outbound connections one request may open
 //!   ([`MAX_CONNECTS`]);
-//! * bounds on the work the run is driven through: the engine jobs
-//!   ([`MAX_PENDING_JOBS`]) and the timer callbacks ([`MAX_TIMER_TICKS`]) one request may
-//!   spend;
+//! * a bound on the work the run is driven through: the timer callbacks
+//!   ([`MAX_TIMER_TICKS`]) one request may spend, with the engine's own job queue drained
+//!   under the step and wall-clock budget the interrupt handler enforces;
 //! * a LIVE-PROCESS ceiling ([`MAX_LIVE_GUESTS`]), a QUEUE ceiling
 //!   ([`MAX_QUEUED_REQUESTS`]) and a CALLER WAIT ceiling ([`CALLER_WAIT_CEILING`]) held
 //!   outside the engine, so however many MicroVMs a client runs and however many requests
@@ -125,9 +125,6 @@ const MAX_LOG_ENTRY_BYTES: usize = 4_096;
 
 /// How many outbound connections one request may open.
 pub(super) const MAX_CONNECTS: u64 = 16;
-
-/// How many engine jobs one request may spend.
-const MAX_PENDING_JOBS: usize = 20_000;
 
 /// How many timer callbacks one request may spend.
 const MAX_TIMER_TICKS: usize = 10_000;
@@ -634,7 +631,7 @@ impl Engine {
         // A program whose top-level code is still settling promises is driven through
         // them, so a guest that registers its server from one is listening by the time a
         // request arrives. Its TIMERS are left to the requests, which is what drives them.
-        execute_jobs(&runtime, &seams.bounds);
+        execute_jobs(&context, &seams.bounds);
         context.with(|ctx| drop(ctx.catch()));
         for line in seams.logs() {
             ::tracing::debug!(line = ?line, "a MicroVM guest wrote a log line");
@@ -715,7 +712,7 @@ impl Engine {
         // the engine's jobs and its callbacks by its own timers, and nothing but this
         // drives them.
         if seams.answer().is_none() {
-            drain(&self.runtime, &self.context, &self.tick, &seams.bounds, &seams.answered);
+            drain(&self.context, &self.tick, &seams.bounds, &seams.answered);
         }
         // The request is over; nothing the engine does between requests is the guest's
         // work.
@@ -755,18 +752,15 @@ struct Started {
 }
 
 /// Settle the engine's pending jobs, under the bounds of the work in flight.
-fn execute_jobs(runtime: &Runtime, bounds: &Arc<Bounds>) -> usize {
-    let mut jobs = 0usize;
-    while jobs < MAX_PENDING_JOBS {
-        match runtime.execute_pending_job() {
-            Ok(true) => jobs += 1,
-            Ok(false) | Err(_) => break,
-        }
-        if bounds.stop_if_due() {
-            break;
-        }
+///
+/// The engine drains its own queue ([`::rquickjs::Ctx::drain_jobs`]) and the bounds hold
+/// inside that drain: the interrupt handler installed for this engine is asked while a job
+/// runs, so a promise chain with no end is stopped by the step and wall-clock budget.
+fn execute_jobs(context: &Context, bounds: &Arc<Bounds>) {
+    if bounds.stop_if_due() {
+        return;
     }
-    jobs
+    let _ = context.with(|ctx| ctx.drain_jobs());
 }
 
 /// The per-request seams the guest's runtime is built over, and the budget one request is
@@ -893,26 +887,19 @@ fn hand_over(
 /// ends the run: the engine's jobs first, then the earliest timer callback the guest's
 /// own clock has due.
 fn drain(
-    runtime: &Runtime,
     context: &Context,
     tick: &::rquickjs::Persistent<Function<'static>>,
     bounds: &Arc<Bounds>,
     answered: &Arc<Mutex<Option<GuestAnswer>>>,
 ) {
-    let mut jobs = 0usize;
     let mut ticks = 0usize;
     loop {
         if bounds.stop_if_due() {
             return;
         }
-        while jobs < MAX_PENDING_JOBS {
-            match runtime.execute_pending_job() {
-                Ok(true) => jobs += 1,
-                Ok(false) | Err(_) => break,
-            }
-            if bounds.stop_if_due() {
-                return;
-            }
+        execute_jobs(context, bounds);
+        if bounds.stop_if_due() {
+            return;
         }
         if answered
             .lock()
@@ -921,7 +908,7 @@ fn drain(
         {
             return;
         }
-        if ticks >= MAX_TIMER_TICKS || jobs >= MAX_PENDING_JOBS {
+        if ticks >= MAX_TIMER_TICKS {
             return;
         }
         ticks += 1;

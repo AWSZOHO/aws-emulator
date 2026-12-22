@@ -341,10 +341,12 @@ async fn a_version_read_answers_one_not_found_sentence_for_the_address_it_was_gi
     poll_until_version_gone(&router, case, &arn, FIRST_IMAGE_VERSION).await;
 
     // Rows differ in WHICH half of the address resolves to nothing and in how: a version
-    // a settled delete took, one the image never held, one that is no version of this
-    // service at all — and, for the image half, an own-account identifier naming no record
-    // at all. Each is addressed by both identifier forms, because the sentence carries the
-    // form the request spelled.
+    // a settled delete took, one the image never held, one written with a wider minor — and,
+    // for the image half, an own-account identifier naming no record at all. Each is
+    // addressed by both identifier forms, because the sentence carries the form the request
+    // spelled. Every label is in the `major.minor` form a version is NAMED in, which is what
+    // this read addresses by; a label in no such form is the read's own bad request, which
+    // `version_label_form` owns.
     let absent_image = expected_image_arn("never-created");
     let rows: Vec<(&str, Vec<String>, &str)> = vec![
         (
@@ -363,9 +365,9 @@ async fn a_version_read_answers_one_not_found_sentence_for_the_address_it_was_gi
             "2.00",
         ),
         (
-            "no version of this service at all",
+            "a generation written with a wider minor",
             vec![name.to_string(), arn.clone()],
-            "latest",
+            "1.0000",
         ),
         (
             "an own-account image naming no record",
