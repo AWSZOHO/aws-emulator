@@ -18,6 +18,10 @@
 //!   assigns it, and moves the application on to a new version;
 //! * `DeleteApplicationOutput` drops exactly the destination its `OutputId` names, and an id
 //!   the stored configuration does not carry is refused rather than answered as a delete;
+//! * `DeleteApplicationReferenceDataSource` drops exactly the in-application reference table
+//!   its `ReferenceId` names, answers the application's ARN and its new version, and an id the
+//!   stored configuration does not carry is refused with the fixed sentence for that class
+//!   rather than answered as a delete;
 //! * an application always runs under a FULL configuration: every sub-configuration that
 //!   applies to its runtime is described, with `ConfigurationType` `DEFAULT` and the
 //!   documented default values wherever the request supplied none — and a `DEFAULT`
@@ -32,8 +36,8 @@ use service_com_amazonaws_kinesisanalyticsv2_kinesisanalytics_20180523::ops::typ
 use service_com_amazonaws_kinesisanalyticsv2_kinesisanalytics_20180523::state;
 
 use super::harness::{
-    call, create, create_body, creates_applications_on, describe, error_code, error_message,
-    router, router_on, runtime_mode, CUSTOMER_KEY,
+    application_arn, call, create, create_body, creates_applications_on, describe, error_code,
+    error_message, router, router_on, runtime_mode, CUSTOMER_KEY,
 };
 
 // ---------------------------------------------------------------------------
@@ -1515,6 +1519,432 @@ async fn an_accepted_delete_drops_one_output_and_versions_the_application() {
         (status, error_code(&refused).as_str()),
         (400, "InvalidArgumentException"),
         "case {deleted:?}: expected a second delete to be refused, got {status} {refused}"
+    );
+    let after = describe(&router, name).await;
+    assert_eq!(
+        after, described,
+        "case {deleted:?}: a refused delete must leave the application as it was, got {after}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The reference data a SQL-based application reads into an in-application table
+// ---------------------------------------------------------------------------
+
+/// One reference data source a configuration can carry: the case name and the
+/// `ReferenceDataSource` itself.
+///
+/// The rows span the forms `ReferenceDataSource` takes
+/// (`smithy_query(query="shape",shape="ReferenceDataSource")`): the S3 object the data is
+/// read from, both `RecordFormatType`s of the schema the in-application table is built with,
+/// and an object addressed by a nested key — so what is asserted below is about the shape
+/// class rather than about the one source a recorded request carried.
+fn reference_data_sources() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "a CSV object",
+            json!({
+                "TableName": "LOOKUP_CSV",
+                "S3ReferenceDataSource": {
+                    "BucketARN": "arn:aws:s3:::kda-reference-data",
+                    "FileKey": "lookup.csv"
+                },
+                "ReferenceSchema": input_schema(json!({
+                    "RecordFormatType": "CSV",
+                    "MappingParameters": {
+                        "CSVMappingParameters": {
+                            "RecordRowDelimiter": "\n",
+                            "RecordColumnDelimiter": ","
+                        }
+                    }
+                }))
+            }),
+        ),
+        (
+            "a JSON object under a nested key",
+            json!({
+                "TableName": "LOOKUP_JSON",
+                "S3ReferenceDataSource": {
+                    "BucketARN": "arn:aws:s3:::kda-reference-data",
+                    "FileKey": "reference/2026/tickers.json"
+                },
+                "ReferenceSchema": input_schema(json!({
+                    "RecordFormatType": "JSON",
+                    "MappingParameters": {"JSONMappingParameters": {"RecordRowPath": "$"}}
+                }))
+            }),
+        ),
+        (
+            "a JSON object with no mapping parameters",
+            json!({
+                "TableName": "LOOKUP_PLAIN",
+                "S3ReferenceDataSource": {
+                    "BucketARN": "arn:aws:s3:::kda-reference-data-2",
+                    "FileKey": "plain.json"
+                },
+                "ReferenceSchema": input_schema(json!({"RecordFormatType": "JSON"}))
+            }),
+        ),
+    ]
+}
+
+/// Ask for the reference data source held under `reference_id` to be deleted and return
+/// `(status, body)`.
+async fn delete_reference(
+    router: &MultiServiceRouter,
+    application: &str,
+    version: i64,
+    reference_id: &str,
+) -> (u16, Value) {
+    call(
+        router,
+        "DeleteApplicationReferenceDataSource",
+        &json!({
+            "ApplicationName": application,
+            "CurrentApplicationVersionId": version,
+            "ReferenceId": reference_id,
+        }),
+    )
+    .await
+}
+
+/// The whole sentence this API answers a delete that names a reference data source the
+/// application does not carry with. It is FIXED text with no variable part: the model states
+/// no message text for the error
+/// (`smithy_query(query="operation",operation="DeleteApplicationReferenceDataSource")`), and
+/// what AWS returns for that class states a fact about the application's configuration — it
+/// quotes neither the requested `ReferenceId`, nor the application name, nor the version id.
+const NO_SUCH_REFERENCE: &str = "There are no References Associated with the Application that \
+                                 you would like to Delete.";
+
+/// The property group a case stores beside the reference data, so a refused delete can be
+/// shown to leave the rest of the configuration exactly as it was.
+fn property_groups() -> Value {
+    json!([{"PropertyGroupId": "reference-group", "PropertyMap": {"lookup": "enabled"}}])
+}
+
+/// The `ReferenceDataSourceDescriptions` an application's stored configuration reports, as a
+/// JSON value (`Null` when it holds none).
+fn stored_references(detail: &Value) -> Value {
+    detail["ApplicationConfigurationDescription"]["SqlApplicationConfigurationDescription"]
+        ["ReferenceDataSourceDescriptions"]
+        .clone()
+}
+
+/// The `ReferenceId` of each description in a `ReferenceDataSourceDescriptions` list, in the
+/// order reported.
+fn reference_ids(descriptions: &Value) -> Vec<String> {
+    descriptions
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|described| {
+                    described["ReferenceId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Store an application under `name` whose SQL configuration carries `sources` as its
+/// reference data and a property group beside it, and answer the `ReferenceId` the service
+/// assigned each source.
+///
+/// The application is created through the real create path on the runtime this API still
+/// creates applications on, and its stored `RuntimeEnvironment` is then re-stamped to
+/// `runtime` — which is what an application created before the SQL family was retired looks
+/// like, and what every reader of this application then sees.
+async fn application_with_references(
+    engine: &Arc<engine::InMemoryEngine>,
+    router: &MultiServiceRouter,
+    name: &str,
+    runtime: &str,
+    sources: &[Value],
+) -> Vec<String> {
+    let mut body = create_body(name, "FLINK-1_20");
+    body["ApplicationConfiguration"] = json!({
+        "SqlApplicationConfiguration": {"ReferenceDataSources": sources},
+        "EnvironmentProperties": {"PropertyGroups": property_groups()},
+    });
+    let (status, created) = call(router, "CreateApplication", &body).await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: CreateApplication got {status} {created}"
+    );
+    if runtime != "FLINK-1_20" {
+        let store = state::service_state(&**engine).expect("the service holds state");
+        let mut guard = store.lock();
+        let application = guard
+            .applications
+            .get_mut(name)
+            .unwrap_or_else(|| panic!("case {name:?}: the application was just created"));
+        application.runtime_environment = runtime.to_string();
+    }
+    let ids = reference_ids(&stored_references(&describe(router, name).await));
+    assert_eq!(
+        ids.len(),
+        sources.len(),
+        "case {name:?}: expected one ReferenceId per configured source, got {ids:?}"
+    );
+    ids
+}
+
+/// `DeleteApplicationReferenceDataSource` naming an id the application's current
+/// configuration does not carry is refused with HTTP 400 `InvalidArgumentException` and the
+/// FIXED sentence AWS states for that class — which quotes nothing from the request — and
+/// writes nothing: the version, the reference tables and the property groups all stay as
+/// they were.
+///
+/// The rows span the `Id` space the model admits (len 1..50, `^[a-zA-Z0-9_.-]+$`) on an
+/// application that carries NO reference data at all, and the same ids on an application that
+/// carries a table under another id — so the refusal is about the id not being configured
+/// rather than about the application being empty — crossed with both runtime families, since
+/// the fact the sentence states is about the configuration rather than about the runtime.
+/// The id a DIFFERENT application holds its table under is a row too.
+#[tokio::test]
+async fn deleting_a_reference_data_source_the_application_does_not_carry_is_refused() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(Arc::clone(&engine));
+
+    // An application carrying no reference data at all…
+    let empty = "no-references-app";
+    let mut body = create_body(empty, "FLINK-1_20");
+    body["ApplicationConfiguration"] =
+        json!({"EnvironmentProperties": {"PropertyGroups": property_groups()}});
+    let (status, created) = call(&router, "CreateApplication", &body).await;
+    assert_eq!(status, 200, "CreateApplication got {status} {created}");
+
+    // …and a SQL-based one that does carry every reference form, under ids only it holds.
+    let sql = "has.references_sql-app";
+    let sources: Vec<Value> = reference_data_sources()
+        .into_iter()
+        .map(|(_, source)| source)
+        .collect();
+    let configured = application_with_references(&engine, &router, sql, "SQL-1_0", &sources).await;
+    let elsewhere = configured
+        .first()
+        .cloned()
+        .expect("the SQL application carries at least one reference");
+
+    let longest = "r".repeat(50);
+    let mut cases: Vec<(&str, Vec<String>, String)> = Vec::new();
+    for reference_id in ["1", "1.1", "r_1-2.3", "7", longest.as_str()] {
+        cases.push((empty, Vec::new(), reference_id.to_string()));
+        cases.push((sql, configured.clone(), reference_id.to_string()));
+    }
+    cases.push((empty, Vec::new(), elsewhere.clone()));
+
+    for (application, still_configured, reference_id) in cases {
+        assert!(
+            !still_configured.contains(&reference_id),
+            "case {reference_id:?}: the ids a case deletes are not this application's own"
+        );
+        let case = format!("{application}/{reference_id}");
+        let before = describe(&router, application).await;
+        let (status, refused) = delete_reference(&router, application, 1, &reference_id).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 for an unconfigured reference, got {status} \
+             {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidArgumentException",
+            "case {case:?}: expected InvalidArgumentException, got {refused}"
+        );
+        let message = error_message(&refused);
+        assert_eq!(
+            message, NO_SUCH_REFERENCE,
+            "case {case:?}: expected the no-such-reference sentence, got {message:?}"
+        );
+        assert!(
+            !message.contains(&reference_id) && !message.contains(application),
+            "case {case:?}: the refusal quotes nothing from the request, got {message:?}"
+        );
+
+        let after = describe(&router, application).await;
+        assert_eq!(
+            after["ApplicationVersionId"].as_i64(),
+            Some(1),
+            "case {case:?}: a refused delete must not version the application, got {after}"
+        );
+        assert_eq!(
+            reference_ids(&stored_references(&after)),
+            still_configured,
+            "case {case:?}: a refused delete must leave the configured references, got {after}"
+        );
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused delete leaves the whole application as it was, got {after}"
+        );
+    }
+}
+
+/// A `CurrentApplicationVersionId` that is not the version the application is on is refused
+/// for a reference-data delete with the modelled `ConcurrentModificationException`, and
+/// writes nothing — the version check comes BEFORE the id is looked for, so a stale address
+/// is refused as stale whether or not the id names a configured table.
+///
+/// The rows span the stale values a caller can send inside the modelled range
+/// (`ApplicationVersionId` 1..999999999): the version after the current one, a version far
+/// ahead, the published upper bound, and — once a delete has been accepted — the version that
+/// has just been CONSUMED.
+#[tokio::test]
+async fn a_stale_application_version_is_refused_for_a_reference_data_source_delete() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(Arc::clone(&engine));
+    let name = "reference-version-app";
+    let sources: Vec<Value> = reference_data_sources()
+        .into_iter()
+        .map(|(_, source)| source)
+        .collect();
+    let configured = application_with_references(&engine, &router, name, "SQL-1_0", &sources).await;
+    let before = describe(&router, name).await;
+
+    for stale in [2_i64, 7, 999_999_999] {
+        for reference_id in [configured[0].as_str(), "not-configured"] {
+            let case = format!("{stale}/{reference_id}");
+            let (status, refused) = delete_reference(&router, name, stale, reference_id).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected a stale version to be refused, got {status} {refused}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ConcurrentModificationException",
+                "case {case:?}: expected ConcurrentModificationException, got {refused}"
+            );
+            assert_eq!(
+                error_message(&refused),
+                "The provided application version ID does not match the most recent version \
+                 for the application.",
+                "case {case:?}: expected the stale-version sentence, got {refused}"
+            );
+        }
+        let after = describe(&router, name).await;
+        assert_eq!(
+            after, before,
+            "case {stale}: a refused delete must leave the application as it was, got {after}"
+        );
+    }
+
+    // The version in force is accepted, and replaying that now-consumed version is refused
+    // like any other stale one.
+    let (status, deleted) = delete_reference(&router, name, 1, &configured[0]).await;
+    assert_eq!(
+        status, 200,
+        "case current: expected the reference to be deleted, got {status} {deleted}"
+    );
+    let (status, refused) = delete_reference(&router, name, 1, &configured[1]).await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (400, "ConcurrentModificationException"),
+        "case consumed: expected a consumed version to be refused, got {status} {refused}"
+    );
+}
+
+/// A reference-data delete against a name no application is stored under is the modelled
+/// `ResourceNotFoundException`, whatever version or id it names.
+///
+/// The names span the `ApplicationName` space (len 1..128, `^[a-zA-Z0-9_.-]+$`), with one
+/// application stored beside them so the miss is about the name rather than about an empty
+/// store.
+#[tokio::test]
+async fn a_reference_data_delete_on_an_unstored_application_is_a_lookup_miss() {
+    let router = router();
+    create(&router, "reference-miss-stored", "FLINK-1_20").await;
+
+    let longest = "n".repeat(128);
+    for name in ["a", "absent-app", "Absent.App_1", longest.as_str()] {
+        let (status, refused) = delete_reference(&router, name, 1, "1.1").await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected HTTP 400 for an unstored application, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ResourceNotFoundException",
+            "case {name:?}: expected ResourceNotFoundException, got {refused}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            format!("Application '{name}' does not exist."),
+            "case {name:?}: expected the lookup-miss sentence, got {refused}"
+        );
+    }
+}
+
+/// An accepted `DeleteApplicationReferenceDataSource` drops exactly the table the id names,
+/// leaves the others configured, answers the application's ARN and its NEW version, and moves
+/// the application on to that version; the same id is then no longer there to delete.
+///
+/// The id deleted is the MIDDLE of the configured ones, so the assertion is about the id
+/// rather than about a position, and the delete is read back through `DescribeApplication`.
+#[tokio::test]
+async fn an_accepted_delete_drops_one_reference_data_source_and_versions_the_application() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(Arc::clone(&engine));
+    let name = "reference-delete-app";
+    let sources: Vec<Value> = reference_data_sources()
+        .into_iter()
+        .map(|(_, source)| source)
+        .collect();
+    let configured = application_with_references(&engine, &router, name, "SQL-1_0", &sources).await;
+    let deleted = configured[configured.len() / 2].clone();
+
+    let (status, answered) = delete_reference(&router, name, 1, &deleted).await;
+    assert_eq!(
+        status, 200,
+        "case {deleted:?}: expected the reference to be deleted, got {status} {answered}"
+    );
+    assert_eq!(
+        answered["ApplicationARN"].as_str(),
+        Some(application_arn(name).as_str()),
+        "case {deleted:?}: expected the application's own ARN, got {answered}"
+    );
+    assert_eq!(
+        answered["ApplicationVersionId"].as_i64(),
+        Some(2),
+        "case {deleted:?}: a configuration update results in a new version, got {answered}"
+    );
+
+    let remaining: Vec<String> = configured
+        .iter()
+        .filter(|id| **id != deleted)
+        .cloned()
+        .collect();
+    let described = describe(&router, name).await;
+    assert_eq!(
+        reference_ids(&stored_references(&described)),
+        remaining,
+        "case {deleted:?}: expected the other tables to stay configured, got {described}"
+    );
+    assert_eq!(
+        described["ApplicationVersionId"].as_i64(),
+        Some(2),
+        "case {deleted:?}: expected the new version, got {described}"
+    );
+    assert_eq!(
+        described["ApplicationConfigurationDescription"]["EnvironmentPropertyDescriptions"]
+            ["PropertyGroupDescriptions"],
+        property_groups(),
+        "case {deleted:?}: a delete touches no other configuration, got {described}"
+    );
+
+    // The id is gone, so deleting it again names no configuration to delete.
+    let (status, refused) = delete_reference(&router, name, 2, &deleted).await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (400, "InvalidArgumentException"),
+        "case {deleted:?}: expected a second delete to be refused, got {status} {refused}"
+    );
+    assert_eq!(
+        error_message(&refused),
+        NO_SUCH_REFERENCE,
+        "case {deleted:?}: expected the no-such-reference sentence, got {refused}"
     );
     let after = describe(&router, name).await;
     assert_eq!(

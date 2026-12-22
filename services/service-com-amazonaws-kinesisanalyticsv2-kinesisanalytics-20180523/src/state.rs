@@ -1429,6 +1429,50 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
         Some((version_id, descriptions.clone()))
     }
 
+    /// Drop the reference data source `application` carries under `reference_id` and move the
+    /// application on to a new version; answers that version and the descriptions that
+    /// REMAIN.
+    ///
+    /// The sibling of [`Self::remove_output`] for the in-application table a SQL
+    /// configuration reads its reference data into: one writer per configuration list, so the
+    /// version advance and the retention of the superseded version happen the same way for
+    /// each of them.
+    ///
+    /// `None` when no application is stored under that name, or when the one stored carries
+    /// no reference data source under that id — so nothing is written and no version is
+    /// consumed for a request naming a table that was never configured.
+    pub fn remove_reference_data_source(
+        &mut self,
+        application: &str,
+        reference_id: &str,
+        now: DateTime,
+    ) -> Option<(i64, Vec<ReferenceDataSourceDescription>)> {
+        let app = self.applications.get(application)?;
+        let described = app
+            .configuration
+            .as_ref()?
+            .sql_application_configuration_description
+            .as_ref()?
+            .reference_data_source_descriptions
+            .as_ref()?;
+        let position = described
+            .iter()
+            .position(|source| source.reference_id == reference_id)?;
+        let superseded = app.detail();
+        let version_id = self.advance_version(application, now, superseded)?;
+        let descriptions = self
+            .applications
+            .get_mut(application)?
+            .configuration
+            .as_mut()?
+            .sql_application_configuration_description
+            .as_mut()?
+            .reference_data_source_descriptions
+            .as_mut()?;
+        descriptions.remove(position);
+        Some((version_id, descriptions.clone()))
+    }
+
     /// The description of the members a request actually supplied, before the service
     /// defaults complete it.
     fn describe_supplied_configuration(
@@ -2075,6 +2119,20 @@ pub fn too_many_outputs_message(application: &str) -> String {
 pub const MISSING_OUTPUT_MESSAGE: &str =
     "There are no outputs associated with the application that you would like to delete";
 
+/// How this service words a delete that names a reference data source the application's
+/// current version does not carry: the WHOLE fixed sentence for that error class, which has
+/// no variable part — it quotes neither the requested `ReferenceId`, nor the application
+/// name, nor the version id, so every such refusal is one constant string.
+///
+/// The sibling of [`MISSING_OUTPUT_MESSAGE`] for the in-application reference table: a
+/// reference data source is addressed by the id the service assigned it, so this is what
+/// `DeleteApplicationReferenceDataSource` answers for an id the stored configuration does
+/// not hold — including on an application that carries no SQL configuration at all, which
+/// holds no reference data source under any id either. AWS words this one in Title Case and
+/// ends it in a full stop, which is why it is not spelled like the sentence above.
+pub const MISSING_REFERENCE_MESSAGE: &str =
+    "There are no References Associated with the Application that you would like to Delete.";
+
 /// How this service words a SQL configuration offered to an application that runs no SQL.
 ///
 /// One sentence for every operation that extends a SQL application's configuration — the
@@ -2368,23 +2426,35 @@ pub const VERSION_ID_MEMBER: &str = "application version ID";
 /// See [`VERSION_ID_MEMBER`].
 pub const CONDITIONAL_TOKEN_MEMBER: &str = "ConditionalToken";
 
-/// What AWS answers a caller that names neither of the two members a change is made
-/// against, as both members' docs state the requirement ("You must provide the
-/// CurrentApplicationVersionId or the ConditionalToken").
-pub const VERSION_OR_TOKEN_REQUIRED: &str =
-    "You must provide the CurrentApplicationVersionId or the ConditionalToken.";
-
-/// What AWS answers a change made against an application whose version a `ConditionalToken`
-/// does not address, so the version ID is the only member that addresses it: the runtime the
-/// application runs on.
+/// How this service words a change that addresses no version of an application at all: the
+/// parameter — or parameters, as alternatives — one of which would have addressed it, and
+/// the `RuntimeEnvironment` of the application whose rule decides which those are.
 ///
-/// Read off the STORED application rather than off the request, because what decides the
-/// requirement is the application the change is made against.
-pub fn version_id_required_message(runtime: &str) -> String {
+/// ONE sentence for every such refusal, whatever the runtime and whichever operation is
+/// refused: what varies is only the parameters it names and the runtime they are required
+/// for. The runtime is read off the STORED application rather than off the request, because
+/// what decides the requirement is the application the change is made against.
+pub fn version_address_required_message(parameters: &str, runtime: &str) -> String {
     format!(
-        "CurrentApplicationVersionId parameter should be provided for application with \
+        "{parameters} parameter should be provided for application with \
          RuntimeEnvironment: {runtime}"
     )
+}
+
+/// The two parameters a change can address a version by, spelled as the model spells the
+/// members that carry them
+/// (`smithy_query(query="operation",operation="UpdateApplication")`), for
+/// [`version_address_required_message`].
+pub const VERSION_ID_PARAMETER: &str = "CurrentApplicationVersionId";
+/// See [`VERSION_ID_PARAMETER`].
+pub const CONDITIONAL_TOKEN_PARAMETER: &str = "ConditionalToken";
+
+/// The parameters [`version_address_required_message`] names for an application either
+/// member addresses a version of: alternatives, joined by "or" in the order the two members'
+/// docs state them ("You must provide the CurrentApplicationVersionId or the
+/// ConditionalToken").
+fn version_or_token_parameters() -> String {
+    format!("{VERSION_ID_PARAMETER} or {CONDITIONAL_TOKEN_PARAMETER}")
 }
 
 /// Why the version a change is addressed to is refused.
@@ -2425,12 +2495,12 @@ pub fn addressed_version_refusal(
     // every operation of this service that is made against a named version.
     if supplied_version_id.is_none() && is_notebook_runtime(runtime_environment) {
         return Some(AddressedVersionRefusal::NotAddressed(
-            version_id_required_message(runtime_environment),
+            version_address_required_message(VERSION_ID_PARAMETER, runtime_environment),
         ));
     }
     match (supplied_version_id, supplied_token) {
         (None, None) => Some(AddressedVersionRefusal::NotAddressed(
-            VERSION_OR_TOKEN_REQUIRED.to_string(),
+            version_address_required_message(&version_or_token_parameters(), runtime_environment),
         )),
         (Some(supplied), _) if supplied != version_in_force => Some(
             AddressedVersionRefusal::Stale(stale_version_message(VERSION_ID_MEMBER)),

@@ -490,7 +490,8 @@ async fn a_change_not_addressed_to_the_version_in_force_is_refused_and_writes_no
             json!({}),
             400,
             "InvalidArgumentException",
-            "You must provide the CurrentApplicationVersionId or the ConditionalToken."
+            "CurrentApplicationVersionId or ConditionalToken parameter should be provided \
+             for application with RuntimeEnvironment: FLINK-1_20"
                 .to_string(),
         ),
     ];
@@ -547,16 +548,27 @@ async fn a_change_not_addressed_to_the_version_in_force_is_refused_and_writes_no
 /// change that names no version ID is refused naming the runtime the application runs on,
 /// whether or not it carried the token in force, and nothing is written.
 ///
+/// Both refusals are ONE sentence, differing only in the parameters they name and in the
+/// `RuntimeEnvironment` they name them for, which is read off the STORED application: a
+/// notebook's names `CurrentApplicationVersionId` alone, every other runtime family's names
+/// either member as alternatives.
+///
 /// The rows span the class the rule covers: both of the operations that share the
 /// version-addressing rule plus `UpdateApplication`, the Zeppelin runtime this API creates a
-/// notebook on against a streaming runtime, and both ways of naming no version ID (nothing at
-/// all, and the token in force). The streaming rows are the control: there the token DOES
-/// address the version, and a request naming neither member is refused with the either-or
-/// sentence instead.
+/// notebook on against SEVERAL generations of the streaming runtime — so the runtime in the
+/// sentence is proven to come from the application rather than from the sentence — and both
+/// ways of naming no version ID (nothing at all, and the token in force). The streaming rows
+/// are the control: there the token DOES address the version, and a request naming neither
+/// member is refused naming both parameters instead.
 #[tokio::test]
 async fn a_notebook_change_that_names_no_version_id_is_refused() {
-    // (runtime, what the refusal names the application's runtime as)
-    let applications = [("ZEPPELIN-FLINK-3_0", true), ("FLINK-1_20", false)];
+    // (runtime, whether the notebook's version-ID-only rule applies to it)
+    let applications = [
+        ("ZEPPELIN-FLINK-3_0", true),
+        ("FLINK-1_18", false),
+        ("FLINK-1_20", false),
+        ("FLINK-2_3", false),
+    ];
     for (runtime, is_notebook) in applications {
         for address in ["nothing", "the token in force"] {
             for (operation, request) in [
@@ -611,15 +623,18 @@ async fn a_notebook_change_that_names_no_version_id_is_refused() {
                     continue;
                 }
 
-                let expected_message = if is_notebook {
-                    format!(
-                        "CurrentApplicationVersionId parameter should be provided for \
-                         application with RuntimeEnvironment: {runtime}"
-                    )
+                // One sentence for both, differing only in the parameters it names: a
+                // notebook's version is addressed by `CurrentApplicationVersionId` alone,
+                // while every other runtime family admits either member.
+                let parameters = if is_notebook {
+                    "CurrentApplicationVersionId"
                 } else {
-                    "You must provide the CurrentApplicationVersionId or the ConditionalToken."
-                        .to_string()
+                    "CurrentApplicationVersionId or ConditionalToken"
                 };
+                let expected_message = format!(
+                    "{parameters} parameter should be provided for application with \
+                     RuntimeEnvironment: {runtime}"
+                );
                 assert_eq!(
                     (status, error_code(&answered).as_str()),
                     (400, "InvalidArgumentException"),
