@@ -18,14 +18,43 @@ pub struct BatchGetThreatsInput {
     pub agent_space_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#BatchGetThreatsOutput")]
+/// `BatchGetThreatsOutput`, with its schema and serializer written out instead of derived,
+/// for the two reasons
+/// [`BatchGetThreatModelJobsOutput`](super::BatchGetThreatModelJobsOutput) states:
+///
+/// 1. BOTH PARTITION LISTS, ALWAYS. A batch read answers every requested id in exactly one
+///    of `threats` and `notFound`, so a caller iterates both unconditionally and a strict
+///    deserializer faults on an absent one. The two fields are therefore plain `Vec`s, not
+///    `Option`s: there is no state of this response in which a list is absent, so none can
+///    be omitted.
+/// 2. THE ELEMENT'S WIRE FORM. A `Threat` carries `@timestampFormat("date-time")` members,
+///    so it is written against the hand-written [`Threat::SCHEMA`] below rather than through
+///    the derive, which would render them as epoch numbers.
 #[derive(Debug, Clone, Default)]
 pub struct BatchGetThreatsOutput {
-    pub threats: Option<Vec<Threat>>,
-    pub not_found: Option<Vec<String>>,
+    pub threats: Vec<Threat>,
+    pub not_found: Vec<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#Threat")]
+sa_schema_and_codec!(
+    BatchGetThreatsOutput,
+    BATCH_GET_THREATS_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#BatchGetThreatsOutput",
+    "com.amazonaws.securityagent",
+    "BatchGetThreatsOutput",
+    modelled: [
+        (M_THREATS, threats, "threats", 0, req, list_of_struct(Threat)),
+        (M_NOT_FOUND, not_found, "notFound", 1, req, list_of_string),
+    ],
+    recorded: [],
+);
+
+/// `Threat`, with its schema and serializer written out instead of derived, for the reason
+/// [`ThreatModelJob`](super::ThreatModelJob) carries: `createdAt`/`updatedAt` are
+/// `@timestampFormat("date-time")` members the derive would render as epoch numbers
+/// (`smithy_query(query="shape",shape="Threat",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
+/// The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct Threat {
     pub threat_id: Option<String>,
@@ -50,4 +79,36 @@ pub struct Threat {
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+sa_schema_and_codec!(
+    Threat,
+    THREAT_SCHEMA,
+    "com.amazonaws.securityagent#Threat",
+    "com.amazonaws.securityagent",
+    "Threat",
+    modelled: [
+        (M_THREAT_ID, threat_id, "threatId", 0, opt, string),
+        (M_THREAT_JOB_ID, threat_job_id, "threatJobId", 1, opt, string),
+        (M_TITLE, title, "title", 2, opt, string),
+        (M_STATEMENT, statement, "statement", 3, opt, string),
+        (M_SEVERITY, severity, "severity", 4, opt, string),
+        (M_STATUS, status, "status", 5, opt, string),
+        (M_COMMENTS, comments, "comments", 6, opt, string),
+        (M_THREAT_SOURCE, threat_source, "threatSource", 7, opt, string),
+        (M_PREREQUISITES, prerequisites, "prerequisites", 8, opt, string),
+        (M_THREAT_ACTION, threat_action, "threatAction", 9, opt, string),
+        (M_THREAT_IMPACT, threat_impact, "threatImpact", 10, opt, string),
+        (M_IMPACTED_GOAL, impacted_goal, "impactedGoal", 11, opt, list_of_string),
+        (M_IMPACTED_ASSETS, impacted_assets, "impactedAssets", 12, opt, list_of_string),
+        (M_ANCHOR, anchor, "anchor", 13, opt, struct_of(ThreatAnchorShape)),
+        (M_EVIDENCE, evidence, "evidence", 14, opt, list_of_struct(ThreatEvidenceShape)),
+        (M_STRIDE, stride, "stride", 15, opt, list_of_string),
+        (M_RECOMMENDATION, recommendation, "recommendation", 16, opt, string),
+        (M_CREATED_BY, created_by, "createdBy", 17, opt, string),
+        (M_UPDATED_BY, updated_by, "updatedBy", 18, opt, string),
+        (M_CREATED_AT, created_at, "createdAt", 19, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 20, opt, date_time),
+    ],
+    recorded: [],
+);
 

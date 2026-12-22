@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateThreat
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateThreat`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateThreat::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates a threat under a threat model job: the record this handler persists is the one
+//! every later read of that threat is answered from.
 //!
 //! ## Shape of an operation
 //!
@@ -110,12 +103,30 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `CreateThreatError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#CreateThreat")]
+// here — hence the `CreateThreatError` alias below.
+//
+// `CreateThreat` lists no errors of its own, so the four service-wide shapes this handler
+// needs are widened in with `extra_errors`: `ValidationException` (HTTP 400, carrying the
+// `fieldList` a real client reads), `ResourceNotFoundException` (HTTP 404) for an
+// `agentSpaceId` or a `threatJobId` that resolves to nothing — the same shape every
+// operation of an agent space and of a threat model job answers for one —
+// `ServiceQuotaExceededException` (HTTP 402) past the job's threat quota, and
+// `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#CreateThreat",
+    extra_errors = [
+        "InternalServerException",
+        "ResourceNotFoundException",
+        "ServiceQuotaExceededException",
+        "ValidationException"
+    ]
+)]
 #[derive(Debug)]
 pub enum CreateThreatErrorModeled {
+    InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -169,18 +180,170 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateThreat` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateThreatErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateThreat"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateThreatErrorModeled::InternalServerException(InternalServerException {
+                message: "the threat store is unavailable".to_string(),
+            })
+        })?;
+
+        // Both ids are `@required` but carry no `@length` in the model, so an empty one
+        // reaches the handler. It names no resource and never could, so it is a bad
+        // request rather than a missing resource — the same split every operation of this
+        // service that looks an id up applies.
+        if input.agent_space_id.is_empty() {
+            return Err(refused("agentSpaceId", "member must not be empty"));
+        }
+        if input.threat_job_id.is_empty() {
+            return Err(refused("threatJobId", "member must not be empty"));
+        }
+        // `severity` and `stride` are modelled as enums and the centralized validating walk
+        // refuses a value outside either value set BEFORE this handler runs, so reaching
+        // here means every modelled constraint already holds and nothing restates them.
+        // The lists carry no `@length` in the model, though, and every entry is kept on the
+        // stored record and reported on each later read, so a list past the ceiling is
+        // refused naming the member instead of stored (see
+        // `crate::state::threat_list_violation`).
+        for (path, entries) in [
+            ("stride", input.stride.as_ref().map_or(0, Vec::len)),
+            ("impactedGoal", input.impacted_goal.as_ref().map_or(0, Vec::len)),
+            (
+                "impactedAssets",
+                input.impacted_assets.as_ref().map_or(0, Vec::len),
+            ),
+            ("evidence", input.evidence.as_ref().map_or(0, Vec::len)),
+        ] {
+            if let Some(violation) = crate::state::threat_list_violation(entries) {
+                return Err(refused(path, &violation));
+            }
+        }
+
+        let mut state = state.lock();
+
+        // A threat is created UNDER a threat model job OF an agent space, so both have to
+        // resolve: the service's `ResourceNotFoundException` (HTTP 404) with the sentence
+        // each class states, and nothing written to the store.
+        if !state.agent_spaces.contains_key(&input.agent_space_id) {
+            return Err(CreateThreatErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::AGENT_SPACE_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        }
+        if state
+            .threat_model_job_in(&input.agent_space_id, &input.threat_job_id)
+            .is_none()
+        {
+            return Err(CreateThreatErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::THREAT_MODEL_JOB_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // Every threat is a stored record carrying the statement, the evidence and the
+        // asset lists it was written with, and a create never removes one, so how many ONE
+        // job can accumulate is bounded: past the quota this operation answers the service's
+        // own `ServiceQuotaExceededException` (HTTP 402) instead of growing the store
+        // without end.
+        if state.threat_count(&input.threat_job_id)
+            >= crate::state::MAX_THREATS_PER_THREAT_MODEL_JOB
+        {
+            return Err(CreateThreatErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "The request would exceed the maximum number of threats ({}) for \
+                         this threat model job",
+                        crate::state::MAX_THREATS_PER_THREAT_MODEL_JOB
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // A fresh identity per call, taken while the store is locked, so two creates
+        // carrying the same statement under one job are two distinct threats and neither
+        // overwrites the other. `createdAt` and `updatedAt` are the same instant on a
+        // record nothing has updated yet.
+        let now = ::std::time::SystemTime::now();
+        let record = crate::state::ThreatRecord {
+            threat_id: state.mint_threat_id(),
+            agent_space_id: input.agent_space_id,
+            threat_job_id: input.threat_job_id,
+            title: input.title,
+            statement: input.statement,
+            severity: input.severity,
+            // The status of a threat nothing has resolved or dismissed yet; the create
+            // takes no status member, so it is the service's to assign.
+            status: crate::state::THREAT_STATUS_OPEN.to_string(),
+            comments: input.comments,
+            stride: input.stride,
+            threat_source: input.threat_source,
+            prerequisites: input.prerequisites,
+            threat_action: input.threat_action,
+            threat_impact: input.threat_impact,
+            impacted_goal: input.impacted_goal,
+            impacted_assets: input.impacted_assets,
+            anchor: input.anchor,
+            evidence: input.evidence,
+            recommendation: input.recommendation,
+            // This operation IS the customer writing a threat of their own, so the actor
+            // that created it — and, on a record nothing has updated yet, the one that last
+            // wrote it — is the customer rather than the agent.
+            created_by: crate::state::THREAT_ACTOR_CUSTOMER.to_string(),
+            updated_by: crate::state::THREAT_ACTOR_CUSTOMER.to_string(),
+            created_at: now,
+            updated_at: now,
+        };
+
+        // The response is projected from the record that was just persisted, through the
+        // SAME projection `BatchGetThreats` answers from — so what the caller is told is
+        // exactly what a later read of the store reports, member for member.
+        let projected = record.modelled();
+        let output = CreateThreatOutput {
+            threat_id: record.threat_id.clone(),
+            threat_job_id: record.threat_job_id.clone(),
+            title: projected.title,
+            statement: projected.statement,
+            severity: projected.severity,
+            status: projected.status,
+            comments: projected.comments,
+            stride: projected.stride,
+            threat_source: projected.threat_source,
+            prerequisites: projected.prerequisites,
+            threat_action: projected.threat_action,
+            threat_impact: projected.threat_impact,
+            impacted_goal: projected.impacted_goal,
+            impacted_assets: projected.impacted_assets,
+            anchor: projected.anchor,
+            evidence: projected.evidence,
+            recommendation: projected.recommendation,
+            created_by: projected.created_by,
+            updated_by: projected.updated_by,
+            created_at: projected.created_at,
+            updated_at: projected.updated_at,
+        };
+        state.threats.insert(record.threat_id.clone(), record);
+
+        Ok(output)
     }
+}
+
+/// The operation's `ValidationException` (HTTP 400) for a member whose value the service
+/// cannot accept, naming the member and the constraint it failed — the form every
+/// client-input refusal of this service takes.
+fn refused(path: &str, violation: &str) -> CreateThreatError {
+    CreateThreatErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "1 validation error detected: value for '{path}' failed to satisfy \
+             constraint: {violation}"
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: path.to_string(),
+            message: violation.to_string(),
+        }]),
+    })
+    .into()
 }

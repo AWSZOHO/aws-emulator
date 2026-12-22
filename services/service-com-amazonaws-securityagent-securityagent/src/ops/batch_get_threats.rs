@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetThreats
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetThreats`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetThreats::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads back the threats an agent space holds: every requested id is answered from the
+//! record `CreateThreat` persisted, or reported as one the store does not hold.
 //!
 //! ## Shape of an operation
 //!
@@ -72,12 +65,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `BatchGetThreatsError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#BatchGetThreats")]
+// here — hence the `BatchGetThreatsError` alias below.
+//
+// `BatchGetThreats` lists no errors of its own, and an id it cannot resolve is part of the
+// ANSWER (`notFound`) rather than a failure of the call, so the one service-wide shape this
+// handler needs is `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#BatchGetThreats",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum BatchGetThreatsErrorModeled {
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -131,18 +130,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetThreats` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetThreatsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetThreats"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchGetThreatsErrorModeled::InternalServerException(InternalServerException {
+                message: "the threat store is unavailable".to_string(),
+            })
+        })?;
+        let state = state.lock();
+
+        let mut threats = Vec::new();
+        let mut not_found = Vec::new();
+        // Each requested id is answered once, in the order it was asked for: a repeat of an
+        // id already answered adds no second entry to either list.
+        let mut answered = ::std::collections::BTreeSet::new();
+        for threat_id in &input.threat_ids {
+            if !answered.insert(threat_id.clone()) {
+                continue;
+            }
+            // A threat is reachable only through the agent space whose job holds it, so an
+            // id of ANOTHER space resolves to nothing here and is answered exactly as an id
+            // nothing created is.
+            match state.threat_in(&input.agent_space_id, threat_id) {
+                // The stored record's own projection, never the request's text, so the read
+                // reports what the create left on it and what any later write changed.
+                Some(record) => threats.push(record.modelled()),
+                // An unknown id is part of the answer, not a failure of the call: the
+                // operation models no error for it and reports it in `notFound`.
+                None => not_found.push(threat_id.clone()),
+            }
+        }
+
+        // Both lists always, even when empty: every requested id lands in exactly one of
+        // them, so a caller iterates both unconditionally instead of distinguishing an
+        // absent member from an empty one.
+        Ok(BatchGetThreatsOutput {
+            threats,
+            not_found,
+        })
     }
 }

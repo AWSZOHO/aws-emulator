@@ -55,6 +55,11 @@
 //! model job operation implemented after them — read back THAT record, including the
 //! terminal status the clock owes the job, rather than a second copy of it.
 //!
+//! The threats created under those jobs sit beside them, keyed by their own id and carrying
+//! the ids of the job and the space they belong to, so `CreateThreat` writes one record and
+//! `BatchGetThreats` — and every threat operation implemented after them — read back THAT
+//! record rather than a second copy of it.
+//!
 //! The security requirement packs live here for the same reason:
 //! `CreateSecurityRequirementPack`, `GetSecurityRequirementPack`,
 //! `ListSecurityRequirementPacks` — and every pack operation implemented after them —
@@ -133,6 +138,13 @@ pub use threat_models::*;
 mod threat_model_jobs;
 
 pub use threat_model_jobs::*;
+
+/// The threats created under a stored threat model job, their record and the one
+/// projection every threat response is answered from. Re-exported, so a handler reaches
+/// them through this one module like every other resource of this service.
+mod threats;
+
+pub use threats::*;
 
 /// How a `resourceArn` names the resource whose tags the tagging API reads and writes.
 /// Re-exported, so a handler reaches it through this one module like every other
@@ -2144,6 +2156,10 @@ pub struct ComAmazonawsSecurityagentSecurityagentState {
     /// the same reason as [`Self::threat_models`]: one stable order for a read that walks
     /// the jobs of one threat model.
     pub threat_model_jobs: BTreeMap<String, ThreatModelJobRecord>,
+    /// Every stored threat, keyed by its `threatId`. A `BTreeMap` for the same reason as
+    /// [`Self::threat_model_jobs`]: one stable order for a read that walks the threats of
+    /// one threat model job and for a cursor to resume in.
+    pub threats: BTreeMap<String, ThreatRecord>,
     /// The ownership-verification challenge this account holds for each domain name it
     /// has registered, keyed by that name in its normalised form
     /// ([`normalized_domain_name`]).
@@ -2204,6 +2220,7 @@ impl Default for ComAmazonawsSecurityagentSecurityagentState {
             pentest_jobs: BTreeMap::new(),
             threat_models: BTreeMap::new(),
             threat_model_jobs: BTreeMap::new(),
+            threats: BTreeMap::new(),
             domain_verification_tokens: BTreeMap::new(),
             identifiers: IdentifierMint::default(),
         }
@@ -2848,6 +2865,31 @@ impl ComAmazonawsSecurityagentSecurityagentState {
         self.threat_model_jobs
             .get_mut(threat_model_job_id)
             .filter(|job| job.agent_space_id == agent_space_id)
+    }
+
+    /// Mint the `threatId` of a new threat; see [`Self::mint_threat_model_id`] for why the
+    /// draw and the form are these, and [`THREAT_ID_PREFIX`] for the class prefix that
+    /// tells a threat's id from the id of the job that holds it.
+    pub fn mint_threat_id(&mut self) -> String {
+        format!("{THREAT_ID_PREFIX}{}", self.identifiers.next_uuid())
+    }
+
+    /// How many threats the threat model job `threat_job_id` holds, i.e. how many count
+    /// against that job's threat quota ([`MAX_THREATS_PER_THREAT_MODEL_JOB`]).
+    pub fn threat_count(&self, threat_job_id: &str) -> usize {
+        self.threats
+            .values()
+            .filter(|threat| threat.threat_job_id == threat_job_id)
+            .count()
+    }
+
+    /// The threat `threat_id` names IN the agent space `agent_space_id`, or `None` when
+    /// that space holds no such threat — resolved exactly as [`Self::threat_model_in`]
+    /// resolves a threat model.
+    pub fn threat_in(&self, agent_space_id: &str, threat_id: &str) -> Option<&ThreatRecord> {
+        self.threats
+            .get(threat_id)
+            .filter(|threat| threat.agent_space_id == agent_space_id)
     }
 
     /// Settle every threat model job transition the clock has made due by `now`.
