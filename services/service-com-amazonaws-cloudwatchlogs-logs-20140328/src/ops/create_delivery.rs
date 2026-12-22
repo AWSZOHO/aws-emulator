@@ -551,10 +551,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.delivery_destination_type = delivery_destination_type;
         // "The list of record fields to be delivered to the destination, in order": stored as
         // given, and left absent when the request named no list at all, which is not the same
-        // as the empty list it may name.
-        record.record_fields = input.record_fields.clone();
-        record.field_delimiter = input.field_delimiter.clone();
-        record.s3_delivery_configuration = input.s3_delivery_configuration.clone();
+        // as the empty list it may name. What this create STATED is kept as the configuration
+        // of the delivery, beside the whole configuration resolved from it below.
+        record.configure(
+            input.record_fields.as_ref(),
+            input.field_delimiter.as_ref(),
+            input.s3_delivery_configuration.as_ref(),
+        );
         // Whatever the request left unstated is the DEFAULT the configuration template that
         // governs this delivery publishes, so the delivery this call reports is the
         // configuration it will deliver under rather than the subset of it the request filled

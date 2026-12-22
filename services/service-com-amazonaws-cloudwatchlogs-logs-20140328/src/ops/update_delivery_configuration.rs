@@ -344,15 +344,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The list of record fields to be delivered to the destination, in order" is stored
         // as given, so the empty list the member admits (`RecordFields` is `@length(min: 0)`)
         // is a list the caller named rather than the absence of one.
-        if let Some(record_fields) = input.record_fields.as_ref() {
-            delivery.record_fields = Some(record_fields.clone());
-        }
-        if let Some(field_delimiter) = input.field_delimiter.as_ref() {
-            delivery.field_delimiter = Some(field_delimiter.clone());
-        }
-        if let Some(s3_delivery_configuration) = input.s3_delivery_configuration.as_ref() {
-            delivery.s3_delivery_configuration = Some(s3_delivery_configuration.clone());
-        }
+        delivery.configure(
+            input.record_fields.as_ref(),
+            input.field_delimiter.as_ref(),
+            input.s3_delivery_configuration.as_ref(),
+        );
         // The delivery still delivers under a WHOLE configuration afterwards, so a member this
         // reconfiguration left unstated — including one inside the S3 object layout it
         // restated in part — takes its published default again rather than becoming

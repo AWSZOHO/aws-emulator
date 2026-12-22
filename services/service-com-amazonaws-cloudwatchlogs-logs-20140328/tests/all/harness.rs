@@ -752,6 +752,40 @@ pub async fn described_delivery_source(
         })
 }
 
+/// The members of the model's `Delivery` shape that are delivery SETTINGS — the ones a create
+/// or a reconfiguration states and the ones the service resolves a default for.
+pub const DELIVERY_SETTING_MEMBERS: [&str; 3] =
+    ["recordFields", "fieldDelimiter", "s3DeliveryConfiguration"];
+
+/// The settings of those that the service resolves from what the SENDING SERVICE publishes, so
+/// the per-resource read resolves them for every delivery while the account's listing carries
+/// them only for a delivery that configured them. The field delimiter is not one: it is
+/// assigned to the delivery itself when it is created, so every view reports the one it holds.
+pub const DELIVERY_PUBLISHED_SETTING_MEMBERS: [&str; 2] =
+    ["recordFields", "s3DeliveryConfiguration"];
+
+/// The `Delivery` the account's LISTING reports, given what a per-resource read of that same
+/// delivery reports (`read`) and the settings its create and reconfigurations have STATED
+/// (`stated`, which may carry members that are not settings — they are ignored).
+///
+/// The listing is the delivery's own stored record: it carries a PUBLISHED setting only for a
+/// delivery that configured it, as the delivery holds it, while the read resolves both for
+/// every delivery — so the listed rendering is the read with each unconfigured published
+/// setting dropped. Every suite that compares the two goes through this, so the rule is
+/// written once.
+pub fn delivery_as_listed(read: &Value, stated: &Value) -> Value {
+    let mut listed = read.clone();
+    let Some(members) = listed.as_object_mut() else {
+        panic!("a reported delivery is an object, got {read}");
+    };
+    for member in DELIVERY_PUBLISHED_SETTING_MEMBERS {
+        if stated.get(member).is_none() {
+            members.remove(member);
+        }
+    }
+    listed
+}
+
 /// A log group plus one stream, both created, with a retention in days when one is
 /// given. The whole of this target's core loop starts from this pair, so it lives here
 /// rather than once per suite.

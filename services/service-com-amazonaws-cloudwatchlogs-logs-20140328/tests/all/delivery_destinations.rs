@@ -10,7 +10,10 @@
 //! `deliveryDestinationType` from the vendor of the `destinationResourceArn` it configures
 //! (from the request only for the trace destination, the one kind that configures no
 //! resource), and reports the stored record; `GetDeliveryDestination` then reports that same
-//! record and refuses a name the account does not hold.
+//! record and refuses a name the account does not hold. A destination's TAG SET is not part of
+//! that record on the wire: a put assigns the tags it names to the resource and no view of the
+//! destination embeds them — they are read through `ListTagsForResource`, by the
+//! destination's ARN.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so what is
@@ -146,7 +149,8 @@ impl Case {
     }
 
     /// The `DeliveryDestination` the service must report for this case, through the put and
-    /// through every later read.
+    /// through every later read. A destination's tags are NOT part of it: they are read
+    /// through the tagging surface.
     fn expected(&self) -> Value {
         let mut expected = json!({
             "name": self.name,
@@ -165,9 +169,6 @@ impl Case {
             if let Some(role_arn) = self.role_arn {
                 expected["roleArn"] = json!(role_arn);
             }
-        }
-        if !self.tags.is_empty() {
-            expected["tags"] = tags_value(&self.tags);
         }
         expected
     }
@@ -212,6 +213,34 @@ async fn get(logs: &Logs, name: &str) -> Value {
     let body = json!({"name": name});
     let response = logs.ok(GET, &body).await;
     reported(GET, &body, &response)
+}
+
+/// The tags the tagging surface reports for the destination `name`, by the ARN this service
+/// derives for it — the one place a destination's tags are read.
+async fn listed_tags(logs: &Logs, name: &str) -> BTreeMap<String, String> {
+    let arn = delivery_destination_arn(REGION, name);
+    let response = logs
+        .ok("ListTagsForResource", &json!({"resourceArn": arn}))
+        .await;
+    response
+        .get("tags")
+        .and_then(Value::as_object)
+        .unwrap_or_else(|| panic!("case {name}: ListTagsForResource reports tags, got {response}"))
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                value.as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The tag set a case's `tags` must be read back as.
+fn expected_tags(tags: &[(&str, &str)]) -> BTreeMap<String, String> {
+    tags.iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
 }
 
 /// The corpus the reporting cases below read: one destination per vendor, per output format
@@ -275,6 +304,18 @@ async fn a_put_destination_is_reported_and_read_back() {
             read, expected,
             "case {:?}: expected the read-back to report {expected}, got {read}",
             case.label
+        );
+
+        // The tags the put named are the RESOURCE's, read through the tagging surface by the
+        // destination's ARN — so a destination whose views carry no tags still holds the ones
+        // it was created with.
+        let listed = listed_tags(&logs, &case.name).await;
+        assert_eq!(
+            listed,
+            expected_tags(&case.tags),
+            "case {:?}: expected the destination's tags to be read back as {:?}, got {listed:?}",
+            case.label,
+            expected_tags(&case.tags)
         );
 
         // Reporting is a READ: asking twice reports the same record.
@@ -417,8 +458,10 @@ async fn a_put_under_a_stored_name_replaces_its_parameters() {
     let logs = Logs::new();
     let name = "replaced-dest";
 
-    // (what this put names, what the read must then report)
-    let steps: Vec<(&str, Value, Value)> = vec![
+    // (what this put names, what the read must then report, the tags the resource must then
+    // carry — read through the tagging surface, since no view of the destination embeds them)
+    type Step = (&'static str, Value, Value, Vec<(&'static str, &'static str)>);
+    let steps: Vec<Step> = vec![
         (
             "created as an S3 destination with a format and tags",
             json!({
@@ -433,8 +476,8 @@ async fn a_put_under_a_stored_name_replaces_its_parameters() {
                 "deliveryDestinationType": "S3",
                 "deliveryDestinationConfiguration": {"destinationResourceArn": BUCKET_ARN},
                 "outputFormat": "json",
-                "tags": {"env": "prod", "team": "obs"},
             }),
+            vec![("env", "prod"), ("team", "obs")],
         ),
         (
             "replaced by a Firehose destination that names no format",
@@ -447,10 +490,10 @@ async fn a_put_under_a_stored_name_replaces_its_parameters() {
                 "arn": delivery_destination_arn(REGION, name),
                 "deliveryDestinationType": "FH",
                 "deliveryDestinationConfiguration": {"destinationResourceArn": FIREHOSE_ARN},
-                // The tag set is the resource's, not one of the delivery parameters: a put
-                // that names no tags leaves it as it was.
-                "tags": {"env": "prod", "team": "obs"},
             }),
+            // The tag set is the resource's, not one of the delivery parameters: a put
+            // that names no tags leaves it as it was.
+            vec![("env", "prod"), ("team", "obs")],
         ),
         (
             "replaced by a log-group destination with a new format and new tags",
@@ -466,8 +509,8 @@ async fn a_put_under_a_stored_name_replaces_its_parameters() {
                 "deliveryDestinationType": "CWL",
                 "deliveryDestinationConfiguration": {"destinationResourceArn": LOG_GROUP_ARN},
                 "outputFormat": "w3c",
-                "tags": {"env": "staging"},
             }),
+            vec![("env", "staging")],
         ),
         (
             "replaced by a trace destination, which configures no resource",
@@ -477,12 +520,12 @@ async fn a_put_under_a_stored_name_replaces_its_parameters() {
                 "arn": delivery_destination_arn(REGION, name),
                 "deliveryDestinationType": TRACE,
                 "roleArn": ROLE_ARN,
-                "tags": {"env": "staging"},
             }),
+            vec![("env", "staging")],
         ),
     ];
 
-    for (label, body, expected) in steps {
+    for (label, body, expected, tags) in steps {
         let response = logs.ok(PUT, &body).await;
         let put_reported = reported(PUT, &body, &response);
         assert_eq!(
@@ -493,6 +536,14 @@ async fn a_put_under_a_stored_name_replaces_its_parameters() {
         assert_eq!(
             read, expected,
             "case {label:?}: expected the read-back to report {expected}, got {read}"
+        );
+        let listed = listed_tags(&logs, name).await;
+        assert_eq!(
+            listed,
+            expected_tags(&tags),
+            "case {label:?}: expected the destination's tags to be read back as {:?}, got \
+             {listed:?}",
+            expected_tags(&tags)
         );
     }
 }

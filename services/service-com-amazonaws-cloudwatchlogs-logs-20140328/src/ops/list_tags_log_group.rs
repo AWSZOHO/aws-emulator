@@ -159,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(tags) = store.resource_tags(&region, &resource) else {
             return Err(ListTagsLogGroupErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message(resource.kind())),
+                    message: Some(resource.not_found_message()),
                 },
             )
             .into());

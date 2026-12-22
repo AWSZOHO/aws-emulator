@@ -56,14 +56,12 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 /// The whole sentence each kind's operations refuse an unheld name or id with: the service
 /// states that the requested resource is not in this account and interpolates no value, so a
 /// name another Region holds a resource under is refused exactly like one nobody ever created.
+/// The TAGGING operations state the same sentence as the resource's own reader and delete: one
+/// resource is reported absent in one wording, whichever operation was asked about it.
 const SOURCE_NOT_FOUND: &str = "Requested Delivery Source does not exist in this account.";
 const DESTINATION_NOT_FOUND: &str =
     "Requested Delivery Destination does not exist in this account.";
 const DELIVERY_NOT_FOUND: &str = "Requested Delivery does not exist in this account.";
-
-/// The whole sentence the tagging operations refuse an ARN of a resource this endpoint holds
-/// none of with: the service names the resource KIND that is missing.
-const SOURCE_NOT_FOUND_FOR_TAGS: &str = "The specified delivery source does not exist.";
 
 /// One pair of Regions, used in both directions: a resource created through `home`'s endpoint
 /// must be absent from `away`'s, and the other way round.
@@ -306,7 +304,7 @@ async fn a_delivery_source_is_held_only_by_the_region_that_created_it() {
                 away,
                 operation,
                 &body,
-                SOURCE_NOT_FOUND_FOR_TAGS,
+                SOURCE_NOT_FOUND,
             )
             .await;
         }

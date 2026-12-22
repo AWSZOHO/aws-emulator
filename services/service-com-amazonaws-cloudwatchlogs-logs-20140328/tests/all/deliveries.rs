@@ -172,11 +172,20 @@ fn seed_store(logs: &Logs) {
     let mut store = state.lock();
     for seed in seeds() {
         let mut record = DeliveryRecord::new(seed.id, REGION, seed.source, seed.destination);
-        record.record_fields = seed
-            .record_fields
-            .map(|fields| fields.into_iter().map(ToString::to_string).collect());
-        record.field_delimiter = seed.field_delimiter.map(ToString::to_string);
-        record.s3_delivery_configuration = seed.s3;
+        // The settings are seeded the way a create states them, so each seeded delivery is
+        // configured with exactly the settings its row names.
+        record.configure(
+            seed.record_fields
+                .map(|fields| {
+                    fields
+                        .into_iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<String>>()
+                })
+                .as_ref(),
+            seed.field_delimiter.map(ToString::to_string).as_ref(),
+            seed.s3.as_ref(),
+        );
         record.tags = seed
             .tags
             .into_iter()

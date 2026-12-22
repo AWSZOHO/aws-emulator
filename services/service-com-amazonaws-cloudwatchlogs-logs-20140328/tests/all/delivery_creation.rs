@@ -210,15 +210,17 @@ async fn a_created_delivery_is_the_one_both_readers_report() {
             }
         }
 
-        // The round trip: both readers report the delivery this call reported.
+        // The round trip: both readers report the delivery this call reported — the listing
+        // carrying the settings this create STATED, where the read resolves the defaults.
         let fetched = delivery(&logs.ok(GET, &json!({"id": id})).await, case);
         assert_eq!(
             fetched, created,
             "case {case}: GetDelivery reports the delivery the create reported"
         );
+        let listed = crate::harness::delivery_as_listed(&created, &optional);
         assert!(
-            described(&logs).await.contains(&created),
-            "case {case}: DescribeDeliveries reports the delivery the create reported"
+            described(&logs).await.contains(&listed),
+            "case {case}: DescribeDeliveries reports {listed}, the settings this create stated"
         );
         created_ids.push(id);
     }

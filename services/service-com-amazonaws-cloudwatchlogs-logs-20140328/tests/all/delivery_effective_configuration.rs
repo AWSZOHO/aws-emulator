@@ -18,7 +18,8 @@
 //!   its OBJECT LAYOUT — the suffix path and the Hive-compatible prefix structure — is the one
 //!   its SENDER publishes for delivering those logs to an S3 bucket, whatever kind of
 //!   destination it actually pairs with, because a layout is published per log type. So each of
-//!   the three is reported by every reader, for every delivery.
+//!   the three is reported by every PER-RESOURCE reader, for every delivery, while the
+//!   account's LISTING reports the settings the delivery was configured with and no others.
 //! * A `recordFields` selection is the caller leaving fields OUT of the record its source
 //!   sends, so a log source whose every published field is mandatory supports no selection:
 //!   `CreateDelivery` and `UpdateDeliveryConfiguration` both refuse one with
@@ -369,7 +370,9 @@ async fn an_unconfigured_delivery_reports_the_templates_defaults() {
              published default, and off where it publishes none, got {created}"
         );
 
-        // The round trip: both readers report the delivery the create reported.
+        // The round trip: the reader reports the delivery the create reported, and the listing
+        // reports it carrying the settings the create STATED — none, here, so the listing
+        // carries no setting at all while the reader resolves every one of them.
         let id = created["id"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: a created delivery carries an id"))
@@ -379,12 +382,14 @@ async fn an_unconfigured_delivery_reports_the_templates_defaults() {
             created,
             "case {case}: {GET} reports the delivery the create reported"
         );
+        let listed = crate::harness::delivery_as_listed(&created, &json!({}));
         let page = logs.ok(DESCRIBE, &json!({})).await;
         assert!(
             page["deliveries"]
                 .as_array()
-                .is_some_and(|deliveries| deliveries.contains(&created)),
-            "case {case}: {DESCRIBE} reports the delivery the create reported, got {page}"
+                .is_some_and(|deliveries| deliveries.contains(&listed)),
+            "case {case}: {DESCRIBE} reports {listed}, a delivery no setting was configured \
+             on, got {page}"
         );
     }
 }

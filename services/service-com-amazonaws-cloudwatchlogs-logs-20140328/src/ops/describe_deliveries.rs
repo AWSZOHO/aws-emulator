@@ -6,6 +6,12 @@
 //! one of the delivery sources the request names (or all of them, when it names none), in
 //! delivery-id order, one `limit`-sized page at a time.
 //!
+//! Each listed delivery is the delivery's own stored record: a setting the service resolves
+//! from what the SENDING SERVICE publishes — the record fields and the S3 object layout — is a
+//! member of the listed delivery only for a delivery that CONFIGURED it, while the
+//! per-resource read (`GetDelivery`) resolves both for every delivery
+//! ([`crate::state::DeliveryRecord::listed`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -274,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribeDeliveriesOutput {
             deliveries: Some(
                 page.iter()
-                    .map(|delivery| delivery.reported())
+                    .map(|delivery| delivery.listed())
                     .collect::<Vec<Delivery>>(),
             ),
             next_token,

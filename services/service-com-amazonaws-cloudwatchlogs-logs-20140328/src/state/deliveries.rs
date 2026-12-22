@@ -68,6 +68,42 @@ pub struct DeliveryRecord {
     /// so the stored order is stable; `Tags` is `@length(min: 1)`, so a delivery carrying
     /// none reports no member at all.
     pub tags: BTreeMap<String, String>,
+    /// WHICH of the settings the SENDING SERVICE publishes a default for a request has STATED
+    /// on this delivery: the record fields and the S3 object layout.
+    ///
+    /// Those two members carry the whole of what the delivery delivers under, the defaults it
+    /// never stated resolved into them from what the sender publishes
+    /// ([`DeliveryRecord::resolve_configuration`]), so what a delivery CONFIGURED is no longer
+    /// readable off them. A reader is told one or the other: the LISTING of the account's
+    /// deliveries reports this delivery's own stored record — the published settings it was
+    /// configured with, and no others ([`DeliveryRecord::listed`]) — while the per-resource
+    /// read resolves them from the publishing catalogue for every delivery
+    /// ([`DeliveryRecord::reported`]), so a caller can tell a setting it configured from one
+    /// the service resolved by reading both.
+    ///
+    /// The field delimiter needs no flag: it is published per log type but assigned to the
+    /// delivery ITSELF when it is created — every delivery joins its record fields with
+    /// something, including with nothing at all
+    /// ([`CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER`]) — so every view of the delivery
+    /// reports the delimiter it holds.
+    pub configured: ConfiguredDeliverySettings,
+}
+
+/// Which of the published delivery settings one delivery was CONFIGURED with: one flag per
+/// setting, raised when a create or a reconfiguration states it and never lowered — a delivery
+/// goes on being configured with a setting a later request leaves unstated, because an unstated
+/// member is "left as the delivery already had it".
+///
+/// The flag is about the SETTING and not about the members inside it: a request restating the
+/// S3 object layout in part configures that setting, and the members of it the request left
+/// unstated take their published default like any other unstated value.
+#[derive(Debug, Clone, Default)]
+pub struct ConfiguredDeliverySettings {
+    /// Whether a request stated `Delivery$recordFields` — which the empty list a request may
+    /// name does (`RecordFields` is `@length(min: 0)`), being a list the caller named.
+    pub record_fields: bool,
+    /// Whether a request stated `Delivery$s3DeliveryConfiguration`.
+    pub s3_delivery_configuration: bool,
 }
 
 impl DeliveryRecord {
@@ -97,6 +133,35 @@ impl DeliveryRecord {
             field_delimiter: None,
             s3_delivery_configuration: None,
             tags: BTreeMap::new(),
+            configured: ConfiguredDeliverySettings::default(),
+        }
+    }
+
+    /// Store the delivery settings a request STATES, and record which of the published ones it
+    /// stated: "each configuration member stands on its own", so a member the request names is
+    /// stored as given and one it does not name is left as the delivery already had it — the
+    /// rule a create and a reconfiguration both store a configuration under.
+    ///
+    /// What the delivery will actually deliver under is resolved from this afterwards
+    /// ([`DeliveryRecord::resolve_configuration`]); which published settings were configured is
+    /// kept beside it ([`ConfiguredDeliverySettings`]), so the listing of the account's
+    /// deliveries can report those and no others.
+    pub fn configure(
+        &mut self,
+        record_fields: Option<&Vec<String>>,
+        field_delimiter: Option<&String>,
+        s3_delivery_configuration: Option<&crate::ops::types::S3DeliveryConfiguration>,
+    ) {
+        if let Some(record_fields) = record_fields {
+            self.record_fields = Some(record_fields.clone());
+            self.configured.record_fields = true;
+        }
+        if let Some(field_delimiter) = field_delimiter {
+            self.field_delimiter = Some(field_delimiter.clone());
+        }
+        if let Some(s3_delivery_configuration) = s3_delivery_configuration {
+            self.s3_delivery_configuration = Some(s3_delivery_configuration.clone());
+            self.configured.s3_delivery_configuration = true;
         }
     }
 
@@ -175,9 +240,10 @@ impl DeliveryRecord {
         });
     }
 
-    /// This delivery as the model's `Delivery` structure, which is what `CreateDelivery`,
-    /// `GetDelivery` and `DescribeDeliveries` all report, so one record renders the same way
-    /// through any of them.
+    /// This delivery as the model's `Delivery` structure, which is what `CreateDelivery` and
+    /// `GetDelivery` both report, so one record renders the same way through either of them.
+    /// The account's LISTING renders the same structure from the delivery's own stored record
+    /// ([`DeliveryRecord::listed`]).
     pub fn reported(&self) -> crate::ops::types::Delivery {
         crate::ops::types::Delivery {
             id: Some(self.id.clone()),
@@ -194,6 +260,36 @@ impl DeliveryRecord {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect()
             }),
+        }
+    }
+
+    /// This delivery as the account's delivery LISTING reports it: the same structure
+    /// [`DeliveryRecord::reported`] renders, built from the delivery's own stored record — so a
+    /// setting the service resolves from what the SENDING SERVICE publishes, the record fields
+    /// and the S3 object layout, is a member of the listed delivery only for a delivery that
+    /// CONFIGURED it. The per-resource read resolves both for every delivery.
+    ///
+    /// A setting the delivery WAS configured with is reported as the delivery holds it, which
+    /// is what it delivers under: the flag is per setting, so a layout stated in part is
+    /// reported whole, its unstated members at their published defaults.
+    ///
+    /// Everything else — the id, the ARN, the pair of resources the delivery connects, the
+    /// destination type read off the destination, the field delimiter the delivery was assigned
+    /// when it was created and the tag set — is held on the delivery itself, so the listing
+    /// reports each of them exactly as the per-resource read does.
+    pub fn listed(&self) -> crate::ops::types::Delivery {
+        crate::ops::types::Delivery {
+            record_fields: self
+                .configured
+                .record_fields
+                .then(|| self.record_fields.clone())
+                .flatten(),
+            s3_delivery_configuration: self
+                .configured
+                .s3_delivery_configuration
+                .then(|| self.s3_delivery_configuration.clone())
+                .flatten(),
+            ..self.reported()
         }
     }
 }
@@ -427,8 +523,9 @@ pub struct DeliveryDestinationRecord {
     /// delivery destinations that were created with a role."
     pub role_arn: Option<String>,
     /// `DeliveryDestination$tags` — "The tags that have been assigned to this delivery
-    /// destination." A `BTreeMap` so the stored order is stable; `Tags` is `@length(min: 1)`,
-    /// so a destination carrying none reports no member at all.
+    /// destination." A `BTreeMap` so the stored order is stable. It is the destination's own
+    /// tag set, read and written through the tagging surface by the destination's ARN; no view
+    /// of the resource itself embeds it ([`DeliveryDestinationRecord::reported`]).
     pub tags: BTreeMap<String, String>,
     /// `Policy$deliveryDestinationPolicy` — "The contents of the delivery destination
     /// policy", the IAM policy `PutDeliveryDestinationPolicy` assigns to this destination,
@@ -478,6 +575,12 @@ impl DeliveryDestinationRecord {
     /// This destination as the model's `DeliveryDestination` structure, which is what
     /// `PutDeliveryDestination`, `GetDeliveryDestination` and `DescribeDeliveryDestinations`
     /// all report, so one record renders the same way through any of them.
+    ///
+    /// The structure carries the destination's CONFIGURATION and not its tag set: a delivery
+    /// destination's tags are read through the tagging surface, by the destination's ARN
+    /// ([`crate::ops::list_tags_for_resource`]), so no view of the resource embeds them. The
+    /// tags are still the destination's own — [`DeliveryDestinationRecord::tags`] holds them
+    /// and the tagging operations read and write them there.
     pub fn reported(&self) -> crate::ops::types::DeliveryDestination {
         crate::ops::types::DeliveryDestination {
             name: Some(self.name.clone()),
@@ -490,12 +593,7 @@ impl DeliveryDestinationRecord {
                 },
             ),
             role_arn: self.role_arn.clone(),
-            tags: (!self.tags.is_empty()).then(|| {
-                self.tags
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect()
-            }),
+            tags: None,
         }
     }
 }

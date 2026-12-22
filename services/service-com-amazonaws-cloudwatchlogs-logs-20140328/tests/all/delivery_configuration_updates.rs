@@ -335,10 +335,20 @@ async fn an_update_changes_the_members_it_names_and_only_those() {
                 "case {case}: an update does not change {member}, got {after}"
             );
         }
-        // The round trip: the delivery the reader reports is the one the enumeration reports.
+        // The round trip: the delivery the reader reports is the one the enumeration reports —
+        // the enumeration carrying the settings the create and this update STATED, where the
+        // reader resolves the defaults.
+        let mut stated = created_configuration.clone();
+        if let Some(members) = named.as_object() {
+            for (member, value) in members {
+                stated[member] = value.clone();
+            }
+        }
+        let listed = crate::harness::delivery_as_listed(&after, &stated);
         assert!(
-            described(&logs).await.contains(&after),
-            "case {case}: DescribeDeliveries reports the updated delivery"
+            described(&logs).await.contains(&listed),
+            "case {case}: DescribeDeliveries reports {listed}, the settings this delivery was \
+             configured with"
         );
 
         // The same update again leaves the delivery exactly as the first one did, and reading

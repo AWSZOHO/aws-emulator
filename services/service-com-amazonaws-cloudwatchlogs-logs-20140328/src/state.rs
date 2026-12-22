@@ -3719,6 +3719,28 @@ impl TaggedResource {
             Self::LookupTable(_) => "lookup table",
         }
     }
+
+    /// The whole sentence a tagging operation refuses an ARN of a resource this account does
+    /// not hold with: the sentence THAT RESOURCE KIND's own operations refuse an unheld name
+    /// or id with, so one resource is reported absent in one wording whichever operation was
+    /// asked about it.
+    ///
+    /// For most kinds that is this service's generic sentence naming the kind
+    /// ([`resource_not_found_message`]). The vended-log delivery resources each word it their
+    /// own way — stating that the requested resource is not in this account and interpolating
+    /// no name — and their reads, deletes and tagging operations all state it that way
+    /// ([`DELIVERY_NOT_FOUND_MESSAGE`], [`DELIVERY_SOURCE_NOT_FOUND_MESSAGE`],
+    /// [`DELIVERY_DESTINATION_NOT_FOUND_MESSAGE`]).
+    pub fn not_found_message(&self) -> String {
+        match self {
+            Self::Delivery(_) => DELIVERY_NOT_FOUND_MESSAGE.to_string(),
+            Self::DeliverySource(_) => DELIVERY_SOURCE_NOT_FOUND_MESSAGE.to_string(),
+            Self::DeliveryDestination(_) => DELIVERY_DESTINATION_NOT_FOUND_MESSAGE.to_string(),
+            Self::LogGroup(_) | Self::Destination(_) | Self::LookupTable(_) => {
+                resource_not_found_message(self.kind())
+            }
+        }
+    }
 }
 
 /// The ARN resource-segment prefix of a logical destination, from the ARN format

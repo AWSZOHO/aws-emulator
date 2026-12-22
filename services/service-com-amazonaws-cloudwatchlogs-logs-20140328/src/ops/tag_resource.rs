@@ -233,9 +233,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         let Some(stored) = store.resource_tags_mut(&region, &resource) else {
+            // An ARN naming a resource this account does not hold is refused in the wording
+            // THAT resource kind's own operations refuse an unheld name or id with
+            // ([`crate::state::TaggedResource::not_found_message`]).
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message(resource.kind())),
+                    message: Some(resource.not_found_message()),
                 },
             )
             .into());

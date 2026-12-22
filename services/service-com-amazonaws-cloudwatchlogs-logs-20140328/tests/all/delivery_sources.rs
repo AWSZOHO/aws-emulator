@@ -1140,7 +1140,9 @@ async fn describe_pages_the_enumeration_whatever_the_page_size() {
 /// A delivery source holds ONE tag set: the one `PutDeliverySource$tags` assigns ("An optional
 /// list of key-value pairs to associate with the resource"), the one the tagging operations
 /// read and write under its ARN, and the one its own reporters report. The same holds for the
-/// delivery destination, the other resource of this family whose model shape carries `tags`.
+/// delivery destination, the other resource of this family whose model shape carries `tags` —
+/// except that no view of a DESTINATION embeds its tag set, which is read through the tagging
+/// surface alone (`crate::delivery_view_projections`).
 #[tokio::test]
 async fn a_delivery_source_and_a_delivery_destination_each_carry_one_tag_set() {
     let logs = Logs::new();
@@ -1171,13 +1173,17 @@ async fn a_delivery_source_and_a_delivery_destination_each_carry_one_tag_set() {
     let source_arn = delivery_source_arn(REGION, source_name);
     let destination_arn = delivery_destination_arn(REGION, destination_name);
 
-    let resources: [(&str, &str, &str, Value, &str); 2] = [
+    // (case, the ARN the tagging operations name, the operation that reports the resource, the
+    // request body that reports it, the member the reported resource is carried under, whether
+    // that reported resource embeds its tag set)
+    let resources: [(&str, &str, &str, Value, &str, bool); 2] = [
         (
             "a delivery source",
             source_arn.as_str(),
             GET,
             json!({"name": source_name}),
             "deliverySource",
+            true,
         ),
         (
             "a delivery destination",
@@ -1185,26 +1191,34 @@ async fn a_delivery_source_and_a_delivery_destination_each_carry_one_tag_set() {
             "GetDeliveryDestination",
             json!({"name": destination_name}),
             "deliveryDestination",
+            false,
         ),
     ];
 
-    for (case, arn, reader, reader_body, member) in resources {
+    for (case, arn, reader, reader_body, member, embeds_tags) in resources {
         // Each tag set starts as the put left it, and the tagging operations read the SAME set.
         let put_tags = tags_of(&logs, reader, &reader_body, member).await;
         let listed = listed_tags(&logs, arn).await;
-        assert_eq!(
-            listed, put_tags,
-            "case {case:?}: the listed tag set must be the one the resource reports, expected \
-             {put_tags:?}, got {listed:?}"
-        );
+        if embeds_tags {
+            assert_eq!(
+                listed, put_tags,
+                "case {case:?}: the listed tag set must be the one the resource reports, \
+                 expected {put_tags:?}, got {listed:?}"
+            );
+        } else {
+            assert!(
+                put_tags.is_empty(),
+                "case {case:?}: no view of this resource embeds its tags, got {put_tags:?}"
+            );
+        }
 
-        // Tagging appends, and the resource's own reporter reports the appended set.
+        // Tagging appends, and the tag set the tagging surface reports is the appended one.
         logs.ok(
             "TagResource",
             &json!({"resourceArn": arn, "tags": {"owner": "obs", "tier": "gold"}}),
         )
         .await;
-        let mut expected = put_tags.clone();
+        let mut expected = listed.clone();
         expected.insert("owner".to_string(), "obs".to_string());
         expected.insert("tier".to_string(), "gold".to_string());
         let listed = listed_tags(&logs, arn).await;
@@ -1213,11 +1227,19 @@ async fn a_delivery_source_and_a_delivery_destination_each_carry_one_tag_set() {
             "case {case:?}: expected the listed tag set to be {expected:?}, got {listed:?}"
         );
         let reported = tags_of(&logs, reader, &reader_body, member).await;
-        assert_eq!(
-            reported, expected,
-            "case {case:?}: one resource holds ONE tag set, expected {expected:?}, got \
-             {reported:?}"
-        );
+        if embeds_tags {
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: one resource holds ONE tag set, expected {expected:?}, got \
+                 {reported:?}"
+            );
+        } else {
+            assert!(
+                reported.is_empty(),
+                "case {case:?}: tagging the resource embeds no tags in any view of it, got \
+                 {reported:?}"
+            );
+        }
 
         // Untagging removes exactly the keys it names.
         logs.ok(
