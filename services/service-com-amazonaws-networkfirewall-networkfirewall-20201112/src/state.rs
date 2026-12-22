@@ -1779,6 +1779,21 @@ pub const RESOURCE_ALREADY_EXISTS_MESSAGE: &str = "A resource with the specified
 /// HTTP 400, "The token you provided is stale or isn't valid for the operation").
 pub const INVALID_TOKEN_MESSAGE: &str = "Update token isn't valid.";
 
+/// What EVERY listing of this service refuses a `NextToken` it did not issue
+/// with.
+///
+/// A pagination token is OPAQUE — "use the token returned from the prior request
+/// in your next request"
+/// (`smithy_query(query="doc",shape="ListFirewallsRequest",member="NextToken")`)
+/// — so the only thing a well-formed token can be wrong about is not being one
+/// this listing handed out ([`decode_page_token`]), which the model classes
+/// `InvalidRequestException` (client, HTTP 400). Like every other exception text
+/// of this service, the message is a property of the error class rather than of
+/// the request: fixed text with no variable part, naming neither the listing nor
+/// the token it refused, so a client cannot tell a forged token from an expired
+/// one by the wording and every listing answers the same sentence.
+pub const INVALID_PAGE_TOKEN_MESSAGE: &str = "Next token is invalid.";
+
 /// What a flow operation naming BOTH `AvailabilityZone` and
 /// `AvailabilityZoneId` is refused with.
 ///

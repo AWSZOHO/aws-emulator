@@ -217,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ListTagsForResourceError::from(
                 ListTagsForResourceErrorModeled::InvalidRequestException(InvalidRequestException {
                     message: Some(
-                        "NextToken is not a pagination token this listing issued.".to_string(),
+                        crate::state::INVALID_PAGE_TOKEN_MESSAGE.to_string(),
                     ),
                 }),
             )
