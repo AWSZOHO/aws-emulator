@@ -26,21 +26,42 @@
 //! The two refusals assert the sentence the fault carries, built here from the name the REQUEST
 //! named rather than from any one run's value.
 //!
-//! Every wait is on the CONDITION the next step needs, looked at again until it holds or a
-//! deadline far beyond this emulator's own spans passes, so a loaded host cannot decide any
-//! outcome here.
+//! Every wait is on the CONDITION the next step needs. The two waits a CLIENT of this chain also
+//! makes — the snapshot's and the export task's — are looked at the way that client looks at
+//! them: on an interval of its own, and only as many times as the rule allows
+//! ([`READ_INTERVAL`], [`READS_ALLOWED`]), because each step of this chain is carried to its
+//! settled state by the CLOCK rather than by its reader and so costs a polling client ONE
+//! interval, whatever that interval is. That bound is what a chain of polled steps spends a
+//! client's whole budget on, so this suite states it rather than leaving it to a poll of
+//! milliseconds no client makes. (The STACK's own read bound is already stated by
+//! [`crate::cloudformation_rds_stack_settles_without_being_read`], so the deploy here is the
+//! shared one.)
+
+use std::time::Duration;
 
 use serde_json::json;
+use smithy_server_runtime::MultiServiceRouter;
 
-// The assembled emulator, the Amazon RDS wire, the poll on a condition and the "it was served"
-// reader this crate already writes once for its RDS export suites, reused rather than copied.
+// The assembled emulator, the Amazon RDS wire and the "it was served" reader this crate already
+// writes once for its RDS export suites, reused rather than copied.
 use crate::cfn_custom_resource_rds_export_settles::{
-    emulator, params, rds, read_rds_until, served, TERMINAL_EXPORT_STATUSES,
+    emulator, params, rds, served, TERMINAL_EXPORT_STATUSES,
 };
-// The CloudFormation wire, the deploy that asserts its own acceptance and polls for a status no
-// longer in flight, and the Region and account every call here is made in.
+// The deploy that asserts its own acceptance and polls for a status no longer in flight, and the
+// Region and account every call here is made in.
 use crate::cloudformation_completed_stack_output_values::{completed_stack, ACCOUNT, REGION};
 use crate::query_wire::{element, opt_element, outputs_of, unescape};
+
+/// How far apart the reads a CLIENT of this chain makes are, and how many reads of ONE step the
+/// rule allows it.
+///
+/// This is the bound the suite states tightly; every other deadline it waits on is generous. The
+/// first read has to find a step that has just been started still running, and the NEXT one has
+/// to find it settled, so two is the whole allowance. The interval is an order of magnitude wider
+/// than any span this emulator puts between the statuses of this chain, so what the count
+/// measures is whether a step is carried by the clock — not how fast the host is.
+const READ_INTERVAL: Duration = Duration::from_secs(5);
+const READS_ALLOWED: usize = 2;
 
 /// The stack the estate is deployed as.
 const STACK: &str = "rds-export-estate";
@@ -82,6 +103,12 @@ struct Row {
     bucket: &'static str,
     /// Whether the object store HOLDS a bucket of that name — the stack's own destination.
     held: bool,
+    /// Whether `KmsKeyId` names the stack's key by its bare key ID rather than by its ARN: "the
+    /// Amazon Web Services KMS key identifier is the key ARN, key ID, alias ARN, or alias name
+    /// for the KMS key" (`StartExportTask$KmsKeyId`), so ONE key has more than one spelling and
+    /// the destination's verdict is about the destination rather than about how the request
+    /// spelled the key.
+    key_by_id: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -90,6 +117,7 @@ const ROWS: &[Row] = &[
         task: "rds-export-estate-absent",
         bucket: "rds-export-estate-no-such-bucket",
         held: false,
+        key_by_id: false,
     },
     Row {
         // Another absent destination, of a different form and length: the refusal is about the
@@ -98,14 +126,58 @@ const ROWS: &[Row] = &[
         task: "rds-export-estate-absent-two",
         bucket: "exports.elsewhere-99",
         held: false,
+        key_by_id: false,
+    },
+    Row {
+        // The same refusal with the key spelled the other way the model admits: a key that
+        // resolves is no fault of the export, so the destination is still what the answer is
+        // about.
+        case: "an absent destination, with the key named by its key ID",
+        task: "rds-export-estate-absent-by-key-id",
+        bucket: "rds-export-estate-nor-this-one",
+        held: false,
+        key_by_id: true,
     },
     Row {
         case: "the destination the stack itself created",
         task: "rds-export-estate-held",
         bucket: GOOD_BUCKET,
         held: true,
+        key_by_id: false,
+    },
+    Row {
+        case: "the destination the stack created, with the key named by its key ID",
+        task: "rds-export-estate-held-by-key-id",
+        bucket: GOOD_BUCKET,
+        held: true,
+        key_by_id: true,
     },
 ];
+
+/// Read the Amazon RDS `action` the way a CLIENT with an interval of its own reads it: once
+/// straight away, then again every [`READ_INTERVAL`] until `tag` leaves the statuses the step is
+/// still `running` at — for at most [`READS_ALLOWED`] reads, which is the bound under test.
+///
+/// Answers the last body read and how many reads it cost, so the caller states what it expected
+/// of the step in terms of the status itself.
+async fn polled_until(
+    router: &MultiServiceRouter,
+    case: &str,
+    action: &str,
+    call_params: &[(&str, String)],
+    tag: &str,
+    running: &[&str],
+) -> (String, usize) {
+    let mut reads = 0usize;
+    loop {
+        let body = served(case, rds(router, action, call_params).await);
+        reads += 1;
+        if !running.contains(&element(&body, tag).as_str()) || reads >= READS_ALLOWED {
+            return (body, reads);
+        }
+        tokio::time::sleep(READ_INTERVAL).await;
+    }
+}
 
 /// The sentence Amazon RDS refuses an export whose destination it cannot find with, built from
 /// the name the REQUEST carried: the two sentences are fixed and the bucket name is the only
@@ -266,6 +338,12 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
         "case {case:?}: expected the key ARN AWS KMS minted, got {key_arn:?}"
     );
     let role_arn = outputs.get("ExportRoleArn").cloned().unwrap_or_default();
+    // The key's own ID, as the ARN AWS KMS minted names it: the second spelling of ONE key, taken
+    // from what the stack published rather than from any one run's value.
+    let key_id = key_arn
+        .split_once(":key/")
+        .map(|(_, id)| id.to_string())
+        .unwrap_or_default();
 
     // ---- the DB instance the stack reports created is READY in the service that owns it ----
     let instance = served(
@@ -284,7 +362,8 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
          stack reports it created, got {instance}"
     );
 
-    // ---- the manual snapshot the exports read leaves `creating` for `available` ----
+    // ---- the manual snapshot the exports read leaves `creating` for `available`, inside the one
+    // interval a client that polls it spends ----
     served(
         case,
         rds(
@@ -297,15 +376,21 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
         )
         .await,
     );
-    let snapshot = read_rds_until(
+    let (snapshot, snapshot_reads) = polled_until(
         &router,
         case,
         "DescribeDBSnapshots",
         &params!["DBSnapshotIdentifier" => SNAPSHOT],
         "Status",
-        &["available"],
+        &["creating"],
     )
     .await;
+    assert_eq!(
+        element(&snapshot, "Status"),
+        "available",
+        "case {case:?}: expected the manual snapshot to report available within {READS_ALLOWED} \
+         reads of a client that polls it, got it after {snapshot_reads} in {snapshot}"
+    );
     let snapshot_arn = element(&snapshot, "DBSnapshotArn");
     assert_eq!(
         snapshot_arn,
@@ -321,6 +406,8 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
     // ---- the exports: each destination decided on the call ----
     for row in ROWS {
         let Row { case, task, .. } = row;
+        // ONE key, spelled either way the model admits.
+        let key = if row.key_by_id { &key_id } else { &key_arn };
         let answered = rds(
             &router,
             "StartExportTask",
@@ -329,7 +416,7 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
                 "SourceArn" => snapshot_arn,
                 "S3BucketName" => row.bucket,
                 "IamRoleArn" => role_arn,
-                "KmsKeyId" => key_arn,
+                "KmsKeyId" => key,
             ],
         )
         .await;
@@ -383,22 +470,29 @@ async fn a_deployed_export_estate_settles_and_its_snapshot_export_is_decided_on_
             row.bucket,
             "case {case:?}: the task reports the destination the request named, got {body}"
         );
-        // And it SETTLES: the status leaves the running ones for a terminal one, and that one
-        // is not the failure.
-        let settled = read_rds_until(
+        // And it SETTLES, inside the one interval a client that polls it spends: the status
+        // leaves the running ones for a terminal one, and that one is not the failure.
+        let (settled, task_reads) = polled_until(
             &router,
             case,
             "DescribeExportTasks",
             &params!["ExportTaskIdentifier" => task],
             "Status",
-            &TERMINAL_EXPORT_STATUSES,
+            &RUNNING_EXPORT_STATUSES,
         )
         .await;
+        let status = element(&settled, "Status");
+        assert!(
+            TERMINAL_EXPORT_STATUSES.contains(&status.as_str()),
+            "case {case:?}: expected the accepted export to report a terminal status within \
+             {READS_ALLOWED} reads of a client that polls it, got {status:?} after {task_reads} \
+             in {settled}"
+        );
         assert_ne!(
-            element(&settled, "Status"),
-            FAILED,
+            status, FAILED,
             "case {case:?}: an export to the bucket the stack created, under the role and key \
              it created, must not fail; it reported {settled}"
         );
     }
 }
+
