@@ -37,7 +37,8 @@ use crate::harness::{
 /// published identities — `report-073F0fUCdVVNKJrF`, `report-5eevElBv6MyRmQsD`,
 /// `report-6tWXUYrEgWzLlxAR` and `report-CKWRe4CwVxUEA8yg`, and `report-0QjvdIs6Bsw4uPxb`,
 /// `report-0c1IXmudeXuTlHJJ`, `report-7e9Lry5mRqaZefUf`,
-/// `report-7g5j2DTVeNXWx7St`, `report-EoPCqoQjoEEMygkU` and `report-G1t3WuRDBH148xiD` of the
+/// `report-7g5j2DTVeNXWx7St`, `report-AHwka8cgwSd8kbj5`, `report-EoPCqoQjoEEMygkU` and
+/// `report-G1t3WuRDBH148xiD` of the
 /// accessibility-conformance class, plus `report-6V7DLoWXc5DU5VeM`,
 /// `report-ACMviMe3x6fbaA9b`,
 /// `report-Cd8YrsCXl2dESBcz` and `report-Ci1od57vfDdFobb2`, three more ids of the same
@@ -57,6 +58,7 @@ const PUBLISHED_IDS: &[&str] = &[
     "report-7e9Lry5mRqaZefUf",
     "report-7g5j2DTVeNXWx7St",
     "report-ACMviMe3x6fbaA9b",
+    "report-AHwka8cgwSd8kbj5",
     "report-CKWRe4CwVxUEA8yg",
     "report-Cd8YrsCXl2dESBcz",
     "report-Ci1od57vfDdFobb2",

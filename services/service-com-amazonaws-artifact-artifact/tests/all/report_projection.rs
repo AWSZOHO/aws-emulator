@@ -801,24 +801,24 @@ async fn the_accessibility_conformance_class_reports_its_published_title_and_des
         );
         descriptions.insert(entry["description"].as_str().unwrap_or_default());
     }
+    // The class publishes one SENTENCE about the template, so the texts agree once the
+    // space characters each entry is published with are read as spaces: one entry of this
+    // class publishes its description with U+00A0 NO-BREAK SPACE where the others publish
+    // the ASCII one, and which of them a row carries is content of that published record.
+    // WHICH text each entry carries, character for character, is pinned per entry by
+    // `report_published_description.rs` and `published_text_encoding.rs`; what is read here
+    // is that the class describes the TEMPLATE, so no row carries prose about its own
+    // product.
+    let sentences: BTreeSet<String> = descriptions
+        .iter()
+        .map(|text| text.replace('\u{a0}', " "))
+        .collect();
     assert_eq!(
-        descriptions.len(),
+        sentences.len(),
         1,
         "the class publishes ONE description, about the template rather than about a \
          product, got {descriptions:?}"
     );
-    let description = descriptions
-        .iter()
-        .next()
-        .copied()
-        .expect("the class publishes a description");
-    for (id, entry) in &class {
-        assert_eq!(
-            entry["description"].as_str(),
-            Some(description),
-            "case {id:?}: expected the class's published description, got {entry:?}"
-        );
-    }
 }
 
 #[tokio::test]
@@ -866,7 +866,8 @@ fn published_instant(published: &str) -> i64 {
 /// it.
 ///
 /// The last rows are the windows the corpus records for this class (the AWS Transfer
-/// Family report's only version, the AWS Console Mobile Application report's, and the Amazon
+/// Family report's only version, the AWS Directory Service report's second, the AWS Console
+/// Mobile Application report's, and the Amazon
 /// Polly report's third); the rows before them
 /// are the same cycle in the preceding years, which this catalog publishes
 /// (`accessibility_reports` in `src/state.rs`). Spelled out here so a reseeded class whose
@@ -874,6 +875,7 @@ fn published_instant(published: &str) -> i64 {
 const ACR_BATCHES: &[(&str, &str)] = &[
     ("2022-11-01T00:00:00Z", "2023-01-01T00:00:00Z"),
     ("2023-11-01T00:00:00Z", "2024-01-01T00:00:00Z"),
+    ("2023-12-01T00:00:00Z", "2024-01-01T00:00:00Z"),
     ("2024-11-01T00:00:00Z", "2025-01-01T00:00:00Z"),
     ("2025-07-01T00:00:00Z", "2026-01-01T00:00:00Z"),
     ("2025-10-01T00:00:00Z", "2026-01-01T00:00:00Z"),

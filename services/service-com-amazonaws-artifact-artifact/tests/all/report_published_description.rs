@@ -16,6 +16,9 @@
 //! publishes one description about the template it reports on ("the relevant AWS product or
 //! service"), which every report of the class carries — the recorded catalog entry of that
 //! class is what shows it — while the product each one reports on is carried by its title.
+//! One entry of that class publishes that same sentence with U+00A0 NO-BREAK SPACE on
+//! either side of the template's name, as its recorded entry shows, so the text a row
+//! carries is the one ITS entry is published with, character for character.
 //!
 //! The rows below span the whole catalog, which differs along what the rule generalises
 //! over: the report series it publishes, two categories, both `AcceptanceType` values,
@@ -46,6 +49,17 @@ const ACCESSIBILITY_DESCRIPTION: &str =
      product or service. The VPAT references accessibility standards for information and \
      communications technology including: Section 508 (U.S.), EN 301 549 (EU), and \
      W3C/WAI WCAG.";
+
+/// The same sentence as the entry that publishes it with NO-BREAK SPACES carries it: U+00A0
+/// on either side of the template's name, as the recorded entry keyed
+/// `…/report/report-G1t3WuRDBH148xiD:1` publishes its description
+/// (`published_text_encoding.rs` pins the code points of both spellings).
+const ACCESSIBILITY_DESCRIPTION_NO_BREAK: &str =
+    "This document is an Accessibility Conformance Report (ACR) based on the\u{a0}ITI \
+     VPAT®\u{a0}and is intended to provide information on the accessibility of the \
+     relevant AWS product or service. The VPAT references accessibility standards for \
+     information and communications technology including: Section 508 (U.S.), EN 301 549 \
+     (EU), and W3C/WAI WCAG.";
 
 /// The published description of every report in the catalog, keyed by its `ReportId`.
 ///
@@ -106,10 +120,14 @@ const PUBLISHED: &[(&str, &str)] = &[
     ),
     (
         "report-G1t3WuRDBH148xiD",
-        ACCESSIBILITY_DESCRIPTION,
+        ACCESSIBILITY_DESCRIPTION_NO_BREAK,
     ),
     (
         "report-EoPCqoQjoEEMygkU",
+        ACCESSIBILITY_DESCRIPTION,
+    ),
+    (
+        "report-AHwka8cgwSd8kbj5",
         ACCESSIBILITY_DESCRIPTION,
     ),
     (

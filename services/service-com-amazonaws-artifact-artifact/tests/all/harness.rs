@@ -327,15 +327,17 @@ pub const CATALOG: &[Expected] = &[
     // The recorded catalog entries keyed `report-6tWXUYrEgWzLlxAR:9` and, in the later
     // recording of the same listing, `report-6tWXUYrEgWzLlxAR:10` disclose this report's
     // published identity: the title below, the `Healthcare` series, the `Alignment
-    // Documents` category, `PASSTHROUGH` acceptance, ten published versions and the
+    // Documents` category, ten published versions and the
     // `periodStart` of the ninth (`2026-04-21T00:00:00Z`, no fractional group), so the width
-    // beside it is a recorded one.
+    // beside it is a recorded one. The entry keyed at the tenth version reports an
+    // `acceptanceType` that is not `PASSTHROUGH`, and the enum has exactly two values, so
+    // the acceptance below is `EXPLICIT`.
     Expected {
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
         series: "Healthcare",
         category: "Alignment Documents",
-        acceptance_type: "PASSTHROUGH",
+        acceptance_type: "EXPLICIT",
         period_fraction_digits: 0,
         period_width_is_recorded: true,
         versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
@@ -378,6 +380,20 @@ pub const CATALOG: &[Expected] = &[
         period_fraction_digits: 0,
         period_width_is_recorded: false,
         versions: &[1, 2, 3],
+    },
+    // The recorded catalog entry keyed `report-AHwka8cgwSd8kbj5:2` discloses a whole entry of
+    // the per-product accessibility-conformance class: the title below, the `ACR` series, the
+    // category, `PASSTHROUGH` acceptance, a second published version, that class's published
+    // description and a `periodStart` of `2023-12-01T00:00:00.000Z`.
+    Expected {
+        id: "report-AHwka8cgwSd8kbj5",
+        name: "Accessibility Conformance Report (VPAT) - AWS Directory Service",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 3,
+        period_width_is_recorded: true,
+        versions: &[1, 2],
     },
     // The recorded catalog entry keyed `report-CKWRe4CwVxUEA8yg:2` discloses this report's
     // whole published identity: the title below, the series, the category, the acceptance

@@ -19,7 +19,8 @@
 //! are therefore the ones a recorded `ListReports` body discloses for this class —
 //! `report-7e9Lry5mRqaZefUf`, `report-7g5j2DTVeNXWx7St`, `report-EoPCqoQjoEEMygkU` and
 //! `report-G1t3WuRDBH148xiD` at one published version,
-//! `report-0QjvdIs6Bsw4uPxb` at two and `report-0c1IXmudeXuTlHJJ` at three — each under the
+//! `report-0QjvdIs6Bsw4uPxb` and `report-AHwka8cgwSd8kbj5` at two and
+//! `report-0c1IXmudeXuTlHJJ` at three — each under the
 //! id AWS publishes it with.
 //!
 //! An id the corpus discloses names ONE published report, so the row that carries it is
@@ -36,10 +37,16 @@
 //! version names). A published title carries punctuation that
 //! `ShortStringAttribute`'s `@pattern` — a constraint on what a REQUEST may send — does not
 //! admit; a response reports the title as it is published, which is what the recorded
-//! catalog entry of this class shows. That extends to the WHITESPACE of a title: one
+//! catalog entry of this class shows. That extends to the WHITESPACE of published text, in
+//! a title and in a description alike: one
 //! recorded entry of this class separates the template from the product with U+00A0
-//! NO-BREAK SPACE rather than an ASCII space, so the row carrying it stores that character
-//! — a title whose spacing has been normalised is a title no publisher published. Each
+//! NO-BREAK SPACE rather than an ASCII space, and publishes its description with U+00A0 on
+//! either side of the template's name, so the row carrying it stores those characters
+//! — text whose spacing has been normalised is text no publisher published. Which spacing a
+//! row carries is content of the record, so it is stated PER ROW: the other rows of the
+//! class are published with the ASCII space in both members, so the class's shared text
+//! ([`ACCESSIBILITY_DESCRIPTION`]) carries that and the row published with the no-break
+//! spacing carries its own ([`ACCESSIBILITY_DESCRIPTION_NO_BREAK`]). Each
 //! `description` satisfies `LongStringAttribute`'s
 //! `^[^<>]*$` within 1..=2048 characters.
 
@@ -77,6 +84,23 @@ const ACCESSIBILITY_DESCRIPTION: &str =
      communications technology including: Section 508 (U.S.), EN 301 549 (EU), and \
      W3C/WAI WCAG.";
 
+/// The same published description, as the entry that publishes it with NO-BREAK SPACES
+/// carries it: U+00A0 on either side of the template's name rather than the ASCII space
+/// [`ACCESSIBILITY_DESCRIPTION`] carries there.
+///
+/// The two texts are the same sentence and differ only in those two code points, which is
+/// exactly why both are stored: the spacing of a published string is the publisher's, so a
+/// row reports the characters ITS entry is published with and nothing folds one spelling
+/// onto the other. `LongStringAttribute`'s `@pattern ^[^<>]*$` excludes `<` and `>` and
+/// nothing else, so U+00A0 is served as itself
+/// (`smithy_query(query="shape",shape="LongStringAttribute")`).
+const ACCESSIBILITY_DESCRIPTION_NO_BREAK: &str =
+    "This document is an Accessibility Conformance Report (ACR) based on the\u{a0}ITI \
+     VPAT®\u{a0}and is intended to provide information on the accessibility of the \
+     relevant AWS product or service. The VPAT references accessibility standards for \
+     information and communications technology including: Section 508 (U.S.), EN 301 549 \
+     (EU), and W3C/WAI WCAG.";
+
 /// One publication cycle of this class: when a batch of accessibility-conformance reports
 /// is published, and the instant the versions it publishes are effective to.
 ///
@@ -94,9 +118,22 @@ struct Batch {
     effective_to: u64,
 }
 
+/// The batch published in the fourth quarter of 2022.
+const BATCH_2022: Batch = Batch {
+    published_at: T2022NOV,
+    effective_to: T2023JAN,
+};
 /// The batch published in the fourth quarter of 2023.
 const BATCH_2023: Batch = Batch {
     published_at: T2023NOV,
+    effective_to: T2024JAN,
+};
+/// The batch published at the START of December 2023 — the one the recorded entry of the
+/// AWS Directory Service report is published in (`periodStart` `2023-12-01T00:00:00.000Z`),
+/// a month after the November round, which is why a batch is read off the entry that names
+/// it rather than assumed to be one month of the year.
+const BATCH_2023DEC: Batch = Batch {
+    published_at: T2023DEC,
     effective_to: T2024JAN,
 };
 /// The batch published in the fourth quarter of 2024 — the one the recorded entry of the
@@ -238,6 +275,32 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         versions: &[published_in(1, BATCH_2024)],
     },
     SeedReport {
+        // Id, title, series, category, acceptance type, published description, published
+        // version count and reporting-period start TRANSCRIBED from the recorded catalog
+        // entry keyed `arn:aws:artifact:us-east-1::report/report-AHwka8cgwSd8kbj5:2`, which
+        // discloses this report's whole published identity: the title below, `series` ACR,
+        // `category` "Certifications and Attestations", `acceptanceType` PASSTHROUGH, a
+        // SECOND published version and `periodStart` `2023-12-01T00:00:00.000Z` — the batch
+        // [`BATCH_2023DEC`] publishes.
+        id: "report-AHwka8cgwSd8kbj5",
+        name: "Accessibility Conformance Report (VPAT) - AWS Directory Service",
+        description: ACCESSIBILITY_DESCRIPTION,
+        series: ACCESSIBILITY_SERIES,
+        category: ACCESSIBILITY_CATEGORY,
+        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
+        document_object: "Accessibility-Conformance-Report-AWS-Directory-Service.pdf",
+        term_object: "Accessibility-Conformance-Report-AWS-Directory-Service-Term.txt",
+        // Published at MILLISECOND resolution, as the recorded entry for this id reports its
+        // period start (`2023-12-01T00:00:00.000Z`).
+        period_fraction: FractionalSeconds::Milliseconds,
+        // The recorded entry names the SECOND version, so [`BATCH_2023DEC`] publishes that
+        // one. INFERRED for the first: the annual round a year before it ([`BATCH_2022`], the
+        // fourth quarter of 2022), the cycle the rest of this class is published on — the
+        // recording discloses no period for it, and a later reading of the published record
+        // decides it.
+        versions: &[published_in(1, BATCH_2022), published_in(2, BATCH_2023DEC)],
+    },
+    SeedReport {
         // Id, title, series, category, acceptance type and published reporting-period start
         // TRANSCRIBED from the recorded catalog entry keyed
         // `arn:aws:artifact:us-east-1::report/report-EoPCqoQjoEEMygkU:1`, which discloses
@@ -273,7 +336,12 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         // would serve a title the publisher did not publish.
         name: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Console Mobile \
                Application (ACMA) for Android",
-        description: ACCESSIBILITY_DESCRIPTION,
+        // The published description of this entry, character for character: it carries
+        // U+00A0 NO-BREAK SPACE on either side of the template's name, the way this entry's
+        // title carries one before the product evaluated, where the other rows of the class
+        // publish the ASCII space. Serving the folded spelling would be text the publisher
+        // did not publish.
+        description: ACCESSIBILITY_DESCRIPTION_NO_BREAK,
         series: ACCESSIBILITY_SERIES,
         category: ACCESSIBILITY_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,

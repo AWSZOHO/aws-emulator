@@ -26,8 +26,10 @@
 //! The rows differ along what the rule generalises over: the member the text is carried by
 //! (a title and a description), the class of non-ASCII character (a lone quotation mark, a
 //! matched pair of them, a symbol, and a space that is not the ASCII one), how many such
-//! characters one string carries (one, three) and the publication class of the report
-//! carrying it (an alignment document and a per-product accessibility-conformance report).
+//! characters one string carries (one, two, three) and the publication class of the report
+//! carrying it (an alignment document and a per-product accessibility-conformance report) —
+//! and one row is the SAME sentence another entry of its class publishes with the ASCII
+//! space, so neither spelling may be folded onto the other.
 
 use serde_json::Value;
 
@@ -61,8 +63,11 @@ struct Encoded {
 /// Source: the recorded `ListReports` entries quoted in the issue reports under `issues/`
 /// that name each id — the entry keyed `…/report/report-CKWRe4CwVxUEA8yg:2` carries the
 /// title and the description below with `European Banking Authority\u{2019}s` and
-/// `(\u{201C}Circular 285\u{201D})`, and the recorded entry of the
-/// accessibility-conformance class carries that class's description with `ITI VPAT\u{00ae}`.
+/// `(\u{201C}Circular 285\u{201D})`, the recorded entry of the
+/// accessibility-conformance class carries that class's description with `ITI VPAT\u{00ae}`,
+/// and the entry keyed `…/report/report-G1t3WuRDBH148xiD:1` carries both its title and its
+/// description with U+00A0 NO-BREAK SPACE where the other entries of that same class carry
+/// the ASCII space.
 /// Spelled out here rather than read from `src/state.rs`, so a row reseeded with an ASCII
 /// folding of its published text fails here.
 const ENCODED: &[Encoded] = &[
@@ -122,6 +127,29 @@ const ENCODED: &[Encoded] = &[
         folded: "Accessibility Conformance Report (VPAT) - AWS Console Mobile \
                  Application (ACMA) for Android",
         marks: &['\u{00a0}'],
+    },
+    Encoded {
+        // The SAME entry's description: the recorded body carries U+00A0 on either side of
+        // the template's name (`…based on the ITI VPAT\u{00ae} and is intended…`, with each
+        // of those two spaces a NO-BREAK one), while the other entries of this class publish
+        // that sentence with the ASCII space, so the spacing is content of the published
+        // record rather than a property of the class — and a store that normalised its
+        // whitespace would serve the folding below for every one of them.
+        id: "report-G1t3WuRDBH148xiD",
+        member: "description",
+        published: "This document is an Accessibility Conformance Report (ACR) based on \
+                    the\u{a0}ITI VPAT\u{00ae}\u{a0}and is intended to provide information \
+                    on the accessibility of the relevant AWS product or service. The VPAT \
+                    references accessibility standards for information and communications \
+                    technology including: Section 508 (U.S.), EN 301 549 (EU), and W3C/WAI \
+                    WCAG.",
+        folded: "This document is an Accessibility Conformance Report (ACR) based on \
+                 the ITI VPAT(R) and is intended to provide information \
+                 on the accessibility of the relevant AWS product or service. The VPAT \
+                 references accessibility standards for information and communications \
+                 technology including: Section 508 (U.S.), EN 301 549 (EU), and W3C/WAI \
+                 WCAG.",
+        marks: &['\u{00a0}', '\u{00ae}'],
     },
 ];
 
@@ -256,6 +284,57 @@ async fn every_projection_reports_the_published_characters() {
             assert_published_characters(&case, &metadata.body["reportDetails"], row);
         }
     }
+}
+
+/// Two entries of ONE publication class that publish the same sentence with different
+/// spacing: the pair the rule is sharpest on, since a store that normalised whitespace, or
+/// one that served a whole class from a single string, would report one text for both.
+///
+/// Source: the recorded `ListReports` entries keyed `…/report/report-G1t3WuRDBH148xiD:1`,
+/// whose `description` carries U+00A0 NO-BREAK SPACE on either side of the template's name,
+/// and `…/report/report-EoPCqoQjoEEMygkU:1`, whose `description` carries the ASCII space
+/// in those two places and is otherwise the same sentence.
+const SAME_SENTENCE_DIFFERENT_SPACING: (&str, &str) =
+    ("report-G1t3WuRDBH148xiD", "report-EoPCqoQjoEEMygkU");
+
+/// RULE at its sharpest: the spacing of a published string belongs to the ENTRY, so two
+/// reports of one class publishing one sentence with different space characters are each
+/// served as published — the same words, and not the same string.
+#[tokio::test]
+async fn one_sentence_published_with_two_spacings_keeps_both() {
+    let router = emulator();
+    let case = "one sentence, two spacings";
+    let entries = walk_reports(&router, case, Some(5)).await;
+    let (no_break_id, ascii_id) = SAME_SENTENCE_DIFFERENT_SPACING;
+
+    let served = |id: &str| -> String {
+        enumerated(case, &entries, id)["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let no_break = served(no_break_id);
+    let ascii = served(ascii_id);
+
+    // The same words, so neither entry carries a sentence written about another document…
+    assert_eq!(
+        no_break.replace('\u{a0}', " "),
+        ascii,
+        "case {case:?}: both entries publish one sentence about the template, got \
+         {no_break:?} against {ascii:?}"
+    );
+    // …and not the same string: each is served with the space characters ITS entry is
+    // published with.
+    assert_ne!(
+        no_break, ascii,
+        "case {case:?}: {no_break_id} publishes this sentence with U+00A0 where {ascii_id} \
+         publishes the ASCII space, so the two must differ, got {no_break:?}"
+    );
+    assert!(
+        no_break.contains('\u{a0}') && !ascii.contains('\u{a0}'),
+        "case {case:?}: expected U+00A0 in {no_break_id} only, got {no_break:?} against \
+         {ascii:?}"
+    );
 }
 
 /// RULE over the WHOLE catalog rather than the rows above: no text member of any entry

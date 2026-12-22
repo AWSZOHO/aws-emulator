@@ -3313,6 +3313,8 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 const T2023JAN: u64 = 1_672_531_200;
 /// Seconds since the Unix epoch at 2023-07-01T00:00:00Z.
 const T2023JUL: u64 = 1_688_169_600;
+/// Seconds since the Unix epoch at 2023-12-01T00:00:00Z.
+const T2023DEC: u64 = 1_701_388_800;
 /// Seconds since the Unix epoch at 2024-01-01T00:00:00Z.
 const T2024JAN: u64 = 1_704_067_200;
 /// Seconds since the Unix epoch at 2024-07-01T00:00:00Z.

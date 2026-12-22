@@ -74,32 +74,40 @@ fn clock_now() -> f64 {
 /// occurrence the schedule named and reports a `StartTime` of its own, not that occurrence.
 #[tokio::test]
 async fn a_first_occurrence_inside_the_lead_opens_its_run() {
-    // (case, the schedule the window carries)
-    let rows: [(&str, String); 6] = [
+    // (case, the schedule the window carries, whether the schedule names another occurrence the
+    // CLOCK can reach while the looks below are made)
+    let rows: [(&str, String, bool); 6] = [
         (
             "a one-time instant a minute ahead",
             at_in(ONE_MINUTE),
+            false,
         ),
         (
             // The shape a client that schedules a window for "two minutes from now" writes.
             "a one-time instant two minutes ahead",
             at_in(2 * ONE_MINUTE),
+            false,
         ),
         (
+            // Every minute, so the NEXT occurrence falls due at the next turn of the minute,
+            // which the looks below straddle whenever the run opened just before one.
             "a cron naming every minute",
             "cron(0/1 * * * ? *)".to_string(),
+            true,
         ),
         (
             // A rate series is anchored at the create, so its first occurrence stands a whole
             // period ahead of it — four minutes, inside the lead.
             "a rate of four minutes",
             "rate(4 minutes)".to_string(),
+            false,
         ),
         (
             // The bound itself: an occurrence standing exactly the lead ahead of the clock the
             // row read before it created the window, so the create stands later still.
             "a one-time instant the whole lead ahead",
             at_in(FIRST_RUN_LEAD),
+            false,
         ),
         (
             // Every fifth minute of the hour, PHASED so the minute the window is created in is
@@ -108,10 +116,11 @@ async fn a_first_occurrence_inside_the_lead_opens_its_run() {
             // is the lead and nothing else.
             "a cron naming every fifth minute, phased off the minute the window is created in",
             fifth_minute_schedule(fifth_minute_phase()),
+            false,
         ),
     ];
 
-    for (ordinal, (case, schedule)) in rows.into_iter().enumerate() {
+    for (ordinal, (case, schedule, may_run_again)) in rows.into_iter().enumerate() {
         let (router, engine) = router_with_engine();
         let window_id = window_on(
             &router,
@@ -125,12 +134,26 @@ async fn a_first_occurrence_inside_the_lead_opens_its_run() {
         .await;
 
         let listed = opened_runs(&router, case, &window_id).await;
-        assert_eq!(
-            listed.len(),
-            1,
-            "case {case:?}: the first occurrence inside the lead opens one run, got {listed:?}"
-        );
-        let run = &listed[0];
+        if may_run_again {
+            // The clock can have reached the next occurrence of such a series by now, which is a
+            // run of ITS own; what this row is about is that the first occurrence opened one.
+            assert!(
+                !listed.is_empty(),
+                "case {case:?}: the first occurrence inside the lead opens a run, got {listed:?}"
+            );
+        } else {
+            assert_eq!(
+                listed.len(),
+                1,
+                "case {case:?}: the first occurrence inside the lead opens one run, got {listed:?}"
+            );
+        }
+        // The run of the FIRST occurrence is the earliest one opened.
+        let started_at = |run: &Value| run["StartTime"].as_f64().unwrap_or(f64::MAX);
+        let run = listed
+            .iter()
+            .min_by(|left, right| started_at(left).total_cmp(&started_at(right)))
+            .unwrap_or_else(|| panic!("case {case:?}: the window must hold a run, got {listed:?}"));
         assert_eq!(
             run["WindowId"].as_str(),
             Some(window_id.as_str()),
@@ -150,8 +173,12 @@ async fn a_first_occurrence_inside_the_lead_opens_its_run() {
              now {now}, got {started} in {run}"
         );
 
-        // And it stays the one run of that occurrence: reading again neither opens another nor
-        // replaces it.
+        // And it stays the one run OF THAT OCCURRENCE: reading again neither opens another run
+        // for it nor replaces it. A run the CLOCK owes a LATER occurrence is not a read opening
+        // one — a schedule naming every minute reaches its next occurrence at the next turn of
+        // the minute whether or not anybody reads — so a row whose series can fall due again
+        // within these looks is held to the occurrence's own run being reported exactly once,
+        // and a row whose next occurrence is minutes away is held to that run being the only one.
         let first = run["WindowExecutionId"].as_str().unwrap_or_default();
         for look in 0..LOOKS {
             let again = runs(&router, case, &window_id).await;
@@ -159,11 +186,20 @@ async fn a_first_occurrence_inside_the_lead_opens_its_run() {
                 .iter()
                 .filter_map(|run| run["WindowExecutionId"].as_str())
                 .collect();
-            assert_eq!(
-                ids,
-                vec![first],
-                "case {case:?}: look {look} must report the same single run, got {again:?}"
-            );
+            if may_run_again {
+                assert_eq!(
+                    ids.iter().filter(|id| **id == first).count(),
+                    1,
+                    "case {case:?}: look {look} must report the run of the occurrence it opened \
+                     exactly once, got {again:?}"
+                );
+            } else {
+                assert_eq!(
+                    ids,
+                    vec![first],
+                    "case {case:?}: look {look} must report the same single run, got {again:?}"
+                );
+            }
             ::tokio::time::sleep(POLL_PAUSE).await;
         }
     }

@@ -9,7 +9,10 @@
 //! one per evaluated product. The catalog's third class, the reports AWS serves only once
 //! the term governing them has been accepted, is seeded in [`super::nda_reports`]; the rows
 //! below and the accessibility-conformance ones are published for everyone, so they carry
-//! `AcceptanceType$PASSTHROUGH`, as the recorded entries for their ids do.
+//! `AcceptanceType$PASSTHROUGH`, as the recorded entries for their ids do — except the
+//! certification whose recorded entry reports the OTHER value, which carries that instead:
+//! the acceptance type is published with the document, so it is read off the entry for the
+//! row's id rather than off the file the row is seeded in.
 //!
 //! # What may be in the catalog
 //!
@@ -200,7 +203,7 @@ pub(super) const SEED: &[SeedReport] = &[
         // `arn:aws:artifact:us-east-1::report/report-6tWXUYrEgWzLlxAR:9` and, in the later
         // recording of the same listing, `…:10`, which disclose this report's published
         // identity: the title below, `series` "Healthcare", `category` "Alignment
-        // Documents", `acceptanceType` PASSTHROUGH, the description below, `periodStart`
+        // Documents", the description below, `periodStart`
         // `2026-04-21T00:00:00Z` for the ninth version and a TENTH published version, which
         // is the one a listing now reports.
         id: "report-6tWXUYrEgWzLlxAR",
@@ -218,7 +221,15 @@ pub(super) const SEED: &[SeedReport] = &[
                       personal health data.",
         series: "Healthcare",
         category: "Alignment Documents",
-        acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
+        // `EXPLICIT`, as the recorded entry keyed `…/report/report-6tWXUYrEgWzLlxAR:10`
+        // reports this report's acceptance: the entry the listing keys carries an
+        // `acceptanceType` that is not `PASSTHROUGH`, and `AcceptanceType` is an enum of
+        // exactly two values (`smithy_query(query="shape",shape="AcceptanceType")`), so the
+        // document is published under a term a downloader is shown and accepts by a
+        // click-through. The value is REPORTED and gates nothing here: `GetReport` requires
+        // the receipt of an acceptance of every published report whatever this says
+        // ([`super::ComAmazonawsArtifactArtifactState::download_authorised`]).
+        acceptance_type: ACCEPTANCE_TYPE_EXPLICIT,
         document_object: "HDS-Certification-in-English.pdf",
         term_object: "HDS-Certification-in-English-Term.txt",
         // Published at SECOND resolution, as the recorded entry for this id reports the
@@ -236,7 +247,10 @@ pub(super) const SEED: &[SeedReport] = &[
         // certification is issued for the period that
         // FOLLOWS the audit which granted it, so a version's `published_at` opens the window
         // it covers — unlike the assessment above, which reports on a period that has
-        // already elapsed.
+        // already elapsed. INFERRED for the tenth version: a later replay of the listing
+        // reports that version's `periodStart` as disagreeing with the record while
+        // disclosing no instant for it, so the turn of the cycle below stays this catalog's
+        // inference and a reading of the published record decides it.
         versions: &[
             SeedVersion {
                 version: 1,

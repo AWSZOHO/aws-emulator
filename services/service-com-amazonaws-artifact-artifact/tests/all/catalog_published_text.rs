@@ -22,7 +22,8 @@
 //! three, seven and ten), and the shape of the publisher's text — one sentence, two, a
 //! paragraph, and a paragraph carrying the punctuation (a typographic apostrophe,
 //! typographic quotation marks, an abbreviation's full stops and a date) that a paraphrase
-//! of it drops and an ASCII folding of it rewrites.
+//! of it drops and an ASCII folding of it rewrites, and one sentence published twice over
+//! with different space characters.
 //!
 //! WHICH reports may be in the catalog at all is `catalog_published_identity.rs`; that
 //! every disclosed entry is enumerated with its published non-text members is
@@ -71,7 +72,8 @@ struct Published {
 /// that name each id — the entry keyed `…/report/report-CKWRe4CwVxUEA8yg:2` discloses the
 /// description below word for word and character for character, the entry keyed
 /// `…/report/report-6tWXUYrEgWzLlxAR:9` discloses that report's title, series, category,
-/// acceptance type, version count and description text, and
+/// version count and description text while the later recording of the same listing keys it
+/// at a tenth version whose `acceptanceType` is the other of the enum's two values, and
 /// the other rows' titles and texts are the ones earlier recordings of the same listing
 /// disclose. A report a recording keys but discloses no published identity for is NOT a row
 /// here, and is not in the catalog either: the inventory may hold only reports whose
@@ -110,14 +112,16 @@ const PUBLISHED: &[Published] = &[
         ),
     },
     Published {
-        // Title, series, category, acceptance type and — as of the recorded entry this row is
+        // Title, series, category and — as of the recorded entry this row is
         // read from — the publisher's own description text, all disclosed; the later
-        // recording of the same listing keys this report at a tenth published version.
+        // recording of the same listing keys this report at a tenth published version, whose
+        // entry reports an `acceptanceType` that is not `PASSTHROUGH` — and `AcceptanceType`
+        // has exactly two values, so the acceptance below is the click-through one.
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
         series: "Healthcare",
         category: "Alignment Documents",
-        acceptance_type: "PASSTHROUGH",
+        acceptance_type: "EXPLICIT",
         versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         // Two sentences: the certification and what the standard behind it provides.
         description: Some(
@@ -166,8 +170,27 @@ const PUBLISHED: &[Published] = &[
         ),
     },
     Published {
+        // The same class, at a second published version, under a title the recorded entry
+        // keyed `…/report/report-AHwka8cgwSd8kbj5:2` discloses in full.
+        id: "report-AHwka8cgwSd8kbj5",
+        name: "Accessibility Conformance Report (VPAT) - AWS Directory Service",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        versions: &[1, 2],
+        description: Some(
+            "This document is an Accessibility Conformance Report (ACR) based on the ITI \
+             VPAT\u{00ae} and is intended to provide information on the accessibility of \
+             the relevant AWS product or service. The VPAT references accessibility \
+             standards for information and communications technology including: Section 508 \
+             (U.S.), EN 301 549 (EU), and W3C/WAI WCAG.",
+        ),
+    },
+    Published {
         // The same class, under a title whose separator is U+00A0 NO-BREAK SPACE where the
-        // recorded entry keyed `…/report/report-G1t3WuRDBH148xiD:1` publishes it.
+        // recorded entry keyed `…/report/report-G1t3WuRDBH148xiD:1` publishes it — and whose
+        // description is published with U+00A0 on either side of the template's name, where
+        // the rows above publish the ASCII space.
         id: "report-G1t3WuRDBH148xiD",
         name: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Console Mobile \
                Application (ACMA) for Android",
@@ -176,11 +199,11 @@ const PUBLISHED: &[Published] = &[
         acceptance_type: "PASSTHROUGH",
         versions: &[1],
         description: Some(
-            "This document is an Accessibility Conformance Report (ACR) based on the ITI \
-             VPAT\u{00ae} and is intended to provide information on the accessibility of \
-             the relevant AWS product or service. The VPAT references accessibility \
-             standards for information and communications technology including: Section 508 \
-             (U.S.), EN 301 549 (EU), and W3C/WAI WCAG.",
+            "This document is an Accessibility Conformance Report (ACR) based on \
+             the\u{a0}ITI VPAT\u{00ae}\u{a0}and is intended to provide information on the \
+             accessibility of the relevant AWS product or service. The VPAT references \
+             accessibility standards for information and communications technology \
+             including: Section 508 (U.S.), EN 301 549 (EU), and W3C/WAI WCAG.",
         ),
     },
 ];

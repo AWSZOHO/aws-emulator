@@ -116,15 +116,19 @@ const DISCLOSED: &[Disclosed] = &[
     },
     Disclosed {
         // The recorded entry keyed `…/report/report-6tWXUYrEgWzLlxAR:9` discloses this
-        // report's title, series, category, acceptance type and the period start of the
+        // report's title, series, category and the period start of the
         // version it names; the later recording of the same listing keys it `…:10`, so the
-        // report publishes a tenth version and that is the one the enumeration reports. Its
-        // window is the next turn of the anniversary cycle the ninth's recorded start opens.
+        // report publishes a tenth version and that is the one the enumeration reports. That
+        // entry reports an `acceptanceType` that is not `PASSTHROUGH`, and `AcceptanceType`
+        // is an enum of two values, so the acceptance below is the click-through one. The
+        // window beside it is NOT disclosed for the tenth version — it is the next turn of
+        // the anniversary cycle the ninth's recorded start opens, which is this catalog's
+        // inference, so this row pins that the wire agrees with the stored record.
         id: "report-6tWXUYrEgWzLlxAR",
         name: "HDS Certification in English",
         series: "Healthcare",
         category: "Alignment Documents",
-        acceptance_type: "PASSTHROUGH",
+        acceptance_type: "EXPLICIT",
         latest: 10,
         versions: &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         // The anniversary cycle a certification is granted on, with no fractional group.
@@ -155,6 +159,19 @@ const DISCLOSED: &[Disclosed] = &[
         // The SAME instant the row above reports with no fractional group, published at
         // millisecond resolution.
         period_start: "2024-11-01T00:00:00.000Z",
+        period_end: None,
+    },
+    Disclosed {
+        // The recorded entry keyed `…/report/report-AHwka8cgwSd8kbj5:2` discloses a whole
+        // entry of the per-product class at its SECOND published version.
+        id: "report-AHwka8cgwSd8kbj5",
+        name: "Accessibility Conformance Report (VPAT) - AWS Directory Service",
+        series: "ACR",
+        category: "Certifications and Attestations",
+        acceptance_type: "PASSTHROUGH",
+        latest: 2,
+        versions: &[1, 2],
+        period_start: "2023-12-01T00:00:00.000Z",
         period_end: None,
     },
     Disclosed {
