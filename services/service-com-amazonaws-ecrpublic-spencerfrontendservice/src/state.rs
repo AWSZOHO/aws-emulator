@@ -249,6 +249,48 @@ pub const DEFAULT_REPOSITORY_TYPE: &str = "FREE";
 /// it.
 pub const PREMIUM_REPOSITORY_TYPE: &str = "PREMIUM";
 
+/// The `RepositoryState` a premium repository is CREATED in
+/// ([`crate::ops::types::REPOSITORY_STATE_VALUES`]): "A premium repository in the `DRAFT`
+/// state is only accessible to you" (`PremiumRepository$state`), which is the state
+/// `CreatePremiumRepository` documents a new premium repository as starting in.
+///
+/// Stated here rather than read off the value list for the reason
+/// [`DEFAULT_REPOSITORY_TYPE`] is; that it is one of the declared values is asserted by the
+/// suites that use it.
+pub const REPOSITORY_STATE_DRAFT: &str = "DRAFT";
+
+/// The `RepositoryState` of a premium repository entitled buyers can pull from, "listed in
+/// the Amazon ECR Public Gallery when at least one of its Amazon Web Services Marketplace
+/// products is public".
+pub const REPOSITORY_STATE_AVAILABLE: &str = "AVAILABLE";
+
+/// The `RepositoryState` of a premium repository that "isn't listed in the Amazon ECR
+/// Public Gallery", while "buyers with an active entitlement can still pull from it".
+pub const REPOSITORY_STATE_HIDDEN: &str = "HIDDEN";
+
+/// Whether a premium repository in `current` may be moved to `requested`.
+///
+/// `SetRepositoryStateRequest$state` states the whole rule: "A repository can move from
+/// `DRAFT` to `AVAILABLE`, and between `AVAILABLE` and `HIDDEN`. It can't return to
+/// `DRAFT`. Other changes fail with `InvalidParameterException`. If you specify the current
+/// state, the request succeeds and nothing changes." So the reachable states form a one-way
+/// walk out of the draft state and a two-way pair after it, and naming the state a
+/// repository is already in is always admitted — it moves nothing.
+///
+/// Both arguments are declared `RepositoryState` values: the request member targets the
+/// enum, so a value outside the modelled set is refused before a handler runs, and the
+/// stored side is whatever a previous admitted call wrote.
+#[must_use]
+pub fn repository_state_transition_allowed(current: &str, requested: &str) -> bool {
+    current == requested
+        || matches!(
+            (current, requested),
+            (REPOSITORY_STATE_DRAFT, REPOSITORY_STATE_AVAILABLE)
+                | (REPOSITORY_STATE_AVAILABLE, REPOSITORY_STATE_HIDDEN)
+                | (REPOSITORY_STATE_HIDDEN, REPOSITORY_STATE_AVAILABLE)
+        )
+}
+
 /// The `ImageStatus` of an image that is not scheduled for deletion
 /// ([`crate::ops::types::IMAGE_STATUS_VALUES`]): "ACTIVE: The image isn't scheduled for
 /// deletion."
@@ -602,6 +644,15 @@ pub struct StoredRepository {
     /// ([`DEFAULT_REPOSITORY_TYPE`] for one created in this registry), so two reads of one
     /// repository report the same tier and a push never changes it.
     pub repository_type: String,
+    /// The gallery STATE this repository is in, for a repository of the tier that carries
+    /// one, or `None` for a repository of a tier that does not.
+    ///
+    /// Only a PREMIUM repository has a state: `SetRepositoryState` is the one operation
+    /// that writes it and it serves that tier alone, so a free repository's record states
+    /// nothing about a state rather than claiming one. A premium repository that nothing
+    /// has set a state on yet is in the state a premium repository is created in
+    /// ([`Self::premium_state`]).
+    pub state: Option<String>,
     pub created_at: SystemTime,
     /// Where this repository sits in the order the registry's repositories were CREATED: the
     /// count of creates this registry had served when `CreateRepository` inserted it, so the
@@ -658,6 +709,20 @@ pub struct StoredRepository {
 }
 
 impl StoredRepository {
+    /// The state this repository is in, as a premium repository reports one.
+    ///
+    /// A premium repository "starts in the `DRAFT` state"
+    /// (`CreatePremiumRepository`), so a record on which nothing has set a state yet is in
+    /// [`REPOSITORY_STATE_DRAFT`] rather than in no state at all: the member is
+    /// `@required` on the request and reported on the response, so every premium
+    /// repository is in exactly one of the declared states at every instant.
+    pub fn premium_state(&self) -> &str {
+        self.state
+            .as_deref()
+            .filter(|state| !state.is_empty())
+            .unwrap_or(REPOSITORY_STATE_DRAFT)
+    }
+
     /// The image a caller's [`ImageIdentifier`] names, or `None` when nothing stored
     /// matches it.
     ///

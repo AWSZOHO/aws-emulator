@@ -287,6 +287,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::DEFAULT_REPOSITORY_TYPE`), which is what every image of it
             // is reported with.
             repository_type: crate::state::DEFAULT_REPOSITORY_TYPE.to_string(),
+            // The gallery state is a PREMIUM repository's, so a repository of the free
+            // tier this operation creates carries none at all
+            // (`crate::state::StoredRepository::state`).
+            state: None,
             created_at,
             created_sequence,
             catalog_data: record.catalog_data,

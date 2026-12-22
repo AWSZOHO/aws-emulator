@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SetRepositoryState
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SetRepositoryState`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SetRepositoryState::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Moves one PREMIUM repository between the states that decide whether the Amazon ECR
+//! Public Gallery lists it. The state is persisted on the stored repository
+//! ([`crate::state::StoredRepository::state`]), so the state a call writes is the state the
+//! next call decides its own move against.
+//!
+//! Two rules turn this operation, both stated by the model:
+//!
+//! * the tier is the gate — "you can set the state only for a `PREMIUM` repository", so a
+//!   request naming the free tier is refused as an invalid parameter before anything is
+//!   looked up, and the tier a request names is also what picks the repository, since a
+//!   registry may hold one repository of each tier under one name;
+//! * the move itself is bounded — "a repository can move from `DRAFT` to `AVAILABLE`, and
+//!   between `AVAILABLE` and `HIDDEN`. It can't return to `DRAFT`", and naming the state a
+//!   repository is already in succeeds while changing nothing
+//!   ([`crate::state::repository_state_transition_allowed`]).
 //!
 //! ## Shape of an operation
 //!
@@ -182,18 +189,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SetRepositoryState` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SetRepositoryStateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SetRepositoryState"))
+        // This operation is served from every Region ECR Public publishes an endpoint in,
+        // so nothing here reads the Region the request was signed for — see
+        // `crate::state::unsupported_in_region` for the one call that is Region-scoped.
+        // Authorization comes first: an action the caller's identity-based policies do not
+        // allow is refused before this handler reads or writes anything, so a refused call
+        // leaves the registry exactly as it was.
+        if let Some(denied) = crate::state::authorization::denied_on_repository(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.repository_name,
+        ) {
+            return Err(denied);
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(SetRepositoryStateErrorModeled::ServerException(ServerException {
+                message: Some(
+                    "The ECR Public emulator could not reach its state store.".to_string(),
+                ),
+            })
+            .into());
+        };
+
+        // "Currently, you can set the state only for a PREMIUM repository. FREE isn't
+        // supported, and the request fails with InvalidParameterException"
+        // (`SetRepositoryStateRequest$repositoryType`): the free tier carries no state at
+        // all, so a request naming it is refused BEFORE anything is resolved — the registry
+        // is neither read nor written for it, and a request that is wrong about the tier is
+        // told so rather than told that the repository it named cannot be found.
+        if input.repository_type != crate::state::PREMIUM_REPOSITORY_TYPE {
+            return Err(invalid_parameter(tier_carries_no_state(
+                &input.repository_type,
+            )));
+        }
+
+        let mut store = state.lock();
+        // `registryId` says which registry the repository is looked for in: a value naming a
+        // registry this service does not serve holds no repository of this name, so the
+        // answer is the repository-level miss rather than a parameter refusal — and no
+        // state moves.
+        let requested_registry = input.registry_id.as_deref();
+        if !store.serves_requested_registry(requested_registry) {
+            let message =
+                store.repository_not_found_in(&input.repository_name, requested_registry);
+            return Err(SetRepositoryStateErrorModeled::RepositoryNotFoundException(
+                RepositoryNotFoundException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // A registry holds a premium and a free repository under one name, so the tier the
+        // request named is half of which repository it addressed
+        // (`ComAmazonawsEcrpublicSpencerfrontendserviceState::repository_in_mut`): a name
+        // this registry holds only in the free tier answers nothing here.
+        let Some(repository) = store.repository_in_mut(
+            &input.repository_name,
+            crate::state::PREMIUM_REPOSITORY_TYPE,
+        ) else {
+            let message = store.repository_not_found_message(&input.repository_name);
+            return Err(SetRepositoryStateErrorModeled::RepositoryNotFoundException(
+                RepositoryNotFoundException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        };
+
+        // The move is decided against the state this repository is really in, so a request
+        // the walk out of the draft state does not admit is refused and the stored state is
+        // left exactly as the last admitted call wrote it.
+        let current = repository.premium_state().to_string();
+        if !crate::state::repository_state_transition_allowed(&current, &input.state) {
+            return Err(invalid_parameter(unreachable_state(&current, &input.state)));
+        }
+
+        // "If you specify the current state, the request succeeds and nothing changes" —
+        // which this write already is: an admitted move to the state the repository is
+        // already in stores the value it already held.
+        repository.state = Some(input.state.clone());
+        let registry_id = repository.registry_id.clone();
+        let repository_name = repository.name.clone();
+        let reported_state = repository.premium_state().to_string();
+        drop(store);
+
+        Ok(SetRepositoryStateOutput {
+            registry_id: Some(registry_id),
+            repository_name: Some(repository_name),
+            repository_type: Some(crate::state::PREMIUM_REPOSITORY_TYPE.to_string()),
+            // "The state of the repository after the update": read back off the record this
+            // call wrote, so the answer is the state a later reader finds.
+            state: Some(reported_state),
+        })
     }
+}
+
+/// What this service tells a caller that asked to set the state of a repository in a tier
+/// that carries none.
+///
+/// The service's `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'`
+/// template over the member that names the tier, with the rejected tier taken from the
+/// request: the rule is the one the model states for that member — "you can set the state
+/// only for a `PREMIUM` repository" (`smithy_query(query="doc",
+/// shape="SetRepositoryStateRequest", member="repositoryType")`).
+fn tier_carries_no_state(requested_type: &str) -> String {
+    format!(
+        "Invalid parameter at 'repositoryType' failed to satisfy constraint: 'repositoryType \
+         '{requested_type}' does not support setting repository state; only '{}' does'",
+        crate::state::PREMIUM_REPOSITORY_TYPE
+    )
+}
+
+/// What a caller that asked for a state this repository cannot move to is told: the same
+/// template over the member that names the state, carrying the state the repository is in
+/// and the one the request asked for, and then the walk the model states
+/// (`SetRepositoryStateRequest$state`).
+fn unreachable_state(current: &str, requested: &str) -> String {
+    format!(
+        "Invalid parameter at 'state' failed to satisfy constraint: 'state '{requested}' \
+         isn't reachable from state '{current}'. A repository can move from '{draft}' to \
+         '{available}', and between '{available}' and '{hidden}'.'",
+        draft = crate::state::REPOSITORY_STATE_DRAFT,
+        available = crate::state::REPOSITORY_STATE_AVAILABLE,
+        hidden = crate::state::REPOSITORY_STATE_HIDDEN
+    )
+}
+
+/// Refuse a parameter this operation cannot serve, with the one client-input error every
+/// ECR Public operation declares.
+fn invalid_parameter(message: String) -> SetRepositoryStateError {
+    SetRepositoryStateErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+    })
+    .into()
 }

@@ -112,6 +112,9 @@ async fn registry() -> MultiServiceRouter {
                 arn,
                 registry_id,
                 repository_type: PREMIUM.to_string(),
+                // A premium repository starts in the DRAFT state, which is the state
+                // `SetRepositoryState` moves it out of; nothing in this suite reads it.
+                state: Some(ecr_state::REPOSITORY_STATE_DRAFT.to_string()),
                 created_at: SystemTime::now(),
                 created_sequence,
                 catalog_data: RepositoryCatalogData::default(),
