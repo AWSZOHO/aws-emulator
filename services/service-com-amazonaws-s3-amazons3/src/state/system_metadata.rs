@@ -19,10 +19,12 @@
 //! store nothing for it, and every later read would report the object as having been written
 //! without one.
 //!
-//! RULE: a write stores the value its header CARRIED. The member is kept when the request's own
-//! deserialization settled on one, and otherwise the value is read off the request as it arrived
-//! ([`stored_header_value`]) — so what the object holds is the text the sent bytes spell, whichever
-//! of the two states it.
+//! RULE: a write stores the value its header CARRIED, and a read replays it. The member is kept
+//! when the request's own deserialization settled on one, and otherwise the value is read off the
+//! request as it arrived ([`stored_header_value`]) — so what the object holds is the text the sent
+//! bytes spell, whichever of the two states it — and every read reports that value as it stands
+//! wherever a response field value can carry it ([`reported_header_value`]), because the value is
+//! the caller's own and nothing here re-spells it.
 
 /// The value a write STORES for the system-metadata header `header`, given the member its own
 /// binding deserialized and the request AS IT ARRIVED.
@@ -30,8 +32,9 @@
 /// `member` is the deserialized value and is what is kept whenever the write's own deserialization
 /// produced one: that is the header's own text. `None` is the case the rule above is about — a
 /// value no text copy of the request could carry — so the bytes the header arrived with are read
-/// instead and stored as the text they spell ([`field_text`]). A write that sent no such header at
-/// all stores nothing, exactly as before.
+/// instead and stored as the text they spell, by the reading its `x-amz-meta-` sibling gets
+/// (`super::user_metadata`'s own `field_text`). A write that sent no such header at all stores
+/// nothing, exactly as before.
 #[must_use]
 pub fn stored_header_value(
     member: Option<&str>,
@@ -43,43 +46,23 @@ pub fn stored_header_value(
         None => parts
             .headers
             .get(header)
-            .map(|value| field_text(value.as_bytes())),
+            .map(|value| super::user_metadata::field_text(value.as_bytes())),
     }
 }
 
-/// `value`'s bytes as the text they spell: the text itself when the bytes are UTF-8 — which is
-/// what a client stating text outside ASCII in that encoding sends, and the one reading that
-/// re-spells to the same bytes — and otherwise the ISO-8859-1 characters each byte names, the
-/// charset a field value's bytes are read in when they are read as text at all.
-#[must_use]
-fn field_text(value: &[u8]) -> String {
-    match ::std::str::from_utf8(value) {
-        Ok(text) => text.to_string(),
-        Err(_) => value.iter().copied().map(char::from).collect(),
-    }
-}
-
-/// The value a READ reports for a system-metadata header the object holds.
+/// The value a READ reports for a system-metadata header the object holds: that value itself,
+/// wherever a response field value can carry it.
 ///
-/// A read replays what the object holds, and the overwhelming majority of values are text a
-/// response header field value carries as itself, which is reported exactly as stored. A value
-/// carrying a byte no field value can hold — which only a write sending raw bytes stores, an
-/// ISO-8859-1 filename among them — is reported as the canonical RFC 2047 encoded word of that
-/// same text ([`super::reported_metadata_value`] applies the identical reading to the sibling
-/// `x-amz-meta-` value, so one text is reported as one value whichever header carries it).
-///
-/// The encoded word is there because the bytes themselves cannot leave this process: a response
-/// this emulator sends states each header value as TEXT (`aws_smithy_runtime_api`'s `Headers`,
-/// and the `http::Response` builder the router hands it to, take a header value as `&str` and
-/// refuse a byte outside the visible US-ASCII a text value admits), so a read that reported the
-/// stored bytes as themselves could send no response at all. The word states the text the write
-/// sent, in the one ASCII form a field value can state it in.
+/// A read replays what the object holds — the value is the caller's own, so an encoded word a
+/// client wrote comes back as that word rather than decoded and re-spelled. The ONE value a read
+/// cannot replay is one carrying a byte no response field value can state as itself (a byte
+/// outside the visible US-ASCII, which an ISO-8859-1 filename travels as and which only a write
+/// sending raw bytes stores), and that is reported as the RFC 2047 encoded word of the same text
+/// ([`super::reported_metadata_value`] applies the identical reading to the sibling
+/// `x-amz-meta-` value, so one stored text is reported one way whichever header carries it).
 #[must_use]
 pub fn reported_header_value(stored: &str) -> String {
-    if stored.bytes().all(super::user_metadata::carried_as_itself) {
-        return stored.to_string();
-    }
-    super::user_metadata::canonical_encoded_word(stored)
+    super::user_metadata::reported_metadata_value(stored)
 }
 
 /// The header `Content-Disposition` travels on, which `PutObject$ContentDisposition` and the
@@ -188,6 +171,54 @@ mod tests {
                 carried.as_deref(),
                 Some("no-cache"),
                 "case {header:?}: expected the deserialized member to be kept, got {carried:?}"
+            );
+        }
+    }
+
+    /// RULE on the way OUT: a read reports the stored value as it stands wherever a response
+    /// field value can carry it, and a value it cannot carry is stated as an RFC 2047 encoded
+    /// word.
+    ///
+    /// The rows differ along what the stored text carries: plain ASCII, a filename outside ASCII
+    /// (which only a write sending raw bytes stores), an ASCII encoded word a client wrote
+    /// itself, a value carrying a tab, the empty value, and a control character.
+    #[test]
+    fn a_read_reports_the_stored_value_as_the_field_can_carry_it() {
+        // The one row a field value cannot carry, with its expectation built from the text
+        // itself by the encoder this store states such text with rather than pasted.
+        let outside_ascii = "attachment; filename=\"résumé.txt\"";
+        let as_a_word = super::super::user_metadata::canonical_encoded_word(outside_ascii);
+        let control = "inline;\nfilename=\"q1.txt\"";
+        let control_word = super::super::user_metadata::canonical_encoded_word(control);
+        let rows = [
+            (
+                "plain ASCII",
+                "attachment; filename=\"q1.txt\"",
+                "attachment; filename=\"q1.txt\"".to_string(),
+            ),
+            ("a filename outside ASCII", outside_ascii, as_a_word),
+            (
+                "an encoded word the client wrote itself",
+                "attachment; filename=\"=?UTF-8?Q?r=C3=A9sum=C3=A9.txt?=\"",
+                "attachment; filename=\"=?UTF-8?Q?r=C3=A9sum=C3=A9.txt?=\"".to_string(),
+            ),
+            (
+                "a value carrying a tab",
+                "inline;\tfilename=\"q1.txt\"",
+                "inline;\tfilename=\"q1.txt\"".to_string(),
+            ),
+            ("the empty value", "", String::new()),
+            (
+                "a control character no field value can carry",
+                control,
+                control_word,
+            ),
+        ];
+        for (case, stored, expected) in rows {
+            let reported = reported_header_value(stored);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {expected:?}, got {reported:?}"
             );
         }
     }

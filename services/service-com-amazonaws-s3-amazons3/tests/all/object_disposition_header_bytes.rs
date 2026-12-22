@@ -15,11 +15,12 @@
 //! must still STORE what it was given.
 //!
 //! RULE: a write stores the disposition its header carried, whichever way the request could state
-//! it, and every read of the object reports it — as the object holds it wherever a response field
-//! value carries that text as itself, and otherwise as the RFC 2047 encoded word that states the
-//! same text, which is the one ASCII form a field value can state it in (the same reading this
-//! service reports the sibling `x-amz-meta-` value by,
-//! [`super::object_user_metadata_reported_spelling`]).
+//! it, and every read of the object reports it as the object holds it — the value is the caller's
+//! own, so nothing on the way out re-spells text a response field value can carry. Text such a
+//! field value CANNOT carry — a byte outside the visible US-ASCII, which no response of this
+//! emulator can state as itself — is reported as the RFC 2047 encoded word of that same text, the
+//! one ASCII form a field value can state it in (the same reading this service reports the
+//! sibling `x-amz-meta-` value by, [`super::object_user_metadata_reported_spelling`]).
 //!
 //! The rows differ along what the rule generalises over: the bytes the value carries (plain
 //! ASCII, the ISO-8859-1 spelling of a filename outside ASCII, the UTF-8 spelling of that same
@@ -27,12 +28,12 @@
 //! value. Every assertion drives a real HTTP request through the router, so what is pinned is the
 //! wire answer rather than any handler's internals.
 
-use base64::Engine as _;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::Answer;
 use super::object_and_tagging_roundtrip::{bucket, get_object, text};
 use super::object_conditional_reads::head_object;
+use super::object_user_metadata_opaque_values::{carried, reported_word};
 
 /// The header the value travels in, on the write and on every read.
 const DISPOSITION_HEADER: &str = "content-disposition";
@@ -82,18 +83,6 @@ async fn put_with_disposition(
     }
 }
 
-/// `text` as the one canonical RFC 2047 encoded word of it — the `B` encoding over its UTF-8
-/// bytes, which is the form a read reports text a response field value cannot carry as itself.
-///
-/// Built from the text rather than pasted, so a row states the NAME it is about and not a
-/// spelling of it.
-fn encoded_word(text: &str) -> String {
-    format!(
-        "=?UTF-8?B?{}?=",
-        base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
-    )
-}
-
 /// The ISO-8859-1 spelling of `text`: each character written as the single byte with its code
 /// point, which is how a client states a Latin-1 filename on the wire.
 fn iso_8859_1(text: &str) -> Vec<u8> {
@@ -110,7 +99,7 @@ async fn a_read_reports_the_disposition_the_write_carried() {
     let accented = "attachment; filename=\"résumé.txt\"";
 
     // (the case, the bytes the write sends, what every read must report).
-    let rows: [(&str, Vec<u8>, String); 5] = [
+    let rows: [(&str, Vec<u8>, String); 6] = [
         (
             "plain ASCII",
             b"attachment; filename=\"quarter.txt\"".to_vec(),
@@ -119,12 +108,12 @@ async fn a_read_reports_the_disposition_the_write_carried() {
         (
             "the ISO-8859-1 spelling of a filename outside ASCII",
             iso_8859_1(accented),
-            encoded_word(accented),
+            reported_word(accented),
         ),
         (
             "the UTF-8 spelling of that same filename",
             accented.as_bytes().to_vec(),
-            encoded_word(accented),
+            reported_word(accented),
         ),
         (
             "a disposition carrying the tab a field value admits",
@@ -132,9 +121,16 @@ async fn a_read_reports_the_disposition_the_write_carried() {
             "inline;\tfilename=\"quarter.txt\"".to_string(),
         ),
         (
+            // A word the CLIENT wrote, which is US-ASCII: the value is the caller's own, so it
+            // comes back in the encoding the client chose rather than re-spelled into another.
+            "an encoded word the client wrote itself",
+            b"attachment; filename=\"=?UTF-8?Q?r=C3=A9sum=C3=A9.txt?=\"".to_vec(),
+            "attachment; filename=\"=?UTF-8?Q?r=C3=A9sum=C3=A9.txt?=\"".to_string(),
+        ),
+        (
             "a filename whose bytes are outside ASCII in another script",
             iso_8859_1("attachment; filename=\"grüße.txt\""),
-            encoded_word("attachment; filename=\"grüße.txt\""),
+            reported_word("attachment; filename=\"grüße.txt\""),
         ),
     ];
 
@@ -159,11 +155,12 @@ async fn a_read_reports_the_disposition_the_write_carried() {
                 answer.status,
                 text(answer)
             );
+            let got = carried(answer, DISPOSITION_HEADER);
             assert_eq!(
-                answer.header(DISPOSITION_HEADER).as_deref(),
-                Some(expected.as_str()),
-                "case {case:?}/{reader}: expected {expected:?}, got {:?}",
-                answer.header(DISPOSITION_HEADER)
+                got.as_deref(),
+                Some(expected.as_bytes()),
+                "case {case:?}/{reader}: expected {expected:?} byte for byte, got {:?}",
+                got.as_deref().map(String::from_utf8_lossy)
             );
         }
     }
@@ -177,7 +174,7 @@ async fn every_write_that_binds_the_disposition_stores_the_bytes_it_carried() {
 
     let accented = "attachment; filename=\"größe.txt\"";
     let sent = iso_8859_1(accented);
-    let expected = encoded_word(accented);
+    let expected = reported_word(accented);
 
     // The one-shot write, which the copy below takes its source from.
     let source = "forms/source.txt";
@@ -223,7 +220,7 @@ async fn every_write_that_binds_the_disposition_stores_the_bytes_it_carried() {
         (
             "a copy that replaces it",
             "forms/replaced.txt",
-            encoded_word("attachment; filename=\"gruß.txt\""),
+            reported_word("attachment; filename=\"gruß.txt\""),
         ),
     ] {
         let headed = head_object(&router, name, key, "", &[]).await;
@@ -234,11 +231,12 @@ async fn every_write_that_binds_the_disposition_stores_the_bytes_it_carried() {
             headed.status,
             text(&headed)
         );
+        let got = carried(&headed, DISPOSITION_HEADER);
         assert_eq!(
-            headed.header(DISPOSITION_HEADER).as_deref(),
-            Some(expected.as_str()),
-            "case {case:?}: expected {expected:?}, got {:?}",
-            headed.header(DISPOSITION_HEADER)
+            got.as_deref(),
+            Some(expected.as_bytes()),
+            "case {case:?}: expected {expected:?} byte for byte, got {:?}",
+            got.as_deref().map(String::from_utf8_lossy)
         );
     }
 }

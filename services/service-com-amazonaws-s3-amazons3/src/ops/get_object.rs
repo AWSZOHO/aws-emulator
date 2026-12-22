@@ -803,8 +803,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(crate::state::instant_of),
         ) {
             return Err(crate::scaffolded::Scaffolded::not_modified(
-                &object.etag,
-                object.last_modified,
+                object,
                 reported_version_id.as_deref(),
             ));
         }

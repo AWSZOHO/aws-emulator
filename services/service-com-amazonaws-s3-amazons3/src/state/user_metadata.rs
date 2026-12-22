@@ -14,63 +14,58 @@
 //! shape `MetadataValue` or on any member that carries it, so WHICH text a pair states is the
 //! caller's own. What a header field can CARRY is another matter: a field value is a byte string
 //! that declares no charset — "words of \*TEXT MAY contain characters from character sets other
-//! than ISO-8859-1 only when encoded" (RFC 2616, *Message Headers*) — so a client states text
-//! outside US-ASCII as an RFC 2047 ENCODED WORD (`=?<charset>?<encoding>?<text>?=`, in the `B`
-//! or the `Q` encoding), and one text has as many encoded words as there are encodings and
-//! charsets to spell it in.
+//! than ISO-8859-1 only when encoded" (RFC 2616, *Message Headers*) — so a client that wants text
+//! outside US-ASCII carried as plain ASCII states it as an RFC 2047 ENCODED WORD
+//! (`=?<charset>?<encoding>?<text>?=`, in the `B` or the `Q` encoding). WHICH of those spellings a
+//! pair carries is the client's own choice, and S3 is opaque to it.
 //!
-//! RULE: a read reports ONE canonical form per text. A stored value that IS an encoded word is
-//! read as the text it states and reported as the CANONICAL word of that text — the `B` encoding
-//! over its UTF-8 bytes ([`reported_metadata_value`]) — so the `B` word of a text comes back byte
-//! for byte and every other spelling of the SAME text comes back as that very value, which is
-//! what makes the value usable as the identity of the text it carries. A stored text a response
-//! field value cannot hold as itself (a byte outside US-ASCII, a control character), which only a
-//! write sending raw bytes can store, is reported as that same canonical word, so the two ways of
-//! stating one text agree on one value. Every OTHER value — text a field value can carry that is
-//! no encoded word at all: plain ASCII, a base64 blob, a digest or a signature over the metadata,
-//! or simply a string the client compares with what it wrote — is reported exactly as it arrived.
+//! RULE: an object's metadata is OPAQUE to the service — a read replays the value the object
+//! holds, byte for byte, and nothing on the way out re-spells it
+//! ([`reported_metadata_value`]). A client that stated its text as an encoded word reads that very
+//! word back, in the encoding and under the charset IT chose, and a client that sent plain text
+//! reads that text back; neither is translated into the other, because the value is the caller's
+//! and only the caller knows what it means. The ONE thing a read cannot replay is a value a
+//! RESPONSE header field cannot carry — a byte outside the visible US-ASCII such a field value
+//! admits, which only a write sending raw bytes can store ([`carried_as_itself`] says why such a
+//! byte cannot leave this process) — and such a value is stated as the RFC 2047 encoded word of
+//! the same text ([`canonical_encoded_word`]) rather than being dropped.
 //!
-//! What a write STORES is the value as it arrived, whichever spelling that is: the reading above
-//! is of the stored text, and nothing re-writes what the object holds. A pair carrying a byte
-//! outside the visible US-ASCII a text copy of a header value admits (`http::HeaderValue::to_str`)
-//! reaches no deserialized `Metadata` map at all, and is stored as the text its bytes spell rather
-//! than being dropped ([`stored_user_metadata`]).
+//! What a write STORES is the value as it arrived, whichever spelling that is, so the two halves
+//! agree: nothing re-writes what the object holds and nothing re-spells what it reports. A pair
+//! carrying a byte outside the visible US-ASCII a text copy of a header value admits
+//! (`http::HeaderValue::to_str`) reaches no deserialized `Metadata` map at all, and is stored as
+//! the text its bytes spell rather than being dropped ([`stored_user_metadata`]).
 
 use ::std::collections::{BTreeMap, HashMap};
-
-use ::base64::Engine as _;
 
 /// The marks around an RFC 2047 encoded word: `=?` opens it and `?=` closes it.
 const ENCODED_WORD_OPEN: &str = "=?";
 /// See [`ENCODED_WORD_OPEN`].
 const ENCODED_WORD_CLOSE: &str = "?=";
 /// What separates an encoded word's fields inside those marks (RFC 2047, *Syntax of
-/// encoded-words*), and the character its encoded text may therefore never carry.
+/// encoded-words*).
 const ENCODED_WORD_SEPARATOR: char = '?';
-/// How many fields stand between the marks: the charset, the encoding, and the encoded text.
-const ENCODED_WORD_FIELDS: usize = 3;
 
-/// The charset the CANONICAL word names: UTF-8, the encoding of the text the object holds, which
-/// is Rust text and so is already UTF-8.
+/// The charset the word a read states such text in names: UTF-8, the encoding of the text the
+/// object holds, which is Rust text and so is already UTF-8.
 const CANONICAL_CHARSET: &str = "UTF-8";
 
-/// The ENCODING the canonical word names — `B`, base64 over the text's bytes (RFC 2047, *The "B"
-/// encoding*). One text has exactly one `B` word over one charset, where the `Q` encoding admits
-/// a choice per byte (`_` or `=20` for a space, a hex escape for any byte at all), so the `B`
-/// word is the spelling two clients encoding the same text agree on.
-const CANONICAL_ENCODING: &str = "B";
+/// The ENCODING that word names — `Q`, the quoted-printable-like spelling in which "any 8-bit
+/// value may be represented by `=` followed by two hexadecimal digits" and "characters other than
+/// `=`, `?` and `_` … may be represented as themselves" (RFC 2047, *The "Q" encoding*), which is
+/// the form S3 states such a value in (recorded behaviour). It keeps the ASCII of the text
+/// readable where the `B` encoding would base64 the whole of it.
+const CANONICAL_ENCODING: &str = "Q";
+
+/// The ASCII space, which a `Q` word may spell as `_` (RFC 2047, *The "Q" encoding*) — and which
+/// is therefore one of the characters that cannot stand for itself inside one.
+const Q_SPACE: &str = "_";
 
 /// The prefix the pairs of a write travel under, which the model binds the `Metadata` map of
 /// every write with (`smithy_query(query="operation",operation="PutObject")` reports
 /// `Metadata: {httpPrefixHeaders: "x-amz-meta-"}`) and whose own binding strips it off the name
 /// each pair is stored under.
-const METADATA_HEADER_PREFIX: &str = "x-amz-meta-";
-
-/// The field an encoded word is READ as the value of: the decode below is performed by the
-/// reader of a whole header field, so the word is handed to it as the value of one. Which field
-/// is immaterial — a field NAME carries no encoded word — so it is a pair's own prefix with a
-/// name no pair's value can change.
-const READ_AS_FIELD: &str = "x-amz-meta-value";
+pub const METADATA_HEADER_PREFIX: &str = "x-amz-meta-";
 
 /// The user-defined metadata a write STORES, given the pairs its `x-amz-meta-` headers
 /// carried: every value exactly as it arrived.
@@ -105,10 +100,19 @@ pub fn stored_user_metadata(
     stored
 }
 
-/// `value`'s bytes as the text its characters spell, by the reading above: each byte states the
-/// ISO-8859-1 character with its code point.
-fn field_text(value: &[u8]) -> String {
-    value.iter().copied().map(char::from).collect()
+/// `value`'s bytes as the text they spell: the text itself when the bytes are UTF-8 — which is
+/// what a client stating text outside ASCII in that encoding sends, and the one reading that
+/// re-spells to the same bytes — and otherwise the ISO-8859-1 characters each byte names, the
+/// charset a field value's bytes are read in when they are read as text at all.
+///
+/// The SAME reading the system-metadata half of this store gives a header's bytes
+/// ([`super::system_metadata`] shares this function), so one request's `Content-Disposition` and
+/// its `x-amz-meta-` pair cannot be read as two different texts.
+pub(super) fn field_text(value: &[u8]) -> String {
+    match ::std::str::from_utf8(value) {
+        Ok(text) => text.to_string(),
+        Err(_) => value.iter().copied().map(char::from).collect(),
+    }
 }
 
 /// How large the user-defined metadata a write SUBMITTED is: the bytes of every `x-amz-meta-`
@@ -140,10 +144,10 @@ pub fn submitted_metadata_bytes(parts: &::http::request::Parts) -> usize {
 }
 
 /// The user-defined metadata a READ of the object REPORTS, given the pairs it stores: every
-/// value in the one form a read states it in ([`reported_metadata_value`]).
+/// value as the object holds it ([`reported_metadata_value`]).
 ///
 /// The map every reader's `Metadata` member is filled from, so a read and a head of one object
-/// report one metadata, and so do two objects whose writes stated one text in two spellings.
+/// report one metadata.
 pub fn reported_user_metadata(metadata: &BTreeMap<String, String>) -> HashMap<String, String> {
     metadata
         .iter()
@@ -151,83 +155,88 @@ pub fn reported_user_metadata(metadata: &BTreeMap<String, String>) -> HashMap<St
         .collect()
 }
 
-/// One stored metadata value as a read states it: the ONE canonical form of the text it states.
+/// One stored metadata value as a read states it: the value itself, since the metadata of an
+/// object is opaque to S3 and a read replays what the write stored.
 ///
-/// * A value that is an RFC 2047 encoded word states text a field value cannot carry as itself.
-///   It is read ([`encoded_word_text`]) and reported as the canonical word of that text
-///   ([`canonical_encoded_word`]), so the `B` word of a text is reported unchanged and every
-///   other spelling of the same text is reported as that very value.
-/// * A value carrying a byte a RESPONSE field value cannot hold at all — a byte outside US-ASCII,
-///   which only a write sending its value as raw bytes can store, or a control character — states
-///   the same kind of text, and is reported as the canonical word of the text it holds rather
-///   than dropped.
-/// * Every other value is text a field value carries as itself and no encoded word, so it is
-///   reported exactly as the object holds it.
+/// * A value a response header field can carry — which is every value a request header field
+///   carried as TEXT, in whichever spelling the client chose: plain text, an RFC 2047 encoded word
+///   in either encoding, a base64 blob, a digest over the metadata — is reported exactly as the
+///   object holds it. Nothing here decodes a word or re-spells one: two spellings of one text are
+///   two values, and WHICH of them the object holds is the client's own decision.
+/// * A value carrying a byte a RESPONSE field value cannot hold — a byte outside the visible
+///   US-ASCII, which only a write sending its value as raw bytes can store, or a control
+///   character — is reported as the RFC 2047 encoded word of the text it holds
+///   ([`canonical_encoded_word`]), the one ASCII form a field value can state such text in, rather
+///   than being dropped.
 ///
-/// The word is ONE, however long the text: the word-length bound of RFC 2047 is there so a MAIL
+/// That word is ONE, however long the text: the word-length bound of RFC 2047 is there so a MAIL
 /// header can be folded across lines at the whitespace between words, and an HTTP field value may
 /// not be folded at all (RFC 9110 deprecates obs-fold, and HTTP/2 cannot express it), so a value
 /// split into several words could not be carried. What bounds the text is the metadata ceiling
 /// the write is already judged against ([`super::Object::metadata_bytes`]).
 pub fn reported_metadata_value(value: &str) -> String {
-    match encoded_word_text(value) {
-        Some(text) => canonical_encoded_word(&text),
-        None if value.bytes().all(carried_as_itself) => value.to_string(),
-        None => canonical_encoded_word(value),
+    match value.bytes().all(carried_as_itself) {
+        true => value.to_string(),
+        false => canonical_encoded_word(value),
     }
 }
 
-/// The text `value` states when the WHOLE of it is one RFC 2047 encoded word, and `None` when it
-/// is not one or states text this reading cannot recover.
+/// `text` as the RFC 2047 encoded word of it: the `Q` encoding, over UTF-8.
 ///
-/// The word's frame is its syntax: the two marks around exactly [`ENCODED_WORD_FIELDS`] fields,
-/// with no whitespace inside, since "encoded-text" may carry neither a space nor the separator
-/// (RFC 2047, *Syntax of encoded-words*). What the fields MEAN — the charset the text is in and
-/// the `B` or `Q` encoding its bytes are written in — is read by `mailparse`, this workspace's
-/// one reading of RFC 2047, which answers the word's own text for a charset it cannot decode;
-/// such a word states text this emulator cannot re-spell, so it is reported as it arrived.
-fn encoded_word_text(value: &str) -> Option<String> {
-    let fields = value
-        .strip_prefix(ENCODED_WORD_OPEN)?
-        .strip_suffix(ENCODED_WORD_CLOSE)?;
-    if fields.split(ENCODED_WORD_SEPARATOR).count() != ENCODED_WORD_FIELDS
-        || fields.contains(char::is_whitespace)
-    {
-        return None;
-    }
-    let field = format!("{READ_AS_FIELD}: {value}");
-    let (header, _body_at) = ::mailparse::parse_header(field.as_bytes()).ok()?;
-    let text = ::mailparse::MailHeader::get_value(&header);
-    (text != value).then_some(text)
-}
-
-/// `text` as the one canonical RFC 2047 encoded word of it: the `B` encoding, over UTF-8.
+/// Every byte of the text's UTF-8 spelling that a `Q` word may state as itself does — "characters
+/// other than `=`, `?` and `_` … may be represented as themselves" — the space is written as `_`
+/// ([`Q_SPACE`]) and every other byte as "`=` followed by two hexadecimal digits" (RFC 2047, *The
+/// "Q" encoding*), which is how the bytes outside US-ASCII the word exists for are carried. The
+/// hexadecimal is upper-case, the case that section's own grammar writes it in.
 ///
 /// `pub(super)`: the SYSTEM-metadata half of this store states a text a response field value
 /// cannot carry the same way ([`super::system_metadata`]), so the two report one text as one
 /// value.
 pub(super) fn canonical_encoded_word(text: &str) -> String {
-    let encoded = ::base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b' ' => encoded.push_str(Q_SPACE),
+            b'=' | b'?' | b'_' => encoded.push_str(&hex_escape(byte)),
+            byte if carried_as_itself(byte) && byte != b'\t' => encoded.push(char::from(byte)),
+            byte => encoded.push_str(&hex_escape(byte)),
+        }
+    }
     format!(
         "{ENCODED_WORD_OPEN}{CANONICAL_CHARSET}{ENCODED_WORD_SEPARATOR}{CANONICAL_ENCODING}\
          {ENCODED_WORD_SEPARATOR}{encoded}{ENCODED_WORD_CLOSE}"
     )
 }
 
+/// One byte as the escape a `Q` word states it with: `=` and its two upper-case hexadecimal
+/// digits.
+fn hex_escape(byte: u8) -> String {
+    format!("={byte:02X}")
+}
+
 /// Whether a response header field value can carry `byte` as itself: the visible US-ASCII
 /// characters, the space and the horizontal tab.
 ///
+/// The bytes outside that set are `obs-text` as far as HTTP is concerned (RFC 9110 §5.5), but
+/// they cannot leave this process: a response reaches the wire as an `http::Response` whose
+/// header values are built from TEXT (`vendor/smithy-server-runtime`'s
+/// `http_response_from_runtime_api`, which hands each value to the builder as `&str` and refuses
+/// a byte outside the visible US-ASCII such a value admits), so a read that reported such a byte
+/// as itself could send no response at all.
+///
 /// `pub(super)`: see [`canonical_encoded_word`].
 pub(super) fn carried_as_itself(byte: u8) -> bool {
-    matches!(byte, 0x20..=0x7e | b'\t')
+    matches!(byte, b'\t' | 0x20..=0x7e)
 }
 
 #[cfg(test)]
 mod tests {
+    use ::base64::Engine as _;
+
     use super::*;
 
-    /// RULE: a metadata value is stored as the write sent it, whichever spelling that is — the
-    /// reading that canonicalizes a value happens on the way OUT, over what the object holds.
+    /// RULE: a metadata value is stored as the write sent it, whichever spelling that is — and
+    /// a read replays that very value, so the two halves agree on one spelling.
     ///
     /// The rows differ along what the rule generalises over: the spelling of a value whose text
     /// is outside US-ASCII (both RFC 2047 encodings of one text, a lower-cased charset and
@@ -320,17 +329,16 @@ mod tests {
             .0
     }
 
-    /// RULE, over the SPELLINGS of one text: every stored value that states a text a field value
-    /// cannot carry as itself — an encoded word in either encoding, over either charset, and the
-    /// raw text itself — is reported as the ONE canonical word of that text, the `B` word over
-    /// its UTF-8 bytes. The canonical word of a text therefore comes back unchanged, and the
-    /// reported value is the identity of the text rather than of the spelling.
+    /// RULE, over the SPELLINGS a client may choose for one text: a read reports the value the
+    /// object holds, byte for byte, whichever spelling that is. An encoded word comes back as
+    /// that word — in the encoding and under the charset the client wrote it in — rather than
+    /// being decoded and re-spelled, because the metadata of an object is opaque to the service.
     ///
     /// The rows differ along the TEXT: one script, two scripts, text carrying a space, text
     /// carrying the characters a `Q` word reserves, text that is US-ASCII, and the empty text —
     /// and each row is written in four spellings built from the text itself rather than pasted.
     #[test]
-    fn every_spelling_of_one_text_is_reported_as_its_canonical_word() {
+    fn every_spelling_of_one_text_is_reported_as_the_object_holds_it() {
         let texts = [
             ("one script", "café"),
             ("two scripts", "café crème 日本語"),
@@ -340,52 +348,41 @@ mod tests {
             ("the empty text", ""),
         ];
         for (case, text) in texts {
-            let canonical = canonical_encoded_word(text);
-            for (spelling, sent) in [
-                ("the canonical B word", canonical.clone()),
+            for (spelling, stored) in [
+                ("a B word over UTF-8", b_word(CANONICAL_CHARSET, text)),
                 ("a B word over a lower-cased charset", b_word("utf-8", text)),
                 ("a Q word", q_word(CANONICAL_CHARSET, text)),
                 ("a Q word over a lower-cased charset", q_word("utf-8", text)),
             ] {
-                let reported = reported_metadata_value(&sent);
+                let reported = reported_metadata_value(&stored);
                 assert_eq!(
-                    reported, canonical,
-                    "case {case:?} ({spelling} {sent:?}): expected the canonical \
-                     {canonical:?}, got {reported:?}"
+                    reported, stored,
+                    "case {case:?} ({spelling}): expected the stored {stored:?}, got {reported:?}"
                 );
-                // And reporting a reported value changes nothing: the canonical word is the
-                // fixed point of the reading, so a client that writes back what it read keeps
-                // one value.
+                // And reporting a reported value changes nothing: a client that writes back what
+                // it read keeps one value.
                 let again = reported_metadata_value(&reported);
                 assert_eq!(
-                    again, canonical,
-                    "case {case:?} ({spelling}): reporting the canonical word again must leave \
-                     it alone, got {again:?}"
-                );
-                // What the canonical word states is the row's own text, read back through the
-                // same RFC 2047 reading a client decodes it with.
-                let decoded = encoded_word_text(&reported);
-                assert_eq!(
-                    decoded.as_deref(),
-                    Some(text),
-                    "case {case:?} ({spelling}): the reported word must state {text:?}, got \
-                     {decoded:?}"
+                    again, stored,
+                    "case {case:?} ({spelling}): reporting it again must leave it alone, got \
+                     {again:?}"
                 );
             }
         }
     }
 
-    /// RULE over the values that are NO encoded word: text a response field value carries as
-    /// itself is reported exactly as the object holds it, and text it cannot carry is reported as
-    /// the canonical word of that text.
+    /// RULE over what the stored value CARRIES: every value a response field value can carry is
+    /// reported as it stands, and a value it cannot — a byte outside the visible US-ASCII, or a
+    /// control character — is reported as the RFC 2047 encoded word of that text.
     ///
     /// The rows differ along which bytes the stored text carries and how close it comes to a
     /// word's syntax: US-ASCII, US-ASCII with a tab, a base64 blob, text ending in a word's
     /// closing mark, a word with a space inside it, a word with a field too many, a word in a
-    /// charset no reading recovers, text outside US-ASCII (which only raw bytes store), and a
-    /// control character no field value may hold.
+    /// charset no reading recovers, text outside US-ASCII (which only raw bytes store), a
+    /// control character no field value may hold, and text outside US-ASCII carrying the three
+    /// characters a `Q` word cannot state as themselves.
     #[test]
-    fn a_value_that_is_no_encoded_word_is_reported_as_the_field_can_carry_it() {
+    fn a_value_is_reported_as_the_field_can_carry_it() {
         let rows = [
             ("US-ASCII text", "plain value", "plain value"),
             ("US-ASCII text carrying a tab", "left\tright", "left\tright"),
@@ -402,17 +399,20 @@ mod tests {
                 "=?UTF-8?Q?a?b?=",
             ),
             (
-                // A charset outside what the reading recovers: the word states text this
-                // emulator cannot re-spell, so it is reported as it arrived.
                 "a word in a charset no reading recovers",
                 "=?x-private?B?Y2Fm?=",
                 "=?x-private?B?Y2Fm?=",
             ),
-            ("text outside US-ASCII", "café", "=?UTF-8?B?Y2Fmw6k=?="),
+            ("text outside US-ASCII", "café", "=?UTF-8?Q?caf=C3=A9?="),
             (
                 "a control character no field value can carry",
                 "left\nright",
-                "=?UTF-8?B?bGVmdApyaWdodA==?=",
+                "=?UTF-8?Q?left=0Aright?=",
+            ),
+            (
+                "text outside US-ASCII carrying the characters a Q word reserves",
+                "a=b?c_d é",
+                "=?UTF-8?Q?a=3Db=3Fc=5Fd_=C3=A9?=",
             ),
             ("the empty value", "", ""),
         ];
@@ -431,17 +431,16 @@ mod tests {
         }
     }
 
-    /// RULE over the OTHER charset a client states one text in: an encoded word whose charset is
-    /// not UTF-8 states the same text, so it is reported as the same canonical word.
+    /// RULE over the OTHER charset a client states one text in: such a word is the value the
+    /// object holds, so it comes back as that word rather than as a word over any other charset.
     ///
     /// The rows differ along the charset and the encoding the client chose, with the word's bytes
     /// taken from the text's own ISO-8859-1 spelling.
     #[test]
-    fn a_word_in_another_charset_is_reported_as_the_same_canonical_word() {
+    fn a_word_in_another_charset_is_reported_as_that_word() {
         let text = "café";
         let latin1: Vec<u8> = text.chars().map(|held| held as u32 as u8).collect();
-        let canonical = canonical_encoded_word(text);
-        for (case, sent) in [
+        for (case, stored) in [
             (
                 "the B word of its ISO-8859-1 bytes",
                 format!(
@@ -454,10 +453,10 @@ mod tests {
                 format!("=?iso-8859-1?Q?{}?=", hex_escaped(&latin1)),
             ),
         ] {
-            let reported = reported_metadata_value(&sent);
+            let reported = reported_metadata_value(&stored);
             assert_eq!(
-                reported, canonical,
-                "case {case:?} ({sent:?}): expected the canonical {canonical:?}, got {reported:?}"
+                reported, stored,
+                "case {case:?}: expected the stored {stored:?}, got {reported:?}"
             );
         }
     }

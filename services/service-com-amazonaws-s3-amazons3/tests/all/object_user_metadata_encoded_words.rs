@@ -8,12 +8,12 @@
 //! initiation (`CreateMultipartUploadRequest$Metadata`) carry the very same pairs, each bound
 //! `httpPrefixHeaders "x-amz-meta-"`.
 //!
-//! RULE: whichever write stored the pairs, a read reports the ONE canonical value of the text
-//! that write's value stated — the RFC 2047 `B` encoded word over the text's UTF-8 bytes for a
-//! value that is an encoded word (`=?UTF-8?B?…?=` / `=?UTF-8?Q?…?=`, the forms a client states
-//! text a header field value cannot carry as itself in), and the value itself for anything else.
-//! So the pairs a COPY replaces are canonicalized the way the plain write's are, and the pairs a
-//! copy KEEPS state the source's own text.
+//! RULE: whichever write stored the pairs, a read reports the value that write stored, byte for
+//! byte — an object's user metadata is opaque to the service, so an encoded word
+//! (`=?UTF-8?B?…?=` / `=?UTF-8?Q?…?=`, the forms a client states text a header field value cannot
+//! carry as plain ASCII in) comes back in the encoding the client wrote it in. So the pairs a
+//! COPY replaces come back as the COPY's request spelled them, and the pairs a copy KEEPS come
+//! back as the source holds them.
 //!
 //! The same rule through the plain write and its readers is pinned beside this suite
 //! ([`super::object_user_metadata_opaque_values`]), whose table this one leaves the value forms
@@ -35,16 +35,15 @@ const REPLACEMENT_TEXT: &str = "naïve café";
 
 /// RULE: whichever write stored the metadata — the write itself, a copy that replaces the
 /// source's pairs, a copy that keeps them, or the completion of a multipart upload whose
-/// initiation carried them — the value a read reports is the canonical word of the text that
-/// write's value stated.
+/// initiation carried them — the value a read reports is the one that write stored.
 ///
-/// The spellings are chosen so a path that reported the spelling rather than the text cannot
-/// hide: the source is written as the canonical `B` word and the replacing copy sends a `Q`
-/// word, whose every byte is a hex escape.
+/// The spellings are chosen so a path that re-spelled the value cannot hide: the source is
+/// written as a `B` word and the replacing copy sends a `Q` word, whose every byte is a hex
+/// escape.
 #[tokio::test]
-async fn every_write_that_carries_metadata_reports_the_canonical_value() {
+async fn every_write_that_carries_metadata_reports_the_stored_value() {
     let router = router();
-    let bucket_name = "metadata-canonical-write-paths";
+    let bucket_name = "metadata-opaque-write-paths";
     bucket(&router, bucket_name).await;
     let sent = b_word(TEXT);
     let replacing = q_word("UTF-8", REPLACEMENT_TEXT);
@@ -153,21 +152,17 @@ async fn every_write_that_carries_metadata_reports_the_canonical_value() {
         text(&completed)
     );
 
-    let canonical = b_word(TEXT);
-    let replaced_canonical = b_word(REPLACEMENT_TEXT);
+    let stored = b_word(TEXT);
+    let replaced_stored = q_word("UTF-8", REPLACEMENT_TEXT);
     for (case, key, expected) in [
-        ("the write itself", "source.txt", canonical.as_str()),
+        ("the write itself", "source.txt", stored.as_str()),
         (
             "a copy replacing the metadata",
             "replaced.txt",
-            replaced_canonical.as_str(),
+            replaced_stored.as_str(),
         ),
-        ("a copy keeping the metadata", "kept.txt", canonical.as_str()),
-        (
-            "a completed multipart upload",
-            assembled,
-            canonical.as_str(),
-        ),
+        ("a copy keeping the metadata", "kept.txt", stored.as_str()),
+        ("a completed multipart upload", assembled, stored.as_str()),
     ] {
         for (reader, read) in [
             (

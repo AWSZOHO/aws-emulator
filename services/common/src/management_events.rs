@@ -885,7 +885,12 @@ where
 
 /// [`recorded_failure`] for a refusal already read as the shape name it carries and the text
 /// its `Display` rendered.
-fn recorded_failure_of(stated: &str, rendered: &str) -> (Option<String>, Option<String>) {
+///
+/// `pub(crate)`: the audited-operation wrapper reads an outcome's error channel ONCE, in the
+/// body it already compiles per operation, and hands the two values here — so the words below
+/// are compiled once for this crate rather than once per operation served audited
+/// (`crate::audited_operation`'s own `served_call`).
+pub(crate) fn recorded_failure_of(stated: &str, rendered: &str) -> (Option<String>, Option<String>) {
     // The shape's own name is the last segment of a shape id, and the whole value
     // for a channel that names the shape bare.
     let code = stated.rsplit('#').next().unwrap_or(stated);

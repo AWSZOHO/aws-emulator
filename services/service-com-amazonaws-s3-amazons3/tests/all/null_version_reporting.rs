@@ -23,11 +23,13 @@
 //! 2. **A response reporting the version it CREATED names only the id the bucket GENERATED
 //!    for the object being stored.** "If you enable versioning for a bucket, Amazon S3
 //!    automatically generates a unique version ID for the object being stored. Amazon S3
-//!    returns this ID in the response" (`PutObjectOutput$VersionId`, and "If you enable
-//!    versioning on the destination bucket, Amazon S3 generates a unique version ID for the
-//!    copied object" for `CopyObject`) — so a write into a bucket that is not
-//!    versioning-enabled generates no id and reports none, even though a later READ of the
-//!    `null` version it stored names that version by rule 1.
+//!    returns this ID in the response" (`PutObjectOutput$VersionId`) — so a write into a bucket
+//!    that is not versioning-enabled generates no id and reports none, even though a later READ
+//!    of the `null` version it stored names that version by rule 1. A COPY is the one write
+//!    that names its created version by rule 1 instead: its 200 carries `x-amz-version-id: null`
+//!    for a destination bucket that carries a versioning status without minting an id (recorded
+//!    behaviour), beside the `x-amz-copy-source-version-id` that names the source version the
+//!    same way.
 //!
 //! Rule 1's rows differ along what it generalises over: the bucket's versioning state and
 //! the ORDER the states were applied in (never set, suspended from the start, enabled then
@@ -305,6 +307,10 @@ struct WriteRow {
     bucket: &'static str,
     status: Option<&'static str>,
     generates_an_id: bool,
+    /// What a COPY into that bucket names the version it created by: the id the destination
+    /// addresses it by (rule 2's one exception), so `null` where the bucket carries a
+    /// versioning status without minting an id.
+    copy_names_null: bool,
 }
 
 fn write_rows() -> Vec<WriteRow> {
@@ -314,18 +320,21 @@ fn write_rows() -> Vec<WriteRow> {
             bucket: "null-version-write-plain",
             status: None,
             generates_an_id: false,
+            copy_names_null: false,
         },
         WriteRow {
             case: "a versioning-suspended bucket",
             bucket: "null-version-write-suspended",
             status: Some("Suspended"),
             generates_an_id: false,
+            copy_names_null: true,
         },
         WriteRow {
             case: "a versioning-enabled bucket",
             bucket: "null-version-write-enabled",
             status: Some("Enabled"),
             generates_an_id: true,
+            copy_names_null: false,
         },
     ]
 }
@@ -402,12 +411,23 @@ async fn a_write_names_only_the_version_id_the_bucket_generated() {
             copied.status,
             text(&copied)
         );
-        assert_generated(
-            case,
-            "CopyObject",
-            copied.header(VERSION_ID_HEADER),
-            generates_an_id,
-        );
+        // A COPY names the version it created by the id the destination addresses it by, which
+        // is the `null` version id in a bucket that carries a versioning status and mints none.
+        match row.copy_names_null {
+            true => assert_eq!(
+                copied.header(VERSION_ID_HEADER).as_deref(),
+                Some(NULL_VERSION_ID),
+                "case {case:?}/CopyObject: the version the copy created is addressed by \
+                 {NULL_VERSION_ID:?}, got {:?}",
+                copied.header(VERSION_ID_HEADER)
+            ),
+            false => assert_generated(
+                case,
+                "CopyObject",
+                copied.header(VERSION_ID_HEADER),
+                generates_an_id,
+            ),
+        }
 
         let upload_id = initiate(&router, row.bucket, "assembled.bin").await;
         let etag = upload_part(&router, row.bucket, "assembled.bin", &upload_id, 1, BODY).await;

@@ -82,16 +82,11 @@ memchr = "2"
 # The one-chunk stream that parser reads the already-buffered request body from.
 futures-util = { version = "0.3", default-features = false }
 # The policy a browser-form upload carries is "a UTF-8 and base64-encoded document written
-# in JSON" (`src/service/post_object.rs`), so decoding it needs that codec. It is also the
-# codec the canonical spelling of a user-metadata value is written with
-# (`state::user_metadata`), since that spelling is base64 over the text's UTF-8 bytes.
+# in JSON" (`src/service/post_object.rs`), so decoding it needs that codec. It is also what
+# the other base64 values this service publishes are written with: the digest of a
+# customer-provided encryption key (`state::sse_customer`) and the signature of the
+# query-credential presentation (`src/service/legacy_query_credential.rs`).
 base64 = "0.22"
-# `mailparse`: the ONE reading of an RFC 2047 encoded word in this workspace — the form a
-# client states user-metadata text a header field value cannot carry as itself in. A read of
-# the object reports the text such a word states in one canonical spelling
-# (`state::user_metadata`), so the charset and the `B`/`Q` encoding are read by that crate
-# rather than by a second copy of them.
-mailparse = "0.16"
 # And verifying the signature of that policy is the SigV4 key derivation, which is a chain
 # of HMAC-SHA256 over the secret of the credential the form named.
 hmac = "0.12"

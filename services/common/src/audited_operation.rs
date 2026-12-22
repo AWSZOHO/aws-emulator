@@ -102,7 +102,7 @@ use smithy_server_runtime::{
 };
 
 use crate::management_events::{
-    recorded_caller, recorded_failure, recorded_request_parameters, recorded_shape,
+    recorded_caller, recorded_failure_of, recorded_request_parameters, recorded_shape,
     recorded_user_agent, RecordedSession, ServedApiCall, WithheldFromRecord,
 };
 use crate::query_error_envelope::named_request;
@@ -960,13 +960,39 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         ctx: &OperationContext<'_>,
         outcome: &Result<O::Output, O::Error>,
     ) -> Option<ServedApiCall> {
-        let refused = outcome.as_ref().err();
-        if refused.is_some_and(|error| {
-            error.shape_name() == NOT_IMPLEMENTED_SHAPE_NAME
-                && error.http_status() == NOT_IMPLEMENTED_STATUS
-        }) {
-            return None;
-        }
+        // ONE read of the error channel, in one pass rather than through a closure per field:
+        // every copy of this body is per-operation code, so what it takes off the operation's
+        // own types is taken once and handed on as plain data.
+        let read = match outcome.as_ref().err() {
+            None => ReadRefusal {
+                answered_code: None,
+                answered_message: None,
+                refused: None,
+                detail: None,
+            },
+            Some(error) => {
+                let shape_name = error.shape_name();
+                let http_status = error.http_status();
+                if shape_name == NOT_IMPLEMENTED_SHAPE_NAME
+                    && http_status == NOT_IMPLEMENTED_STATUS
+                {
+                    return None;
+                }
+                // The code and the sentence the CALLER was answered with, which is what the
+                // service's own answer reports ([`AuditedService::recorded_answer`]) — read
+                // through the words that name no operation type
+                // ([`crate::management_events::recorded_failure_of`]), the record's own
+                // classification of them being taken below.
+                let (answered_code, answered_message) =
+                    recorded_failure_of(shape_name, &error.to_string());
+                ReadRefusal {
+                    answered_code,
+                    answered_message,
+                    refused: Some((shape_name, http_status)),
+                    detail: Some((error.as_serializable(), error.variant_schema())),
+                }
+            }
+        };
         // The document the record reports for a mutating call that succeeded, as the walk
         // that renders it takes it: the output itself and its schema, rendered where the
         // body below asked for it rather than here.
@@ -977,10 +1003,6 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             )),
             _ => None,
         };
-        // The code and the sentence the CALLER was answered with, which is what the
-        // service's own answer reports ([`AuditedService::recorded_answer`]) — the record's
-        // own classification of them is taken below.
-        let (answered_code, answered_message) = recorded_failure(outcome);
         Some(served_api_call_of(
             ServedCall {
                 service: &*self.service,
@@ -993,12 +1015,7 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             additional_event_data,
             ctx,
             answered,
-            ReadRefusal {
-                answered_code,
-                answered_message,
-                refused: refused.map(|error| (error.shape_name(), error.http_status())),
-                detail: refused.map(|error| (error.as_serializable(), error.variant_schema())),
-            },
+            read,
         ))
     }
 }

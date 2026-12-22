@@ -16,7 +16,10 @@
 //! * a read of the whole object advertises the checksum the write recorded;
 //! * a read narrowed to exactly one part of the object advertises THAT part's own digest —
 //!   "effectively performs a 'ranged' GET request for the part specified"
-//!   (`GetObjectRequest$PartNumber`), and the part's digest is what the body then is;
+//!   (`GetObjectRequest$PartNumber`), and the part's digest is what the body then is, carried
+//!   with no part count after it (the `-<parts>` suffix belongs to the COMPOSITION over every
+//!   part, which such a response does not carry) — including the object assembled from a
+//!   SINGLE part, whose one part is every byte it holds;
 //! * any other narrowed read advertises NO checksum at all, because no digest the store
 //!   holds describes those bytes;
 //! * a `HeadObject` of the same span advertises exactly what the `GetObject` does — "a HEAD
@@ -28,8 +31,8 @@
 //! The rows differ along what the rule generalises over: how the span is NAMED (a part
 //! number, a closed byte range, an open-ended one, a suffix one, none at all), whether that
 //! span is the whole object, exactly one part of it or neither, how the object was WRITTEN
-//! (a one-shot write, a multipart upload of two parts), and whether it was written under a
-//! checksum algorithm at all.
+//! (a one-shot write, a multipart upload of two parts, a multipart upload of one), and whether
+//! it was written under a checksum algorithm at all.
 //!
 //! The expected digests are computed here, from the bytes each row expects in the body,
 //! rather than read back from the crate under test: `sha2` for the digest, the AWS SDK's own
@@ -139,7 +142,8 @@ async fn a_response_advertises_the_checksum_of_the_bytes_it_carries() {
     let name = "span-checksum-bucket";
     bucket(&router, name).await;
 
-    // A multipart object, so a part names a span that is NOT the whole object; a one-shot
+    // A multipart object, so a part names a span that is NOT the whole object; a multipart
+    // object of a SINGLE part, whose one part IS every byte it holds; a one-shot
     // write, where the object has a single part — itself; and one written under no checksum
     // algorithm at all.
     let parts = vec![
@@ -151,6 +155,15 @@ async fn a_response_advertises_the_checksum_of_the_bytes_it_carries() {
         name,
         "assembled.bin",
         &parts,
+        &[("x-amz-checksum-algorithm", ALGORITHM)],
+    )
+    .await;
+    let lone_parts = vec![seeded_payload(0x5555_aaaa, 2_048)];
+    completed_multipart_object(
+        &router,
+        name,
+        "assembled-one.bin",
+        &lone_parts,
         &[("x-amz-checksum-algorithm", ALGORITHM)],
     )
     .await;
@@ -181,6 +194,7 @@ async fn a_response_advertises_the_checksum_of_the_bytes_it_carries() {
 
     // The whole-object values each stored object carries, computed here from its bytes.
     let composite = composite_of(&parts);
+    let lone_composite = composite_of(&lone_parts);
     let one_shot = digest_of(&whole);
 
     let rows: Vec<Row> = vec![
@@ -269,6 +283,27 @@ async fn a_response_advertises_the_checksum_of_the_bytes_it_carries() {
             advertised: Advertised::WholeObject,
         },
         Row {
+            case: "the whole multipart object assembled from one part",
+            key: "assembled-one.bin",
+            part_number: None,
+            range: None,
+            advertised: Advertised::WholeObject,
+        },
+        Row {
+            case: "the only part of that object by part number",
+            key: "assembled-one.bin",
+            part_number: Some(1),
+            range: None,
+            advertised: Advertised::OfTheBody,
+        },
+        Row {
+            case: "the only part of that object named as a closed byte range",
+            key: "assembled-one.bin",
+            part_number: None,
+            range: Some("bytes=0-2047"),
+            advertised: Advertised::OfTheBody,
+        },
+        Row {
             case: "part 1 of a one-shot write, which is the whole object",
             key: "written.bin",
             part_number: Some(1),
@@ -333,6 +368,7 @@ async fn a_response_advertises_the_checksum_of_the_bytes_it_carries() {
         // What the whole object's value is, for the rows that expect it.
         let stored = match row.key {
             "assembled.bin" => Some(composite.clone()),
+            "assembled-one.bin" => Some(lone_composite.clone()),
             "written.bin" => Some(one_shot.clone()),
             _ => None,
         };
@@ -354,6 +390,16 @@ async fn a_response_advertises_the_checksum_of_the_bytes_it_carries() {
                     "case {case:?}: expected the checksum {value:?} on {header}, got {:?}",
                     answer.header(header)
                 );
+                // A value that describes ONE part's bytes is that part's own digest: the
+                // `-<parts>` suffix says the value is the composition over every part, which
+                // such a response does not carry.
+                if row.advertised == Advertised::OfTheBody {
+                    assert!(
+                        !value.contains('-'),
+                        "case {case:?}: a part's own digest carries no part count, got \
+                         {value:?}"
+                    );
+                }
                 // A value that describes the body it arrived with: every row but the
                 // whole-object COMPOSITE one (whose value is a composition over the parts
                 // rather than a digest of the bytes, which is what its `-<parts>` suffix

@@ -7,21 +7,20 @@
 //! every answer that reports them (`PutObjectRequest$Metadata`, `GetObjectOutput$Metadata` and
 //! `HeadObjectOutput$Metadata`, each bound `httpPrefixHeaders "x-amz-meta-"` —
 //! `smithy_query(query="operation",operation="PutObject,GetObject,HeadObject")`), and the model
-//! puts no constraint on any of them: what a read carries for a pair is the one canonical form of
-//! the text the object holds for it ([`super::object_user_metadata_opaque_values`] pins that
-//! canonical form over the spellings a request states as text).
+//! puts no constraint on any of them: what a read carries for a pair is the value the object holds
+//! for it ([`super::object_user_metadata_opaque_values`] pins that over the spellings a request
+//! states as text).
 //!
 //! RULE: what a value is NOT carried as itself for is what a header field value can hold. A
 //! field value is a byte string that declares no charset — "words of \*TEXT MAY contain
 //! characters from character sets other than ISO-8859-1 only when encoded" (RFC 2616, *Message
 //! Headers*) — and only its visible US-ASCII bytes reach a deserialized `Metadata` map at all,
-//! so a pair carrying a byte outside that set is stored as the text its bytes spell, each byte
-//! the character with its code point, rather than being dropped; and a stored text a RESPONSE
-//! field value cannot carry is stated as the CANONICAL RFC 2047 encoded word of that text — the
-//! `B` encoding over its UTF-8 bytes — which is the very value a write that stated the same text
-//! as an encoded word reads back ([`super::object_user_metadata_opaque_values`] pins that
-//! canonical form over the spellings a request states as text). Every value a field value CAN
-//! carry that is no encoded word at all comes back exactly as sent.
+//! so a pair carrying a byte outside that set is stored as the text its bytes spell rather than
+//! being dropped, and is reported as the RFC 2047 `Q` encoded word of that text, the ASCII form
+//! S3 states such a value in (recorded behaviour). Every value such a field value CAN carry — an
+//! encoded word a client wrote itself among them — comes back exactly as sent
+//! ([`super::object_user_metadata_opaque_values`] pins that half over the value forms a request
+//! states as text).
 //!
 //! Why it matters: a client whose metadata is not plain ASCII must read back what it wrote. A
 //! value the service drops leaves the object without the pair at all, and a read carrying a
@@ -30,19 +29,19 @@
 //! Every assertion drives a real SIGNED request at an emulator, so what is pinned is the wire
 //! behaviour over the bytes the write really put on the wire.
 
-use super::object_user_metadata_opaque_values::{b_word, NOTE_HEADER};
+use super::object_user_metadata_opaque_values::{reported_word, NOTE_HEADER};
 use super::signed_request_bytes_as_sent::{emulator_holding, send, Reading, Signed};
 
 /// RULE: a pair carrying a byte outside the visible US-ASCII a text copy of a header value
-/// admits is stored as the text its bytes spell and reported as the canonical encoded word of
-/// that text, a pair whose value is an encoded word is reported as the canonical word of the text
-/// IT states, and a pair a field value carries as itself comes back as sent.
+/// admits is stored as the text its bytes spell and reported as the encoded word of that text,
+/// and a pair a response field value carries as itself — an encoded word the client wrote among
+/// them — comes back as sent.
 ///
 /// The rows differ along what the value's bytes carry: the ISO-8859-1 spelling of text with a
 /// space in it, bytes that spell no text in any other encoding, US-ASCII text, US-ASCII text
 /// with an interior tab, and the `Q` encoded word of a text in US-ASCII bytes.
 #[tokio::test]
-async fn a_pair_whose_bytes_are_not_us_ascii_is_reported_as_the_canonical_word_of_its_text() {
+async fn a_pair_whose_bytes_are_not_us_ascii_is_reported_as_the_word_of_its_text() {
     let bucket_name = "metadata-bytes-as-sent";
     let emulator = emulator_holding(bucket_name).await;
 
@@ -51,12 +50,12 @@ async fn a_pair_whose_bytes_are_not_us_ascii_is_reported_as_the_canonical_word_o
         (
             "the ISO-8859-1 bytes of text carrying a space",
             b"caf\xe9 cr\xe8me".to_vec(),
-            b_word("café crème"),
+            reported_word("café crème"),
         ),
         (
             "bytes that spell no text in any other encoding",
             b"\xff\xfe".to_vec(),
-            b_word("ÿþ"),
+            reported_word("ÿþ"),
         ),
         (
             "US-ASCII bytes, which come back as themselves",
@@ -69,9 +68,9 @@ async fn a_pair_whose_bytes_are_not_us_ascii_is_reported_as_the_canonical_word_o
             "left\tright".to_string(),
         ),
         (
-            "a Q word in US-ASCII bytes, whose text comes back canonically",
+            "a Q word in US-ASCII bytes, which comes back as that word",
             b"=?UTF-8?Q?caf=C3=A9?=".to_vec(),
-            b_word("café"),
+            "=?UTF-8?Q?caf=C3=A9?=".to_string(),
         ),
     ];
 

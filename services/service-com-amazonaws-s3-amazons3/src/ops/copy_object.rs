@@ -907,11 +907,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // annotations the copy carries over, and a self-copy's source and destination are one
         // object, so the object it would write is the object that is there.
         //
-        // Judged with the ARGUMENTS this copy states and before anything about either object
-        // is read, because it is a property of the request alone: the headers it carries name
-        // the object they address and change nothing about it, whatever the store holds — so
-        // it is answered ahead of the preconditions the request carries, the order
-        // [`crate::service::object_write`]'s own header states.
+        // Judged with the ARGUMENTS this copy states, which is why the two conditions are
+        // computed here: the headers the request carries name the object they address and
+        // change nothing about it, whatever the store holds. The refusal itself is answered
+        // once the SOURCE has been resolved, below: a reference naming a key the source bucket
+        // does not hold copies no object at all — to itself or to anywhere else — so what S3
+        // answers such a request is that the key does not exist (recorded behaviour), and this
+        // refusal is about a request that really does address one object twice.
         //
         // WHICH arguments count as a change is the four attributes the refusal's own sentence
         // enumerates — the metadata, the storage class, the website redirect location and the
@@ -926,13 +928,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             && input.storage_class.is_none()
             && input.website_redirect_location.is_none()
             && requested.names_no_member();
-        if onto_itself && changes_nothing {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::INVALID_REQUEST_STATUS,
-                crate::state::SELF_COPY_WITHOUT_CHANGE_MESSAGE,
-            ));
-        }
 
         // The role the DESTINATION bucket replicates under was resolved against IAM before
         // this was called, so that in-process hop is never made while this service's own
@@ -1218,6 +1213,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 .naming_object(&source.key, source.version_id.as_deref()),
             );
         };
+
+        // The ILLEGAL SELF-COPY, answered now that the source has been resolved: the object
+        // this request addresses twice is one that exists, which is what makes copying it onto
+        // itself without changing any of the four attributes the refusal names a request that
+        // would leave the store exactly as it is (see the two conditions above).
+        if onto_itself && changes_nothing {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::SELF_COPY_WITHOUT_CHANGE_MESSAGE,
+            ));
+        }
 
         // ONE instant for the whole call, so the state the source is judged in and the time
         // the destination is written at cannot come from two different readings of the clock.
@@ -1780,20 +1787,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             copy_source_version_id: store
                 .bucket(&source.bucket)
                 .map(|bucket| bucket.copied_source_version_id(source_object.version_id.as_deref())),
-            // "Version ID of the newly created copy": "If you enable versioning on the
-            // destination bucket, Amazon S3 generates a unique version ID for the copied
-            // object … If you do not enable versioning or suspend it on the destination
-            // bucket, the version ID that Amazon S3 generates … is always null"
-            // (`CopyObjectRequest$CopySource`) — so this member is the GENERATED id, which
-            // only a versioning-enabled destination mints. Read back off the STORED object,
-            // so the caller is told the id the copy was generated with and nothing else; a
-            // later READ of the `null` version a destination that is not versioning-enabled
-            // stored names it by the id it is addressed under
-            // ([`crate::state::Bucket::reported_version_id`]).
-            version_id: store
-                .bucket(&input.bucket)
-                .and_then(|bucket| bucket.object(&input.key))
-                .and_then(|stored| stored.version_id.clone()),
+            // "Version ID of the newly created copy": the id the DESTINATION bucket addresses
+            // the version this copy created by, which is the unique id a versioning-enabled
+            // bucket mints for it and the literal `null` version id in a bucket that carries a
+            // versioning status without minting one — a suspended bucket, whose writes "receive
+            // the version ID null" (`PutBucketVersioning`'s own documentation), and which is the
+            // id every later read of that version names it by
+            // ([`crate::state::Bucket::reported_version_id`] holds that addressing, the same
+            // rule the source member above names its own version by). A destination bucket
+            // whose versioning state has never been set has no version ids at all, so such a
+            // copy reports none.
+            version_id: store.bucket(&input.bucket).and_then(|bucket| {
+                bucket.reported_version_id(
+                    bucket
+                        .object(&input.key)
+                        .and_then(|stored| stored.version_id.as_deref()),
+                )
+            }),
             // The encryption the copy was stored under, reported back the way every reader
             // of that object reports it: what the request named, or the DESTINATION
             // bucket's default when it named none.

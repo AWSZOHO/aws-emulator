@@ -1835,15 +1835,17 @@ impl Object {
     /// of the bytes that response CARRIES: a reader validating it recomputes the digest over
     /// the body it received. So
     ///
-    /// * a read of the whole object (`span` of `None`, or a span covering every byte)
-    ///   reports the checksum the write recorded;
     /// * a read narrowed to exactly one part of an object whose checksum is COMPOSED of its
     ///   parts' checksums reports THAT part's own digest, which the completion recorded beside
-    ///   it ([`ObjectPartRecord::checksum`]), under the object's algorithm;
+    ///   it ([`ObjectPartRecord::checksum`]), under the object's algorithm — the part that spans
+    ///   every byte of the object included, since what such a response carries is still ONE part
+    ///   and a part's digest carries no part count;
+    /// * a read of the whole object (`span` of `None`, or a span covering every byte that
+    ///   addresses no part of it) reports the checksum the write recorded;
     /// * any other narrowed read reports no checksum, because this store holds no digest of
     ///   those bytes and the object's own would describe a body the response does not carry.
     ///
-    /// The second rule is the COMPOSITION's: a checksum type "determines how part-level
+    /// The first rule is the COMPOSITION's: a checksum type "determines how part-level
     /// checksums are combined to create an object-level checksum for multipart objects"
     /// (`GetObjectOutput$ChecksumType`), so an object whose checksum is a composition
     /// ([`CHECKSUM_TYPE_COMPOSITE`]) has a digest of each part under its own algorithm, while
@@ -1858,24 +1860,30 @@ impl Object {
         let Some(span) = span else {
             return Some(stored.clone());
         };
+        // Asked BEFORE the whole-object span below: an upload completed from a SINGLE part
+        // assembles an object whose one part spans every byte it holds, and a read narrowed to
+        // that part carries one part's bytes, so it advertises that part's digest rather than
+        // the composition over it.
+        if stored.checksum_type == CHECKSUM_TYPE_COMPOSITE {
+            if let Some(part) = self
+                .parts
+                .iter()
+                .find(|part| self.part_span(part.part_number) == Some(span))
+            {
+                return Some(ObjectChecksum {
+                    algorithm: stored.algorithm.clone(),
+                    value: part.checksum.clone()?,
+                    // The object's own type, which "determines how part-level checksums are
+                    // combined to create an object-level checksum for multipart objects"
+                    // (`GetObjectOutput$ChecksumType`) — a property of the object, not of the
+                    // span this response carries of it.
+                    checksum_type: stored.checksum_type.clone(),
+                });
+            }
+        }
         if span.first() == 0 && span.len() >= self.body.len() {
             return Some(stored.clone());
         }
-        if stored.checksum_type != CHECKSUM_TYPE_COMPOSITE {
-            return None;
-        }
-        let part = self
-            .parts
-            .iter()
-            .find(|part| self.part_span(part.part_number) == Some(span))?;
-        Some(ObjectChecksum {
-            algorithm: stored.algorithm.clone(),
-            value: part.checksum.clone()?,
-            // The object's own type, which "determines how part-level checksums are
-            // combined to create an object-level checksum for multipart objects"
-            // (`GetObjectOutput$ChecksumType`) — a property of the object, not of the span
-            // this response carries of it.
-            checksum_type: stored.checksum_type.clone(),
-        })
+        None
     }
 }

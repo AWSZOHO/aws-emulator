@@ -3006,7 +3006,8 @@ const VERSION_ID_RESPONSE_HEADER: &str = "x-amz-version-id";
 /// records them ([`note_not_modified`]) and they are written here — together with the
 /// `VersionId` that version is addressed by, which the read's output binds to
 /// [`VERSION_ID_RESPONSE_HEADER`] and which therefore names the representation this answer is
-/// about just as it does on the 200.
+/// about just as it does on the 200, and the METADATA of that version a cache refreshing its
+/// copy reads off this answer ([`crate::state::not_modified_object_headers`]).
 pub const NOT_MODIFIED_STATUS: u16 = 304;
 
 /// The header a 304 reports the entity tag of the current representation in.
@@ -3016,7 +3017,8 @@ const ETAG_HEADER: &str = "etag";
 const LAST_MODIFIED_HEADER: &str = "last-modified";
 
 /// What a [`NOT_MODIFIED_STATUS`] answer reports about the representation the caller already
-/// holds: the two validators of it, and the version it is held as.
+/// holds: the two validators of it, the version it is held as, and the metadata of that version
+/// a cache refreshes from this answer.
 #[derive(Debug, Clone)]
 struct NotModifiedRepresentation {
     /// Its entity tag, as the object reports it.
@@ -3026,6 +3028,9 @@ struct NotModifiedRepresentation {
     /// The id of the version the read resolved, or `None` for an object that carries none —
     /// which is every object of a bucket that mints no version ids.
     version_id: Option<String>,
+    /// The headers this answer reports ABOUT that version, as `(name, value)` pairs — see
+    /// [`crate::state::not_modified_object_headers`], which decides which they are.
+    metadata: Vec<(String, String)>,
 }
 
 ::std::thread_local! {
@@ -3041,12 +3046,14 @@ struct NotModifiedRepresentation {
 }
 
 /// Record what the representation a read answers [`NOT_MODIFIED_STATUS`] for reports: its
-/// entity tag as the object reports it, its modification instant, and the id of the version
-/// the read resolved (`None` for an object carrying none).
+/// entity tag as the object reports it, its modification instant, the id of the version
+/// the read resolved (`None` for an object carrying none), and the headers that answer carries
+/// about the version itself.
 pub fn note_not_modified(
     etag: &str,
     last_modified: ::std::time::SystemTime,
     version_id: Option<&str>,
+    metadata: Vec<(String, String)>,
 ) {
     let rendered = DateTime::from(last_modified)
         .fmt(aws_smithy_types::date_time::Format::HttpDate)
@@ -3055,6 +3062,7 @@ pub fn note_not_modified(
         etag: etag.to_string(),
         last_modified: rendered,
         version_id: version_id.map(str::to_string),
+        metadata,
     };
     NOT_MODIFIED_REPRESENTATION.with(|slot| slot.replace(Some(representation)));
 }
@@ -4481,6 +4489,17 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                     let _ = response
                         .headers_mut()
                         .try_insert(VERSION_ID_RESPONSE_HEADER, version_id);
+                }
+                // And what this answer says ABOUT that version, which is what a cache
+                // refreshing its stored copy updates from (see [`NOT_MODIFIED_STATUS`]).
+                // Each value is one a response header field can carry
+                // ([`crate::state::reported_metadata_value`] states the rest as an encoded
+                // word), and each name is a modelled header or that header's own prefix
+                // followed by a stored pair's name, so a value a header map refuses is
+                // dropped — as it is for the ids above — rather than turning an answer S3
+                // gives into a transport failure.
+                for (name, value) in representation.metadata {
+                    let _ = response.headers_mut().try_insert(name, value);
                 }
             }
             return Ok(with_request_correlation(

@@ -2226,15 +2226,20 @@ impl<E> Scaffolded<E> {
     /// version that representation is held as (`None` for an object carrying none), which
     /// the read's output binds to `x-amz-version-id` on this answer as on a served one.
     ///
+    /// Such an answer is also what REFRESHES a cached copy, so it reports the metadata of that
+    /// version the matching 200 would have reported ([`crate::state::not_modified_object_headers`]
+    /// carries that rule and its values).
+    ///
     /// Not an error class: there is no `<Code>` and no `<Message>`, because S3 sends neither
     /// with a 304. It travels on the refusal channel because that is how a handler whose one
     /// success status is 200 answers any other status.
-    pub fn not_modified(
-        etag: &str,
-        last_modified: ::std::time::SystemTime,
-        version_id: Option<&str>,
-    ) -> Self {
-        crate::service::wire::note_not_modified(etag, last_modified, version_id);
+    pub fn not_modified(object: &crate::state::Object, version_id: Option<&str>) -> Self {
+        crate::service::wire::note_not_modified(
+            &object.etag,
+            object.last_modified,
+            version_id,
+            crate::state::not_modified_object_headers(object),
+        );
         Self::unmodeled(
             crate::service::object_write::ERRORLESS_REFUSAL_CODE,
             crate::service::wire::NOT_MODIFIED_STATUS,
