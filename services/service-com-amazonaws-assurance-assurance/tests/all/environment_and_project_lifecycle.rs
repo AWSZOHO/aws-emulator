@@ -743,7 +743,7 @@ async fn projects_are_listed_in_a_stable_order_and_paged_by_max_results() {
 }
 
 #[tokio::test]
-async fn a_deleted_project_is_gone_from_both_readers_and_the_delete_repeats() {
+async fn a_deleted_project_is_gone_from_both_readers_and_the_repeat_is_not_found() {
     let emulator = Assurance::new();
     let environment = emulator.environment("project-deletion").await;
     for name in ["proj-a", "proj-b"] {
@@ -774,10 +774,7 @@ async fn a_deleted_project_is_gone_from_both_readers_and_the_delete_repeats() {
         &read,
         404,
         "ResourceNotFoundException",
-        &state::project_not_found_message(
-            state::environment_id_of(&environment),
-            "proj-a",
-        ),
+        &state::project_not_found_message("proj-a"),
     );
     let listed = emulator.list_projects(&environment, None, None).await;
     let remaining: Vec<String> = listed
@@ -793,22 +790,15 @@ async fn a_deleted_project_is_gone_from_both_readers_and_the_delete_repeats() {
         "expected only the project that was not deleted, got {remaining:?}"
     );
 
-    // `@idempotent`: the repeat leaves the same state behind and answers the same
-    // confirmation.
+    // A delete reports on the resource it was addressed at: the repeat finds no project of
+    // that name and is the modelled not-found, and it leaves the same state behind.
     let again = emulator.delete_project(&environment, "proj-a").await;
-    assert_eq!(
-        again.status,
-        200,
-        "the repeated delete expected 200, got {} with body {}",
-        again.status,
-        again.render()
-    );
-    assert_eq!(
-        again
-            .decode::<DeleteProjectOutput>("the repeated delete")
-            .message,
-        message,
-        "a repeated delete answers the same confirmation"
+    assert_failure(
+        "a repeated delete of a project that is already gone",
+        &again,
+        404,
+        "ResourceNotFoundException",
+        &state::project_not_found_message("proj-a"),
     );
     let listed = emulator.list_projects(&environment, None, None).await;
     let still: Vec<String> = listed
@@ -1055,12 +1045,12 @@ fn the_fixed_text_of_every_message_this_service_words_is_pinned() {
         (
             "an environment no create minted",
             state::environment_not_found_message(&arn),
-            format!("Environment {arn} not found."),
+            format!("Environment not found: {environment_id}"),
         ),
         (
             "a project its environment does not hold",
-            state::project_not_found_message(environment_id, "proj-a"),
-            format!("Project proj-a not found in environment {environment_id}."),
+            state::project_not_found_message("proj-a"),
+            "Project not found: proj-a".to_string(),
         ),
         (
             "a name another environment carries",

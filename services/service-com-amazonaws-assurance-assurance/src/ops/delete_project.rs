@@ -161,11 +161,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // `@idempotent`: the state this call leaves behind is "the environment holds no
-        // project by that name", which is already true of a repeat call, so the repeat
-        // reports the same result as the call that removed it rather than a 404 — a client
-        // retrying a delete whose answer it never saw is not told the delete failed.
-        environment.projects.remove(&input.project);
+        // A delete reports on the resource it was addressed at, so a name the environment does
+        // not hold is the modelled not-found rather than a confirmation of a deletion that
+        // never happened. `@idempotent` describes the STATE a repeat leaves behind — still no
+        // project of that name — not an answer that hides a name nobody created from the
+        // caller.
+        if environment.projects.remove(&input.project).is_none() {
+            return Err(DeleteProjectErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::project_not_found_message(&input.project),
+                },
+            )
+            .into());
+        }
 
         Ok(DeleteProjectOutput {
             message: Some(crate::state::project_deleted_message(&input.project)),

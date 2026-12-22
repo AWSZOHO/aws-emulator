@@ -230,6 +230,17 @@ impl StoredFramework {
     pub fn holds_no_controls(&self) -> bool {
         self.control_groups.is_empty()
     }
+
+    /// Remove the control group this framework version holds under `control_id` and answer
+    /// the record that was removed — `None` when the version holds no such group.
+    ///
+    /// "The group must be empty (no child controls) before you delete it"
+    /// (`smithy_query(query="doc",shape="DeleteControlGroup")`): a leaf control exists only
+    /// once a create put one inside a group, and this store holds no record of one, so there
+    /// is no non-empty group for that rule to refuse yet.
+    pub fn remove_control_group(&mut self, control_id: &str) -> Option<ControlGroupRecord> {
+        self.control_groups.remove(control_id)
+    }
 }
 
 impl StoredEnvironment {
@@ -257,6 +268,17 @@ impl StoredEnvironment {
     /// ([`MAX_FRAMEWORKS_PER_ENVIRONMENT`]), past which a create is refused.
     pub fn frameworks_are_full(&self) -> bool {
         self.frameworks.len() >= MAX_FRAMEWORKS_PER_ENVIRONMENT
+    }
+
+    /// Remove the framework this environment holds under `name` at `version`, with the control
+    /// groups held within it, and answer the record that was removed — `None` when the
+    /// environment holds no such framework version.
+    ///
+    /// The pair is the framework's identity, so a sibling version of the same name is left
+    /// exactly as it was.
+    pub fn remove_framework(&mut self, name: &str, version: &str) -> Option<StoredFramework> {
+        self.frameworks
+            .remove(&(name.to_string(), version.to_string()))
     }
 }
 
@@ -369,6 +391,22 @@ impl ComAmazonawsAssuranceAssuranceState {
             },
         );
     }
+
+    /// Remove the environment a reference names, with everything it holds, and answer the
+    /// record that was removed — `None` when this store held no such environment.
+    ///
+    /// Removing it from the two indexes as well is what makes the deletion complete: no later
+    /// lookup by portal domain resolves it, and the name and the domain prefix it claimed are
+    /// free for another create. The indexes are cleared by the id they point at rather than by
+    /// the removed record's own members, so an environment created without a `domainPrefix` —
+    /// whose portal domain is its id and is held in no member of the record — is unindexed too.
+    pub fn remove_environment(&mut self, reference: &str) -> Option<StoredEnvironment> {
+        let id = environment_id_of(reference).to_string();
+        let removed = self.environments.remove(&id)?;
+        self.environments_by_name.retain(|_, held| held != &id);
+        self.environments_by_domain.retain(|_, held| held != &id);
+        Some(removed)
+    }
 }
 
 /// The environment id a reference names.
@@ -466,14 +504,23 @@ pub fn no_store_message() -> String {
 }
 
 /// How this service states that the environment a request named does not exist.
+///
+/// AWS's template for a resource that was not found: the fixed text naming the kind of
+/// resource, then the identifier the request asked for — here the environment id, which is
+/// what names one environment whether the request addressed it by its bare id or by the ARN
+/// composed from it (see [`environment_id_of`]), so one wording serves both arms of a
+/// reference.
 pub fn environment_not_found_message(reference: &str) -> String {
-    format!("Environment {reference} not found.")
+    format!("Environment not found: {}", environment_id_of(reference))
 }
 
-/// How this service states that the project a request named does not exist under the
-/// environment it named.
-pub fn project_not_found_message(environment_id: &str, project: &str) -> String {
-    format!("Project {project} not found in environment {environment_id}.")
+/// How this service states that the project a request named does not exist.
+///
+/// The same template, with the project name the request asked for. A project is named within
+/// its environment, which the request addressed separately, so the sentence names the project
+/// alone.
+pub fn project_not_found_message(project: &str) -> String {
+    format!("Project not found: {project}")
 }
 
 /// How this service states that the framework a request named does not exist, where the
@@ -512,6 +559,17 @@ pub fn empty_framework_message(framework: &str, version: &str) -> String {
         "Framework {framework} version {version} has no controls. Add at least one control \
          before publishing it"
     )
+}
+
+/// How this service states that the framework version a delete addressed is not empty yet.
+///
+/// `DeleteFramework`: "A framework in PENDING status must be empty (no control groups or
+/// controls) before you delete it. Otherwise, you receive a ConflictException." The sentence
+/// follows the template this service words a framework's state in — the fixed text naming the
+/// kind of resource and the state it is in, then the identity the request addressed, which for
+/// a framework is its name together with its version.
+pub fn framework_not_empty_message(framework: &str, version: &str) -> String {
+    format!("Framework not empty: {framework} version {version}")
 }
 
 /// How this service states that the environment already holds that framework version.
@@ -620,9 +678,9 @@ pub fn organizational_unit_scope_message() -> String {
 /// The confirmation a `DeleteProject` answers with.
 ///
 /// `DeleteProjectOutput$message` is "A human-readable confirmation message describing the
-/// deletion result", and `DeleteProject` is `@idempotent`: repeating the call leaves the
-/// same state behind and reports the same result, so the confirmation does not depend on
-/// whether this call or an earlier one was the one that removed the project.
+/// deletion result", so it names the project this call removed. A repeat of the call finds
+/// no project of that name to remove and is answered as a project that is not found, so
+/// this confirmation is only ever worded about a project that existed.
 pub fn project_deleted_message(project: &str) -> String {
     format!("Deleted project {project}.")
 }

@@ -160,10 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let project = environment.projects.get(&input.project).ok_or_else(|| {
             GetProjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::project_not_found_message(
-                    environment.id(),
-                    &input.project,
-                ),
+                message: crate::state::project_not_found_message(&input.project),
             })
         })?;
 

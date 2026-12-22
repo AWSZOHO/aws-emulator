@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteFramework
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteFramework`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteFramework::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the custom framework VERSION the request names from the environment
+//! that holds it, with the control groups within it, so a later `GetFramework` of that pair
+//! reports the modelled `ResourceNotFoundException`. A pair the environment does not hold is
+//! that same not-found; a version still in `PENDING` status that holds control groups is the
+//! modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -164,20 +160,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteFramework` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteFrameworkErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteFramework"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteFrameworkErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // A custom framework exists only under an environment, so the environment the request
+        // names is resolved first: there is no framework to delete otherwise.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                DeleteFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+
+        // The pair (name, version) is a framework's identity, so a pair the environment does
+        // not hold is the modelled not-found rather than a confirmed deletion — which is also
+        // what a name under the prefix AWS keeps for its MANAGED frameworks resolves to, since
+        // this emulator publishes none and "you can delete only custom frameworks".
+        let stored = environment
+            .framework(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                DeleteFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::framework_not_found_message(&input.framework),
+                })
+            })?;
+
+        // "A framework in PENDING status must be empty (no control groups or controls) before
+        // you delete it. Otherwise, you receive a ConflictException." A published (ACTIVE)
+        // framework carries no such condition: deleting it "also deletes its control groups and
+        // controls", which the removal below does by taking the record that holds them.
+        if stored.framework.status.as_deref() == Some(crate::state::STATUS_PENDING)
+            && !stored.holds_no_controls()
+        {
+            return Err(DeleteFrameworkErrorModeled::ConflictException(ConflictException {
+                message: crate::state::framework_not_empty_message(
+                    &input.framework,
+                    &input.framework_version,
+                ),
+            })
+            .into());
+        }
+
+        environment.remove_framework(&input.framework, &input.framework_version);
+
+        Ok(DeleteFrameworkOutput {})
     }
 }
