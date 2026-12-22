@@ -46,7 +46,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every request below is signed for and addressed at.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// IAM's API version, which an `awsQuery` body carries beside its `Action`
 /// (`smithy_query(query="service_info")` on the IAM model: version 2010-05-08).
@@ -143,6 +143,14 @@ const SETUPS: &[Setup] = &[
 /// and whose claims are what the resolution has to tell apart. Without those three peers
 /// mounted the collision does not exist, so a suite that left them out could not fail on it.
 fn router() -> MultiServiceRouter {
+    emulator().0
+}
+
+/// [`router`] with the engine it was built over handed back beside it, for a suite of this
+/// target that has to reach the shared store directly — the account's own DNS publication a
+/// sending domain's verification waits on is stood in for through that engine
+/// ([`super::firehose_event_destination_delivery`]).
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // These legs exercise routing and handler behaviour, not SigV4.
@@ -172,15 +180,15 @@ fn router() -> MultiServiceRouter {
         )),
     );
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
-        engine,
+        Arc::clone(&engine),
     ));
-    router
+    (router, engine)
 }
 
 /// Percent-encode one `application/x-www-form-urlencoded` component, leaving only RFC 3986's
 /// unreserved characters (`ALPHA / DIGIT / "-" / "." / "_" / "~"`) literal — byte-wise, which
 /// is what the UTF-8 form encoding an AWS SDK sends does.
-fn form_encode(value: &str) -> String {
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
@@ -198,7 +206,7 @@ fn form_encode(value: &str) -> String {
 ///
 /// A reader, not an XML parser, and only for documents this emulator itself produced:
 /// machine-generated element trees with no comments, no CDATA and no same-name nesting.
-fn opt_element(body: &str, name: &str) -> Option<String> {
+pub(crate) fn opt_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();
@@ -207,8 +215,26 @@ fn opt_element(body: &str, name: &str) -> Option<String> {
 }
 
 /// [`opt_element`] where the element must be there; panics quoting the whole answer.
-fn element(body: &str, name: &str) -> String {
+pub(crate) fn element(body: &str, name: &str) -> String {
     opt_element(body, name).unwrap_or_else(|| panic!("no <{name}> element in {body}"))
+}
+
+/// The text of EVERY `<name>…</name>` element of an XML answer, in document order.
+///
+/// The repeated-element counterpart of [`opt_element`], for a reader taking a LIST of one tag
+/// out of an answer (every `<Key>` of an object listing); the same reader, not an XML parser,
+/// and under the same assumption about the documents it is pointed at.
+pub(crate) fn elements(body: &str, name: &str) -> Vec<String> {
+    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+    let mut found = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find(&open) {
+        let after = &rest[start + open.len()..];
+        let Some(end) = after.find(&close) else { break };
+        found.push(after[..end].to_string());
+        rest = &after[end + close.len()..];
+    }
+    found
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name` — the signal
@@ -253,20 +279,20 @@ fn error_message(body: &Value) -> String {
 }
 
 /// One answered request.
-struct Answer {
-    status: u16,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
     /// The wire error code, or `""` on a success.
-    code: String,
+    pub(crate) code: String,
     /// The body as text, for the XML legs and for the assertion messages.
-    text: String,
+    pub(crate) text: String,
     /// The body parsed as JSON, or `Value::Null`.
-    json: Value,
+    pub(crate) json: Value,
 }
 
 /// Send one request through the router, and refuse at the door the two answers the ROUTER
 /// produces: a request that reached nobody, or that several services claimed. Every leg
 /// goes through here, so no step of the sequence can pass on a routing refusal.
-async fn send(
+pub(crate) async fn send(
     router: &MultiServiceRouter,
     case: &str,
     leg: &str,
@@ -296,7 +322,7 @@ async fn send(
 }
 
 /// One request at the endpoint host `signing_name` resolves to, signed for that name.
-fn request_to(
+pub(crate) fn request_to(
     signing_name: &str,
     host: &str,
     method: &str,
@@ -340,7 +366,7 @@ async fn sesv2(
 }
 
 /// A SESv2 call that must be answered 200.
-async fn sesv2_ok(
+pub(crate) async fn sesv2_ok(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -357,7 +383,7 @@ async fn sesv2_ok(
 }
 
 /// One Firehose call: `awsJson1_1`, `POST /` with the operation in `X-Amz-Target`.
-async fn firehose_ok(
+pub(crate) async fn firehose_ok(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
@@ -386,7 +412,7 @@ async fn firehose_ok(
 
 /// One IAM call that must succeed: `awsQuery`, `POST /` with the parameters in the form
 /// body, answering the XML document a query client reads.
-async fn iam_ok(
+pub(crate) async fn iam_ok(
     router: &MultiServiceRouter,
     case: &str,
     action: &str,
@@ -426,7 +452,11 @@ async fn iam_ok(
 /// carrying one (unlike the Firehose stream ARN and the IAM role ARN below, which are the
 /// values those services minted). The Region every request here is signed for is the one S3
 /// creates a bucket in when the create names no `LocationConstraint`, so the body is empty.
-async fn create_bucket(router: &MultiServiceRouter, case: &str, bucket: &str) -> String {
+pub(crate) async fn create_bucket(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+) -> String {
     let request = request_to(
         "s3",
         &format!("s3.{REGION}.amazonaws.com"),
@@ -455,7 +485,7 @@ fn trust_policy(service: &str) -> String {
 }
 
 /// Create `role_name` trusting `service`, answering the role ARN IAM minted for it.
-async fn create_role(
+pub(crate) async fn create_role(
     router: &MultiServiceRouter,
     case: &str,
     role_name: &str,

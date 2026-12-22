@@ -145,10 +145,36 @@ fn unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// The inside of the first `<name …>…</name>` BLOCK of an XML answer, or `None` when the
+/// answer carries no such block.
+///
+/// The nested-container counterpart of [`element`], for a suite reading one member out of a
+/// group an answer nests (`<TrackingOptions>`, `<DeliveryOptions>`, `<ReputationOptions>`): a
+/// read scoped to the group cannot find another group's member of the same name. The tag
+/// matches only where the NAME ends — at the tag's closing bracket, a `/`, or the whitespace
+/// before an attribute — so `<ConfigurationSetAttributes>` is not `<ConfigurationSet>`, and
+/// the block runs from that tag's closing bracket to the matching closing tag. Stated once
+/// here beside the other readers of this crate's test binary.
+pub(crate) fn block_of<'a>(body: &'a str, name: &str) -> Option<&'a str> {
+    let (open, close) = (format!("<{name}"), format!("</{name}>"));
+    let mut rest = body;
+    while let Some(at) = rest.find(&open) {
+        let after = &rest[at + open.len()..];
+        match after.chars().next() {
+            Some(next) if next == '>' || next == '/' || next.is_whitespace() => {
+                let (_, inner) = after.split_once('>')?;
+                return inner.split_once(close.as_str()).map(|(block, _)| block);
+            }
+            _ => rest = after,
+        }
+    }
+    None
+}
+
 /// Each `<member>` block of an awsQuery list, in document order: the serializer writes the
 /// FIRST member with the service's namespace attribute and the rest bare, so a block starts
 /// after its own tag's closing bracket.
-fn members_of(text: &str) -> Vec<&str> {
+pub(crate) fn members_of(text: &str) -> Vec<&str> {
     text.split("<member")
         .skip(1)
         .filter_map(|block| block.split_once('>'))

@@ -15,7 +15,14 @@
 //!   templates" to a tenant, so a send that names a tenant and references a resource that
 //!   tenant holds no association to is refused `AccessDeniedException` (HTTP 400) in the
 //!   sentence naming the unassociated resource's ARN — and the same send is served once the
-//!   association exists and refused again once it is removed.
+//!   association exists and refused again once it is removed. The ARNs are named in the order
+//!   SES states the resources: the configuration set the message is sent through, the identity
+//!   it is sent from, then the stored template its content names.
+//! * A send names a MAILBOX and SES answers it with an IDENTITY: the identity whose
+//!   verification proves the mailbox, which for an address a verified domain identity of the
+//!   account covers is THAT DOMAIN. So the domain is the resource the tenant has to hold, a
+//!   grant over the address identity does not stand in for one over the domain, and only an
+//!   address no verified domain identity covers is weighed as its own identity.
 //! * `Tenant$SendingStatus` is "the status of sending capability for the tenant", so while
 //!   that status is `DISABLED` a send through the tenant is refused `MessageRejected`
 //!   (HTTP 400) in the sentence naming the tenant's own ARN, and is served again once the
@@ -29,7 +36,10 @@
 //!
 //! The tables span what the rules generalise over: WHICH referenced resource is unassociated
 //! (the sending identity, the configuration set the send names, the stored template its
-//! content names), each send operation, and each sending status a tenant can be left in.
+//! content names), each send operation, each sending status a tenant can be left in, and what
+//! the account holds for the mailbox a send is sent from (a covering domain identity alone,
+//! one beside an address identity still being verified, one beside a verified address
+//! identity, and an address identity no domain covers).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -50,6 +60,10 @@ const HOME: &str = "us-east-1";
 /// below references.
 const SENDER: &str = "sender@senders.example.com";
 const SENDER_DOMAIN: &str = "senders.example.com";
+
+/// A sender whose mailbox no domain identity of the account covers, so only its own address
+/// identity can authorise it.
+const SOLO_SENDER: &str = "solo@solo.example.org";
 
 /// The recipient every send addresses.
 const RECIPIENT: &str = "reader@recipient.example";
@@ -319,10 +333,10 @@ fn not_associated(resource_arns: &[&str]) -> String {
 }
 
 /// The sentence a send through a tenant whose sending is switched off is refused with: fixed
-/// text around the tenant's own ARN.
+/// text — the delimiters around the resource included — around the tenant's own ARN.
 fn sending_disabled(tenant_arn: &str) -> String {
     format!(
-        "Sending disabled for {tenant_arn}. For more information, please check the resource \
+        "Sending disabled for <{tenant_arn}>. For more information, please check the resource \
          configuration and status."
     )
 }
@@ -539,8 +553,8 @@ async fn a_send_through_a_tenant_is_refused_until_the_resource_it_references_is_
 #[tokio::test]
 async fn a_send_naming_a_tenant_names_every_resource_the_tenant_does_not_hold() {
     // Nothing is associated at all, so every resource the send references is named, in the
-    // order the send states them: the identity it is sent from, the set it is sent through,
-    // then the template its content names.
+    // order SES states them: the set it is sent through, the identity it is sent from, then
+    // the template its content names.
     let (ses, _tenant_arn) = seeded().await;
     let refused = ses.send(send_body(Some(TENANT))).await;
     assert_eq!(
@@ -553,14 +567,196 @@ async fn a_send_naming_a_tenant_names_every_resource_the_tenant_does_not_hold() 
     assert_eq!(
         refused.message(),
         not_associated(&[
-            &resource_arn("identity", SENDER_DOMAIN),
             &resource_arn("configuration-set", CONFIGURATION_SET),
+            &resource_arn("identity", SENDER_DOMAIN),
             &resource_arn("template", TEMPLATE),
         ]),
         "case \"nothing associated\": expected every unassociated resource to be named, got \
          {:?}",
         refused.message()
     );
+}
+
+/// What the account holds for the mailbox a send is sent FROM, which is what decides the
+/// identity the send resolves to — and therefore the identity the tenant has to hold.
+#[derive(Debug, Clone, Copy)]
+enum Resolution {
+    /// Only the verified domain identity that covers the sender's mailbox.
+    CoveringDomain,
+    /// That domain, and an address identity for the mailbox still being verified.
+    CoveringDomainAndPendingAddress,
+    /// That domain, and an address identity for the mailbox that is verified itself.
+    CoveringDomainAndVerifiedAddress,
+    /// An address identity no domain identity of the account covers: its own authority.
+    AddressWithNoDomain,
+}
+
+impl Resolution {
+    /// The mailbox this row sends from.
+    fn sender(self) -> &'static str {
+        match self {
+            Resolution::AddressWithNoDomain => SOLO_SENDER,
+            _ => SENDER,
+        }
+    }
+
+    /// The identity the send RESOLVES to, which is the one the refusal must name.
+    fn resolved_identity(self) -> &'static str {
+        match self {
+            Resolution::AddressWithNoDomain => SOLO_SENDER,
+            _ => SENDER_DOMAIN,
+        }
+    }
+
+    /// An address identity the account holds for the mailbox that is NOT the identity the
+    /// send resolves to — the grant that must not stand in for the resolved one.
+    fn standin_identity(self) -> Option<&'static str> {
+        match self {
+            Resolution::CoveringDomainAndPendingAddress
+            | Resolution::CoveringDomainAndVerifiedAddress => Some(SENDER),
+            _ => None,
+        }
+    }
+
+    /// Put the account in this row's state, on top of [`seeded`]'s verified sending domain.
+    async fn given(self, ses: &Ses) {
+        let Some(address) = (match self {
+            Resolution::CoveringDomain => None,
+            Resolution::CoveringDomainAndPendingAddress
+            | Resolution::CoveringDomainAndVerifiedAddress => Some(SENDER),
+            Resolution::AddressWithNoDomain => Some(SOLO_SENDER),
+        }) else {
+            return;
+        };
+        let created = ses
+            .call(
+                "POST",
+                "/v2/email/identities",
+                Some(json!({"EmailIdentity": address})),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {self:?}: expected the address identity {address} to be created, got {} {:?}",
+            created.status, created.body
+        );
+        // The pending row leaves the address identity waiting on the verification the clock
+        // owes it; the others bring that move into the past.
+        if !matches!(self, Resolution::CoveringDomainAndPendingAddress) {
+            ses.settle_identities();
+        }
+    }
+}
+
+/// A simple message sent through the configuration set from `sender`, through `tenant` when
+/// one is named: two referenced resources, so the refusal names both in the order SES states
+/// them.
+fn send_from(sender: &str, tenant: Option<&str>) -> Value {
+    let mut body = json!({
+        "FromEmailAddress": sender,
+        "Destination": {"ToAddresses": [RECIPIENT]},
+        "ConfigurationSetName": CONFIGURATION_SET,
+        "Content": {"Simple": {
+            "Subject": {"Data": "hi"},
+            "Body": {"Text": {"Data": "hello"}},
+        }},
+    });
+    if let Some(tenant) = tenant {
+        body["TenantName"] = json!(tenant);
+    }
+    body
+}
+
+#[tokio::test]
+async fn a_send_through_a_tenant_names_the_identity_the_sender_resolves_to() {
+    for resolution in [
+        Resolution::CoveringDomain,
+        Resolution::CoveringDomainAndPendingAddress,
+        Resolution::CoveringDomainAndVerifiedAddress,
+        Resolution::AddressWithNoDomain,
+    ] {
+        let case = format!("{resolution:?}");
+        let (ses, _tenant_arn) = seeded().await;
+        resolution.given(&ses).await;
+        let sender = resolution.sender();
+        let set_arn = resource_arn("configuration-set", CONFIGURATION_SET);
+        let identity_arn = resource_arn("identity", resolution.resolved_identity());
+
+        // Nothing associated: the set the message is sent through, then the identity it is
+        // sent from — which is the identity the mailbox RESOLVES to, not the address it
+        // spells.
+        let refused = ses.send(send_from(sender, Some(TENANT))).await;
+        assert_eq!(
+            (
+                refused.status,
+                refused.error_code(),
+                refused.message()
+            ),
+            (
+                400,
+                "AccessDeniedException".to_string(),
+                not_associated(&[&set_arn, &identity_arn])
+            ),
+            "case {case:?}: expected the set and the resolved identity named in that order, \
+             got {} {:?}",
+            refused.status,
+            refused.body
+        );
+
+        // With the set granted, the identity is all that is left to grant.
+        let associated = ses.associate(TENANT, &set_arn).await;
+        assert_eq!(
+            associated.status, 200,
+            "case {case:?}: expected {set_arn} to be associated, got {} {:?}",
+            associated.status, associated.body
+        );
+        let still_refused = ses.send(send_from(sender, Some(TENANT))).await;
+        assert_eq!(
+            (still_refused.status, still_refused.message()),
+            (400, not_associated(&[&identity_arn])),
+            "case {case:?}: expected the refusal to name the resolved identity alone, got {} \
+             {:?}",
+            still_refused.status,
+            still_refused.body
+        );
+
+        // A grant over the ADDRESS identity does not stand in for one over the identity the
+        // send resolves to: the refusal is unchanged.
+        if let Some(standin) = resolution.standin_identity() {
+            let standin_arn = resource_arn("identity", standin);
+            let granted = ses.associate(TENANT, &standin_arn).await;
+            assert_eq!(
+                granted.status, 200,
+                "case {case:?}: expected {standin_arn} to be associated, got {} {:?}",
+                granted.status, granted.body
+            );
+            let refused_again = ses.send(send_from(sender, Some(TENANT))).await;
+            assert_eq!(
+                (refused_again.status, refused_again.message()),
+                (400, not_associated(&[&identity_arn])),
+                "case {case:?}: expected the address identity's grant to leave the refusal \
+                 naming {identity_arn}, got {} {:?}",
+                refused_again.status,
+                refused_again.body
+            );
+        }
+
+        // Granted the identity the send resolves to, the tenant admits it.
+        let granted = ses.associate(TENANT, &identity_arn).await;
+        assert_eq!(
+            granted.status, 200,
+            "case {case:?}: expected {identity_arn} to be associated, got {} {:?}",
+            granted.status, granted.body
+        );
+        let served = ses.send(send_from(sender, Some(TENANT))).await;
+        assert!(
+            !served.text("/MessageId").is_empty(),
+            "case {case:?}: expected the send to be served once {identity_arn} is associated, \
+             got {} {:?}",
+            served.status,
+            served.body
+        );
+    }
 }
 
 #[tokio::test]
