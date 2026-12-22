@@ -278,6 +278,8 @@ impl<Eng> BatchDeleteImage<Eng> {
             match removed_tag {
                 Some(tag) => {
                     repo.tag_index.remove(&tag);
+                    // A tag nothing publishes any more has no origin either.
+                    repo.forget_tag_origin(&tag);
                     if let Some(image) = repo.images.get_mut(&digest) {
                         image.tags.remove(&tag);
                         // The last tag is gone, so the image goes with it.
@@ -293,6 +295,7 @@ impl<Eng> BatchDeleteImage<Eng> {
                 None => {
                     for tag in &tags {
                         repo.tag_index.remove(tag);
+                        repo.forget_tag_origin(tag);
                     }
                     repo.images.remove(&digest);
                     deleted.extend(identifiers);

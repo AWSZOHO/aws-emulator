@@ -26,8 +26,9 @@
 //! called once" — so a document naming a blob this repository does not hold stores nothing,
 //! and the repository never advertises an image that cannot be pulled. A tag this repository
 //! does not allow to be moved is not moved: the push is refused and the image the tag points
-//! at stays where it is. Each refusal is the registry API's own error document, with the code
-//! and status that API's error-code table states for the condition.
+//! at stays where it is, and which tags that covers is the account's own
+//! (`crate::state::tag_origin`). Each refusal is the registry API's own error document, with
+//! the code and status that API's error-code table states for the condition.
 //!
 //! # What it creates
 //!
@@ -222,12 +223,15 @@ fn store_pushed_manifest(
     }
     // A tag already pointing at ANOTHER manifest is moved only where this repository allows
     // that tag to be moved; the same manifest under the same tag is the content that tag
-    // already addresses, so re-pushing it stores the content it already holds.
+    // already addresses, so re-pushing it stores the content it already holds. The
+    // repository's mutability governs the tags the ACCOUNT pushed, so a tag this registry
+    // wrote itself takes this push and becomes the account's with it
+    // (`crate::state::tag_origin`).
     if let Some(tag) = pushed.tag {
         let moves_the_tag = repo
             .digest_of_tag(tag)
             .is_some_and(|held| held != pushed.digest);
-        if moves_the_tag && !repo.tag_is_mutable(tag) {
+        if moves_the_tag && !repo.tag_accepts_another_manifest(tag) {
             return Some(registry_error(400, "DENIED", TAG_IMMUTABLE_MESSAGE));
         }
     }
@@ -269,7 +273,7 @@ fn store_pushed_manifest(
     // Attaching the tag detaches it from whatever held it, and makes it a tag this account
     // pushed: the image it was taken from stays addressable by its digest, now untagged.
     if let Some(tag) = pushed.tag {
-        repo.move_tag(tag, &digest);
+        repo.publish_pushed_tag(tag, &digest);
     }
     // A manifest list's size is a statement about the images stored beside it, so every
     // image's reported size is recomputed here rather than frozen when its own manifest

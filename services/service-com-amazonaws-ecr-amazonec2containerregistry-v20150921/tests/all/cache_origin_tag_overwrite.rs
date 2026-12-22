@@ -10,10 +10,12 @@
 //! a pull through cache is created FROM the repository creation template covering its name
 //! whose `appliedFor` names `PULL_THROUGH_CACHE`, and carries that template's settings from
 //! the moment it exists — its `imageTagMutability` and the exclusion filters that go with it,
-//! and the `resourceTags` it states — so the account's tag-mutability posture governs the tag
-//! the cache published: a push aiming another manifest at that tag is refused
-//! `ImageTagAlreadyExistsException` exactly where the template made the tag immutable, and
-//! accepted exactly where it did not.**
+//! and the `resourceTags` it states. That tag-mutability posture governs the tags the ACCOUNT
+//! pushed, and the tag Amazon ECR wrote itself while populating the cache is not yet one of
+//! them: the account's first push naming that tag is taken whatever the posture says and the
+//! tag moves onto the pushed manifest, and the next push naming that now account-owned tag is
+//! refused `ImageTagAlreadyExistsException` exactly where the template made the tag immutable,
+//! and accepted exactly where it did not.**
 //!
 //! The rows differ along what the rule generalises over: which mutability the template
 //! authors, which exclusion filters go with it and whether they cover the cached tag, how the
@@ -156,7 +158,7 @@ struct Row {
     mutability: &'static str,
     /// The exclusion filters that go with it, where the setting takes any.
     filters: fn() -> Value,
-    /// Whether a push may then aim another manifest at the tag the cache published.
+    /// Whether the posture lets a push move the tag once the account owns it.
     movable: bool,
 }
 
@@ -253,23 +255,64 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
              tags, got {tags}"
         );
 
-        // What the template's posture DOES: a push aiming another manifest at the tag the
-        // cache published is taken exactly where that posture allows the tag to move.
+        // What the template's posture DOES: the tag the cache published is Amazon ECR's own
+        // writing, so the account's FIRST push naming it is taken whatever that posture says
+        // and moves the tag onto the pushed manifest, which takes the tag over.
         let rival = given_manifest(&router, case, &repository, "rival").await;
+        let rival_digest = layer_digest(rival.as_bytes());
+        let claimed = ok(
+            &router,
+            case,
+            "PutImage",
+            &json!({
+                "repositoryName": repository,
+                "imageManifest": rival,
+                "imageTag": row.tag,
+            }),
+        )
+        .await;
+        assert_eq!(
+            at(&claimed, "/image/imageId/imageDigest"),
+            json!(rival_digest),
+            "case {case:?}: the first push naming a tag the cache published must be taken and \
+             report the digest of the manifest it pushed, got {claimed}"
+        );
+        assert_ne!(
+            rival_digest, cached,
+            "case {case:?}: the pushed manifest must differ from the cached one for this row \
+             to say anything"
+        );
+        let resolved = call(
+            &router,
+            "BatchGetImage",
+            &json!({"repositoryName": repository, "imageIds": [{"imageTag": row.tag}]}),
+        )
+        .await;
+        assert_eq!(
+            at(&resolved.body, "/images/0/imageId/imageDigest"),
+            json!(rival_digest),
+            "case {case:?}: the taken push must leave the tag on the manifest it aimed at, got \
+             {}",
+            resolved.body
+        );
+
+        // And THEN the posture governs it: the tag is the account's, so a second push naming
+        // it is taken exactly where that posture allows a tag of the account's to move.
+        let second = given_manifest(&router, case, &repository, "second").await;
         let request = json!({
             "repositoryName": repository,
-            "imageManifest": rival,
+            "imageManifest": second,
             "imageTag": row.tag,
         });
         let expected_digest = if row.movable {
             let moved = ok(&router, case, "PutImage", &request).await;
             assert_eq!(
                 at(&moved, "/image/imageId/imageDigest"),
-                json!(layer_digest(rival.as_bytes())),
+                json!(layer_digest(second.as_bytes())),
                 "case {case:?}: a repository whose template allows this tag to move must take \
                  the push, got {moved}"
             );
-            layer_digest(rival.as_bytes())
+            layer_digest(second.as_bytes())
         } else {
             let body = refused(&router, case, "PutImage", &request, TAG_ALREADY_EXISTS).await;
             assert_eq!(
@@ -281,7 +324,7 @@ async fn a_cache_created_repository_carries_the_settings_of_its_template() {
                 )),
                 "case {case:?}: the refusal must name the tag and the repository, got {body}"
             );
-            cached
+            rival_digest.clone()
         };
         let resolved = call(
             &router,

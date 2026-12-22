@@ -352,9 +352,11 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
         // The tags pointing at the source image point at the copy, which is what makes the
         // replicated tag resolve in the destination Region. Every one of them is attachable:
         // that the destination allows each to be moved, and has room for it, is what
-        // [`Self::can_take`] established before anything was stored.
+        // [`Self::can_take`] established before anything was stored. A replica carries the
+        // account's OWN pushed image, so the tag it lands on is the account's at the
+        // destination too (`super::tag_origin`).
         for tag in replica.tags {
-            destination.move_tag(&tag, &digest);
+            destination.publish_pushed_tag(&tag, &digest);
         }
         // The destination's image set changed, so the sizes it reports are recomputed the
         // one way they are recomputed after a push.
@@ -414,7 +416,7 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
             replica.tags.iter().all(|tag| {
                 repo.digest_of_tag(tag)
                     .is_none_or(|previous| *previous == replica.image.digest)
-                    || repo.tag_is_mutable(tag)
+                    || repo.tag_accepts_another_manifest(tag)
             })
         });
         if !room || !tags_movable {

@@ -595,3 +595,126 @@ async fn a_manifest_push_under_a_create_on_push_template_creates_its_repository(
         read.body
     );
 }
+
+/// A repository's tag mutability governs the tags the ACCOUNT pushed: the tag this registry
+/// wrote while populating a pull through cache takes the account's first push whatever that
+/// posture says, and the next push naming the tag it handed over is refused.
+///
+/// The rows differ along the posture the template authors over the cached name.
+#[tokio::test]
+async fn a_manifest_push_takes_the_tag_a_pull_through_cache_published() {
+    // (case, the prefix the template and the rule cover, the posture it authors, the
+    // exclusion filters that go with it, the tag the pull asks for)
+    let rows = [
+        (
+            "an immutable template",
+            "mp-cached-immutable",
+            "IMMUTABLE",
+            json!([]),
+            "3.20",
+        ),
+        (
+            "an immutable-with-exclusion template whose filter covers another tag",
+            "mp-cached-excluded",
+            "IMMUTABLE_WITH_EXCLUSION",
+            json!([{"filterType": "WILDCARD", "filter": "snap-*"}]),
+            "1.27",
+        ),
+    ];
+
+    for (case, prefix, mutability, filters, tag) in rows {
+        let router = emulator();
+        let credential = given_credential(&router).await;
+        let mut template = json!({
+            "prefix": prefix,
+            "appliedFor": ["PULL_THROUGH_CACHE"],
+            "imageTagMutability": mutability,
+        });
+        if !filters.as_array().is_none_or(Vec::is_empty) {
+            template["imageTagMutabilityExclusionFilters"] = filters.clone();
+        }
+        ok(&router, case, "CreateRepositoryCreationTemplate", &template).await;
+        ok(
+            &router,
+            case,
+            "CreatePullThroughCacheRule",
+            &json!({
+                "ecrRepositoryPrefix": prefix,
+                // The upstream the rule caches from, and the `UpstreamRegistry` value naming
+                // it (smithy_query operation=CreatePullThroughCacheRule,
+                // member=upstreamRegistryUrl).
+                "upstreamRegistryUrl": "public.ecr.aws",
+                "upstreamRegistry": "ecr-public",
+            }),
+        )
+        .await;
+
+        // The pull that fills the cache: the tag it publishes the imported image under is
+        // this registry's own writing.
+        let repository = format!("{prefix}/docker/library/alpine");
+        let pulled = registry_call(
+            &router,
+            "GET",
+            &format!("/v2/{repository}/manifests/{tag}"),
+            Some(&credential),
+            None,
+            &[],
+        )
+        .await;
+        assert_eq!(
+            pulled.status,
+            200,
+            "case {case:?}: the first pull must be served from the cache it fills, got {} with \
+             {:?}",
+            pulled.status,
+            pulled.body()
+        );
+        let cached = pulled.header(CONTENT_DIGEST_HEADER).to_string();
+
+        let blobs = given_blobs(&router, case, &repository, 3).await;
+        let rival = manifest_document(DOCKER_V2_MANIFEST, &blobs[..2]);
+        let rival_digest = layer_digest(rival.as_bytes());
+        let second = manifest_document(DOCKER_V2_MANIFEST, &blobs);
+        assert_ne!(
+            rival_digest, cached,
+            "case {case:?}: the pushed manifest must differ from the cached one for this row \
+             to say anything"
+        );
+
+        for (attempt, document, status) in [
+            ("the account's first push naming the cached tag", &rival, 201u16),
+            ("its push over the tag it now holds", &second, 400),
+        ] {
+            let pushed = registry_call(
+                &router,
+                "PUT",
+                &format!("/v2/{repository}/manifests/{tag}"),
+                Some(&credential),
+                Some(DOCKER_V2_MANIFEST),
+                document.as_bytes(),
+            )
+            .await;
+            assert_eq!(
+                pushed.status,
+                status,
+                "case {case:?}/{attempt}: expected HTTP {status}, got {} with {:?}",
+                pushed.status,
+                pushed.body()
+            );
+        }
+
+        let read = call(
+            &router,
+            "BatchGetImage",
+            &json!({"repositoryName": repository, "imageIds": [{"imageTag": tag}]}),
+        )
+        .await;
+        assert_eq!(
+            at(&read.body, "/images/0/imageId/imageDigest"),
+            json!(rival_digest),
+            "case {case:?}: the tag must address the manifest the taken push aimed at it, got \
+             {}",
+            read.body
+        );
+    }
+}

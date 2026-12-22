@@ -1076,7 +1076,10 @@ pub fn import_covered_image(
             now,
         )
     });
-    repository.move_tag(tag, &digest);
+    // The tag the cached image is published under is one THIS REGISTRY wrote, with no push of
+    // the account's behind it, so the repository's tag mutability does not govern the first
+    // push the account aims at it (`super::tag_origin`).
+    repository.publish_registry_tag(tag, &digest);
     repository.refresh_image_sizes();
     CacheImport::Imported(digest)
 }

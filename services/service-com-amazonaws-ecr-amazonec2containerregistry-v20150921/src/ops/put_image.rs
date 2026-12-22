@@ -397,9 +397,15 @@ impl<Eng> PutImage<Eng> {
                 )
                 .into());
             }
-            // The tag points at another manifest, and this repository does not allow
-            // that tag to be overwritten.
-            Some(tag) if repo.digest_of_tag(tag).is_some() && !repo.tag_is_mutable(tag) => {
+            // The tag points at another manifest, and this repository does not allow that
+            // tag to be overwritten: its mutability governs the tags the ACCOUNT pushed, so a
+            // tag this registry wrote on the account's behalf (the one a pull through cache
+            // publishes an imported image under) takes this push and becomes the account's
+            // with it (`crate::state::tag_origin`).
+            Some(tag)
+                if repo.digest_of_tag(tag).is_some()
+                    && !repo.tag_accepts_another_manifest(tag) =>
+            {
                 return Err(PutImageErrorModeled::ImageTagAlreadyExistsException(
                     ImageTagAlreadyExistsException {
                         message: Some(format!(
@@ -486,9 +492,10 @@ impl<Eng> PutImage<Eng> {
         });
 
         // Attaching the tag detaches it from whatever held it: the image it was taken
-        // from stays addressable by its digest, now untagged.
+        // from stays addressable by its digest, now untagged. The tag is the ACCOUNT'S from
+        // here on, whoever wrote it before (`crate::state::tag_origin`).
         if let Some(tag) = input.image_tag.as_deref() {
-            repo.move_tag(tag, &digest);
+            repo.publish_pushed_tag(tag, &digest);
         }
 
         // The repository's image set changed, and a manifest list's size is a statement

@@ -10,8 +10,10 @@
 //! manifest at that tag.
 //!
 //! These tests pin that reading at the level the import itself writes: which template the
-//! created repository is born from, and what the repository then answers about the tag the
-//! cached image is published under.
+//! created repository is born from, what the repository then answers about the tag the cached
+//! image is published under, and that the tag is recorded as one THIS REGISTRY wrote, so the
+//! account's first push over it is taken whatever that posture says
+//! ([`super::tag_origin`]).
 
 use super::*;
 
@@ -110,7 +112,7 @@ fn given_cached_repository(
 #[test]
 fn the_repository_a_cache_creates_is_born_from_the_template_covering_it() {
     // (case, the template the registry holds, the tag mutability the created repository
-    // carries, whether a push may then move the tag the cached image is published under)
+    // carries, whether that posture lets a tag the ACCOUNT owns be moved)
     let cases: Vec<(&str, Option<CreationTemplate>, &str, bool)> = vec![
         (
             "no template at all",
@@ -182,6 +184,19 @@ fn the_repository_a_cache_creates_is_born_from_the_template_covering_it() {
             movable, expected_movable,
             "case {case:?}: expected a push to be able to move the cached tag = \
              {expected_movable}, got {movable}"
+        );
+        // The tag the import wrote is THIS REGISTRY'S writing until a caller pushes over it,
+        // so the first such push is taken whatever the posture above says.
+        assert!(
+            repository.tag_is_registry_written(CACHED_TAG),
+            "case {case:?}: the tag the import published must be recorded as one this \
+             registry wrote, got {:?}",
+            repository.registry_written_tags
+        );
+        assert!(
+            repository.tag_accepts_another_manifest(CACHED_TAG),
+            "case {case:?}: expected the first push naming the cache-published tag to be taken \
+             under {expected_mutability}, got refused"
         );
         // The settings a template defines are applied TOGETHER with its mutability, so the
         // metadata tags it states are on the created repository too.
