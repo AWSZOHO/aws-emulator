@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two rules a `cron(...)` `ScheduleExpression` is held to beyond its fields,
-//! driven over the real `restJson1` front door on BOTH operations that write a
-//! schedule.
+//! The rules a `cron(...)` `ScheduleExpression` is held to — how many fields its body
+//! states, and what the two day fields may state between them — driven over the real
+//! `restJson1` front door on BOTH operations that write a schedule.
 //!
+//! * the cron form states five fields (minutes, hours, day-of-month, month,
+//!   day-of-week) and an OPTIONAL sixth, the year, so a body of five fields and a body
+//!   of six both state a schedule and are stored exactly as submitted, while a body of
+//!   any other count states a field the form does not have, or leaves out one it does —
+//!   refused 400 `ValidationException` in the malformed-expression class;
 //! * the cron form carries a day-of-month field and a day-of-week field, and exactly
 //!   one of the two states "no specific value" (`?`): an expression that states a day
 //!   in both names instants the form does not define, and one that states `?` in both
@@ -184,6 +189,13 @@ async fn assert_expression_rows(rows: &[Row]) {
                     "case {:?}: a refused create persists nothing, got {read_status} {read}",
                     row.case
                 );
+                assert_eq!(
+                    error_message(&read),
+                    format!("Schedule {name} does not exist."),
+                    "case {:?}: the read of a name no create left behind must say so, got {:?}",
+                    row.case,
+                    error_message(&read)
+                );
             }
         }
 
@@ -250,6 +262,115 @@ async fn assert_expression_rows(rows: &[Row]) {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_cron_body_states_the_five_documented_fields_and_the_year_at_its_option() {
+    // The fields and their order are the `ScheduleExpression` member's own documentation
+    // (`smithy_query(query="doc", shape="com.amazonaws.scheduler#CreateScheduleInput",
+    // member="ScheduleExpression")`) read with the service's schedule-types reference:
+    // Minutes Hours Day-of-month Month Day-of-week Year, the last of them optional.
+    let rows = [
+        // Six fields: every documented field stated.
+        Row {
+            case: "six fields, the year wild",
+            expression: "cron(15 9 ? * MON *)",
+            start: None,
+            end: None,
+            answer: Answer::Accepted,
+        },
+        Row {
+            case: "six fields, the year a range",
+            expression: "cron(15 9 ? * MON 2030-2040)",
+            start: None,
+            end: None,
+            answer: Answer::Accepted,
+        },
+        // Five fields: the year left out, which the form allows.
+        Row {
+            case: "five fields naming a weekday",
+            expression: "cron(15 9 ? * MON)",
+            start: None,
+            end: None,
+            answer: Answer::Accepted,
+        },
+        Row {
+            case: "five fields naming a day of the month",
+            expression: "cron(42 2 17 12 ?)",
+            start: None,
+            end: None,
+            answer: Answer::Accepted,
+        },
+        Row {
+            case: "five fields of nothing but wildcards",
+            expression: "cron(* * * * ?)",
+            start: None,
+            end: None,
+            answer: Answer::Accepted,
+        },
+        Row {
+            case: "five fields over a step",
+            expression: "cron(0/30 * * * ?)",
+            start: None,
+            end: None,
+            answer: Answer::Accepted,
+        },
+        // More fields than the form has.
+        Row {
+            case: "seven fields",
+            expression: "cron(15 9 ? * MON * *)",
+            start: None,
+            end: None,
+            answer: Answer::Malformed,
+        },
+        Row {
+            case: "eight fields",
+            expression: "cron(0 15 9 ? * MON * *)",
+            start: None,
+            end: None,
+            answer: Answer::Malformed,
+        },
+        // Fewer fields than the form needs.
+        Row {
+            case: "four fields",
+            expression: "cron(15 9 ? *)",
+            start: None,
+            end: None,
+            answer: Answer::Malformed,
+        },
+        Row {
+            case: "three fields",
+            expression: "cron(* * *)",
+            start: None,
+            end: None,
+            answer: Answer::Malformed,
+        },
+        Row {
+            case: "one field",
+            expression: "cron(*)",
+            start: None,
+            end: None,
+            answer: Answer::Malformed,
+        },
+        Row {
+            case: "no fields at all",
+            expression: "cron()",
+            start: None,
+            end: None,
+            answer: Answer::Malformed,
+        },
+        // A body may leave the year out, and still states both days: the count rule
+        // admits it, the day rule below refuses it.
+        Row {
+            case: "five fields stating a day in both day fields",
+            expression: "cron(0 12 L * 3#2)",
+            start: None,
+            end: None,
+            answer: Answer::Malformed,
+        },
+    ];
+
+    assert_expression_rows(&rows).await;
 }
 
 #[tokio::test]
