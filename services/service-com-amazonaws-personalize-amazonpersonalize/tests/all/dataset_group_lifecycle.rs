@@ -1905,7 +1905,10 @@ async fn a_tag_listing_refuses_an_arn_that_addresses_nothing() {
         (
             "a filter that was never created",
             arn("filter/absent"),
-            format!("Resource Arn {} does not exist.", arn("filter/absent")),
+            format!(
+                "The given filter does not exist: {}",
+                arn("filter/absent")
+            ),
         ),
         (
             "an event tracker that was never created",

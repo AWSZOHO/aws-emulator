@@ -20,6 +20,8 @@ pub mod ingested;
 #[cfg(test)]
 mod campaign_deletion;
 #[cfg(test)]
+mod missing_resource_reporting;
+#[cfg(test)]
 mod mutations_reach_the_next_read;
 pub mod pipeline;
 #[cfg(test)]
@@ -331,6 +333,7 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         MissingResource::DatasetImportJob => {
             format!("The given dataset import job does not exist: {arn}")
         }
+        MissingResource::Filter => format!("The given filter does not exist: {arn}"),
         // Every other kind this service addresses by ARN reads the same sentence: the
         // ARN the caller named is its one variable part. A solution VERSION is among
         // them — Amazon Personalize words a version lookup Arn-generically even though
@@ -338,7 +341,6 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         MissingResource::SolutionVersion
         | MissingResource::DatasetExportJob
         | MissingResource::Campaign
-        | MissingResource::Filter
         | MissingResource::EventTracker => arn_generic_not_found_message(arn),
     }
 }
@@ -346,8 +348,8 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
 /// The Arn-generic not-found sentence: the ARN the caller asked about is its one variable
 /// part, and it names neither the kind of resource nor the operation that looked it up.
 ///
-/// Every kind but the dataset group, the dataset, the solution and the dataset import job
-/// reads it, and so does a
+/// Every kind but the dataset group, the dataset, the solution, the dataset import job and
+/// the filter reads it, and so does a
 /// lookup whose ARN names a kind this store holds no resources of at all
 /// ([`tagging::not_found_message`]) — a caller must not learn from the wording which
 /// resource kinds this emulator implements.
