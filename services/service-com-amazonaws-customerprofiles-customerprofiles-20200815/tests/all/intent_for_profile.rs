@@ -562,7 +562,6 @@ async fn each_requested_intent_type_is_classified_against_the_definition_and_the
     );
 
     // Web clickstream activity: an object ingested under a type that feeds the domain's web
-    // Web clickstream activity: an object ingested under a type that feeds the domain's web
     // analytics object. The event carries the members that template's keys read — its own
     // `EventId` (the UNIQUE key) and the `User.ProfileId` of the profile it was collected for
     // (the PROFILE key), since a clickstream event names no email and creates no profile of

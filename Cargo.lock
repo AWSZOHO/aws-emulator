@@ -14648,6 +14648,7 @@ dependencies = [
  "regex",
  "serde_json",
  "serde_json_path",
+ "service-com-amazonaws-cloudtrail-cloudtrail-20131101",
  "service-com-amazonaws-codebuild-codebuild-20161006",
  "service-com-amazonaws-codecommit-codecommit-20150413",
  "service-com-amazonaws-ecr-amazonec2containerregistry-v20150921",

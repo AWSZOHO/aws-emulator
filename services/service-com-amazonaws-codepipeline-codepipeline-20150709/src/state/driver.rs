@@ -1092,7 +1092,11 @@ fn start_action(
         // The reviewer reads the approval's own `CustomData`, which is what the action's
         // summary reports — held, like every other summary this engine records, to the
         // length the member carrying it is modelled for.
-        action.summary = config
+        //
+        // It is what the REQUEST says of itself rather than a report of work performed, so
+        // it is recorded as such ([`super::execution::ActionRun::request_summary`]): until
+        // the request is answered no run has performed anything to summarise.
+        action.request_summary = config
             .get("CustomData")
             .cloned()
             .map(|data| within(data, MAX_EXECUTION_SUMMARY));
