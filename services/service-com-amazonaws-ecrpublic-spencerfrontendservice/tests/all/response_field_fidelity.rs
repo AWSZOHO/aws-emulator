@@ -50,7 +50,7 @@ use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{descriptor, given_manifest_blobs, image_manifest, manifest_list};
-use crate::repository_image_lifecycle::{call, call_text, digest_of, ok, service};
+use crate::repository_image_lifecycle::{call, call_text, digest_of, ok, refused, service};
 
 /// Create one repository, named for the case.
 async fn repository(router: &MultiServiceRouter, name: &str) {
@@ -269,11 +269,10 @@ async fn a_manifest_list_reports_the_max_size_of_the_images_it_references() {
     let small_digest = push(&router, "sizes/lists", &small, Some("small"), "children").await;
     let large_digest = push(&router, "sizes/lists", &large, Some("large"), "children").await;
     let middle_digest = push(&router, "sizes/lists", &middle, Some("middle"), "children").await;
-    let absent_digest = format!("sha256:{}", "a".repeat(64));
 
-    // Each row is a different set, ordering and resolvability of referenced children:
-    // the answer is the max over the children that exist, never the first, the last, or
-    // the sum.
+    // Each row is a different set and ordering of referenced children, every one of them
+    // held by the repository as a push requires: the answer is the max over them, never the
+    // first, the last, or the sum.
     let rows: Vec<(&str, Vec<&str>, Option<i64>)> = vec![
         (
             "largest child last",
@@ -299,11 +298,6 @@ async fn a_manifest_list_reports_the_max_size_of_the_images_it_references() {
             Some(78),
         ),
         ("a single child", vec![small_digest.as_str()], Some(17)),
-        (
-            "no child this registry holds",
-            vec![absent_digest.as_str()],
-            None,
-        ),
         ("an empty list", vec![], None),
     ];
 
@@ -329,9 +323,13 @@ async fn a_manifest_list_reports_the_max_size_of_the_images_it_references() {
     // A list may name as many children as the service reads, and no more: at the bound
     // it is read, one past it the document states no size this service reports rather
     // than a max over part of its entries. Source: `state::MAX_MANIFEST_LIST_ENTRIES`.
-    let padding: Vec<String> = (0..MAX_MANIFEST_LIST_ENTRIES)
-        .map(|entry| format!("sha256:{entry:064x}"))
-        .collect();
+    // Every entry names a child the repository holds, which is what a push requires, so the
+    // padding children are pushed first.
+    let mut padding = Vec::new();
+    for entry in 0..MAX_MANIFEST_LIST_ENTRIES {
+        let child = image_manifest(&format!("padding-{entry}"), 7, &[1]);
+        padding.push(push(&router, "sizes/lists", &child, None, "the padding children").await);
+    }
     for (case, entry_count, expected) in [
         ("entries exactly at the bound", MAX_MANIFEST_LIST_ENTRIES, Some(507)),
         ("one entry past the bound", MAX_MANIFEST_LIST_ENTRIES + 1, None),
@@ -398,36 +396,48 @@ async fn a_manifest_list_follows_the_children_it_references() {
     let router = service();
     repository(&router, "sizes/order").await;
 
-    // A list pushed BEFORE its children: it references images the repository does not
-    // hold yet, so it states no size.
+    // A list may only be pushed over children the repository already holds, so a list
+    // pushed BEFORE them is refused and nothing is stored for it.
     let small = image_manifest("ordered-small", 7, &[10]);
     let large = image_manifest("ordered-large", 7, &[640]);
     let small_digest = digest_of(&small);
     let large_digest = digest_of(&large);
     let list = manifest_list(&[small_digest.as_str(), large_digest.as_str()]);
-    let list_digest = push(&router, "sizes/order", &list, Some("index"), "list first").await;
-    let before = detail_of(&router, "sizes/order", &list_digest, "list first").await;
-    assert_eq!(
-        before["imageSizeInBytes"].as_i64(),
-        None,
-        "case {:?}: expected no size while no referenced image is held, got {before}",
-        "list first"
-    );
+    let list_digest = digest_of(&list);
+    refused(
+        &router,
+        "PutImage",
+        json!({
+            "repositoryName": "sizes/order",
+            "imageManifest": list,
+            "imageTag": "index",
+        }),
+        "ReferencedImagesNotFoundException",
+        "list first",
+    )
+    .await;
 
-    // Each child that arrives is accounted for as it arrives.
-    for (case, manifest, tag, expected) in [
-        ("the smaller child arrives", &small, "small", Some(17)),
-        ("the larger child arrives", &large, "large", Some(647)),
+    // Each child is pushed, and then the list over them states the max of their sizes.
+    for (case, manifest, tag) in [
+        ("the smaller child arrives", &small, "small"),
+        ("the larger child arrives", &large, "large"),
     ] {
         push(&router, "sizes/order", manifest, Some(tag), case).await;
-        let detail = detail_of(&router, "sizes/order", &list_digest, case).await;
-        assert_eq!(
-            detail["imageSizeInBytes"].as_i64(),
-            expected,
-            "case {case:?}: expected imageSizeInBytes {expected:?}, got {}",
-            detail["imageSizeInBytes"]
-        );
     }
+    push(&router, "sizes/order", &list, Some("index"), "the list over its children").await;
+    let detail = detail_of(
+        &router,
+        "sizes/order",
+        &list_digest,
+        "the list over its children",
+    )
+    .await;
+    assert_eq!(
+        detail["imageSizeInBytes"].as_i64(),
+        Some(647),
+        "case {:?}: expected the max of the children's sizes, got {detail}",
+        "the list over its children"
+    );
 
     // And a child that leaves stops counting: deleting the largest leaves the next.
     ok(

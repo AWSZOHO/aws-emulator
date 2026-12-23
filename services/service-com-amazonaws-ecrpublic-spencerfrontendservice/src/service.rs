@@ -45,6 +45,12 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// `service/registry_v2.rs`: the gallery's registry API at the emulator's OWN endpoint — which
+/// requests the front door claims for it, and how they are answered from the gallery's own
+/// plane. The address this registry PUBLISHES is a socket of the gallery's own
+/// (`crate::state::gallery_socket`), which answers the same plane.
+mod registry_v2;
+
 /// The `com-amazonaws-ecrpublic-spencerfrontendservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -231,6 +237,11 @@ fn clause(violation: &Violation) -> String {
             return stated(collection, &requirement);
         }
     }
+    // The collection's OWN `@length` — how many entries it may carry — is stated at the name
+    // of the LIST SHAPE the member targets, with the bare rule ([`collection_length_rule`]).
+    if let Some(refused) = collection_length_clause(&violation.path, &violation.kind) {
+        return refused;
+    }
     let member = published_path(&violation.path);
     // The members whose length rule the service states bare — see [`BARE_RULE_PATHS`],
     // keyed on the WIRE member the request carried rather than on the path the service
@@ -272,6 +283,70 @@ fn clause(violation: &Violation) -> String {
 /// did not satisfy.
 fn stated(member: &str, requirement: &str) -> String {
     format!("Invalid parameter at '{member}' failed to satisfy constraint: '{requirement}'")
+}
+
+/// The PATH a request addresses, whatever URI form it carried.
+///
+/// A registry client may address this endpoint in origin form (`/v2/…`) or in absolute form
+/// (`https://host/v2/…`), and what names the route is the path either way; a query is no part
+/// of it.
+fn path_of(req: &aws_smithy_runtime_api::http::Request) -> &str {
+    let uri = req.uri();
+    let after_scheme = uri.split_once("://").map_or(uri, |(_scheme, rest)| rest);
+    let path = match after_scheme.starts_with('/') {
+        true => after_scheme,
+        false => after_scheme
+            .find('/')
+            .map_or("/", |at| &after_scheme[at..]),
+    };
+    path.split('?').next().unwrap_or(path)
+}
+
+/// The LIST members whose own `@length` ECR Public states at the name of the LIST SHAPE the
+/// member targets, and that shape's name.
+///
+/// How many entries a collection may carry is a constraint of the LIST SHAPE rather than of
+/// one value inside it, and the service states it at that shape's own name — the `@length`
+/// the model declares on the list, which is also where the bound in the clause comes from.
+/// That is a different question from a constraint one ELEMENT broke, which is stated at the
+/// WIRE member carrying it with the element shape's whole set ([`element_set`]).
+///
+/// Keyed on the member name, so the substitution holds for every operation taking that member
+/// and for a member nested inside an input structure (`catalogData.architectures`). Read from
+/// the model: `smithy_query(query="operation", operation="…")` gives each input member's
+/// target, and `smithy_query(query="shape", shape="…List")` the `@length` on it. A member
+/// whose target DIFFERS between operations is absent deliberately — `layerDigests` is
+/// `BatchedOperationLayerDigestList` on the availability batch and `LayerDigestList` on an
+/// upload's completion, and a refusal does not say which operation it came from, so naming
+/// either shape would be a guess; such a member keeps the clause below, exactly as
+/// [`element_set`] leaves a member whose candidate sets disagree.
+const COLLECTION_SHAPES: &[(&str, &str)] = &[
+    ("repositoryNames", "RepositoryNameList"),
+    ("imageIds", "ImageIdentifierList"),
+    ("tags", "TagList"),
+    ("tagKeys", "TagKeyList"),
+    ("marketplaceProducts", "MarketplaceProductIdList"),
+    ("architectures", "ArchitectureList"),
+    ("operatingSystems", "OperatingSystemList"),
+];
+
+/// The clause ECR Public states for a collection whose own `@length` a request broke — how
+/// many entries it carried — or `None` for a violation that is not that.
+///
+/// The member is the LIST SHAPE the collection targets ([`COLLECTION_SHAPES`]) and the rule is
+/// stated bare, the way the service states a rule about a parameter rather than about a
+/// member inside one.
+fn collection_length_clause(path: &str, kind: &ViolationKind) -> Option<String> {
+    let member = path.rsplit_once('.').map_or(path, |(_, member)| member);
+    let (_, shape) = COLLECTION_SHAPES
+        .iter()
+        .find(|(collection, _)| *collection == member)?;
+    let requirement = match kind {
+        ViolationKind::MinLength(min) => format!("Must have length greater than or equal to {min}"),
+        ViolationKind::MaxLength(max) => format!("Must have length less than or equal to {max}"),
+        _ => return None,
+    };
+    Some(stated(shape, &requirement))
 }
 
 /// The member paths ECR Public publishes under a different spelling from the wire member
@@ -563,8 +638,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 // needs the routing key above. What this claim does and does NOT open up
                 // is set out at [`Service::override_routing_error`] below, which is where
                 // the claimed request is answered.
-                (parts.method == http::Method::GET || parts.method == http::Method::HEAD)
+                if (parts.method == http::Method::GET || parts.method == http::Method::HEAD)
                     && crate::state::logo_asset_route(&parts.uri.to_string()).is_some()
+                {
+                    return true;
+                }
+                // The gallery's own registry API, for the same reason: a `docker pull` of a
+                // public repository presents a bearer token rather than a credential scope,
+                // and the path it asks for is the one composed on the `repositoryUri` this
+                // service published. See `service/registry_v2.rs` for how narrowly the claim
+                // is drawn — the `/v2` path space is not this gallery's alone.
+                registry_v2::claims_gallery_v2(&*self.engine, parts)
             }
         }
     }
@@ -614,40 +698,59 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. This endpoint serves ONE route the Smithy model does
-        // not describe: the repository logo asset a catalog write published, which
-        // `RepositoryCatalogData$logoUrl` locates for an anonymous client to fetch
-        // (`logoImageBlob` is input-only, so fetching that URL is the only way the
-        // uploaded bytes are observable). AWS serves it unauthenticated from the gallery's
-        // own host, which is what this seam gives: the router consults it before it
-        // authenticates anything, so an anonymous GET reaches the asset the same way it
-        // does on AWS.
+        // routing table resolved it. This endpoint serves TWO such routes, neither of which the
+        // Smithy model describes, and both of which a container client or a browser reaches with
+        // no SigV4 credential scope and no target field:
         //
-        // WHY THIS ONE PLANE IS ANONYMOUS, and how narrow that is:
+        // 1. the gallery's own REGISTRY API, the routes a `docker pull` or `docker push` of a
+        //    published `repositoryUri` asks for (answered first, below);
+        // 2. the repository logo asset a catalog write published, which
+        //    `RepositoryCatalogData$logoUrl` locates for an anonymous client to fetch
+        //    (`logoImageBlob` is input-only, so fetching that URL is the only way the
+        //    uploaded bytes are observable).
         //
-        // * it is the asset plane of a PUBLIC registry's gallery. The client that fetches a
-        //   `logoUrl` is a browser `<img>`, a gallery preview or a publish pipeline holding
-        //   the URL — it carries no credential scope and no target field, so a plane that
-        //   demanded a signature would serve nobody and the published `logoUrl` would name
-        //   an address no client can read;
-        // * the plane has an ADDRESS OF ITS OWN, opened on demand rather than bolted onto
-        //   the signed endpoint: the first catalog write that publishes a payload opens a
-        //   core-owned listener for it (`state::logo_socket`, same bind interface, caps,
-        //   deadlines and teardown as every other emulated data plane), and the URL that
-        //   write mints names THAT listener. This seam answers the same path when a fetch
-        //   arrives at the front door because one route decides both addresses' answers, and
-        //   because an emulator that can open no listener of its own publishes the endpoint
-        //   the write arrived at instead;
-        // * the path is NOT a key into the store. An asset resolves only in the registry
-        //   that stored it, under the repository that published it, and under its own
-        //   content digest — the asset id IS the sha256 of exactly those bytes
-        //   (`state::logo_asset`) — so a path naming a registry, a repository or an asset
-        //   this store did not publish resolves to nothing rather than to whatever the
-        //   store happens to hold, and no value a caller can choose widens what is read;
-        // * nothing else is reachable through it: only `GET` and `HEAD`, only a path of that
-        //   one minted shape, and only stored asset bytes. Every modelled operation, every
-        //   other path and every other method keeps the signed front door and the
-        //   framework's own authentication, and this service verifies no signature itself.
+        // WHAT AUTHENTICATES EACH, since the router consults this seam before it authenticates
+        // anything and this service verifies no SigV4 signature itself:
+        //
+        // * the REGISTRY API authenticates its own caller, against credentials this emulator
+        //   itself minted. Every request of it but the token exchange carries a bearer token,
+        //   and that token is not merely PRESENT: it is looked up in this registry's own ledger
+        //   of tokens its token endpoint minted and is honoured only while its window is open
+        //   (`crate::state::gallery_plane::answer` over
+        //   `gallery_credentials::honoured_gallery_token`); anything else is answered the `401`
+        //   challenge. A PUSH takes more than that again — a token minted against the
+        //   `docker login` credential `GetAuthorizationToken` issued, which is recorded by the
+        //   content digest of its password — so a corrupted credential reaches no write. What
+        //   is deliberately open is the PULL, because a public registry's whole point is that
+        //   anybody may pull from it: the token endpoint mints a read-only token for a client
+        //   that presents nothing, exactly as `public.ecr.aws` does, and the same plane is
+        //   served at the address this registry publishes on a core-owned listener of its own
+        //   (`crate::state::gallery_socket`);
+        // * the ASSET plane is anonymous, and that is as narrow as it looks:
+        //   - it is the asset plane of a PUBLIC registry's gallery. The client that fetches a
+        //     `logoUrl` is a browser `<img>`, a gallery preview or a publish pipeline holding
+        //     the URL — it carries no credential scope and no target field, so a plane that
+        //     demanded a signature would serve nobody and the published `logoUrl` would name
+        //     an address no client can read;
+        //   - the plane has an ADDRESS OF ITS OWN, opened on demand rather than bolted onto
+        //     the signed endpoint: the first catalog write that publishes a payload opens a
+        //     core-owned listener for it (`state::logo_socket`, same bind interface, caps,
+        //     deadlines and teardown as every other emulated data plane), and the URL that
+        //     write mints names THAT listener. This seam answers the same path when a fetch
+        //     arrives at the front door because one route decides both addresses' answers, and
+        //     because an emulator that can open no listener of its own publishes the endpoint
+        //     the write arrived at instead;
+        //   - the path is NOT a key into the store. An asset resolves only in the registry
+        //     that stored it, under the repository that published it, and under its own
+        //     content digest — the asset id IS the sha256 of exactly those bytes
+        //     (`state::logo_asset`) — so a path naming a registry, a repository or an asset
+        //     this store did not publish resolves to nothing rather than to whatever the
+        //     store happens to hold, and no value a caller can choose widens what is read;
+        //   - nothing else is reachable through it: only `GET` and `HEAD`, only a path of that
+        //     one minted shape, and only stored asset bytes.
+        //
+        // Every modelled operation, every other path and every other method keeps the signed
+        // front door and the framework's own authentication.
         //
         // Every other unrouted request keeps the protocol-correct default for this
         // service's envelope (awsJson -> 404) — including a path of this shape that names
@@ -656,6 +759,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `HEAD` is answered exactly as `GET` is, with no body: a client that asks only
         // what the asset IS — its media type and its size — is asking about the same
         // asset, and an HTTP asset host answers both methods.
+        //
+        // The registry API first: its paths name this registry's own alias (or the token
+        // endpoint), so they cannot be mistaken for the asset route's one minted shape. See
+        // `service/registry_v2.rs` for how narrowly the claim is drawn.
+        if let Some(answered) = self.serve_gallery_v2(req) {
+            return Some(answered);
+        }
         let body_wanted = match req.method() {
             "GET" => true,
             "HEAD" => false,
@@ -668,8 +778,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // serves before anything is read, rather than taken as the registry to read in.
         // What scope can be applied here at all is set by where this seam sits: the router
         // consults it BEFORE it authenticates anything, so no principal is available to this
-        // method — only the core could hand one over — and the asset plane is anonymous by
-        // design because the published `logoUrl` is fetched by a browser `<img>`, a gallery
+        // method — only the core could hand one over — and the asset plane is anonymous by        // design because the published `logoUrl` is fetched by a browser `<img>`, a gallery
         // preview or a publish pipeline that carries no credential, exactly as the public
         // gallery serves it. So the narrowing this service CAN apply is applied: the one
         // registry it serves, the repository that published the asset, and the asset's own

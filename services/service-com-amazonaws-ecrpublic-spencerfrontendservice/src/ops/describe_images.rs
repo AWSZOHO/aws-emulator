@@ -220,10 +220,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
 
+        // An identifier's digest is held to the grammar this registry admits a digest from
+        // (`crate::state::image_digest`), the same rule wherever a digest arrives: a value
+        // outside it addresses no content this registry could hold, so it states a parameter
+        // the API does not take rather than an image this repository happens not to hold.
+        if let Some(message) = input
+            .image_ids
+            .iter()
+            .flatten()
+            .find_map(crate::state::image_digest::identifier_refusal)
+        {
+            return Err(invalid_parameter(message));
+        }
+
         let resume_after = match crate::state::decode_page_token(input.next_token.as_deref()) {
             Ok(resume_after) => resume_after,
             Err(message) => return Err(invalid_parameter(message)),
         };
+        // A `nextToken` resumes THE LISTING THAT MINTED IT: this one walks a repository's
+        // images keyed by `imageDigest`, so a cursor naming anything that is not an image
+        // digest (`crate::state::image_digest`) was minted by another listing of this service
+        // and is refused with the service's own clause for a token it did not issue — the way
+        // `DescribeRegistries` refuses a cursor that does not name its registry. Serving such a
+        // token as an empty page would report a repository as holding no images, which a client
+        // cannot tell from an inventory that was deleted.
+        if resume_after
+            .as_deref()
+            .is_some_and(|after| !crate::state::image_digest::admits(after))
+        {
+            return Err(invalid_parameter(crate::state::invalid_token_message()));
+        }
         let page_size = crate::state::page_size(input.max_results);
 
         let store = state.lock();

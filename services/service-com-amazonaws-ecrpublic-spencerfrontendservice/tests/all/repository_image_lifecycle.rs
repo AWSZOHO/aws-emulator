@@ -49,20 +49,38 @@ pub(crate) const REGISTRY_ID: &str = "000000000000";
 /// The ARN prefix of every repository in this partition-wide (region-less) registry.
 pub(crate) const ARN_PREFIX: &str = "arn:aws:ecr-public::000000000000:repository/";
 
-/// The AUTHORITY every URI this registry publishes carries: an address THIS EMULATOR is reached
-/// at, because `Repository$repositoryUri` is a value a client dials — "The URI for the
-/// repository. You can use this URI for container image `push` and `pull` operations"
-/// (`smithy_query(query="shape", shape="Repository")`) — and only an address of this process
-/// answers one.
+/// The AUTHORITY every URI this registry publishes carries: the `host:port` of the socket this
+/// emulator serves the gallery's registry API on (`state::gallery_socket`), because
+/// `Repository$repositoryUri` is a value a client DIALS — "The URI for the repository. You can
+/// use this URI for container image `push` and `pull` operations"
+/// (`smithy_query(query="shape", shape="Repository")`) — and that socket is where this emulator
+/// answers that API.
 ///
-/// The router these suites stand up ([`service`]) is served on no port of its own, so the
-/// address it publishes is the authority of the base such a process reports for itself
-/// (`smithy_server_runtime::UNSERVED_URL_BASE`, a host RFC 6761 reserves so that nothing
-/// resolves it). A suite that serves an emulator at a socket asserts THAT address instead —
-/// `published_gallery_address` drives the whole table of them.
-pub(crate) fn published_authority() -> String {
-    service_common::data_plane_addressing::url_authority(smithy_server_runtime::UNSERVED_URL_BASE)
-        .to_string()
+/// The CORE assigns the port, so what a suite asserts is the SHAPE of the value and that every
+/// answer agrees on it: a bare authority naming a socket of the interface this emulator's
+/// listeners are bound on ([`assert_published_authority_shape`]). The whole table of published
+/// addresses, read off one emulator served at each form of its own endpoint, is driven by
+/// `published_gallery_address`.
+pub(crate) fn assert_published_authority_shape(case: &str, authority: &str) {
+    assert!(
+        service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
+        "case {case:?}: expected a `host:port` of a socket this emulator answers on, got \
+         {authority:?}"
+    );
+    assert!(
+        !authority.contains('/') && !authority.contains('@'),
+        "case {case:?}: expected a bare authority, got {authority:?}"
+    );
+}
+
+/// The authority and the path a published URI is made of, with the authority's shape asserted
+/// ([`assert_published_authority_shape`]).
+pub(crate) fn published_parts(case: &str, uri: &str) -> (String, String) {
+    let (authority, path) = uri
+        .split_once('/')
+        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} names no path"));
+    assert_published_authority_shape(case, authority);
+    (authority.to_string(), path.to_string())
 }
 
 /// The alias this account's public registry is assigned
@@ -74,8 +92,8 @@ pub(crate) fn registry_alias() -> String {
 
 /// The leading segments of every `repositoryUri`: the authority this registry is published on
 /// and this registry's alias, which is the registry's own URI with the trailing separator.
-pub(crate) fn uri_prefix() -> String {
-    format!("{}/{}/", published_authority(), registry_alias())
+pub(crate) fn uri_prefix(authority: &str) -> String {
+    format!("{}/{}/", authority, registry_alias())
 }
 
 /// A router with just this service mounted on a fresh engine.
@@ -365,6 +383,7 @@ async fn create_repository_inserts_a_repository_every_valid_name_form_can_be_rea
 
         let arn = text(&created, &["repository", "repositoryArn"], &case);
         let uri = text(&created, &["repository", "repositoryUri"], &case);
+        let (authority, _path) = published_parts(&case, &uri);
         assert_eq!(
             arn,
             format!("{ARN_PREFIX}{name}"),
@@ -372,9 +391,9 @@ async fn create_repository_inserts_a_repository_every_valid_name_form_can_be_rea
         );
         assert_eq!(
             uri,
-            format!("{}{name}", uri_prefix()),
+            format!("{}{name}", uri_prefix(&authority)),
             "case {case:?}: expected the repository URI to be \
-             <this emulator's address>/alias/name, got {uri:?}"
+             <the published address>/alias/name, got {uri:?}"
         );
         assert_eq!(
             text(&created, &["repository", "registryId"], &case),

@@ -360,16 +360,16 @@ async fn a_push_whose_named_blobs_all_resolve_is_committed() {
             .to_string(),
         ),
         (
-            "a manifest list names child manifests, not blobs",
+            // A document carrying an EMPTY `manifests` member names no child manifest, so
+            // there is nothing for the push to resolve: that a list's children are resolved
+            // as manifests held by the repository rather than as blobs is pinned by
+            // `crate::put_image_manifest_list_children`, which can push the children first.
+            "a manifest list that names no child at all",
             vec![],
             json!({
                 "schemaVersion": 2,
                 "mediaType": "application/vnd.docker.distribution.manifest.list.v2+json",
-                "manifests": [{
-                    "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
-                    "digest": format!("sha256:{}", "7".repeat(64)),
-                    "size": 1,
-                }],
+                "manifests": [],
             })
             .to_string(),
         ),

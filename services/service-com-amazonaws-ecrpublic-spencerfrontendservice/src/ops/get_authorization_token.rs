@@ -13,13 +13,16 @@
 //! registry authentication using `docker login`"), and it expires
 //! [`AUTHORIZATION_TOKEN_LIFETIME`] after this call.
 //!
-//! Nothing is written to the store: a token is a secret handed to the caller, no
-//! operation of this service accepts one back, and the request carries no members, so
-//! there is nothing about an issued token that a later call could read. The password is
-//! therefore minted by the emulator's credential store (never constructed here) and
-//! removed from it again, exactly as MWAA's `CreateCliToken` does for an Apache Airflow
-//! token: the caller gets a secret, and the emulator keeps no credential it would accept
-//! as SigV4.
+//! What the store keeps is not the token: it is the content digest of the PASSWORD, under
+//! which the issue is recorded ([`crate::state::gallery_credentials`]). The credential has to
+//! be one this registry can still RECOGNISE when the client presents it — a registry client
+//! exchanges it, as HTTP Basic authorization, for the bearer token the gallery's
+//! `/v2` API takes (`crate::service::registry_v2`) — and keying the record by the digest is
+//! what lets the exchange tell this registry's own credential from any other value without the
+//! registry holding the secret it handed out. The password itself is minted by the emulator's
+//! credential store (never constructed here) and removed from it again, exactly as MWAA's
+//! `CreateCliToken` does for an Apache Airflow token: the caller gets a secret, and the
+//! emulator keeps no credential it would accept as SigV4.
 //!
 //! The model notes that the real API "requires the ecr-public:GetAuthorizationToken and
 //! sts:GetServiceBearerToken permissions". This emulator verifies a request's SigV4
@@ -174,11 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token authorizes `docker login` against the registry this store holds, so
         // an unreachable store means there is no registry to authorize access to. The
         // router builds the one engine that carries the store, so this is unreachable
-        // there. Nothing is read out of the store and nothing is written to it: see the
-        // module docs for why an issued token leaves no record behind.
-        if crate::state::service_state(&*self.engine).is_none() {
+        // there.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(server_error());
-        }
+        };
 
         let Some(password) = mint_registry_password(ctx.credential_store()) else {
             // The credential store minted no secret, and this operation will not invent
@@ -190,7 +192,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same alphabet a client's base64 decoder expects.
         let token =
             ::aws_smithy_types::base64::encode(format!("{AUTHORIZATION_TOKEN_USER}:{password}"));
-        let expires_at = ::std::time::SystemTime::now() + AUTHORIZATION_TOKEN_LIFETIME;
+        let issued_at = ::std::time::SystemTime::now();
+        let expires_at = issued_at + AUTHORIZATION_TOKEN_LIFETIME;
+
+        // The issue is RECORDED — by the password's content digest, never the secret itself
+        // (`crate::state::gallery_credentials`) — because the gallery's own data plane has to
+        // recognise this credential when the client presents it to the token endpoint. The
+        // principal it was issued to is recorded with it, so the bearer token minted against
+        // it speaks for the same principal.
+        {
+            let principal = crate::state::authorization::caller(&*self.engine, ctx).arn;
+            let mut store = state.lock();
+            store.record_gallery_credential(&password, issued_at, expires_at, &principal);
+        }
 
         // Issuing a registry credential is the security-relevant event of this
         // operation, so it is attributable in the emulator's log: which operation, the

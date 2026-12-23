@@ -44,8 +44,8 @@ use crate::layer_upload_sessions::{
 /// errors, `smithy_query(query="operation", operation="CompleteLayerUpload")`.
 const RACE_LOSER_REFUSALS: [&str; 2] = ["UploadNotFoundException", "LayerAlreadyExistsException"];
 
-/// The layers one repository of this registry holds, by digest, read from the store the
-/// router was built over: `BatchCheckLayerAvailability` answers the digests a request
+/// The layers one repository of this registry holds, by digest and size, read from the store
+/// the router was built over: `BatchCheckLayerAvailability` answers the digests a request
 /// names, so the whole committed set is read here instead.
 fn committed_layers(
     engine: &Arc<engine::InMemoryEngine>,
@@ -56,7 +56,13 @@ fn committed_layers(
         .lock()
         .repositories
         .get(repository)
-        .map(|stored| stored.layers.clone())
+        .map(|stored| {
+            stored
+                .layers
+                .iter()
+                .map(|(digest, layer)| (digest.clone(), layer.size().unwrap_or_default()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 

@@ -28,6 +28,9 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# Draws the bearer token the gallery's token endpoint mints (`src/service/registry_v2.rs`) from
+# the operating system's randomness: a registry credential is never derived from the request.
+getrandom = "0.3"
 # The `sha256:` manifest digest an image is identified by, and the logo payload digest.
 sha2 = { workspace = true }
 # Hex encoding for the manifest digest and for the opaque pagination tokens.

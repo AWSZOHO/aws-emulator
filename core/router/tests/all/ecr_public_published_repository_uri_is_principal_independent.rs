@@ -90,15 +90,15 @@ const REPOSITORY_NOT_FOUND: (u16, &str) = (400, "RepositoryNotFoundException");
 /// The address this suite's emulator is served at.
 const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
 
-/// The `host[:port]` half of [`SERVED_URL_BASE`]: the socket every call below is answered at,
-/// and what every URI this suite's emulator publishes leads with ([`PUBLISHED_AUTHORITY`]).
+/// The `host[:port]` half of [`SERVED_URL_BASE`]: the socket every control-plane call below is
+/// answered at, and the `Host` a caller that dialled it states.
 const SERVED_ENDPOINT: &str = "127.0.0.1:9297";
 
-/// The authority every URI this suite's emulator publishes leads with: the `host[:port]` of
-/// [`SERVED_URL_BASE`] itself, that being the one address a client of this process can reach.
-/// Spelled out rather than derived, so what is asserted is the value itself and not a
-/// recomputation of the implementation's own reading.
-const PUBLISHED_AUTHORITY: &str = "127.0.0.1:9297";
+/// The authority every URI this suite's emulator publishes leads with is not a constant: it is
+/// the `host:port` of the socket the gallery's registry API is served on, which the CORE assigns
+/// and which the suite reads back from the store ([`Emulator::published_gallery_authority`]).
+/// [`SERVED_ENDPOINT`] is what a caller DIALS, which is a different address.
+const _PUBLISHED_AUTHORITY_IS_READ_FROM_THE_STORE: () = ();
 
 /// The grants the creating principal carries: it may create a repository and read one back.
 const AUTHOR_GRANTS: &[&str] = &[
@@ -123,31 +123,31 @@ const REPOSITORY_NAMES: [&str; 4] = ["ab", "nginx", "team.app_v1-2", "project-a/
 struct Addressed {
     case: &'static str,
     host: Option<String>,
-    /// The authority published to such a call: [`PUBLISHED_AUTHORITY`] for every row, since the
-    /// address a registry publishes is a property of where this
-    /// emulator is served, not of what a caller claims.
+    /// The authority published to such a call: the SAME one for every row — the address this
+    /// emulator serves the gallery's registry API on — since the address a registry publishes is
+    /// a property of where that plane is served, not of what a caller claims.
     published: String,
 }
 
 /// The endpoints the readers claim, spanning the forms a client reaches this emulator by.
 /// Whatever the claim, every PRINCIPAL reading at one of these rows is published that row's one
 /// address: who asked reaches none of it.
-fn addressed() -> Vec<Addressed> {
+fn addressed(published: &str) -> Vec<Addressed> {
     vec![
         Addressed {
             case: "the endpoint host an SDK client sends",
             host: Some(sdk_endpoint_host()),
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: published.to_string(),
         },
         Addressed {
             case: "a loopback socket a client dialled directly",
             host: Some(SERVED_ENDPOINT.to_string()),
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: published.to_string(),
         },
         Addressed {
             case: "a bracketed IPv6 loopback literal on a port nothing here bound",
             host: Some("[::1]:38001".to_string()),
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: published.to_string(),
         },
         Addressed {
             // The authority AWS serves its own gallery at, which a client holding a reference
@@ -155,12 +155,12 @@ fn addressed() -> Vec<Addressed> {
             // either way.
             case: "the public-registry authority AWS serves its gallery at",
             host: Some(AWS_GALLERY_HOST.to_string()),
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: published.to_string(),
         },
         Addressed {
             case: "no endpoint on the request at all",
             host: None,
-            published: PUBLISHED_AUTHORITY.to_string(),
+            published: published.to_string(),
         },
     ]
 }
@@ -177,6 +177,10 @@ fn sdk_endpoint_host() -> String {
 /// reads.
 struct Emulator {
     router: MultiServiceRouter,
+    /// The engine the three services share, so the suite can read back the ADDRESS ecr-public
+    /// publishes — the socket the core opened for the gallery's registry API, whose port the
+    /// core assigns ([`Self::published_gallery_authority`]).
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -203,10 +207,29 @@ impl Emulator {
         );
         router.register_service(
             service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
-                engine,
+                Arc::clone(&engine),
             ),
         );
-        Self { router }
+        Self { router, engine }
+    }
+
+    /// The authority ecr-public PUBLISHES, read from the store the router was built over: the
+    /// `host:port` of the socket this emulator serves the gallery's registry API on, which the
+    /// first call that publishes an address opened.
+    ///
+    /// Read from the store rather than predicted, because the CORE assigns that socket's port —
+    /// a client cannot know it either, which is why the API hands the whole authority out.
+    fn published_gallery_authority(&self, case: &str) -> String {
+        service_com_amazonaws_ecrpublic_spencerfrontendservice::state::service_state(&*self.engine)
+            .unwrap_or_else(|| panic!("case {case:?}: the ecr-public store is reachable"))
+            .lock()
+            .gallery_socket
+            .as_ref()
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the gallery's own socket to have been opened")
+            })
+            .authority()
+            .to_string()
     }
 
     /// One ecr-public call over awsJson1_1, signed by `access_key_id` and addressed to the
@@ -448,7 +471,8 @@ fn assert_published_uri(
     assert_eq!(
         uri,
         format!("{authority}/{alias}/{name}"),
-        "case {case:?}: expected the address this emulator is served at, the registry's alias and \
+        "case {case:?}: expected the address this emulator serves the gallery's registry API on, \
+         the registry's alias and \
          the repository's own name, got {uri:?}"
     );
     let (published, _path) = uri
@@ -590,12 +614,15 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
             )
             .await;
         let published = published_uri(&case, &created["repository"]);
-        assert_published_uri(&case, &published, PUBLISHED_AUTHORITY, &alias, name, &author);
+        // The create is what opens the gallery's own socket, so the address it published can be
+        // read back from the store now.
+        let published_at = emulator.published_gallery_authority(&case);
+        assert_published_uri(&case, &published, &published_at, &alias, name, &author);
 
         // Every principal reading at any endpoint is published that same value — both
         // through the reader that names the repository and through the page that does not —
         // and every one of them is published exactly what the create published.
-        for reading in addressed() {
+        for reading in addressed(&published_at) {
             // What the FIRST principal of this row read, which every other principal of the
             // same row has to be published as well.
             let mut read_first: Option<String> = None;
@@ -626,8 +653,8 @@ async fn every_principal_is_published_the_same_gallery_address_for_a_repository(
                 let expected = format!("{}/{alias}/{name}", reading.published);
                 assert_eq!(
                     read, expected,
-                    "case {case:?}: expected the address this emulator is served at, whoever \
-                     asked, got {read:?}"
+                    "case {case:?}: expected the address this emulator serves the gallery's \
+                     registry API on, whoever asked, got {read:?}"
                 );
 
                 let page = emulator

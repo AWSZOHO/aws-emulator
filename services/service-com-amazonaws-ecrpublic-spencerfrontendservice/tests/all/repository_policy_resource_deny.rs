@@ -53,27 +53,37 @@ fn caller() -> String {
 
 /// One row: the documents whose stored `Deny` locks the repository's policy, spanning the
 /// action and principal forms by which a `Deny` reaches this account.
-fn locking_documents() -> Vec<(&'static str, &'static str)> {
+///
+/// The third element says whether the document's `Deny` also covers the policy READ and the
+/// policy DELETE: an explicit `Deny` is final for every action it covers, so a document that
+/// denies the whole service denies those two as well, while one that denies the policy WRITE
+/// alone leaves them working.
+fn locking_documents() -> Vec<(&'static str, &'static str, bool)> {
     vec![
         (
             "every principal, this action",
             r#"{"Version":"2012-10-17","Statement":[{"Sid":"Lock","Effect":"Deny","Principal":"*","Action":["ecr-public:SetRepositoryPolicy"]}]}"#,
+            false,
         ),
         (
             "this account by ARN, an action prefix",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"ecr-public:Set*"}]}"#,
+            false,
         ),
         (
             "the account id alone, every action",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"000000000000"},"Action":"*"}]}"#,
+            true,
         ),
         (
             "NotAction, which leaves this action denied",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","NotAction":["ecr-public:BatchGetImage"]}]}"#,
+            true,
         ),
         (
             "an Allow beside a second statement that denies it",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"ecr-public:BatchGetImage"},{"Effect":"Deny","Principal":"*","Action":"ecr-public:SetRepositoryPolicy"}]}"#,
+            false,
         ),
     ]
 }
@@ -97,7 +107,9 @@ fn attempts() -> Vec<(&'static str, &'static str, Option<bool>)> {
 async fn a_stored_deny_refuses_the_next_call_as_an_authorization_decision() {
     let router = service();
 
-    for (index, (case, document)) in locking_documents().into_iter().enumerate() {
+    for (index, (case, document, denies_every_action)) in
+        locking_documents().into_iter().enumerate()
+    {
         // Both repository-name forms the modelled pattern admits, so the resource ARN the
         // refusal names varies with the row; one repository per row, because the lockout
         // this row installs must not decide the next.
@@ -143,14 +155,23 @@ async fn a_stored_deny_refuses_the_next_call_as_an_authorization_decision() {
             case,
         )
         .await;
-        let read_back = ok(
-            &router,
-            "GetRepositoryPolicy",
-            json!({"repositoryName": name}),
-            case,
-        )
-        .await;
-        let stored = text(&read_back, &["policyText"], case);
+        let read_back = match denies_every_action {
+            // The stored `Deny` covers the policy read as well, so there is no reading it
+            // back: the refusal of THAT call is asserted below.
+            true => None,
+            false => Some(
+                ok(
+                    &router,
+                    "GetRepositoryPolicy",
+                    json!({"repositoryName": name}),
+                    case,
+                )
+                .await,
+            ),
+        };
+        let stored = read_back
+            .as_ref()
+            .map(|body| text(body, &["policyText"], case));
 
         // Now the `Deny` is in force, and every way of asking is refused identically.
         for (attempt, policy_text, force) in attempts() {
@@ -178,22 +199,41 @@ async fn a_stored_deny_refuses_the_next_call_as_an_authorization_decision() {
                  got {message:?}"
             );
 
-            // The refusal changed nothing: the stored document is still the one in force.
-            let read_back = ok(
-                &router,
-                "GetRepositoryPolicy",
-                json!({"repositoryName": name}),
-                &case,
-            )
-            .await;
-            let read = text(&read_back, &["policyText"], &case);
-            assert_eq!(
-                read, stored,
-                "case {case:?}: expected the stored document untouched by the refusal"
-            );
+            // The refusal changed nothing: the stored document is still the one in force,
+            // wherever the document in force admits the read at all.
+            if let Some(stored) = stored.as_deref() {
+                let read_back = ok(
+                    &router,
+                    "GetRepositoryPolicy",
+                    json!({"repositoryName": name}),
+                    &case,
+                )
+                .await;
+                let read = text(&read_back, &["policyText"], &case);
+                assert_eq!(
+                    read, stored,
+                    "case {case:?}: expected the stored document untouched by the refusal"
+                );
+            }
         }
 
-        // Deleting the policy lifts the deny: the identical call then succeeds.
+        // A `Deny` that covers every action covers the policy read and the policy delete
+        // too, so there is no way back from it; one that covers the policy write alone
+        // leaves `DeleteRepositoryPolicy` as the way back, and the identical call then
+        // succeeds.
+        if denies_every_action {
+            for operation in ["GetRepositoryPolicy", "DeleteRepositoryPolicy"] {
+                refused(
+                    &router,
+                    operation,
+                    json!({"repositoryName": name}),
+                    "AccessDeniedException",
+                    case,
+                )
+                .await;
+            }
+            continue;
+        }
         ok(
             &router,
             "DeleteRepositoryPolicy",

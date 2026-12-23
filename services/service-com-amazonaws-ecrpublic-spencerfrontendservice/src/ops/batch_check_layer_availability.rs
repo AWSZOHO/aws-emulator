@@ -255,10 +255,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .layers
                 .get(&crate::state::canonical_layer_digest(requested))
             {
-                Some(layer_size) => layers.push(Layer {
+                Some(layer) => layers.push(Layer {
                     layer_digest: Some(requested.clone()),
                     layer_availability: Some(LAYER_AVAILABLE.to_string()),
-                    layer_size: Some(*layer_size),
+                    layer_size: layer.size(),
                     // A layer upload carries no media type, so this repository knows of
                     // none for a layer: the member is absent rather than invented.
                     media_type: None,

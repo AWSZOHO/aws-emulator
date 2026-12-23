@@ -194,6 +194,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(resume_after) => resume_after,
             Err(message) => return Err(invalid_parameter(message)),
         };
+        // A `nextToken` resumes THE LISTING THAT MINTED IT: this one walks a repository's
+        // tags keyed by `imageTag`, so a cursor naming anything outside the grammar this
+        // registry admits a tag from (`crate::state::image_tag`) was minted by another listing
+        // of this service and is refused with the service's own clause for a token it did not
+        // issue, rather than served as a silent page.
+        if resume_after
+            .as_deref()
+            .is_some_and(|after| !crate::state::image_tag::admits(after))
+        {
+            return Err(invalid_parameter(crate::state::invalid_token_message()));
+        }
         let page_size = crate::state::page_size(input.max_results);
 
         let store = state.lock();

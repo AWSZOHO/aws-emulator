@@ -174,6 +174,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The ADDRESS this registry publishes, read before the store is locked because
+        // opening the socket that answers there is an await (`crate::state::gallery_socket`).
+        let gallery_authority =
+            crate::state::published_gallery_authority(&*self.engine, &state, ctx).await;
         let mut store = state.lock();
         // `registryId` says which registry the repository is deleted from, and the model
         // constrains it by length alone: a value naming a registry this service does not
@@ -219,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The echoed repository carries the same URI a create or a read of it reports: the
         // registry URI this registry publishes, followed by the name.
-        let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
+        let registry_uri = store.registry_uri(&gallery_authority);
         let removed = store
             .repositories
             .remove(&input.repository_name)

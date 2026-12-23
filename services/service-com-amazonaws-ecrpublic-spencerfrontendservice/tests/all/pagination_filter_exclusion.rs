@@ -72,13 +72,20 @@ async fn seed(router: &MultiServiceRouter) -> String {
 }
 
 /// One reader under test: the operation, the request members it always needs, the list
-/// member it takes and the parameter name a refusal states for that list.
+/// member it takes, the parameter name a refusal states for that list, and a cursor of THIS
+/// listing's own key space.
+///
+/// The cursor is per reader because a `nextToken` is scoped to the listing that minted it:
+/// each listing keys its entries by its own identifier — a repository's place in creation
+/// order, an `imageDigest`, an `imageTag` — so a cursor is only one this listing could have
+/// issued when it names a key of that space.
 struct Reader {
     operation: &'static str,
     base: Value,
     list_member: &'static str,
     list_value: Value,
     list_parameter: &'static str,
+    cursor: String,
 }
 
 fn readers(digest: &str) -> Vec<Reader> {
@@ -89,6 +96,8 @@ fn readers(digest: &str) -> Vec<Reader> {
             list_member: "repositoryNames",
             list_value: json!([REPOSITORY, "pages/neighbour"]),
             list_parameter: "RepositoryNames",
+            // The first repository's place in the order they were created.
+            cursor: hex::encode(format!("{:020}", 0).as_bytes()),
         },
         Reader {
             operation: "DescribeImages",
@@ -96,6 +105,9 @@ fn readers(digest: &str) -> Vec<Reader> {
             list_member: "imageIds",
             list_value: json!([{"imageDigest": digest}]),
             list_parameter: "ImageIds",
+            // One of the repository's own image digests, which is how this listing keys an
+            // entry.
+            cursor: hex::encode(digest.as_bytes()),
         },
     ]
 }
@@ -174,7 +186,7 @@ async fn either_input_on_its_own_is_still_served() {
             ("a page size alone", json!({"maxResults": 1})),
             (
                 "a page size and a cursor alone",
-                json!({"maxResults": 1, "nextToken": hex::encode("v0".as_bytes())}),
+                json!({"maxResults": 1, "nextToken": reader.cursor.clone()}),
             ),
         ] {
             let mut paged = reader.base.clone();

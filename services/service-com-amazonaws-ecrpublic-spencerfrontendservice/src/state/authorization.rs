@@ -258,6 +258,13 @@ pub fn denied<Eng: Send + Sync + 'static, E>(
 }
 
 /// [`denied`] for an operation that addresses ONE repository by name.
+///
+/// The WHOLE authorization decision for a repository-scoped action, in the order IAM takes
+/// it: the caller's identity-based documents first ([`refusal`]), and then the policy attached
+/// to the repository itself ([`denied_by_repository_policy`]) — a resource-based policy whose
+/// explicit `Deny` is final, so it is evaluated for every action against that repository and
+/// no request parameter overrides it. One call, so a repository-scoped operation cannot
+/// enforce half of the decision.
 pub fn denied_on_repository<Eng: Send + Sync + 'static, E>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -265,6 +272,55 @@ pub fn denied_on_repository<Eng: Send + Sync + 'static, E>(
     repository_name: &str,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
     denied(engine, ctx, operation, &[repository_resource(repository_name)])
+        .or_else(|| denied_by_repository_policy(engine, ctx, operation, repository_name))
+}
+
+/// The refusal a repository-scoped action gets from the policy attached to the REPOSITORY,
+/// and `None` when that repository carries no policy, carries one that does not deny this
+/// action to this account, or does not exist at all.
+///
+/// A repository policy is a RESOURCE-based policy: `SetRepositoryPolicy` attaches it to the
+/// repository, so this service is what evaluates it, on every action against that repository.
+/// An explicit `Deny` in it is FINAL — no identity-based allow and no request parameter (a
+/// `force` among them) overrides it — so the call is refused with the AWS-common
+/// `AccessDeniedException` worded as an authorization refusal whose reason clause names the
+/// resource-based policy ([`denied_by_resource_policy`]). A statement that denies some OTHER
+/// action, or one carrying a condition this service cannot evaluate, decides nothing here, so
+/// a `Deny` written against one action leaves every other action of that repository alone.
+///
+/// The account the document is evaluated for is the registry's own, which is the account this
+/// emulator's callers speak for and the account a repository policy of this registry names its
+/// principals by. A repository this registry does not hold carries no policy to evaluate; what
+/// such a call answers is the operation's own repository-level miss.
+pub fn denied_by_repository_policy<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    repository_name: &str,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let state = super::service_state(engine)?;
+    let (account_id, policy_text) = {
+        let store = state.lock();
+        (
+            store.registry_id.clone(),
+            store
+                .repositories
+                .get(repository_name)
+                .and_then(|repository| repository.policy_text.clone())?,
+        )
+    };
+    let action = action_for(operation);
+    if !super::policy_document::parse_policy(&policy_text)
+        .is_some_and(|document| document.denies_action(&action, &account_id))
+    {
+        return None;
+    }
+    Some(denied_by_resource_policy(
+        engine,
+        ctx,
+        operation,
+        &repository_resource(repository_name),
+    ))
 }
 
 /// [`denied`] for an operation that may name SEVERAL repositories: the caller must be
@@ -280,7 +336,14 @@ pub fn denied_on_repositories<Eng: Send + Sync + 'static, E>(
         .iter()
         .map(|name| repository_resource(name))
         .collect();
-    denied(engine, ctx, operation, &resources)
+    denied(engine, ctx, operation, &resources).or_else(|| {
+        // Each named repository's own attached policy is evaluated too, in the order the
+        // request named them: the policy on one repository decides the action against THAT
+        // repository, which is the whole of what a resource-based policy can say.
+        repository_names
+            .iter()
+            .find_map(|name| denied_by_repository_policy(engine, ctx, operation, name))
+    })
 }
 
 /// [`denied`] for an operation addressed by a `resourceArn`: the decision is made against

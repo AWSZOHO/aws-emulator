@@ -25,6 +25,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_ecrpublic_spencerfrontendservice::state;
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::API_REGION;
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -39,17 +40,31 @@ const TARGET_PREFIX: &str = "SpencerFrontendService";
 const SERVED_BASE: &str = "https://127.0.0.1:41125";
 
 /// The `host[:port]` half of [`SERVED_BASE`] — the socket every call below is answered at, and
-/// the `Host` a caller that dialled it states. It is what a published URI leads with
-/// ([`PUBLISHED_AUTHORITY`]), that being the one address a client of this process can reach.
+/// the `Host` a caller that dialled it states.
 const SERVED_AUTHORITY: &str = "127.0.0.1:41125";
 
-/// The authority every URI this suite's emulator publishes leads with: the `host[:port]` of
-/// [`SERVED_BASE`] itself. Spelled out rather than composed from the crate, so what is asserted
-/// is the value itself.
-const PUBLISHED_AUTHORITY: &str = "127.0.0.1:41125";
+/// The authority this registry PUBLISHES, read from the store the router was built over: the
+/// `host:port` of the socket this emulator serves the gallery's registry API on
+/// (`state::gallery_socket`), which the first call that published an address opened.
+///
+/// Read from the store rather than predicted, because the CORE assigns that socket's port — a
+/// client cannot know it either, which is why the API hands the whole authority out.
+fn published_authority(engine: &Arc<engine::InMemoryEngine>, case: &str) -> String {
+    state::service_state(&**engine)
+        .unwrap_or_else(|| panic!("case {case:?}: the ecr-public store is reachable"))
+        .lock()
+        .gallery_socket
+        .as_ref()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the gallery's own socket to have been opened")
+        })
+        .authority()
+        .to_string()
+}
 
-/// One emulator carrying only this service, served at [`SERVED_BASE`].
-fn emulator() -> MultiServiceRouter {
+/// One emulator carrying only this service, served at [`SERVED_BASE`] — and the engine it keeps
+/// its registry in, so the address it PUBLISHES can be read back from the store.
+fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The signature itself is not what these cases are about; the credential scope below still
@@ -58,8 +73,8 @@ fn emulator() -> MultiServiceRouter {
     router.set_url_base(
         smithy_server_runtime::EndpointUrl::parse(SERVED_BASE).expect("the base URL must parse"),
     );
-    router.register_service(EmulatedService::new(engine));
-    router
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
 }
 
 /// One `awsJson1_1` call that must answer 200, carrying the request fields `stated` names —
@@ -124,8 +139,7 @@ fn string_at(case: &str, body: &Value, path: &[&str]) -> String {
         .to_string()
 }
 
-/// One claim a request can make about the endpoint its caller reached, where it makes it, and
-/// the authority every URI published to that call then carries.
+/// One claim a request can make about the endpoint its caller reached, and where it makes it.
 struct Stated {
     case: &'static str,
     /// The fields the request carries beside its target.
@@ -133,48 +147,40 @@ struct Stated {
     /// The request target: `/` for an origin-form request, or an absolute-form URL whose
     /// authority states an endpoint.
     target: &'static str,
-    /// The authority every URI published to that call leads with — [`PUBLISHED_AUTHORITY`] for
-    /// every row, whatever the claim.
-    published: &'static str,
 }
 
 /// The claims the table drives, spanning where a request states an endpoint and what it names.
 ///
-/// Every one of them is published [`PUBLISHED_AUTHORITY`]: the address a registry publishes is a
-/// property of where this emulator is served, so a claim about the endpoint a caller reached —
-/// including one naming a host this process really does answer on, on a port it is not served at
-/// — reaches none of it.
+/// Every one of them is published the SAME authority ([`published_authority`]): the address a
+/// registry publishes is the address it serves its registry API on, so a claim about the
+/// endpoint a caller reached — including one naming a host this process really does answer on,
+/// on a port it is not served at — reaches none of it.
 fn stated_endpoints() -> Vec<Stated> {
     vec![
         Stated {
             case: "no endpoint stated at all",
             fields: &[],
             target: "/",
-            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a Host on the socket this emulator is served on",
             fields: &[("host", SERVED_AUTHORITY)],
             target: "/",
-            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a Host naming the loopback interface on another port",
             fields: &[("host", "localhost:42899")],
             target: "/",
-            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "an endpoint carried only on the request target",
             fields: &[],
             target: "https://127.0.0.1:35205/",
-            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a front end stating the host it was dialled at",
             fields: &[("x-forwarded-host", "gallery.example.test:41815")],
             target: "/",
-            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a front end stating the host and the port separately",
@@ -184,25 +190,21 @@ fn stated_endpoints() -> Vec<Stated> {
                 ("host", SERVED_AUTHORITY),
             ],
             target: "/",
-            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "the gallery host AWS serves",
             fields: &[("host", "public.ecr.aws")],
             target: "/",
-            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "the fixed public-registry labels over another zone",
             fields: &[("host", "public.ecr.gallery.example.test")],
             target: "/",
-            published: PUBLISHED_AUTHORITY,
         },
         Stated {
             case: "a host whose first label the front door reads as a service",
             fields: &[("host", "dynamodb.localhost:9999")],
             target: "/",
-            published: PUBLISHED_AUTHORITY,
         },
     ]
 }
@@ -234,13 +236,12 @@ fn listed_names(case: &str, answered: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn the_endpoint_a_request_states_never_reaches_a_published_uri() {
-    // RULE: every URI this registry publishes is built on the address this emulator is SERVED
-    // at — whatever the request claims about the endpoint it reached, and wherever it makes that
-    // claim.
+    // RULE: every URI this registry publishes is built on the address this emulator SERVES the
+    // gallery's registry API on — whatever the request claims about the endpoint it reached, and
+    // wherever it makes that claim.
     for stated in stated_endpoints() {
-        let router = emulator();
+        let (router, engine) = emulator();
         let case = stated.case;
-        let registry_uri = format!("{}/{}", stated.published, registry_alias());
 
         let registries = call_stating(
             &router,
@@ -251,11 +252,13 @@ async fn the_endpoint_a_request_states_never_reaches_a_published_uri() {
             json!({}),
         )
         .await;
+        let published_at = published_authority(&engine, case);
+        let registry_uri = format!("{published_at}/{}", registry_alias());
         let published = string_at(case, &registries, &["registries", "0", "registryUri"]);
         assert_eq!(
             published, registry_uri,
-            "case {case:?}: expected the registry URI on the address this emulator is served \
-             at, got {published:?}"
+            "case {case:?}: expected the registry URI on the address this emulator serves the \
+             gallery's registry API on, got {published:?}"
         );
 
         for name in CREATED_IN_ORDER {
@@ -311,14 +314,14 @@ async fn the_endpoint_a_request_states_never_reaches_a_published_uri() {
                     .split_once('/')
                     .unwrap_or_else(|| panic!("case {case:?}: {published:?} names no path"));
                 assert_eq!(
-                    authority, stated.published,
-                    "case {case:?}: expected {operation} to publish the address this emulator is \
-                     served at, got {authority:?}"
+                    authority, published_at,
+                    "case {case:?}: expected {operation} to publish the address this emulator \
+                     serves the gallery's registry API on, got {authority:?}"
                 );
                 // A claim about the endpoint a caller reached does not survive into the value:
                 // the next reader of the record would be sent there.
                 for (field, value) in stated.fields {
-                    if *value == stated.published {
+                    if *value == published_at {
                         continue;
                     }
                     assert!(
@@ -337,7 +340,7 @@ async fn a_repository_listing_walks_the_order_the_repositories_were_created() {
     // RULE: `DescribeRepositories` reports the repositories in the order they were created,
     // oldest first — the whole page, every page of a `maxResults` walk, and a named subset
     // alike.
-    let router = emulator();
+    let (router, _engine) = emulator();
     for name in CREATED_IN_ORDER {
         call_stating(
             &router,
@@ -408,8 +411,9 @@ async fn a_repository_listing_walks_the_order_the_repositories_were_created() {
         );
     }
 
-    // A named subset asked for in the reverse of the creation order is answered in the
-    // creation order, for the repositories named and no others.
+    // A named subset is answered in the order the REQUEST named them — the list is the
+    // caller's own vector of names rather than a filter over the catalogue — for the
+    // repositories named and no others.
     let requested: Vec<&str> = CREATED_IN_ORDER.iter().rev().copied().take(3).collect();
     let subset = call_stating(
         &router,
@@ -421,14 +425,10 @@ async fn a_repository_listing_walks_the_order_the_repositories_were_created() {
     )
     .await;
     let listed = listed_names("a named subset", &subset);
-    let wanted: Vec<String> = CREATED_IN_ORDER
-        .iter()
-        .filter(|name| requested.contains(name))
-        .map(|name| (*name).to_string())
-        .collect();
+    let wanted: Vec<String> = requested.iter().map(|name| (*name).to_string()).collect();
     assert_eq!(
         listed, wanted,
-        "case \"a named subset\": expected the named repositories in creation order, got \
+        "case \"a named subset\": expected the named repositories in request order, got \
          {listed:?}"
     );
 

@@ -235,7 +235,8 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             ),
         ),
         (
-            // `ImageIdentifierList` is `@length(1..100)`.
+            // `ImageIdentifierList` is `@length(1..100)` — a constraint of the LIST SHAPE, so
+            // the clause names that shape and states the rule bare.
             "more image identifiers than the list admits",
             "BatchDeleteImage",
             json!({
@@ -243,8 +244,8 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
                 "imageIds": (0..101).map(|i| json!({"imageTag": format!("v{i}")})).collect::<Vec<Value>>(),
             }),
             clause(
-                "imageIds",
-                "Member must have length less than or equal to 100",
+                "ImageIdentifierList",
+                "Must have length less than or equal to 100",
             ),
         ),
         (
@@ -252,8 +253,8 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             "BatchDeleteImage",
             json!({"repositoryName": "probe", "imageIds": []}),
             clause(
-                "imageIds",
-                "Member must have length greater than or equal to 1",
+                "ImageIdentifierList",
+                "Must have length greater than or equal to 1",
             ),
         ),
         (

@@ -182,11 +182,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sequence keyed by the registry id — the same paging contract the other
         // `@paginated` operations of this service use, so a token that already named this
         // registry resumes after it and yields an empty page with no further token.
+        //
+        // The ADDRESS this registry publishes is read before the store is locked, because
+        // opening the socket that answers there is an await
+        // (`crate::state::gallery_socket`) — and this operation is where a client LEARNS that
+        // address, so it is the call that owes it.
+        let gallery_authority =
+            crate::state::published_gallery_authority(&*self.engine, &state, ctx).await;
         let (registry_id, registry) = {
             let store = state.lock();
             (
                 store.registry_id.clone(),
-                registry_of(&store, &crate::state::published_gallery_authority(ctx)),
+                registry_of(&store, &gallery_authority),
             )
         };
 

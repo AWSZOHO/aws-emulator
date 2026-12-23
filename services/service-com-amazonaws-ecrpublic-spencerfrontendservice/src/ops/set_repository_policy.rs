@@ -17,18 +17,18 @@
 //! decision, not a statement about the input: an explicit `Deny` in the policy attached to
 //! the repository is what withholds the grant, so it is answered the way an explicit `Deny`
 //! in the caller's own policies is — the AWS-common `AccessDeniedException` with AWS's
-//! authorization sentence, through [`crate::state::authorization::denied_by_resource_policy`]
-//! — and NOT as one of this operation's modelled input errors. The separate refusal of an
+//! authorization sentence — and NOT as one of this operation's modelled input errors. It is
+//! not decided HERE either: a stored repository policy is evaluated for every action against
+//! that repository ([`crate::state::authorization::denied_on_repository`]), this operation
+//! among them, so the refusal happens before this handler runs. The separate refusal of an
 //! UNFORCED document that would cause such a lockout stays an `InvalidParameterException`:
 //! there the stored policy denies nothing yet, and what the service refuses is the request's
 //! own combination of a locking document and an absent `force`.
 //!
-//! The lockout is enforced on the policy-setting action ALONE, even when the stored `Deny`
-//! covers `ecr-public:*`: real IAM would deny the reads and the delete too, which would
-//! leave the repository's policy unreachable for the life of the process, with no console
-//! or support path to undo it as there is in the real service. `DeleteRepositoryPolicy` is
-//! therefore left as the one way back, and nothing else in this emulator evaluates
-//! authorization.
+//! A stored `Deny` covering `ecr-public:*` therefore denies the reads and the delete too, as
+//! real IAM does: an explicit `Deny` in a resource-based policy is final, and the way back is
+//! the way AWS leaves — a policy whose `Deny` does not cover `DeleteRepositoryPolicy`, which
+//! is what the `force` warning is about.
 //!
 //! ## Shape of an operation
 //!
@@ -110,6 +110,14 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+// The policy ENGINE this operation validates and evaluates a document with lives beside the
+// state the document is stored on (`crate::state::policy_document`): the parse that decides
+// whether `policyText` is a policy at all, and the evaluation every call the stored policy is
+// then in force on reads (`crate::state::authorization::denied_on_repository`). ONE parse, so
+// the call that WRITES a policy and the calls that policy DECIDES cannot read one document two
+// ways.
+use crate::state::policy_document::parse_policy;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -239,40 +247,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_policy());
         };
 
-        // A policy already on the repository that denies the policy-setting action to
-        // this account locks the repository's policy: that is exactly the future `force`
-        // warns about, so the call is refused however it is made.
-        let locked_out = repository
-            .policy_text
-            .as_deref()
-            .and_then(parse_policy)
-            .is_some_and(|current| current.denies_policy_management(&registry_id));
-        if locked_out {
-            // An AUTHORIZATION refusal, not an input error: the request is well formed and
-            // what withheld the grant is an explicit `Deny` in the policy attached to this
-            // repository. It travels the same path an identity-based `Deny` does —
-            // `AccessDeniedException` with AWS's authorization sentence, whose reason
-            // clause names the resource-based policy the deny was written in — so a client
-            // branching on the error code reads "this principal is not permitted" rather
-            // than "your request is malformed". The document itself is untouched, and
-            // `DeleteRepositoryPolicy` stays the way back.
-            let resource = crate::state::authorization::repository_resource(&input.repository_name);
-            drop(store);
-            return Err(crate::state::authorization::denied_by_resource_policy(
-                &*self.engine,
-                ctx,
-                Self::NAME,
-                &resource,
-            ));
-        }
-
         // The document being applied would deny the policy-setting action in the future,
         // which `force` exists to acknowledge. `force` is a legal input value rather than
         // a constrained one, so the refusal is the service's own lockout refusal — the
         // sentence AWS documents the parameter in, which tells the caller both what the
         // document would do and how to apply it anyway — and not a constraint violation
         // on the input member.
-        if document.denies_policy_management(&registry_id) && !input.force {
+        //
+        // The lockout a policy ALREADY in place causes is not decided here: a stored policy is
+        // evaluated for every action against the repository, this one among them
+        // (`crate::state::authorization::denied_on_repository`), so a call made under such a
+        // policy was already refused as the authorization decision it is before this handler
+        // ran.
+        if document.denies_action(POLICY_MANAGEMENT_ACTION, &registry_id) && !input.force {
             return Err(SetRepositoryPolicyErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(LOCKOUT_REFUSAL.to_string()),
@@ -341,276 +328,4 @@ fn invalid_policy() -> SetRepositoryPolicyError {
     .into()
 }
 
-/// A parsed repository policy: the statements that matter for deciding what the document
-/// denies. Everything else about the document is validated and then dropped, because what
-/// is stored is the document's own canonical rendering
-/// (`crate::state::canonical_policy_document`) rather than anything rebuilt from here.
-#[derive(Debug, Clone)]
-pub struct PolicyDocument {
-    statements: Vec<PolicyStatement>,
-}
 
-/// One statement of a parsed policy document.
-#[derive(Debug, Clone)]
-struct PolicyStatement {
-    /// `true` when `Effect` is `Deny`.
-    deny: bool,
-    /// The `Action` patterns, or the `NotAction` patterns when [`Self::action_negated`].
-    actions: Vec<String>,
-    /// `true` when the statement carried `NotAction` instead of `Action`, which selects
-    /// every action EXCEPT the listed ones.
-    action_negated: bool,
-    /// The flattened `Principal` (or `NotPrincipal`) values.
-    principals: Vec<String>,
-    /// `true` when the statement carried `NotPrincipal`, which selects every principal
-    /// EXCEPT the listed ones.
-    principal_negated: bool,
-    /// `true` when the statement carried a `Condition`, so whether it applies depends on
-    /// request context this service does not evaluate.
-    conditional: bool,
-}
-
-impl PolicyDocument {
-    /// Whether this document denies [`POLICY_MANAGEMENT_ACTION`] to `account_id` with no
-    /// condition attached — i.e. whether it locks this repository's policy.
-    ///
-    /// A conditional `Deny` is not counted: whether it applies depends on the request
-    /// context of the future call, which is not knowable here.
-    pub fn denies_policy_management(&self, account_id: &str) -> bool {
-        self.statements.iter().any(|statement| {
-            statement.deny
-                && !statement.conditional
-                && statement.covers_action(POLICY_MANAGEMENT_ACTION)
-                && statement.covers_account(account_id)
-        })
-    }
-}
-
-impl PolicyStatement {
-    /// Whether this statement's action set contains `action`.
-    fn covers_action(&self, action: &str) -> bool {
-        let listed = self
-            .actions
-            .iter()
-            .any(|pattern| action_pattern_matches(pattern, action));
-        listed != self.action_negated
-    }
-
-    /// Whether this statement's principal set contains the account `account_id`: either
-    /// every principal (`*`), the bare account id, or an ARN whose account segment is it.
-    fn covers_account(&self, account_id: &str) -> bool {
-        let listed = self.principals.iter().any(|principal| {
-            principal == "*"
-                || principal == account_id
-                || arn_account(principal) == Some(account_id)
-        });
-        listed != self.principal_negated
-    }
-}
-
-/// The account-id segment of an ARN, or `None` when `principal` is not an ARN.
-///
-/// An ARN is `arn:<partition>:<service>:<region>:<account-id>:<resource>`, so the account
-/// is the fifth colon-separated segment — compared as a whole segment, because the same
-/// digits may appear in a resource path that belongs to another account.
-fn arn_account(principal: &str) -> Option<&str> {
-    let mut segments = principal.split(':');
-    if segments.next()? != "arn" {
-        return None;
-    }
-    // Skip the partition, service and region segments; the next one is the account.
-    segments.nth(3)
-}
-
-/// Whether an IAM action pattern matches `action`.
-///
-/// An action pattern is an action name that may carry the IAM wildcards `*` (any run of
-/// characters) and `?` (any one character), and action names are matched
-/// case-insensitively. The matcher is written here because the pattern language is IAM's
-/// own, not a published glob dialect a crate implements.
-fn action_pattern_matches(pattern: &str, action: &str) -> bool {
-    let pattern: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
-    let action: Vec<char> = action.to_ascii_lowercase().chars().collect();
-
-    // The classic two-cursor wildcard walk: `star` remembers where the last `*` was, so a
-    // mismatch after it resumes by letting that `*` swallow one more character.
-    let (mut p, mut a) = (0usize, 0usize);
-    let mut resume: Option<(usize, usize)> = None;
-    while a < action.len() {
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == action[a]) {
-            p += 1;
-            a += 1;
-        } else if p < pattern.len() && pattern[p] == '*' {
-            resume = Some((p, a));
-            p += 1;
-        } else if let Some((star, matched)) = resume {
-            p = star + 1;
-            a = matched + 1;
-            resume = Some((star, matched + 1));
-        } else {
-            return false;
-        }
-    }
-    pattern[p..].iter().all(|c| *c == '*')
-}
-
-/// The policy document `text` describes, or `None` when it is not one.
-///
-/// The rules are the IAM policy language's own, as AWS documents the JSON policy grammar
-/// for a resource-based policy:
-///
-/// * the document is JSON, and a JSON object;
-/// * `Version`, when present, is one of the two published policy language versions;
-/// * `Id`, when present, is a string;
-/// * `Statement` is required, and is one statement object or a non-empty array of them;
-/// * a statement's `Effect` is required and is exactly `Allow` or `Deny`;
-/// * a statement names its actions with `Action` or `NotAction`, and its principals with
-///   `Principal` or `NotPrincipal` — a resource-based policy needs both — each a string or
-///   a non-empty array of strings (a principal may also be the documented map keyed by
-///   `AWS`/`Service`/`Federated`/`CanonicalUser`);
-/// * `Condition`, when present, is an object;
-/// * no other element is recognized, in the document or in a statement.
-fn parse_policy(text: &str) -> Option<PolicyDocument> {
-    let document: serde_json::Value = serde_json::from_str(text).ok()?;
-    let document = document.as_object()?;
-
-    for key in document.keys() {
-        if !matches!(key.as_str(), "Version" | "Id" | "Statement") {
-            return None;
-        }
-    }
-    if let Some(version) = document.get("Version") {
-        // The two published versions of the policy language.
-        if !matches!(version.as_str()?, "2008-10-17" | "2012-10-17") {
-            return None;
-        }
-    }
-    if let Some(id) = document.get("Id") {
-        id.as_str()?;
-    }
-
-    // Borrowed, not cloned: the grammar check only reads the document, which is stored in
-    // its own canonical rendering by the caller.
-    let statements: Vec<&serde_json::Value> = match document.get("Statement")? {
-        serde_json::Value::Array(statements) if !statements.is_empty() => {
-            statements.iter().collect()
-        }
-        statement @ serde_json::Value::Object(_) => vec![statement],
-        _ => return None,
-    };
-
-    statements
-        .into_iter()
-        .map(parse_statement)
-        .collect::<Option<Vec<_>>>()
-        .map(|statements| PolicyDocument { statements })
-}
-
-/// One statement of a policy document, or `None` when it is not a statement.
-fn parse_statement(statement: &serde_json::Value) -> Option<PolicyStatement> {
-    let statement = statement.as_object()?;
-    for key in statement.keys() {
-        if !matches!(
-            key.as_str(),
-            "Sid"
-                | "Effect"
-                | "Principal"
-                | "NotPrincipal"
-                | "Action"
-                | "NotAction"
-                | "Resource"
-                | "NotResource"
-                | "Condition"
-        ) {
-            return None;
-        }
-    }
-    if let Some(sid) = statement.get("Sid") {
-        sid.as_str()?;
-    }
-
-    let deny = match statement.get("Effect")?.as_str()? {
-        "Allow" => false,
-        "Deny" => true,
-        // `Effect` is a closed set of exactly two values.
-        _ => return None,
-    };
-
-    let (actions, action_negated) = match (statement.get("Action"), statement.get("NotAction")) {
-        (Some(actions), None) => (string_or_list(actions)?, false),
-        (None, Some(actions)) => (string_or_list(actions)?, true),
-        // Exactly one of the two names the actions a statement applies to.
-        _ => return None,
-    };
-
-    let (principals, principal_negated) =
-        match (statement.get("Principal"), statement.get("NotPrincipal")) {
-            (Some(principals), None) => (parse_principal(principals)?, false),
-            (None, Some(principals)) => (parse_principal(principals)?, true),
-            // A resource-based policy states who it applies to.
-            _ => return None,
-        };
-
-    let conditional = match statement.get("Condition") {
-        Some(condition) => {
-            condition.as_object()?;
-            true
-        }
-        None => false,
-    };
-
-    // `Resource` / `NotResource` are accepted and ignored: a repository policy is attached
-    // to one repository, which is the resource it applies to.
-    Some(PolicyStatement {
-        deny,
-        actions,
-        action_negated,
-        principals,
-        principal_negated,
-        conditional,
-    })
-}
-
-/// A policy element that is a string or a non-empty array of strings, flattened.
-fn string_or_list(value: &serde_json::Value) -> Option<Vec<String>> {
-    match value {
-        serde_json::Value::String(one) => Some(vec![one.clone()]),
-        serde_json::Value::Array(many) if !many.is_empty() => many
-            .iter()
-            .map(|entry| entry.as_str().map(str::to_string))
-            .collect(),
-        _ => None,
-    }
-}
-
-/// The principals a `Principal` / `NotPrincipal` element names, flattened.
-///
-/// The element is either the string `*` (every principal) or a map keyed by principal
-/// type (`AWS`, `Service`, `Federated`, `CanonicalUser`), each value a string or an array
-/// of strings.
-///
-/// A bare string is admitted ONLY for `*`, deliberately: the IAM JSON policy grammar
-/// gives the wildcard as the one principal that needs no type, and names every other
-/// principal under the type that says how to read it (an account or role ARN under `AWS`,
-/// a service principal under `Service`, and so on). A bare ARN would have to be assigned a
-/// type by guesswork, so it is refused instead — the test row "a Principal string other
-/// than the wildcard" pins that.
-fn parse_principal(value: &serde_json::Value) -> Option<Vec<String>> {
-    match value {
-        serde_json::Value::String(one) if one == "*" => Some(vec![one.clone()]),
-        serde_json::Value::Object(types) if !types.is_empty() => {
-            let mut principals = Vec::new();
-            for (kind, value) in types {
-                if !matches!(
-                    kind.as_str(),
-                    "AWS" | "Service" | "Federated" | "CanonicalUser"
-                ) {
-                    return None;
-                }
-                principals.extend(string_or_list(value)?);
-            }
-            Some(principals)
-        }
-        _ => None,
-    }
-}

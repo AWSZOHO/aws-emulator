@@ -33,8 +33,10 @@ use super::harness::error_message;
 use super::repository_image_lifecycle::{call, ok, refused, service, ARN_PREFIX};
 
 /// The fixed text ECR Public answers for a tag key in the namespace it keeps for its own
-/// tags. Spelled out here rather than imported from the code under test.
-const SYSTEM_TAG_MESSAGE: &str = "Caller is an end user and not allowed to mutate system tags";
+/// tags: the whole `InvalidTagParameterException` message for that class, which names
+/// neither the key nor the caller. Spelled out here rather than imported from the code under
+/// test.
+const SYSTEM_TAG_MESSAGE: &str = "Tag parameters are invalid";
 
 /// The clause a tagging write answers for a `resourceArn` it cannot parse.
 const UNPARSEABLE_ARN_MESSAGE: &str =

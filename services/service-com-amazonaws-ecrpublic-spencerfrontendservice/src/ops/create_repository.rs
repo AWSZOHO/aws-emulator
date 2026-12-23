@@ -217,6 +217,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
+        // The ADDRESS this registry publishes, read before the store is locked because
+        // opening the socket that answers there is an await (`crate::state::gallery_socket`).
+        let gallery_authority =
+            crate::state::published_gallery_authority(&*self.engine, &state, ctx).await;
+
         let mut store = state.lock();
         if store.repositories.contains_key(&input.repository_name) {
             return Err(
@@ -311,7 +316,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // universal prefix of the gallery this emulator serves, scoped by the registry's alias,
         // followed by the name — rather than stored with the record, so the stored record
         // carries no address at all.
-        let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
+        let registry_uri = store.registry_uri(&gallery_authority);
         let output = CreateRepositoryOutput {
             repository: Some(repository.as_repository(&registry_uri)),
             catalog_data: Some(repository.reported_catalog_data()),

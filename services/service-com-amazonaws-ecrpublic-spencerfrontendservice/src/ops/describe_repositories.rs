@@ -201,8 +201,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(resume_after) => resume_after,
             Err(message) => return Err(invalid_parameter(message)),
         };
+        // A `nextToken` resumes THE LISTING THAT MINTED IT: this one walks the registry's
+        // repositories keyed by their place in creation order, so a cursor naming anything
+        // outside that key space (`crate::state::names_a_listing_order_key`) was minted by
+        // another listing of this service and is refused with the service's own clause for a
+        // token it did not issue, rather than served as a silent page.
+        if resume_after
+            .as_deref()
+            .is_some_and(|after| !crate::state::names_a_listing_order_key(after))
+        {
+            return Err(invalid_parameter(crate::state::invalid_token_message()));
+        }
         let page_size = crate::state::page_size(input.max_results);
 
+        // The ADDRESS this registry publishes, read before the store is locked because opening
+        // the socket that answers there is an await (`crate::state::gallery_socket`).
+        let gallery_authority =
+            crate::state::published_gallery_authority(&*self.engine, &state, ctx).await;
         let store = state.lock();
         // "If you do not specify a registry, the default public registry is assumed"
         // (`registryId`). The member says WHERE the repositories are looked for and the
@@ -214,14 +229,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let serves_requested_registry = store.serves_requested_registry(requested_registry);
 
         // Absent `repositoryNames` means every repository; present, it means exactly the
-        // named subset, and a name that is not stored is not found. Either way the walk is in
-        // the order the repositories were CREATED, which is the order this registry reports a
-        // catalogue in and what makes the page token resumable.
+        // records those names ask for — one per element, in request order (see the projection
+        // below) — and a name that is not stored is not found.
         // Every reported repository is published under this registry's own URI: the universal
         // prefix of the gallery this emulator serves, scoped by the registry's alias, so a
         // client that enumerates repositories composes a pull reference on each of them exactly
         // as it does on AWS — and EVERY element of a page carries it, not the first alone.
-        let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
+        let registry_uri = store.registry_uri(&gallery_authority);
         if let Some(names) = input.repository_names.as_ref() {
             // Decided in the order the request named them, so the first name this registry
             // does not hold is the one reported.
@@ -240,21 +254,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         }
-        let named: Option<::std::collections::BTreeSet<&str>> = input
-            .repository_names
-            .as_ref()
-            .map(|names| names.iter().map(String::as_str).collect());
-        let selected: Vec<(String, Repository)> = store
-            .repositories_in_creation_order()
-            .into_iter()
-            .filter(|_| serves_requested_registry)
-            .filter(|(_key, repository)| {
-                named
-                    .as_ref()
-                    .is_none_or(|names| names.contains(repository.name.as_str()))
-            })
-            .map(|(key, repository)| (key, repository.as_repository(&registry_uri)))
-            .collect();
+        // `repositoryNames` is the request's own VECTOR of names rather than a set to filter
+        // the registry by, so the answer is one record per ELEMENT, in the order the request
+        // named them: a name given twice is answered twice, with the record of the repository
+        // it names both times. That is what lets a caller zip the response positionally
+        // against the work list it built the request from. A request that names no
+        // repositories asks for the whole catalogue instead, which is walked in the order the
+        // repositories were created — the order that makes its page token resumable.
+        //
+        // Every name is already known to be held by this registry (the loop above refuses the
+        // first one that is not), so each element resolves; a name that somehow does not is
+        // left out rather than reported as a record of nothing.
+        let selected: Vec<(String, Repository)> = match input.repository_names.as_ref() {
+            Some(names) => names
+                .iter()
+                .enumerate()
+                .filter_map(|(position, name)| {
+                    let repository = store.repositories.get(name)?;
+                    Some((
+                        // Keyed by the element's POSITION in the request: the key orders the
+                        // projection and has to be unique, which a repeated name's own key
+                        // would not be.
+                        crate::state::listing_order_key(position as u64),
+                        repository.as_repository(&registry_uri),
+                    ))
+                })
+                .collect(),
+            None => store
+                .repositories_in_creation_order()
+                .into_iter()
+                .filter(|_| serves_requested_registry)
+                .map(|(key, repository)| (key, repository.as_repository(&registry_uri)))
+                .collect(),
+        };
         drop(store);
 
         let page = crate::state::page(selected, resume_after.as_deref(), page_size);

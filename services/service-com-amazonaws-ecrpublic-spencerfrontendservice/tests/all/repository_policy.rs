@@ -232,7 +232,7 @@ fn valid_documents() -> Vec<(String, String)> {
         ),
         (
             "principal map with a condition".to_string(),
-            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root","000000000000"]},"Action":"ecr-public:*","Resource":"*","Condition":{"StringEquals":{"aws:PrincipalTag/team":"equipe"}}}]}"#
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root","000000000000"]},"Action":"ecr-public:*","Condition":{"StringEquals":{"aws:PrincipalTag/team":"equipe"}}}]}"#
                 .to_string(),
         ),
         (
@@ -326,10 +326,20 @@ async fn a_document_one_byte_past_the_published_maximum_is_refused_and_stores_no
 /// Every way the IAM JSON policy grammar can be broken, one row per rule: the document
 /// is not JSON, not an object, carries an unrecognized element, names no statement, or a
 /// statement whose `Effect`, `Action` or `Principal` is absent, of the wrong type or
-/// outside its closed set of values. Source: the IAM JSON policy grammar.
+/// outside its closed set of values, or names a RESOURCE — a repository policy governs the
+/// repository it is attached to, so a document naming a resource is not one. Source: the IAM
+/// JSON policy grammar.
 fn invalid_documents() -> Vec<(&'static str, &'static str)> {
     vec![
         ("an empty document", ""),
+        (
+            "a statement naming a resource",
+            r#"{"Version":"2012-10-17","Statement":[{"Sid":"WithResource","Effect":"Allow","Principal":"*","Action":"ecr-public:BatchGetImage","Resource":"*"}]}"#,
+        ),
+        (
+            "a statement naming everything but a resource",
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"ecr-public:BatchGetImage","NotResource":"*"}]}"#,
+        ),
         ("not JSON at all", "not json"),
         ("truncated JSON", r#"{"Statement":[{"Effect":"Allow""#),
         (
@@ -623,51 +633,68 @@ async fn a_registry_id_naming_another_account_finds_no_repository() {
 /// one row per action form (an exact action, both IAM wildcards, a whole-service and a
 /// whole-partition wildcard, the case-insensitive match, and `NotAction`) and per
 /// principal form (the wildcard, the bare account id, that account's ARN).
-fn lockout_documents() -> Vec<(&'static str, &'static str)> {
+///
+/// The third element says whether the document's `Deny` also covers the policy READ and the
+/// policy DELETE. An explicit `Deny` in a policy attached to the repository is final for
+/// every action it covers, so a document that denies the whole service denies those two as
+/// well — there is no way back from it — while one that denies the policy WRITE alone leaves
+/// them working, which is the path the `force` warning points at.
+fn lockout_documents() -> Vec<(&'static str, &'static str, bool)> {
     vec![
         (
             "every action, every principal",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"*"}]}"#,
+            true,
         ),
         (
             "every action of this service",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"ecr-public:*"}]}"#,
+            true,
         ),
         (
             "the exact action",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":["ecr-public:BatchGetImage","ecr-public:SetRepositoryPolicy"]}]}"#,
+            false,
         ),
         (
             "a trailing wildcard",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"ecr-public:Set*"}]}"#,
+            false,
         ),
         (
             "a single-character wildcard",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"ecr-public:SetRepositor?Policy"}]}"#,
+            false,
         ),
         (
             "an action named in another case",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":"ECR-PUBLIC:setrepositorypolicy"}]}"#,
+            false,
         ),
         (
             "NotAction, which denies everything else",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","NotAction":"ecr-public:BatchGetImage"}]}"#,
+            true,
         ),
         (
             "this account by id",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"000000000000"},"Action":"ecr-public:SetRepositoryPolicy"}]}"#,
+            false,
         ),
         (
             "this account by ARN",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":["arn:aws:iam::000000000000:root"]},"Action":"ecr-public:*"}]}"#,
+            true,
         ),
         (
             "every principal except another account",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","NotPrincipal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"ecr-public:SetRepositoryPolicy"}]}"#,
+            false,
         ),
         (
             "a second statement that denies it",
             r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"ecr-public:BatchGetImage"},{"Effect":"Deny","Principal":"*","Action":"ecr-public:SetRepositoryPolicy"}]}"#,
+            false,
         ),
     ]
 }
@@ -708,7 +735,7 @@ fn non_lockout_documents() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "NotAction that spares this action",
-            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","NotAction":["ecr-public:SetRepositoryPolicy","ecr-public:DeleteRepositoryPolicy"]}]}"#,
+            r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","NotAction":["ecr-public:SetRepositoryPolicy","ecr-public:DeleteRepositoryPolicy","ecr-public:GetRepositoryPolicy"]}]}"#,
         ),
     ]
 }
@@ -717,7 +744,9 @@ fn non_lockout_documents() -> Vec<(&'static str, &'static str)> {
 async fn a_document_that_would_lock_the_policy_needs_force_and_then_really_locks_it() {
     let router = service();
 
-    for (index, (case, document)) in lockout_documents().into_iter().enumerate() {
+    for (index, (case, document, denies_every_action)) in
+        lockout_documents().into_iter().enumerate()
+    {
         // One repository per row: the lockout this row installs must not decide the next.
         let name = format!("policy/lockout-{index}");
         repository(&router, &name).await;
@@ -746,7 +775,18 @@ async fn a_document_that_would_lock_the_policy_needs_force_and_then_really_locks
         );
 
         // With `force` it is stored...
-        assert_round_trip_forced(&router, &name, document, case).await;
+        let set = ok(
+            &router,
+            "SetRepositoryPolicy",
+            json!({"repositoryName": name, "policyText": document, "force": true}),
+            case,
+        )
+        .await;
+        assert_eq!(
+            text(&set, "policyText", case),
+            reported(document),
+            "case {case:?}: expected the forced call to store the document, got {set}"
+        );
 
         // ...and the lockout is real: the next call is refused however it is made. That
         // refusal is an AUTHORIZATION decision — an explicit `Deny` in the policy attached
@@ -767,6 +807,24 @@ async fn a_document_that_would_lock_the_policy_needs_force_and_then_really_locks
                 case,
             )
             .await;
+        }
+
+        // The READ and the DELETE are decided by the same document: a `Deny` that covers
+        // every action of this service covers them too, and one that covers the policy write
+        // alone leaves them working — which is what makes `DeleteRepositoryPolicy` the way
+        // back out of the lockout the `force` warning is about.
+        if denies_every_action {
+            for operation in ["GetRepositoryPolicy", "DeleteRepositoryPolicy"] {
+                refused(
+                    &router,
+                    operation,
+                    json!({"repositoryName": name}),
+                    "AccessDeniedException",
+                    case,
+                )
+                .await;
+            }
+            continue;
         }
         let still = ok(
             &router,
@@ -792,38 +850,6 @@ async fn a_document_that_would_lock_the_policy_needs_force_and_then_really_locks
         .await;
         assert_round_trip(&router, &name, PULL_POLICY, case).await;
     }
-}
-
-/// [`assert_round_trip`] for a document that needs `force` to be accepted.
-async fn assert_round_trip_forced(
-    router: &MultiServiceRouter,
-    name: &str,
-    document: &str,
-    case: &str,
-) {
-    let set = ok(
-        router,
-        "SetRepositoryPolicy",
-        json!({"repositoryName": name, "policyText": document, "force": true}),
-        case,
-    )
-    .await;
-    assert_eq!(
-        text(&set, "policyText", case),
-        reported(document),
-        "case {case:?}: expected the forced call to store the document, got {set}"
-    );
-    let got = ok(
-        router,
-        "GetRepositoryPolicy",
-        json!({"repositoryName": name}),
-        case,
-    )
-    .await;
-    assert_eq!(
-        got, set,
-        "case {case:?}: expected the forced document to be readable back, got {got}"
-    );
 }
 
 #[tokio::test]

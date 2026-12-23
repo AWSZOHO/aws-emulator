@@ -25,7 +25,7 @@ use service_com_amazonaws_ecrpublic_spencerfrontendservice::ops::types::{
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::REGISTRY_ALIAS_STATUS_ACTIVE;
 
 use crate::repository_image_lifecycle::{
-    ok, published_authority, refused, service, text, ARN_PREFIX, REGISTRY_ID,
+    ok, published_parts, refused, service, text, ARN_PREFIX, REGISTRY_ID,
 };
 
 #[test]
@@ -224,15 +224,21 @@ fn assert_registry_record(record: &Value, case: &str) -> String {
     });
 
     // `registryUri` is the prefix a client prepends to a repository name and points a
-    // login at, so it carries the address this emulator answered the reader at, scoped by the
-    // alias shown in a `docker pull` command — the primary alias — and carrying neither a region
-    // nor an account.
+    // login at, so it carries the address this emulator SERVES the gallery's registry API on,
+    // scoped by the alias shown in a `docker pull` command — the primary alias — and carrying
+    // neither a region nor an account. The core assigns that socket's port, so what is
+    // asserted here is the authority's shape and the composition over it
+    // (`repository_image_lifecycle::published_parts`).
     let registry_uri = text(record, &["registryUri"], case);
+    let (authority, path) = published_parts(case, &registry_uri);
     assert_eq!(
-        registry_uri,
-        format!("{}/{primary}", published_authority()),
+        path, primary,
         "case {case:?}: expected the published registry address scoped by the primary alias, \
          got {registry_uri:?}"
+    );
+    assert!(
+        !authority.contains(REGISTRY_ID),
+        "case {case:?}: the owning account is reported in registryId, never in {registry_uri:?}"
     );
 
     primary

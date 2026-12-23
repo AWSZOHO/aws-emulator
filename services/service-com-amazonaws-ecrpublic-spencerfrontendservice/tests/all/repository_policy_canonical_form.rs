@@ -127,14 +127,13 @@ fn documents() -> Vec<Document> {
             // while a number outside a condition keeps the characters it was written
             // with. An empty list and an empty object are written `[ ]` and `{ }`.
             case: "conditions, non-string values and empty elements",
-            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"ecr-public:BatchGetImage","Resource":[],"Condition":{"NumericLessThan":{"aws:MultiFactorAuthAge":3600},"Bool":{"aws:SecureTransport":true},"StringEquals":{"aws:PrincipalOrgID":["o-abc123"],"aws:RequestTag/team":["red","blue"]},"Null":{}}}]}"#,
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"ecr-public:BatchGetImage","Condition":{"NumericLessThan":{"aws:MultiFactorAuthAge":3600},"Bool":{"aws:SecureTransport":true},"StringEquals":{"aws:PrincipalOrgID":["o-abc123"],"aws:RequestTag/team":["red","blue"]},"Null":{}}}]}"#,
             reported: r#"{
   "Version" : "2012-10-17",
   "Statement" : [ {
     "Effect" : "Allow",
     "Principal" : "*",
     "Action" : "ecr-public:BatchGetImage",
-    "Resource" : [ ],
     "Condition" : {
       "NumericLessThan" : {
         "aws:MultiFactorAuthAge" : "3600"

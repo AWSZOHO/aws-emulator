@@ -50,6 +50,20 @@ pub mod policy_document;
 /// The image TAG this registry admits, and how it states one it does not.
 pub mod image_tag;
 
+/// The `docker login` credentials this registry has issued, and the bearer tokens its token
+/// endpoint has minted against them.
+pub mod gallery_credentials;
+
+/// The gallery's OCI Distribution v2 data plane: what a `docker pull` of a public repository
+/// asks for, answered from this registry's own stored state.
+pub mod gallery_plane;
+
+/// The address this gallery's registry API is published at, and the socket that answers there.
+pub mod gallery_socket;
+
+/// The image DIGEST this registry admits, and how it states one it does not.
+pub mod image_digest;
+
 /// The PULL a container runtime makes against this gallery: which repository and image a
 /// reference names, and whether this registry holds it.
 pub mod gallery_pull;
@@ -64,7 +78,7 @@ pub mod published_images;
 
 pub use logo_asset::{logo_asset_route, logo_url, StoredLogo};
 pub use logo_socket::{ensure_logo_asset_base, LogoAssetSocket};
-pub use registry_address::published_gallery_authority;
+pub use gallery_socket::{published_gallery_authority, GallerySocket};
 pub use policy_document::canonical_policy_document;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -633,6 +647,33 @@ pub struct StoredTag {
     pub created_at: SystemTime,
 }
 
+/// One image layer a completed upload put into a repository: the blob's own bytes and the
+/// size the registry counted over them.
+///
+/// The bytes are the layer CONTENT, kept because the registry API serves a blob back by its
+/// digest (`crate::service::registry_v2`) — a pull fetches every blob the manifest it resolved
+/// references — and the size is what `BatchCheckLayerAvailability` and an image's own
+/// `imageSizeInBytes` report. What one repository may hold is bounded by
+/// [`MAX_LAYERS_PER_REPOSITORY`] layers of at most [`MAX_LAYER_UPLOAD_BYTES`] each, the same
+/// ceilings the uploads themselves are held to.
+#[derive(Debug, Clone)]
+pub struct StoredLayer {
+    /// The layer's bytes, exactly as the upload's parts carried them — the content the
+    /// digest keying this entry was computed over.
+    pub bytes: Vec<u8>,
+}
+
+impl StoredLayer {
+    /// How many bytes this layer is, as `Layer$layerSize` reports it.
+    ///
+    /// Read off the content rather than stored beside it, so the size this registry reports
+    /// and the bytes it serves can never disagree. The count is inside `i64` because a part
+    /// is accepted only while the upload stays under [`MAX_LAYER_UPLOAD_BYTES`].
+    pub fn size(&self) -> Option<i64> {
+        i64::try_from(self.bytes.len()).ok()
+    }
+}
+
 /// One public repository: what `CreateRepository` inserted.
 #[derive(Debug, Clone)]
 pub struct StoredRepository {
@@ -683,17 +724,17 @@ pub struct StoredRepository {
     /// Keyed by tag, so `DescribeImageTags` walks one stable, tag-ordered sequence.
     pub tag_index: BTreeMap<String, StoredTag>,
     /// The image layers this repository holds, keyed by the `sha256:<hex>` digest
-    /// `CompleteLayerUpload` finalised, each carrying the size in bytes of the layer the
-    /// upload's parts made up.
+    /// `CompleteLayerUpload` finalised, each carrying the blob the upload's parts made up.
     ///
     /// A layer enters the registry only when an upload is completed ("informs Amazon ECR
     /// that the image layer upload is complete"), and `BatchCheckLayerAvailability`
     /// reports exactly this set — a digest in it is `AVAILABLE` with its size, one that is
-    /// not is a `MissingLayerDigest` failure. The layer BYTES are not kept: nothing in
-    /// this model serves layer content back (there is no `GetDownloadUrlForLayer` here),
-    /// so the registry records what it can report — the digest it computed over the
-    /// uploaded bytes and how many there were.
-    pub layers: BTreeMap<String, i64>,
+    /// not is a `MissingLayerDigest` failure. The layer's BYTES are kept beside its size
+    /// because the registry API serves them back: a pull fetches each blob a manifest
+    /// references at `/v2/<alias>/<name>/blobs/<digest>`
+    /// (`crate::service::registry_v2`), so the content a push uploaded has to still be
+    /// there to be served.
+    pub layers: BTreeMap<String, StoredLayer>,
     /// The logo payload this repository currently publishes, which is the asset
     /// [`RepositoryCatalogData::logo_url`] names, or `None` while the catalog record
     /// supplies none.
@@ -723,6 +764,19 @@ impl StoredRepository {
             .unwrap_or(REPOSITORY_STATE_DRAFT)
     }
 
+    /// The registry TIER to REPORT for this repository, and `None` for a repository whose
+    /// tier this registry makes no statement about.
+    ///
+    /// A tier is stated only where one was conferred: a PREMIUM repository is created by the
+    /// operation that confers that tier ([`PREMIUM_REPOSITORY_TYPE`]), so its tier is a fact
+    /// about the repository, while an ordinary public repository carries the default tier
+    /// ([`DEFAULT_REPOSITORY_TYPE`]) — which is what a repository with no tier annotation IS —
+    /// so there is nothing for a response to state about it. It is the same "a member nothing
+    /// has set is not reported" rule every other optional member of a reported shape follows.
+    pub fn reported_repository_type(&self) -> Option<String> {
+        (self.repository_type == PREMIUM_REPOSITORY_TYPE).then(|| self.repository_type.clone())
+    }
+
     /// The image a caller's [`ImageIdentifier`] names, or `None` when nothing stored
     /// matches it.
     ///
@@ -739,6 +793,14 @@ impl StoredRepository {
         let by_tag = id.image_tag.as_deref().filter(|t| !t.is_empty());
         if by_tag.is_some_and(|tag| !image_tag::admits(tag)) {
             return Err(IdentifierProblem::InvalidImageTag);
+        }
+        // A digest outside the grammar this registry admits a digest from ([`image_digest`])
+        // addresses no content at all, so it is judged on its own form BEFORE any lookup: no
+        // stored digest can be outside that grammar, so matching one against the image map
+        // would only ever report the image as not found, which says the registry holds no such
+        // image rather than that the request's value is malformed.
+        if by_digest.is_some_and(|digest| !image_digest::admits(digest)) {
+            return Err(IdentifierProblem::InvalidImageDigest);
         }
         match (by_digest, by_tag) {
             (None, None) => Err(IdentifierProblem::MissingDigestAndTag),
@@ -776,12 +838,18 @@ impl StoredRepository {
     /// no tag". A manifest loses its last tag when another push moves that tag onto a
     /// different manifest, so this is a state an ordinary push reaches.
     ///
-    /// `registryId`, `repositoryName` and `repositoryType` describe where the image sits
-    /// rather than the manifest itself, so all three are projected from the repository
-    /// that holds it and are the same on every entry of one repository's page: the tier is
-    /// a property of the repository ([`Self::repository_type`]), not of the image or of
-    /// the request, so it is reported on every image rather than only on a tagged or a
-    /// sized one.
+    /// `registryId` and `repositoryName` describe where the image sits rather than the
+    /// manifest itself, so both are projected from the repository that holds it and are the
+    /// same on every entry of one repository's page.
+    ///
+    /// `repositoryType` is reported on the same "a member nothing has set is not reported"
+    /// rule as `imageStatus` and `scheduledDeletionAt`: the tier is STATED only where this
+    /// registry has a tier to state, which is a premium repository's image
+    /// ([`PREMIUM_REPOSITORY_TYPE`]). A repository `CreateRepository` inserts carries the
+    /// default tier ([`DEFAULT_REPOSITORY_TYPE`]) — the tier of every ordinary public
+    /// repository — and AWS leaves the member absent for such an image rather than annotating
+    /// it, so a consumer that branches on the member's PRESENCE reads a tier only where one
+    /// was really conferred.
     pub fn image_detail(&self, image: &StoredImage) -> ImageDetail {
         ImageDetail {
             registry_id: Some(self.registry_id.clone()),
@@ -796,7 +864,7 @@ impl StoredRepository {
             image_pushed_at: Some(as_timestamp(image.pushed_at)),
             image_manifest_media_type: image.manifest_media_type.clone(),
             artifact_media_type: image.artifact_media_type.clone(),
-            repository_type: Some(self.repository_type.clone()),
+            repository_type: self.reported_repository_type(),
             subject_manifest_digest: image.subject_manifest_digest.clone(),
             // `imageStatus` / `scheduledDeletionAt` describe an image `SetImageStatus`
             // has acted on, so both are projected from what that call persisted
@@ -905,7 +973,7 @@ impl StoredRepository {
                     ManifestContent::Blobs(blobs) => blobs.iter().try_fold(0i64, |total, blob| {
                         let size = blob
                             .size
-                            .or_else(|| self.layers.get(&blob.digest).copied())?;
+                            .or_else(|| self.layers.get(&blob.digest).and_then(StoredLayer::size))?;
                         total.checked_add(size)
                     }),
                     ManifestContent::List(_) | ManifestContent::Opaque => None,
@@ -1090,6 +1158,10 @@ pub enum IdentifierProblem {
     /// The tag it carried is outside the grammar this registry admits a tag from
     /// ([`image_tag`]), so it names no tag at all — the `InvalidImageTag` the model declares.
     InvalidImageTag,
+    /// The digest it carried is outside the grammar this registry admits a digest from
+    /// ([`image_digest`]), so it addresses no content at all — the `InvalidImageDigest` the
+    /// model declares.
+    InvalidImageDigest,
     /// Nothing stored carries that digest or that tag.
     ImageNotFound,
     /// Both were given and the tag points at a different digest.
@@ -1102,6 +1174,7 @@ impl IdentifierProblem {
         match self {
             Self::MissingDigestAndTag => "MissingDigestAndTag",
             Self::InvalidImageTag => "InvalidImageTag",
+            Self::InvalidImageDigest => "InvalidImageDigest",
             Self::ImageNotFound => "ImageNotFound",
             Self::ImageTagDoesNotMatchDigest => "ImageTagDoesNotMatchDigest",
         }
@@ -1116,6 +1189,7 @@ impl IdentifierProblem {
             Self::InvalidImageTag => {
                 "Invalid request parameters: given tag is not a valid image tag"
             }
+            Self::InvalidImageDigest => image_digest::INVALID_DIGEST_FAILURE_REASON,
             Self::ImageNotFound => "Requested image not found",
             Self::ImageTagDoesNotMatchDigest => {
                 "Invalid request parameters: given tag does not map to the given digest"
@@ -1132,7 +1206,10 @@ impl IdentifierProblem {
     /// against a repository. A batch reports the first kind before the second (see
     /// `BatchDeleteImage`), so this is what splits the two passes.
     pub fn states_an_unusable_identifier(self) -> bool {
-        matches!(self, Self::MissingDigestAndTag | Self::InvalidImageTag)
+        matches!(
+            self,
+            Self::MissingDigestAndTag | Self::InvalidImageTag | Self::InvalidImageDigest
+        )
     }
 }
 
@@ -1186,6 +1263,34 @@ pub struct ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// repository's asset, and it is never replaced, so a `logoUrl` a client is holding
     /// keeps naming the address that serves it.
     pub logo_socket: Option<LogoAssetSocket>,
+    /// The address this emulator serves the gallery's registry API at, and the handle that
+    /// keeps it open ([`gallery_socket`]) — `None` until the first call that PUBLISHES an
+    /// address has opened it. ONE socket serves the whole registry, because a request names the
+    /// repository by its path, and it is never replaced, so a `repositoryUri` a client is
+    /// holding keeps naming the address that serves it.
+    pub gallery_socket: Option<GallerySocket>,
+    /// The `docker login` credentials this registry has ISSUED, keyed by the content digest
+    /// of each password ([`gallery_credentials`]), so the token endpoint can tell a
+    /// credential this registry minted from any other value without holding the secret.
+    ///
+    /// BOUNDED like every other caller-driven collection in this store, for the reason given at
+    /// [`MAX_REPOSITORIES`]: at most [`gallery_credentials::MAX_GALLERY_CREDENTIALS`] entries,
+    /// with every issue first dropping what the clock has expired
+    /// ([`Self::reclaim_expired_gallery_credentials`]) and then forgetting the oldest issue
+    /// rather than growing past the cap — which costs that token its data-plane access and
+    /// nothing else.
+    pub gallery_credentials: BTreeMap<String, gallery_credentials::GalleryCredential>,
+    /// The bearer tokens this registry's token endpoint has MINTED, keyed by the content
+    /// digest of each token ([`gallery_credentials`]) — the credential the registry API
+    /// itself takes, which a client fetches from the realm a `401` challenge names.
+    ///
+    /// Bounded the same way, at [`gallery_credentials::MAX_GALLERY_TOKENS`]: the token
+    /// endpoint reclaims what the clock has expired before it mints
+    /// ([`Self::reclaim_expired_gallery_tokens`]) and refuses with the registry API's
+    /// `TOOMANYREQUESTS` once the ledger is full, so a client that does nothing but fetch
+    /// tokens cannot grow this map for the life of the process
+    /// (`gallery_plane::answer`'s token endpoint).
+    pub gallery_tokens: BTreeMap<String, gallery_credentials::GalleryToken>,
 }
 
 impl Default for ComAmazonawsEcrpublicSpencerfrontendserviceState {
@@ -1201,6 +1306,9 @@ impl Default for ComAmazonawsEcrpublicSpencerfrontendserviceState {
             registry_logo_url: None,
             uploads: BTreeMap::new(),
             logo_socket: None,
+            gallery_socket: None,
+            gallery_credentials: BTreeMap::new(),
+            gallery_tokens: BTreeMap::new(),
         }
     }
 }
@@ -1579,7 +1687,59 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// `ImageDetail$imageDigest` documents it as "the `sha256` digest of the image
 /// manifest", so it is computed over the manifest bytes exactly as pushed.
 pub fn manifest_digest(manifest: &str) -> String {
-    format!("sha256:{:x}", Sha256::digest(manifest.as_bytes()))
+    content_digest(manifest.as_bytes())
+}
+
+/// A fresh `uploadId` for a layer upload this registry opens, in the UUID form
+/// `InitiateLayerUpload` reports one in (`UploadId`, `^[a-zA-Z0-9-_]+$`).
+///
+/// The digits are the leading 16 bytes of a SHA-256 — through the crate's existing `sha2`
+/// dependency, the same one that digests a manifest — over three inputs: a per-process random
+/// seed from the standard library's `RandomState` (the OS-seeded randomness `HashMap` uses), a
+/// monotonically increasing counter, and the clock. The seed keeps two processes apart and the
+/// counter keeps two uploads of one process apart even if the clock does not advance, so no two
+/// uploads share an id. Nothing in it is derived from the request.
+///
+/// THE ONE minter: the control plane's `InitiateLayerUpload` and the registry API's own blob
+/// upload session ([`gallery_plane`]) open the same kind of upload, so the id a client is handed
+/// is minted the same way whichever endpoint opened it.
+pub fn new_upload_id() -> String {
+    use ::std::hash::{BuildHasher as _, Hasher as _};
+
+    static MINTED: ::std::sync::atomic::AtomicU64 = ::std::sync::atomic::AtomicU64::new(0);
+
+    let counter = MINTED.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);
+    let mut seeder = ::std::collections::hash_map::RandomState::new().build_hasher();
+    seeder.write_u64(counter);
+    let nanos = ::std::time::SystemTime::now()
+        .duration_since(::std::time::UNIX_EPOCH)
+        .map_or(0, |since_epoch| since_epoch.as_nanos());
+
+    let mut digest = Sha256::new();
+    digest.update(seeder.finish().to_be_bytes());
+    digest.update(counter.to_be_bytes());
+    digest.update(nanos.to_be_bytes());
+    let hex = hex::encode(&digest.finalize()[..16]);
+
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// The `sha256:<hex>` digest of `bytes` — the one form this registry addresses CONTENT by,
+/// whatever the content is.
+///
+/// A manifest is addressed by it ([`manifest_digest`]), a layer blob is ([`layer_digest`]), and
+/// a secret this registry issued is recorded under it
+/// ([`gallery_credentials::gallery_secret_key`]) so the registry can recognise a presented
+/// value without holding what it handed out.
+pub fn content_digest(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 /// The `sha256:<hex>` digest of the bytes a layer upload carried, which is a layer's
@@ -1590,7 +1750,7 @@ pub fn manifest_digest(manifest: &str) -> String {
 /// the same derivation [`manifest_digest`] makes over a manifest document, over a blob
 /// rather than text.
 pub fn layer_digest(layer: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(layer))
+    content_digest(layer)
 }
 
 /// `candidate` under the spelling a layer digest is stored and compared by: the hex half
@@ -2147,11 +2307,10 @@ impl TagProblem {
 /// ([`RESERVED_TAG_KEY_PREFIX`]): a tag under it belongs to the system rather than to the
 /// caller, so neither writing one nor changing one is something an API caller may do.
 ///
-/// The text is the service's own, fixed and request-independent: it states who may not
-/// make the change rather than which key was asked for, so it has no variable part to
-/// fill and never echoes the rejected key.
-pub const SYSTEM_TAG_KEY_MESSAGE: &str =
-    "Caller is an end user and not allowed to mutate system tags";
+/// The text is AWS's own for the `InvalidTagParameterException` class: entirely fixed, with
+/// no variable part to fill, naming neither the offending key nor the caller — the refusal is
+/// about the tag PARAMETERS the request carried.
+pub const SYSTEM_TAG_KEY_MESSAGE: &str = "Tag parameters are invalid";
 
 /// What `TooManyTagsException` states for a write that would leave a repository over the
 /// tag limit ([`MAX_TAGS_PER_REPOSITORY`]).
@@ -2249,6 +2408,17 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// digit, so their text order is their numeric order.
 pub fn listing_order_key(sequence: u64) -> String {
     format!("{sequence:020}")
+}
+
+/// Whether `key` is one a listing walked in creation order could have ENDED a page on — a
+/// number at the fixed width [`listing_order_key`] writes one at.
+///
+/// The key space of that listing, which is what a `nextToken` presented to it has to name:
+/// a token is scoped to the listing that minted it, so a cursor carrying a key of some other
+/// listing's key space is not one this listing issued (see
+/// [`crate::ops::describe_repositories`]).
+pub fn names_a_listing_order_key(key: &str) -> bool {
+    key.len() == listing_order_key(0).len() && key.chars().all(|digit| digit.is_ascii_digit())
 }
 
 /// Page `entries` — already in the listing's stable key order — from `resume_after`

@@ -27,6 +27,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_ecrpublic_spencerfrontendservice::state;
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::registry_address;
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::GALLERY_HOST;
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::EmulatedService;
@@ -46,11 +47,15 @@ const PRIVATE_REGISTRY_LABEL: &str = "dkr";
 /// The authority an emulator served on no port at all publishes: the authority of the base such
 /// a process reports for itself (`smithy_server_runtime::UNSERVED_URL_BASE`). Spelled out rather
 /// than composed from the crate.
-const UNSERVED_PUBLISHED_AUTHORITY: &str = "emulator.invalid";
+/// The host an emulator served on no port at all answers under — the host of the base such a
+/// process reports for itself (`smithy_server_runtime::UNSERVED_URL_BASE`), asserted absent from
+/// a published authority because what is published is the address the gallery's registry API is
+/// SERVED on rather than the endpoint this process reports for itself.
+const UNSERVED_HOST: &str = "emulator.invalid";
 
 /// One address this emulator is served at, one endpoint a caller states while reaching it, and
-/// the authority published to that call — which is the address this emulator is SERVED at,
-/// whatever the caller stated.
+/// what is published to that call — which is the address this emulator SERVES the gallery's
+/// registry API on, whatever the caller stated.
 struct Case {
     case: &'static str,
     /// The base this emulator reports as its own endpoint, or `None` for a process served on no
@@ -58,8 +63,6 @@ struct Case {
     served: Option<&'static str>,
     /// The `Host` the call states, where it states one.
     host: Option<&'static str>,
-    /// The authority every URI published to that call leads with.
-    published: &'static str,
 }
 
 /// The rows the table drives: the sockets the core can bind, in each spelling and with ports a
@@ -71,37 +74,31 @@ fn cases() -> Vec<Case> {
             case: "served on the loopback IPv4 socket, dialled at that socket",
             served: Some("https://127.0.0.1:9297"),
             host: Some("127.0.0.1:9297"),
-            published: "127.0.0.1:9297",
         },
         Case {
             case: "served on a port a caller cannot predict, stating no endpoint",
             served: Some("https://127.0.0.1:41125"),
             host: None,
-            published: "127.0.0.1:41125",
         },
         Case {
             case: "served under the zone RFC 6761 reserves for that interface",
             served: Some("https://localhost:39355"),
             host: Some("localhost:39355"),
-            published: "localhost:39355",
         },
         Case {
             case: "served on the loopback IPv6 socket, dialled by a name nothing here answers on",
             served: Some("https://[::1]:38001"),
             host: Some("gallery.example.test:41815"),
-            published: "[::1]:38001",
         },
         Case {
             case: "served with no port stated",
             served: Some("https://127.0.0.1"),
             host: None,
-            published: "127.0.0.1",
         },
         Case {
             case: "served on no port at all",
             served: None,
             host: None,
-            published: UNSERVED_PUBLISHED_AUTHORITY,
         },
     ]
 }
@@ -119,8 +116,9 @@ const REPOSITORY_NAMES: [&str; 5] = [
     "org/team/app",
 ];
 
-/// One emulator carrying only this service, served at `served`.
-fn emulator_served_at(served: Option<&str>) -> MultiServiceRouter {
+/// One emulator carrying only this service, served at `served` — and the engine it keeps its
+/// registry in, so the address it PUBLISHES can be read back from the store.
+fn emulator_served_at(served: Option<&str>) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The signature itself is not what these cases are about; the credential scope still routes
@@ -131,8 +129,29 @@ fn emulator_served_at(served: Option<&str>) -> MultiServiceRouter {
             smithy_server_runtime::EndpointUrl::parse(base).expect("the base URL must parse"),
         );
     }
-    router.register_service(EmulatedService::new(engine));
-    router
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
+}
+
+/// The authority this registry PUBLISHES, read from the store the router was built over: the
+/// `host:port` of the socket this emulator serves the gallery's registry API on
+/// (`state::gallery_socket`).
+///
+/// Read from the store rather than predicted, because the CORE assigns that socket's port — a
+/// client cannot know it either, which is why the API hands the whole authority out.
+///
+/// `pub(super)` so the sibling module that DIALS that address reads it the same way.
+pub(super) fn published_authority(engine: &Arc<engine::InMemoryEngine>, case: &str) -> String {
+    state::service_state(&**engine)
+        .unwrap_or_else(|| panic!("case {case:?}: the ecr-public store is reachable"))
+        .lock()
+        .gallery_socket
+        .as_ref()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the gallery's own socket to have been opened")
+        })
+        .authority()
+        .to_string()
 }
 
 /// The string at `path` of `body` — an object member by name, a list element by index.
@@ -176,8 +195,8 @@ pub(super) fn assert_served_authority_shape(
     );
     assert_eq!(
         authority, published,
-        "case {case:?}: expected the address this emulator is served at, got {authority:?} in \
-         {uri:?}"
+        "case {case:?}: expected the address this emulator serves the gallery's registry API on, \
+         got {authority:?} in {uri:?}"
     );
     // An authority and nothing else: a client writes the value into an image reference, so a
     // scheme, a path or a userinfo in the registry component is not an address at all. The port
@@ -198,6 +217,13 @@ pub(super) fn assert_served_authority_shape(
         registry_address::gallery_zone_of(authority).is_none(),
         "case {case:?}: expected the served address rather than a gallery name minted for it, \
          got {authority:?}"
+    );
+    // Nor the host an unserved process reports for itself: what is published is the address the
+    // gallery's registry API is SERVED on, which is a socket this emulator really answers at.
+    assert!(
+        !authority.contains(UNSERVED_HOST),
+        "case {case:?}: expected a socket this emulator answers on rather than the unserved \
+         host, got {authority:?}"
     );
     // Never a host AWS serves — neither its own endpoints nor its public gallery — because a
     // client that dialled one would leave the emulated environment.
@@ -222,11 +248,11 @@ pub(super) fn assert_served_authority_shape(
 
 #[tokio::test]
 async fn every_published_authority_is_an_address_this_emulator_is_reached_at() {
-    // RULE: the authority of every published URI is the address this emulator is served at — the
-    // `host[:port]` of the endpoint this process reports for itself — and the path behind it is
-    // the registry's alias and the repository's own name.
+    // RULE: the authority of every published URI is the address this emulator SERVES the
+    // gallery's registry API on — the `host:port` of the socket it opened for that plane — and
+    // the path behind it is the registry's alias and the repository's own name.
     for case in cases() {
-        let router = emulator_served_at(case.served);
+        let (router, engine) = emulator_served_at(case.served);
         let alias = registry_alias();
 
         let registries = call_addressed(
@@ -238,8 +264,9 @@ async fn every_published_authority_is_an_address_this_emulator_is_reached_at() {
             json!({}),
         )
         .await;
+        let published = published_authority(&engine, case.case);
         let registry_uri = string_at(case.case, &registries, &["registries", "0", "registryUri"]);
-        assert_served_authority_shape(case.case, &registry_uri, case.published, &alias);
+        assert_served_authority_shape(case.case, &registry_uri, &published, &alias);
 
         for name in REPOSITORY_NAMES {
             let row = format!("{}, repository {name}", case.case);
@@ -302,7 +329,7 @@ async fn every_published_authority_is_an_address_this_emulator_is_reached_at() {
                 assert_served_authority_shape(
                     &row,
                     &uri,
-                    case.published,
+                    &published,
                     &format!("{alias}/{name}"),
                 );
                 // The repository's URI is the registry's URI extended by that repository's own

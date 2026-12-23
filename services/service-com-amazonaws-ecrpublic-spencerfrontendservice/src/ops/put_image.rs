@@ -409,6 +409,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The manifest list is referencing an image that doesn't exist"
+        // (`ReferencedImagesNotFoundException`): an index or manifest list commits over the
+        // CHILD MANIFESTS it names exactly as an image manifest commits over its blobs, so
+        // every manifest digest the document references is resolved against the images this
+        // repository already holds, and a push naming any child that is absent is refused —
+        // creating neither the image nor the tag. The children are what the document was read
+        // for when it was parsed (`crate::state::manifest_content_of`), so nothing is parsed
+        // twice, and the count is capped by `crate::state::MAX_MANIFEST_LIST_ENTRIES`.
+        let missing_children: Vec<String> = match &references {
+            crate::state::ManifestContent::List(children) => children
+                .iter()
+                .filter(|child| {
+                    !repository
+                        .images
+                        .contains_key(&crate::state::canonical_layer_digest(child))
+                })
+                .take(MAX_REPORTED_MISSING_LAYERS)
+                .cloned()
+                .collect(),
+            crate::state::ManifestContent::Blobs(_) | crate::state::ManifestContent::Opaque => {
+                Vec::new()
+            }
+        };
+        if !missing_children.is_empty() {
+            let repository_name = repository.name.clone();
+            drop(store);
+            return Err(PutImageErrorModeled::ReferencedImagesNotFoundException(
+                ReferencedImagesNotFoundException {
+                    message: Some(format!(
+                        "Images with digests '[{}]' required for pushing image into \
+                         repository with name '{repository_name}' in the registry with id \
+                         '{registry_id}' do not exist",
+                        missing_children.join(", ")
+                    )),
+                },
+            )
+            .into());
+        }
+
         // Re-pushing a manifest already in the repository is only a success when it
         // brings a tag the stored image does not carry yet: a tag is mutable, so it
         // moves onto this digest. Pushing the same digest with nothing new is a

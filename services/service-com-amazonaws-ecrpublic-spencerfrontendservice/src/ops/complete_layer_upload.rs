@@ -310,8 +310,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The layer's identity, computed over the bytes the parts carried — never taken
-        // from the request.
+        // from the request. The bytes themselves are taken out of the upload here, so the
+        // layer this completion commits carries the very content that was uploaded: the
+        // registry API serves a blob back by its digest, so the content has to enter the
+        // repository with it (`crate::state::StoredLayer`).
         let layer_digest = crate::state::layer_digest(&upload.received);
+        let layer_bytes = upload.received.clone();
         let Ok(layer_size) = i64::try_from(upload.received.len()) else {
             // Unreachable: a part is accepted only while the upload stays under
             // `MAX_LAYER_UPLOAD_BYTES`, which is far inside `i64`. Answering the modelled
@@ -398,7 +402,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(server_error());
         };
-        repository.layers.insert(layer_digest.clone(), layer_size);
+        repository.layers.insert(
+            layer_digest.clone(),
+            crate::state::StoredLayer { bytes: layer_bytes },
+        );
         // A blob the registry has just counted is content a stored manifest may reference
         // without stating its size, so the sizes this repository reports are recomputed
         // now that its layer set has changed
