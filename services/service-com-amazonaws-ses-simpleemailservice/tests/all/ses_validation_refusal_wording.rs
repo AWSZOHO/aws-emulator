@@ -13,8 +13,10 @@
 //!    value, because the member held none: `Value at '<path>' failed to satisfy
 //!    constraint: Member must not be null`;
 //! 3. the clause of a value outside an ENUM's admitted set states the position and the
-//!    admitted set and no value, with the set listed in ASCENDING order over its values
-//!    whatever order the model declares them in;
+//!    admitted set and no value, with the set listed in the order the front layer's own
+//!    hash table of those values is walked in
+//!    (`service_common::validation_message::in_hashed_enum_order`, this tree's one home for
+//!    that order), whatever order the model declares them in;
 //! 4. the clause of a value outside a declared LENGTH states the position and the bound it
 //!    crossed and no value, whichever bound it is and however large the value — so a
 //!    refusal never reproduces the caller's own payload;
@@ -37,35 +39,70 @@ const VALIDATION_ERROR: &str = "ValidationError";
 
 /// `com.amazonaws.ses#IdentityType`, declared `EmailAddress, Domain`
 /// (`smithy_query(query="shape",shape="IdentityType")`), as this service STATES it in a
-/// refusal: ascending over the values, which reverses the declaration order.
+/// refusal: the shared listing over those two values, which here reverses the declaration
+/// order.
 const IDENTITY_TYPE_LISTED: &str = "Domain, EmailAddress";
 
 /// `com.amazonaws.ses#TlsPolicy` (`DeliveryOptions$TlsPolicy`), declared
-/// `Require, Optional` (`query="shape",shape="TlsPolicy"`), stated ascending.
+/// `Require, Optional` (`query="shape",shape="TlsPolicy"`), stated reversed.
 const TLS_POLICY_LISTED: &str = "Optional, Require";
 
+/// `com.amazonaws.ses#InvocationType` (`LambdaAction$InvocationType`), declared
+/// `Event, RequestResponse` (`query="shape",shape="InvocationType"`), stated with the
+/// request-response value first — the row that tells the shared listing apart from a
+/// sorted one.
+const INVOCATION_TYPE_LISTED: &str = "RequestResponse, Event";
+
 /// `com.amazonaws.ses#BehaviorOnMXFailure`, declared `UseDefaultValue, RejectMessage`
-/// (`query="shape",shape="BehaviorOnMXFailure"`), stated ascending.
+/// (`query="shape",shape="BehaviorOnMXFailure"`), stated reversed.
 const BEHAVIOR_ON_MX_FAILURE_LISTED: &str = "RejectMessage, UseDefaultValue";
 
 /// `com.amazonaws.ses#ReceiptFilterPolicy` (`ReceiptIpFilter$Policy`), declared
-/// `Block, Allow` (`query="shape",shape="ReceiptFilterPolicy"`), stated ascending.
+/// `Block, Allow` (`query="shape",shape="ReceiptFilterPolicy"`), stated reversed.
 const RECEIPT_FILTER_POLICY_LISTED: &str = "Allow, Block";
 
 /// `com.amazonaws.ses#ConfigurationSetAttribute`, the element of
 /// `ConfigurationSetAttributeList`, declared
 /// `eventDestinations, trackingOptions, deliveryOptions, reputationOptions`
-/// (`query="shape",shape="ConfigurationSetAttribute"`), stated ascending — a four-valued
+/// (`query="shape",shape="ConfigurationSetAttribute"`), stated in neither that order nor
+/// the sorted one — a four-valued
 /// enum reached through a LIST member, so neither its arity nor its position is what the
 /// order depends on.
 const CONFIGURATION_SET_ATTRIBUTE_LISTED: &str =
-    "deliveryOptions, eventDestinations, reputationOptions, trackingOptions";
+    "reputationOptions, trackingOptions, deliveryOptions, eventDestinations";
 
 /// `com.amazonaws.ses#NotificationType`, declared `Bounce, Complaint, Delivery`
-/// (`query="shape",shape="NotificationType"`). Its declaration order already IS the
-/// ascending one, so this row pins that the rule leaves such a set alone rather than
+/// (`query="shape",shape="NotificationType"`). The shared listing of those three values IS
+/// their declared order, so this row pins that the rule leaves such a set alone rather than
 /// permuting it.
 const NOTIFICATION_TYPE_LISTED: &str = "Bounce, Complaint, Delivery";
+
+/// Every value set above, as the enum's declared values beside the listing this suite
+/// expects — so each expectation is checked against the one shared derivation and not only
+/// against what the wire happened to answer.
+const DECLARED_AND_LISTED: [(&[&str], &str); 7] = [
+    (&["EmailAddress", "Domain"], IDENTITY_TYPE_LISTED),
+    (&["Require", "Optional"], TLS_POLICY_LISTED),
+    (&["Event", "RequestResponse"], INVOCATION_TYPE_LISTED),
+    (
+        &["UseDefaultValue", "RejectMessage"],
+        BEHAVIOR_ON_MX_FAILURE_LISTED,
+    ),
+    (&["Block", "Allow"], RECEIPT_FILTER_POLICY_LISTED),
+    (
+        &[
+            "eventDestinations",
+            "trackingOptions",
+            "deliveryOptions",
+            "reputationOptions",
+        ],
+        CONFIGURATION_SET_ATTRIBUTE_LISTED,
+    ),
+    (
+        &["Bounce", "Complaint", "Delivery"],
+        NOTIFICATION_TYPE_LISTED,
+    ),
+];
 
 /// The whole envelope one clause is stated in.
 fn one_error(clause: &str) -> String {
@@ -182,8 +219,21 @@ async fn an_absent_required_member_is_refused_with_the_position_and_no_value() {
     .await;
 }
 
+/// Each listing this suite expects is what the shared derivation makes of that enum's
+/// DECLARED values, so a row below states the rule rather than one recorded listing.
+#[test]
+fn every_expected_listing_is_the_shared_one_over_the_declared_values() {
+    for (declared, listed) in DECLARED_AND_LISTED {
+        let derived = service_common::validation_message::hashed_enum_order(declared).join(", ");
+        assert_eq!(
+            derived, listed,
+            "case {declared:?}: expected {listed:?}, got {derived:?}"
+        );
+    }
+}
+
 #[tokio::test]
-async fn a_value_outside_an_enum_is_refused_with_the_ascending_set_and_no_value() {
+async fn a_value_outside_an_enum_is_refused_with_the_listed_set_and_no_value() {
     assert_rows(vec![
         Row {
             case: "ListIdentities IdentityType outside its two-valued set",
@@ -272,6 +322,27 @@ async fn a_value_outside_an_enum_is_refused_with_the_ascending_set_and_no_value(
             )),
         },
         Row {
+            case: "CreateReceiptRule LambdaAction InvocationType, an enum two structures and \
+                   a list deep",
+            action: "CreateReceiptRule",
+            params: vec![
+                field("RuleSetName", "inbound-set"),
+                field("Rule.Name", "hand-to-a-function"),
+                field(
+                    "Rule.Actions.member.1.LambdaAction.FunctionArn",
+                    "arn:aws:lambda:us-east-1:123456789012:function:inbound",
+                ),
+                field(
+                    "Rule.Actions.member.1.LambdaAction.InvocationType",
+                    "Synchronous",
+                ),
+            ],
+            message: one_error(&enum_clause(
+                "rule.actions.1.member.lambdaAction.invocationType",
+                INVOCATION_TYPE_LISTED,
+            )),
+        },
+        Row {
             case: "DescribeConfigurationSet attribute name, a four-valued enum reached through \
                    a list",
             action: "DescribeConfigurationSet",
@@ -290,11 +361,81 @@ async fn a_value_outside_an_enum_is_refused_with_the_ascending_set_and_no_value(
 
 #[tokio::test]
 async fn a_length_refusal_states_the_bound_and_no_value() {
-    // `PolicyName` is `@length` 1..64 and `Policy` `@length` 1..
-    // (`smithy_query(query="operation",operation="PutIdentityPolicy")`), the only
-    // bounded input members this model declares.
+    // The bounded input members this model declares: `PolicyName` is `@length` 1..64 and
+    // `Policy` `@length` 1.. (`smithy_query(query="operation",operation="PutIdentityPolicy"`
+    // and `="DeleteIdentityPolicy"`), and `TemplateData` is `@length` 0..262144, carried by
+    // `SendTemplatedEmail$TemplateData` and by `BulkEmailDestination$ReplacementTemplateData`
+    // inside `SendBulkTemplatedEmail$Destinations`
+    // (`query="operation",operation="SendTemplatedEmail,SendBulkTemplatedEmail"`). The rows
+    // differ along which bound was crossed, which operation and member carried the value, how
+    // deep in the input it sits, and how large the rejected value is — a quarter-megabyte
+    // document included, which is the case a clause must not reproduce.
     let too_long = "p".repeat(65);
+    let past_the_template_ceiling = format!("{{\"pad\":\"{}\"}}", "p".repeat(262_135));
+    assert_eq!(
+        past_the_template_ceiling.chars().count(),
+        262_145,
+        "the template-data row's value is one character past the modelled ceiling"
+    );
     assert_rows(vec![
+        Row {
+            case: "DeleteIdentityPolicy PolicyName one character past its maximum",
+            action: "DeleteIdentityPolicy",
+            params: vec![
+                field("Identity", "example.com"),
+                field("PolicyName", too_long.clone()),
+            ],
+            message: one_error(&bounded_clause(
+                "policyName",
+                "Member must have length less than or equal to 64",
+            )),
+        },
+        Row {
+            case: "DeleteIdentityPolicy PolicyName one character short of its minimum",
+            action: "DeleteIdentityPolicy",
+            params: vec![field("Identity", "example.com"), field("PolicyName", "")],
+            message: one_error(&bounded_clause(
+                "policyName",
+                "Member must have length greater than or equal to 1",
+            )),
+        },
+        Row {
+            case: "SendTemplatedEmail TemplateData, a quarter-megabyte document one character \
+                   past its maximum",
+            action: "SendTemplatedEmail",
+            params: vec![
+                field("Source", "sender@example.com"),
+                field("Destination.ToAddresses.member.1", "to@example.com"),
+                field("Template", "greeting"),
+                field("TemplateData", past_the_template_ceiling.clone()),
+            ],
+            message: one_error(&bounded_clause(
+                "templateData",
+                "Member must have length less than or equal to 262144",
+            )),
+        },
+        Row {
+            case: "SendBulkTemplatedEmail ReplacementTemplateData, the same document on a \
+                   member nested in a structure inside a list",
+            action: "SendBulkTemplatedEmail",
+            params: vec![
+                field("Source", "sender@example.com"),
+                field("Template", "greeting"),
+                field("DefaultTemplateData", "{}"),
+                field(
+                    "Destinations.member.1.Destination.ToAddresses.member.1",
+                    "to@example.com",
+                ),
+                field(
+                    "Destinations.member.1.ReplacementTemplateData",
+                    past_the_template_ceiling.clone(),
+                ),
+            ],
+            message: one_error(&bounded_clause(
+                "destinations.1.member.replacementTemplateData",
+                "Member must have length less than or equal to 262144",
+            )),
+        },
         Row {
             case: "PutIdentityPolicy PolicyName one character past its maximum",
             action: "PutIdentityPolicy",

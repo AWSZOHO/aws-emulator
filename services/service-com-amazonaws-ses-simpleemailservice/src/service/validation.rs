@@ -34,10 +34,13 @@
 //!    member of every operation carrying that constraint;
 //! 4. an enum clause states the admitted VALUE SET and the position —
 //!    `Value at '<path>' failed to satisfy constraint: Member must satisfy enum value set:
-//!    [ … ]`. The set's MEMBERSHIP is the model's; the ORDER it is listed in is ASCENDING
-//!    over the values themselves ([`listed`]), whatever order the model declares them in.
-//!    The order is a property of the SET, not of the member or the operation reaching it,
-//!    so one enum states one ordered set wherever it is reached.
+//!    [ … ]`. The set's MEMBERSHIP is the model's; the ORDER it is listed in is the one the
+//!    front layer's own hash table of those values is walked in
+//!    ([`service_common::validation_message::in_hashed_enum_order`], this tree's one home
+//!    for that order), whatever order the model declares them in. The order is derived from
+//!    the values' own text, so it is a property of the SET and not of the member or the
+//!    operation reaching it: one enum states one ordered set wherever it is reached, and an
+//!    enum the model gains or reorders needs no row here.
 //!
 //! A violation class this module has no wording for keeps the FRAMEWORK's own clause for
 //! that one violation ([`ViolationKind`] is `#[non_exhaustive]`, so a class can be added
@@ -47,6 +50,7 @@
 //! wording.
 
 use aws_smithy_schema_server::{envelope, Violation, ViolationKind};
+use service_common::validation_message::{in_hashed_enum_order, valueless_clause};
 use smithy_server_runtime::{Refusal, Refused};
 
 /// The error code this service's query API answers EVERY structural refusal with (rule 1).
@@ -55,27 +59,6 @@ use smithy_server_runtime::{Refusal, Refused};
 /// declared bound, so the rule changes only the other half — a member the request left
 /// out, which the framework answers `MalformedInput` for.
 const VALIDATION_ERROR: &str = "ValidationError";
-
-/// `values` in the order this service states an admitted set in: ASCENDING over the
-/// values themselves.
-///
-/// An enum clause states a MEMBERSHIP and an ORDER. The membership is the model's,
-/// always. The order is not the model's: this service states `IdentityType` as
-/// `Domain, EmailAddress` where the model declares it `EmailAddress, Domain`
-/// (`smithy_query(query="shape",shape="IdentityType")`), and `TlsPolicy`
-/// (`PutConfigurationSetDeliveryOptions.DeliveryOptions$TlsPolicy`) as
-/// `Optional, Require` where the model declares it `Require, Optional`
-/// (`query="shape",shape="TlsPolicy"`). Both are that enum's values in ascending order,
-/// so the order is derived from the SET each time rather than recorded per enum: it holds
-/// for every enum-constrained member of every operation, including an enum this service's
-/// refusals have never been observed stating and one the model later reorders or extends,
-/// and two enums declared over the same values state one clause instead of claiming each
-/// other's recorded listing.
-fn listed(values: &[String]) -> Vec<String> {
-    let mut listed = values.to_vec();
-    listed.sort_unstable();
-    listed
-}
 
 /// Whether a clause of this violation's class states the value the member held (rule 3).
 ///
@@ -93,34 +76,18 @@ fn states_the_value(kind: &ViolationKind) -> bool {
     )
 }
 
-/// `violation` with the enum ORDER this service lists (rule 4) and nothing else changed.
-fn restated(violation: &Violation) -> Violation {
-    match &violation.kind {
-        ViolationKind::EnumValue(values) => Violation {
-            path: violation.path.clone(),
-            kind: ViolationKind::EnumValue(listed(values)),
-            value: violation.value.clone(),
-            sensitive: violation.sensitive,
-        },
-        _ => violation.clone(),
-    }
-}
-
-/// The clause a violation of a valueless class states: the framework's own with the
+/// The clause a violation of a VALUELESS class states: the framework's own with the
 /// `Value null ` / `Value '<submitted>' ` half reduced to `Value `, so the position and
 /// the requirement stay exactly the framework's. `None` when the class states its value.
-fn valueless_clause(violation: &Violation) -> Option<String> {
+///
+/// The drop itself is the shared one ([`valueless_clause`]), so a clause that states no
+/// value reads alike here and everywhere else it is dropped; only WHICH classes drop it is
+/// chosen here ([`states_the_value`]).
+fn clause_without_the_value(violation: &Violation) -> Option<String> {
     if states_the_value(&violation.kind) {
         return None;
     }
-    let stated = violation.message();
-    let value_half = match violation.value.as_deref() {
-        Some(submitted) => format!("Value '{submitted}' "),
-        // An absent member: the framework writes the literal `null` where a value would go.
-        None => "Value null ".to_string(),
-    };
-    let requirement_half = stated.strip_prefix(&value_half)?;
-    Some(format!("Value {requirement_half}"))
+    valueless_clause(violation)
 }
 
 /// State `refusal` the way this service states it, or `None` to keep the framework's own
@@ -134,13 +101,16 @@ pub fn refusal(refusal: &Refusal) -> Option<Refused> {
         // code and wording.
         return None;
     };
-    let restated: Vec<Violation> = violations.iter().map(restated).collect();
+    // Rule 4: each enum's admitted set re-listed by the shared derivation of that order
+    // ([`in_hashed_enum_order`]) rather than by a second one written here, and every other
+    // violation handed on untouched.
+    let restated: Vec<Violation> = violations.iter().map(in_hashed_enum_order).collect();
     // The envelope and every clause are the framework's; the valueless classes then drop
     // their value half, which the framework has no way to leave out (a clause carrying no
     // value reads `Value null at …`, which is how it states an ABSENT member).
     let mut message = envelope(&restated)?;
     for violation in &restated {
-        if let Some(valueless) = valueless_clause(violation) {
+        if let Some(valueless) = clause_without_the_value(violation) {
             message = message.replace(&violation.message(), &valueless);
         }
     }
@@ -178,31 +148,51 @@ mod tests {
         );
     }
 
-    /// An enum rejection states the admitted set in ascending order, whatever order the
-    /// walk handed it, and does not echo the value it refused.
+    /// An enum rejection states the admitted set in the order the shared derivation lists
+    /// it, whatever order the walk handed it, and does not echo the value it refused.
     #[test]
-    fn an_enum_rejection_states_the_ascending_set_and_no_value() {
+    fn an_enum_rejection_states_the_listed_set_and_no_value() {
         // The rows differ along what the rule generalises over: how many values the enum
-        // declares, the member path (a top-level member and a nested one), and whether the
-        // declared order already is the ascending one.
+        // declares (two, three, four), the member path (a top-level member, one nested in a
+        // structure, one nested in a list inside a structure), and how the stated order
+        // relates to the declared one (reversed, unchanged, permuted). Each expected
+        // listing is this tree's shared derivation over that enum's declared values
+        // (`service_common::validation_message::hashed_enum_order`), not a per-enum row.
         for (case, path, declared, stated) in [
             (
-                "a two-valued enum declared in reverse",
+                "a two-valued enum whose stated order reverses the declared one",
                 "identityType",
                 vec!["EmailAddress", "Domain"],
                 "[Domain, EmailAddress]",
             ),
             (
-                "a nested member's two-valued enum declared in reverse",
+                "a nested member's two-valued enum, stated reversed",
                 "deliveryOptions.tlsPolicy",
                 vec!["Require", "Optional"],
                 "[Optional, Require]",
             ),
             (
-                "a three-valued enum already declared ascending",
+                "a two-valued enum two structures and a list deep, stated reversed",
+                "rule.actions.1.member.lambdaAction.invocationType",
+                vec!["Event", "RequestResponse"],
+                "[RequestResponse, Event]",
+            ),
+            (
+                "a three-valued enum whose stated order is its declared one",
                 "notificationType",
                 vec!["Bounce", "Complaint", "Delivery"],
                 "[Bounce, Complaint, Delivery]",
+            ),
+            (
+                "a four-valued enum stated in neither the declared nor the sorted order",
+                "configurationSetAttributeNames.1.member",
+                vec![
+                    "eventDestinations",
+                    "trackingOptions",
+                    "deliveryOptions",
+                    "reputationOptions",
+                ],
+                "[reputationOptions, trackingOptions, deliveryOptions, eventDestinations]",
             ),
         ] {
             let refused = refusal(&Refusal::Invalid(vec![Violation {
