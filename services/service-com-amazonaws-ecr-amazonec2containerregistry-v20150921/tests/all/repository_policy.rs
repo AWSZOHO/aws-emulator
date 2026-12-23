@@ -167,6 +167,28 @@ fn policy_forms() -> Vec<(&'static str, String)> {
             .to_string(),
         ),
         (
+            // Every value of a `Condition` is the caller's own text: an `aws:sourceArn` that
+            // narrows a service's pull carries a whole ARN, whose resource portion may be a
+            // `<type>:<id>` pair (`function:*`), a `<type>/<id>` pair (`role/…`) or a path
+            // (`/applications/*`) — each of which is stored and reported as submitted.
+            "a condition narrowing the pull by ARNs of each resource form",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Sid": "LambdaECRImageRetrievalPolicy",
+                    "Effect": "Allow",
+                    "Principal": { "Service": "lambda.amazonaws.com" },
+                    "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
+                    "Condition": { "StringLike": { "aws:sourceArn": [
+                        format!("arn:aws:lambda:us-west-2:{REGISTRY_ID}:function:*"),
+                        format!("arn:aws:emr-serverless:us-west-2:{REGISTRY_ID}:/applications/*"),
+                        format!("arn:aws:iam::{REGISTRY_ID}:role/image-publishing/*"),
+                    ] } }
+                }]
+            })
+            .to_string(),
+        ),
+        (
             "NotAction in place of Action",
             json!({
                 "Version": "2012-10-17",
