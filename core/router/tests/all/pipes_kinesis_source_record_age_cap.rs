@@ -71,8 +71,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
 /// The longest cap the member admits (`@range(max: 604800)`), and the shortest the service
 /// accepts: the member's range admits every second from `-1` up, but EventBridge Pipes refuses a
-/// stream source's cap below a minute with a 400 `ValidationException` naming the member, so a
-/// minute is the shortest cap a pipe can be created with over the wire.
+/// stream source's cap below a minute with a 400 `ValidationException` naming the member
+/// ("MaximumRecordAgeInSeconds must be either -1 (forever) or between 60 and 604800
+/// (inclusive)"), so a minute is the shortest cap a pipe can be created with over the wire.
 const LONGEST_CAP: i64 = 604_800;
 /// See [`LONGEST_CAP`].
 const SHORTEST_CAP: i64 = 60;

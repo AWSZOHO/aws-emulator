@@ -194,8 +194,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
 
+        let mut store = state.lock();
         // "Specify a version of the function. This can be $LATEST or a published version
         // number": a runtime management configuration belongs to ONE VERSION of a function,
         // and an alias is a pointer to a version rather than a version itself, so a
