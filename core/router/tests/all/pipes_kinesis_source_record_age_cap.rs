@@ -22,17 +22,22 @@
 //!
 //! The rows differ along what the rule generalises over: the cap the pipe configures (none, the
 //! longest the member admits, the shortest the service accepts, and one in between) and the age
-//! of the record against it — one put BEFORE the pipe was created, which therefore has an age by
-//! the time the pipe polls, and one put while the pipe is already running. Every row configures
-//! a cap the service ACCEPTS, so no row here is past its cap: the shortest cap a pipe can carry
-//! is a minute, and a record a minute old cannot be waited for in a test. The discarding half of
-//! the rule is covered where a record's reported arrival time can be chosen instead of waited
-//! for, over the pipes crate's own Kinesis read
+//! of the record against it — one that arrived longer ago than the cap, one put BEFORE the pipe
+//! was created, and one put while the pipe is already running.
+//!
+//! Every row configures a cap the service ACCEPTS: the shortest cap a pipe can carry is a
+//! minute, and a record a minute old cannot be waited for in a test, so the record a cap puts
+//! past is one whose reported ARRIVAL TIME was set back instead — the same thing the pipes
+//! crate's own Kinesis read chooses directly over its store
 //! (`services/service-com-amazonaws-pipes-pipes/src/state/data_plane/kinesis_source.rs`).
 //!
 //! The member names are the pipes model's own
 //! (`smithy_query(query="shape", shape="PipeSourceKinesisStreamParameters")`), whose
-//! `MaximumRecordAgeInSeconds` is `@range(min: -1, max: 604800)`.
+//! `MaximumRecordAgeInSeconds` is `@range(min: -1, max: 604800)`; the service accepts either
+//! `-1` (forever) or a span of at least 60 seconds inside that range, so a record a cap puts
+//! past has to have arrived more than a minute ago. No test waits a minute: the record's own
+//! arrival instant — what the source reports its age from — is set back in the Kinesis store it
+//! was written to, which is a record that arrived then as far as every reader is concerned.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -72,10 +77,14 @@ const LONGEST_CAP: i64 = 604_800;
 /// See [`LONGEST_CAP`].
 const SHORTEST_CAP: i64 = 60;
 
+/// How much older than its cap the aged row's record is made: the record arrived that long
+/// before the pipe read it, which is what puts it past a [`SHORTEST_CAP`] cap.
+const AGED_BY: Duration = Duration::from_secs(600);
+
 /// Pipes, Kinesis Data Streams and Amazon SQS on ONE engine, exactly as
 /// `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other suite
 /// here.
-fn emulator() -> MultiServiceRouter {
+fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -86,9 +95,9 @@ fn emulator() -> MultiServiceRouter {
         Arc::clone(&engine),
     ));
     router.register_service(
-        service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(engine),
+        service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `service` in [`REGION`], which
@@ -321,6 +330,41 @@ async fn wait_until_running(router: &MultiServiceRouter, case: &str, name: &str)
     }
 }
 
+/// Set a stream and every record it holds back by `by`, so the source reports a record that
+/// arrived that long ago.
+///
+/// `Record$ApproximateArrivalTimestamp` is "the approximate time that the record was inserted
+/// into the stream", which is what a stream source measures a record's age from, and the
+/// service accepts no cap shorter than a minute — so the only way to have a record a cap puts
+/// past, without a test waiting out that minute, is for the record to have arrived earlier. The
+/// instants are moved in the Kinesis store that holds the record, so every reader of it, the
+/// pipe included, sees one record that arrived then. The STREAM is set back with its records
+/// because nothing is retained from before a stream existed (its trim horizon never reaches
+/// past its creation), so a record older than its stream would be a record no read answers.
+fn aged_the_records(engine: &Arc<engine::InMemoryEngine>, case: &str, by: Duration) {
+    let store = service_com_amazonaws_kinesis_kinesis_20131202::state::service_state(&**engine)
+        .unwrap_or_else(|| panic!("case {case:?}: the Kinesis store must be mounted"));
+    let mut held = store.lock();
+    let mut aged = 0_usize;
+    for stream in held.streams.values_mut() {
+        if let Some(earlier) = stream.created_at.checked_sub(by) {
+            stream.created_at = earlier;
+        }
+        for shard in &mut stream.shards {
+            for record in &mut shard.records {
+                if let Some(earlier) = record.arrived_at.checked_sub(by) {
+                    record.arrived_at = earlier;
+                    aged += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        aged > 0,
+        "case {case:?}: expected a stored record to set back, the store holds none"
+    );
+}
+
 /// When the row's record is put, relative to the pipe that reads it.
 #[derive(Clone, Copy)]
 enum PutAt {
@@ -339,6 +383,9 @@ struct Row {
     /// documented default of `-1`, the infinite age.
     cap: Option<i64>,
     put_at: PutAt,
+    /// How much earlier than it was written the record is made to have arrived, `None` for a
+    /// record left at the instant it was put.
+    aged_by: Option<Duration>,
     /// Whether the record reaches the pipe's target.
     delivered: bool,
 }
@@ -354,37 +401,58 @@ async fn a_kinesis_sourced_pipe_discards_the_records_its_maximum_age_puts_past_i
             case: "no-cap-at-all",
             cap: None,
             put_at: PutAt::BeforeThePipe,
+            aged_by: None,
+            delivered: true,
+        },
+        Row {
+            case: "no-cap-at-all-over-a-record-that-arrived-long-ago",
+            cap: None,
+            put_at: PutAt::BeforeThePipe,
+            aged_by: Some(AGED_BY),
             delivered: true,
         },
         Row {
             case: "the-longest-cap-the-member-admits",
             cap: Some(LONGEST_CAP),
             put_at: PutAt::BeforeThePipe,
+            aged_by: Some(AGED_BY),
             delivered: true,
         },
         Row {
-            case: "the-shortest-cap-the-service-admits",
+            case: "the-shortest-cap-the-service-admits-over-a-record-past-it",
             cap: Some(SHORTEST_CAP),
             put_at: PutAt::BeforeThePipe,
+            aged_by: Some(AGED_BY),
+            delivered: false,
+        },
+        Row {
+            case: "a-cap-no-record-is-past",
+            cap: Some(SHORTEST_CAP),
+            put_at: PutAt::BeforeThePipe,
+            aged_by: None,
             delivered: true,
         },
         Row {
             case: "a-cap-over-a-record-that-arrives-while-the-pipe-runs",
             cap: Some(SHORTEST_CAP),
             put_at: PutAt::WhileItRuns,
+            aged_by: None,
             delivered: true,
         },
     ];
 
     for row in rows {
         let case = row.case;
-        let router = emulator();
+        let (router, engine) = emulator();
         let stream_arn = given_stream(&router, case, &format!("{case}-stream")).await;
         let (sink_url, sink_arn) = given_queue(&router, case, &format!("{case}-sink")).await;
         let payload = format!(r#"{{"case":"{case}"}}"#);
 
         if matches!(row.put_at, PutAt::BeforeThePipe) {
             put_record(&router, case, &stream_arn, &payload).await;
+            if let Some(by) = row.aged_by {
+                aged_the_records(&engine, case, by);
+            }
         }
 
         let mut source_parameters = json!({
