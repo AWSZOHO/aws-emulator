@@ -101,7 +101,11 @@ pub(super) fn declared_pattern(member: &Schema) -> Option<&'static str> {
 }
 
 /// The `@length` bounds the model declares on `member`.
-fn declared_length(member: &Schema) -> Option<&LengthTrait> {
+///
+/// Shared with the sibling layer that holds the role ARNs of a connector write to the bounds
+/// their own members declare ([`super::connector_role_arns`]), so the two cannot read a
+/// member's declared bounds differently.
+pub(super) fn declared_length(member: &Schema) -> Option<&LengthTrait> {
     let declared = member.traits()?.get(&LengthTrait::TRAIT_ID)?;
     declared.as_any().downcast_ref::<LengthTrait>()
 }
@@ -114,6 +118,18 @@ fn declared_length(member: &Schema) -> Option<&LengthTrait> {
 /// `service_common::unapplied_patterns::modelled_pattern_admits`), and the one parse of a
 /// caller-supplied resource ARN.
 fn reads_as_a_resource_arn(member: &Schema, value: &str) -> bool {
+    within_the_declared_constraints(member, value) && ::service_common::arn::parse(value).is_some()
+}
+
+/// Whether `value` satisfies the constraints the MODEL declares on `member`: its `@length`
+/// bounds and its `@pattern`, evaluated as every request of this tree is held to them
+/// (`@length` on a string counts CHARACTERS, a `@pattern` is a find —
+/// `service_common::unapplied_patterns::modelled_pattern_admits`).
+///
+/// Shared with the sibling layer that answers the ARN-valued members of its own
+/// ([`super::connector_role_arns`]), so a member's declared constraints are read one way
+/// wherever a request layer of this service holds a value to them.
+pub(super) fn within_the_declared_constraints(member: &Schema, value: &str) -> bool {
     let within_length = declared_length(member).is_none_or(|length| {
         let characters = value.chars().count() as i64;
         length.min.is_none_or(|min| characters >= min)
@@ -123,7 +139,6 @@ fn reads_as_a_resource_arn(member: &Schema, value: &str) -> bool {
         && declared_pattern(member).is_none_or(|pattern| {
             ::service_common::unapplied_patterns::modelled_pattern_admits(pattern, value)
         })
-        && ::service_common::arn::parse(value).is_some()
 }
 
 /// Whether this layer refuses `req`: its body carries a resource ARN this service cannot

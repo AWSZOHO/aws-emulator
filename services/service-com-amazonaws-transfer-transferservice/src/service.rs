@@ -69,6 +69,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 mod clause_order;
+mod connector_role_arns;
 mod error_message_member;
 mod input_schemas;
 mod resource_arn;
@@ -148,7 +149,17 @@ fn arn_constraint_clause(violation: &Violation) -> Option<String> {
             violation.value.as_deref().unwrap_or_default(),
         ));
     }
-    Some(format!("Invalid {member} ARN"))
+    Some(invalid_member_arn(&member))
+}
+
+/// How this service states that the ARN carried on `member` is not one the member can hold:
+/// the member whose ARN was rejected, and nothing of the value that was rejected.
+///
+/// The ONE place that sentence is worded, so the clause a violation the framework's walk found
+/// is stated in and the refusal a request layer of this service decides for itself
+/// ([`connector_role_arns`]) are the same words about the same condition.
+fn invalid_member_arn(member: &str) -> String {
+    format!("Invalid {member} ARN")
 }
 
 /// The refusal for a set of violations that are ALL ARN-pattern violations: one
@@ -404,6 +415,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `unapplied_patterns`).
         if unapplied_patterns::refuses(self.definition(), req) {
             return Some(&unapplied_patterns::UNAPPLIED_PATTERNS as &dyn ErasedOperation);
+        }
+        // A role ARN a connector write carries that is no IAM role ARN: those members are held
+        // to a narrower class than the one this model publishes for them, and the service's own
+        // refusal of a value that class admits carries an error shape of this model — neither
+        // of which the refusal seam behind the walk can state (see `connector_role_arns`).
+        if connector_role_arns::refuses(self.definition(), req) {
+            return Some(&connector_role_arns::INVALID_ROLE_ARNS as &dyn ErasedOperation);
         }
         Some(&error_message_member::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
     }
