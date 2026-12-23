@@ -181,7 +181,13 @@ pub mod export_tasks;
 pub mod export_access;
 pub mod export_objects;
 pub mod export_parquet;
+// WHEN those objects land: the export writes them while it runs, off the response path of the
+// call that accepted it.
+pub mod export_delivery;
 pub use export_access::*;
+pub use export_delivery::{
+    deliver_due_export_objects, drive_due_export_deliveries, ExportDelivery,
+};
 pub use export_objects::*;
 pub mod integrations;
 // What a restore FROM Amazon S3 is accepted against: the engine pair the migration reads,
@@ -784,6 +790,16 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// reports what is here and `CancelExportTask` moves a task that is here, both against
     /// the stored record rather than a canned answer.
     pub export_tasks: BTreeMap<RegionalKey, ExportTaskRecord>,
+    /// The objects each accepted export still OWES its destination bucket, by
+    /// `(region, ExportTaskIdentifier)`, with the instant the export writes them.
+    ///
+    /// "The export process runs in the background", so an accepted export's objects are
+    /// written while it runs rather than by the call that accepted it: they wait here until
+    /// the write falls due, and an export that is stopped before then has its delivery
+    /// dropped, leaving the destination as it found it ([`export_delivery`]). At most one
+    /// entry per export task, so this Region's export-task quota
+    /// ([`EXPORT_TASK_QUOTA_PER_REGION`]) bounds what can be owed at once.
+    pub export_object_deliveries: BTreeMap<RegionalKey, ExportDelivery>,
     /// The account's CA certificate OVERRIDE, by region: the `CertificateIdentifier`
     /// `ModifyCertificates` pinned as the certificate new DB instances are created with,
     /// for the regions where one is set.
