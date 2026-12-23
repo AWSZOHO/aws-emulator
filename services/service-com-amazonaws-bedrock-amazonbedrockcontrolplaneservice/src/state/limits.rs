@@ -1370,6 +1370,54 @@ pub const PROJECT_DATA_RETENTION_MODE_INHERIT: &str = "inherit";
 /// identifier answers with this one value rather than wording the miss itself.
 pub const PROJECT_NOT_FOUND: &str = "The requested project was not found.";
 
+/// What `UpdateProject` answers as its `ValidationException` message when the request sets
+/// `dataRetention` BESIDE `name`.
+///
+/// RECORDED behaviour, and the rule the member itself states: "The project's new
+/// data-retention mode. Must be set on its own"
+/// (`smithy_query(query="doc",shape="UpdateProjectRequest",member="dataRetention")`), the
+/// other half of which is `name`'s "Specify this field only when dataRetention is omitted".
+/// Amazon Bedrock words the refusal around the member that must stand alone and carries
+/// nothing else of the request.
+pub const PROJECT_UPDATE_RETENTION_NOT_ALONE: &str = "'dataRetention' must be set on its own";
+
+/// What `UpdateProject` answers as its `ValidationException` message when the request sets
+/// NEITHER mutable field.
+///
+/// The other side of [`PROJECT_UPDATE_RETENTION_NOT_ALONE`]: the operation documents
+/// "exactly one of name or dataRetention must be set"
+/// (`smithy_query(query="operation",operation="UpdateProject")`), so a request naming no
+/// field at all is refused naming the two it could have carried, worded the way this service
+/// words the member that must stand alone — the member names quoted, and nothing of the
+/// request beside them.
+pub const PROJECT_UPDATE_NO_FIELD: &str = "Either 'name' or 'dataRetention' must be set";
+
+/// What an update of the account's DEFAULT project is refused with.
+///
+/// `UpdateProject` documents it: "The default project and archived projects cannot be
+/// updated" (`smithy_query(query="operation",operation="UpdateProject")`). The project every
+/// account holds without having created it is not a project this call will mutate, which is
+/// a request to fix rather than a state to wait out — so a `ValidationException` carrying the
+/// documented rule and nothing of the request.
+pub const DEFAULT_PROJECT_NOT_UPDATABLE: &str = "The default project cannot be updated.";
+
+/// What an update of a project that has been ARCHIVED is refused with.
+///
+/// RECORDED behaviour, and the state `ProjectStatus` describes: an `archived` project
+/// "rejects new inference requests and mutations" and "archive is the terminal state"
+/// (`smithy_query(query="shape",shape="ProjectStatus")`). Amazon Bedrock reports it as the
+/// request being one it will not take on that project — a `ValidationException`, the class
+/// it refuses the other halves of this operation's own rule with — and the sentence carries
+/// nothing of the request: no identifier, no account, no region.
+pub const ARCHIVED_PROJECT_NOT_UPDATABLE: &str = "cannot update an archived project";
+
+/// What an archive of the account's DEFAULT project is refused with.
+///
+/// `ArchiveProject` documents it: "The default project cannot be archived"
+/// (`smithy_query(query="operation",operation="ArchiveProject")`) — the same class of refusal
+/// as [`DEFAULT_PROJECT_NOT_UPDATABLE`], worded for the call that reported it.
+pub const DEFAULT_PROJECT_NOT_ARCHIVABLE: &str = "The default project cannot be archived.";
+
 /// The most projects this account may hold at once, past which a create is refused with
 /// the `ServiceQuotaExceededException` the operation models.
 ///
