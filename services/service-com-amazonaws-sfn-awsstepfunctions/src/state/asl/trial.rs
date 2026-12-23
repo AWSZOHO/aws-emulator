@@ -283,6 +283,8 @@ pub fn test_state(test: &StateTest<'_>) -> Trial {
         skipping_entry: false,
         // Read off the entry of the state being run ([`super::Interpreter::step`]).
         entered_at: super::FIRST_EVENT_ID,
+        // And written by the state whose own `Catch` takes its failure over.
+        caught_fault: None,
         // The trial of a single state starts no call of its own beside another's
         // ([`super::map_items`]).
         started: None,

@@ -4221,6 +4221,17 @@ struct Interpreter<'tasks> {
     /// execution and by the handler that caught it is told the same bytes. Written by
     /// [`Interpreter::step`] before the state is run.
     entered_at: i64,
+    /// The failure of the state being run that its OWN `Catch` took over, for the state
+    /// whose turn therefore ends in a transition rather than in that failure.
+    ///
+    /// An expression of a state that could not be evaluated is recorded where it failed
+    /// whether or not a handler answers for it ([`Interpreter::push_evaluation_failure`]):
+    /// the event says which field of which state could not be evaluated, which is as true
+    /// of a failure a catcher went on to take over. It is written by
+    /// [`Interpreter::catch_or_fail`] and taken by the state's own
+    /// [`Interpreter::step`], which is where the place that event belongs in this state's
+    /// own events is known.
+    caught_fault: Option<Box<Fault>>,
     /// The integration call the concurrent unit being walked has already STARTED and is
     /// waiting for, for the one kind of unit that starts one: an item of a `Map` state
     /// whose items run together ([`map_items`]). Swapped in while that item's own turn

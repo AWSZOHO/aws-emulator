@@ -42,7 +42,7 @@ use std::time::Instant;
 
 use ::jsonata_rs::{ArrayFlags, Error, FunctionContext, Result, Value};
 
-use super::library::{argument, walked, MAX_WALKED_VALUES};
+use super::library::{answered, argument, walked, MAX_WALKED_VALUES};
 use super::signature::{validated, written, Param, NUMBER, PATTERN, STRING, STRING_OR_PATTERN};
 
 /// The steps ONE match attempt of a caller-written pattern may take.
@@ -329,6 +329,9 @@ fn replaced<'a>(
     limit: Option<usize>,
 ) -> Result<&'a Value<'a>> {
     let mut built = String::new();
+    // What the deferrals this reading forces are charged to, which is what bounds a chain
+    // of them ([`super::library::answered`]).
+    let mut left = MAX_WALKED_VALUES;
     // What this call may still build, charged BEFORE each piece is written: every append is
     // sized by the subject or by the replacement the expression wrote, so the clamp has to
     // precede the allocation rather than report it afterwards.
@@ -347,12 +350,12 @@ fn replaced<'a>(
         built_within(&mut built, between, &mut allowance)?;
         if replacement.is_function() {
             let occurrence = occurrence(context, text, &captured, &mut units);
-            let answered = context.evaluate_function(replacement, &[occurrence])?;
-            if !answered.is_string() {
+            let computed = answered(context, replacement, &[occurrence], &mut left)?;
+            if !computed.is_string() {
                 super::worded(NON_STRING_REPLACEMENT.to_string());
                 return Err(refused(context, name, REPLACEMENT + 1));
             }
-            built_within(&mut built, answered.as_str().as_ref(), &mut allowance)?;
+            built_within(&mut built, computed.as_str().as_ref(), &mut allowance)?;
         } else if replacement.is_string() {
             substituted(
                 &mut built,

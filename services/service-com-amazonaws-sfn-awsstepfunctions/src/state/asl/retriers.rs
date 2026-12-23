@@ -357,6 +357,14 @@ pub(crate) fn errors_match_any(entry: &Map<String, Value>, errors: &[&str]) -> b
 /// service's error itself. The closure of a task's own clock is the one thing it does not
 /// take over, under EITHER of the names the language states for that closure
 /// ([`task_closure_errors`]): a heartbeat window that lapsed is a `States.Timeout` too.
+///
+/// RECORDED: [`QUERY_EVALUATION_ERROR`] is the other name that wildcard does not reach.
+/// An expression of a state that could not be evaluated is the INTERPRETER failing to
+/// build the state's own data rather than a task's work reporting an error — no task ran
+/// for it, and a state that carries no task at all raises it — so only an entry naming
+/// that error itself, or the `States.ALL` wildcard, takes it over, wherever it was raised:
+/// the state's own field, the `ItemSelector` a `Map` projects its items through, or a
+/// field of an iteration inside it.
 pub(super) fn errors_match(entry: &Map<String, Value>, error: &str) -> bool {
     if error == RUNTIME_ERROR
         || error == DATA_LIMIT_ERROR
@@ -365,12 +373,13 @@ pub(super) fn errors_match(entry: &Map<String, Value>, error: &str) -> bool {
         return false;
     }
     let timeout = error == TIMEOUT_ERROR || error == HEARTBEAT_TIMEOUT_ERROR;
+    let task_wildcard = !timeout && error != QUERY_EVALUATION_ERROR;
     entry
         .get("ErrorEquals")
         .and_then(Value::as_array)
         .is_some_and(|names| {
             names.iter().filter_map(Value::as_str).any(|name| {
-                name == error || name == ALL_ERRORS || (name == TASK_FAILED_ERROR && !timeout)
+                name == error || name == ALL_ERRORS || (name == TASK_FAILED_ERROR && task_wildcard)
             })
         })
 }

@@ -302,7 +302,7 @@ async fn a_call_a_signature_does_not_admit_fails_with_the_languages_own_account(
             "a single-argument sort over values it does not order",
             "$sort([1, 'a'])",
             "D3070: The single argument form of the sort function can only be applied to an \
-             array of strings or an array of numbers. Use the second argument to specify a \
+             array of strings or an array of numbers.  Use the second argument to specify a \
              comparison function",
         ),
     ];

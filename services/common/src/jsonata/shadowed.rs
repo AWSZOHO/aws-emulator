@@ -46,7 +46,7 @@ use std::time::SystemTime;
 
 use ::jsonata_rs::{ArrayFlags, Error, FunctionContext, JsonAta, Result, Value};
 
-use super::library::{argument, truthy, walked, MAX_WALKED_VALUES};
+use super::library::{answered, argument, truthy, walked, MAX_WALKED_VALUES};
 use super::patterns::PATTERN_FUNCTIONS;
 use super::signature::{
     validated, written, Param, ANY, ARRAY, BOOLEAN, FUNCTION, JSON, NUMBER,
@@ -66,6 +66,8 @@ pub(super) fn bind(parsed: &JsonAta<'_>) {
     parsed.register_function(BOUND_STRING, 2, string_of);
     parsed.register_function(BOUND_SUBSTRING, 3, substring);
     parsed.register_function(BOUND_DISTINCT, 1, distinct);
+    parsed.register_function(BOUND_MERGE, 1, merge);
+    parsed.register_function(BOUND_KEYS, 1, keys);
     // One MORE argument than the signature declares a parameter for, because the engine
     // refuses a call past the arity a function is registered with before the function
     // itself reads it: a call handing one argument too many is refused HERE, at the
@@ -197,6 +199,8 @@ const SHADOWED: &[(&str, &str)] = &[
     ("count", BOUND_COUNT),
     ("exists", BOUND_EXISTS),
     ("distinct", BOUND_DISTINCT),
+    ("merge", BOUND_MERGE),
+    ("keys", BOUND_KEYS),
 ];
 
 /// Each function whose binding in this engine is reached THROUGH a reading of the call in
@@ -265,6 +269,8 @@ const BOUND_SUBSTRING: &str = "rbSub";
 const BOUND_COUNT: &str = "rbCnt";
 const BOUND_EXISTS: &str = "rbExs";
 const BOUND_DISTINCT: &str = "rbDst";
+const BOUND_MERGE: &str = "rbMrg";
+const BOUND_KEYS: &str = "rbKys";
 const BOUND_GUARD: &str = "rbRead";
 const BOUND_PATTERN: &str = "rbPat";
 const BOUND_TO_MILLIS: &str = "rbMls";
@@ -590,8 +596,8 @@ fn after<'a>(
     left: &mut usize,
 ) -> Result<bool> {
     if let Some(comparator) = comparator {
-        let answered = context.evaluate_function(comparator, &[first, second])?;
-        return truthy(answered, left);
+        let decided = answered(context, comparator, &[first, second], left)?;
+        return truthy(decided, left);
     }
     if first.is_number() && second.is_number() {
         return Ok(first.as_f64() > second.as_f64());
@@ -608,8 +614,12 @@ fn after<'a>(
 }
 
 /// What the language refuses a single-argument sort over values it does not order with.
+///
+/// RECORDED text, including the TWO spaces between the sentence that states the forms the
+/// single-argument sort takes and the one that names the way out of it: the spacing is
+/// fixed text of the message, which a client matching it reads as written.
 const UNORDERED: &str = "D3070: The single argument form of the sort function can only be \
-                        applied to an array of strings or an array of numbers. Use the \
+                        applied to an array of strings or an array of numbers.  Use the \
                         second argument to specify a comparison function";
 
 /// `text` as the UTF-16 code units it is written in, which is the sequence the language
@@ -638,6 +648,19 @@ fn reduce<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Resul
         return Ok(value);
     }
     let reducer = argument(&handed, 1);
+    // "The function must accept at least two arguments": a fold applies its function as an
+    // infix operator between an accumulator and a value, so a function with no place for
+    // one of the two computes no fold at all — which the language refuses the call for
+    // rather than folding with the argument it has ([`super::worded`], for a code the
+    // engine's error type has no variant of).
+    if reducer.arity() < REDUCER_ARGUMENTS {
+        super::worded(SHORT_REDUCER.to_string());
+        return Err(Error::T0410ArgumentNotValid(
+            context.char_index,
+            REDUCER_ARGUMENT,
+            REDUCE_NAME.to_string(),
+        ));
+    }
     let initial = handed.get(2).copied().unwrap_or_else(Value::undefined);
     let members: Vec<&'a Value<'a>> = match value.is_array() {
         true => value.members().collect(),
@@ -663,9 +686,130 @@ fn reduce<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Resul
         if reducer.arity() >= 4 {
             applied.push(value);
         }
-        folded = context.evaluate_function(reducer, &applied)?;
+        folded = answered(&context, reducer, &applied, &mut left)?;
     }
     Ok(folded)
+}
+
+/// The fewest arguments the function a fold is given may take: the accumulator and the
+/// value being folded into it.
+const REDUCER_ARGUMENTS: usize = 2;
+
+/// Which argument of `$reduce` that function is: "$reduce(array, function [, init])".
+const REDUCER_ARGUMENT: usize = 2;
+
+/// What the language refuses a fold whose function takes fewer arguments than it applies
+/// with.
+const SHORT_REDUCER: &str = "D3050: The second argument of reduce function must be a \
+                            function with at least two arguments";
+
+/// `$merge(array)`: "Merges an array of objects into a single object containing all the
+/// key/value pairs from each of the objects in the input array. If an input object
+/// contains the same key as another input object, the value from the latter object will
+/// prevail."
+///
+/// The parameter is an array of OBJECTS, and the language reads a call handing a single
+/// object as the one-member array of it — so a merge of one object is that object's own
+/// pairs, while a value of any other kind, and an array holding one, is a call the
+/// parameter's own type does not admit and is refused under the language's account of an
+/// argument that is not the array of values a parameter takes.
+fn merge<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
+    let Some(handed) = validated(MERGE_NAME, MERGE_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
+    let value = argument(&handed, 0);
+    if value.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    let parts: Vec<&'a Value<'a>> = match value.is_array() {
+        true => value.members().collect(),
+        false => vec![value],
+    };
+    let mut left = MAX_WALKED_VALUES;
+    let merged = Value::object(context.arena);
+    for part in parts {
+        walked(&mut left)?;
+        if !part.is_object() {
+            return Err(Error::T0412ArgumentMustBeArrayOfType(
+                context.char_index,
+                MERGED_ARGUMENT,
+                MERGE_NAME.to_string(),
+                OBJECT_NAME.to_string(),
+            ));
+        }
+        // "the value from the latter object will prevail": the pairs are taken in the
+        // order the array holds its objects, each overwriting a key an earlier one wrote.
+        for (name, member) in ordered_members(part) {
+            walked(&mut left)?;
+            merged.insert(name, member);
+        }
+    }
+    Ok(merged)
+}
+
+/// Which argument of `$merge` the array of objects is.
+const MERGED_ARGUMENT: usize = 1;
+
+/// The kind of value `$merge`'s array holds, as the language names one.
+const OBJECT_NAME: &str = "object";
+
+/// `$keys(object)`: "Returns an array containing the keys in the object. If the argument
+/// is an array of objects, then the array returned contains a de-duplicated list of all
+/// the keys in all of the objects."
+///
+/// An ARRAY is read as that list of objects whatever else it holds: the keys of each
+/// member are gathered, and a member that carries none — a string, a number, a boolean,
+/// an empty object — contributes none rather than ending the reading, so a heterogeneous
+/// array answers the keys the objects among its members carry. A value that is no object
+/// and no array carries no keys either, and a reading that gathered none produces NOTHING,
+/// which is what the language answers rather than an empty array.
+///
+/// The keys come out in the order they were first seen — the members of each object in the
+/// order the document it was read from writes them ([`ordered_members`]) — and a key two of
+/// them carry is answered once.
+fn keys<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
+    let Some(handed) = validated(KEYS_NAME, KEYS_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
+    let value = argument(&handed, 0);
+    let mut left = MAX_WALKED_VALUES;
+    let mut names: Vec<&'a str> = Vec::new();
+    // Which names have already been gathered, as a SET: a key is answered once, and the
+    // names are a caller's own, so asking whether one was seen may not cost a scan of the
+    // ones before it — the same reading `distinct` is written against.
+    let mut seen: ::std::collections::HashSet<&'a str> = ::std::collections::HashSet::new();
+    // ITERATIVE over an explicit queue, as every walk of this seam over a caller's value
+    // is: an array may hold arrays, and the engine's values form a DAG, so the walk is
+    // charged for every value it queues as well as for every one it visits.
+    let mut pending: ::std::collections::VecDeque<&'a Value<'a>> =
+        ::std::collections::VecDeque::new();
+    pending.push_back(value);
+    while let Some(value) = pending.pop_front() {
+        walked(&mut left)?;
+        if value.is_array() {
+            for member in value.members().collect::<Vec<_>>().into_iter().rev() {
+                walked(&mut left)?;
+                pending.push_front(member);
+            }
+            continue;
+        }
+        if value.is_object() {
+            for (name, _) in ordered_members(value) {
+                walked(&mut left)?;
+                if seen.insert(name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    if names.is_empty() {
+        return Ok(Value::undefined());
+    }
+    let gathered = Value::array(context.arena, ArrayFlags::SEQUENCE);
+    for name in names {
+        gathered.push(Value::string(context.arena, name));
+    }
+    Ok(gathered)
 }
 
 /// `$uppercase(str)`: "Returns a string with all the characters of str converted to
@@ -1389,6 +1533,8 @@ const SUBSTRING_NAME: &str = "substring";
 const COUNT_NAME: &str = "count";
 const EXISTS_NAME: &str = "exists";
 const DISTINCT_NAME: &str = "distinct";
+const MERGE_NAME: &str = "merge";
+const KEYS_NAME: &str = "keys";
 const TO_MILLIS_NAME: &str = "toMillis";
 pub(super) const NOW_NAME: &str = "now";
 pub(super) const MILLIS_NAME: &str = "millis";
@@ -1416,6 +1562,13 @@ const SUBSTRING_SIGNATURE: &[Param] = &[
 const COUNT_SIGNATURE: &[Param] = &[Param::required(ARRAY)];
 const EXISTS_SIGNATURE: &[Param] = &[Param::required(ANY)];
 const DISTINCT_SIGNATURE: &[Param] = &[Param::required(ARRAY)];
+/// `$merge(array)`: the array of objects, which the language reads a single object as
+/// one of — the members it may hold are held to being objects by the function itself,
+/// since the kinds alone do not say what an array carries.
+const MERGE_SIGNATURE: &[Param] = &[Param::required(ARRAY)];
+/// `$keys(object)`: a parameter of any kind, which an expression may leave to its context
+/// item.
+const KEYS_SIGNATURE: &[Param] = &[Param::from_context(ANY)];
 
 /// `$toMillis(timestamp [, picture])`: the timestamp, and the picture its format is
 /// described by.

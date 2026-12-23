@@ -385,6 +385,8 @@ pub(super) fn interpret(
         skipping_entry: false,
         // Read off the entry of the state being run ([`Interpreter::step`]).
         entered_at: FIRST_EVENT_ID,
+        // And written by the state whose own `Catch` takes its failure over.
+        caught_fault: None,
         // Nothing has been started or unwound where a walk begins ([`map_items`]).
         started: None,
         probing: None,

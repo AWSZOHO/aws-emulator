@@ -258,7 +258,7 @@ fn sift<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<
             2 => vec![member, named],
             _ => vec![member, named, value],
         };
-        if truthy(context.evaluate_function(predicate, &applied)?, &mut left)? {
+        if truthy(answered(&context, predicate, &applied, &mut left)?, &mut left)? {
             sifted.insert(key, member);
             kept += 1;
         }
@@ -786,6 +786,34 @@ pub(super) fn truthy<'a>(value: &'a Value<'a>, left: &mut usize) -> Result<bool>
         }
     }
     Ok(false)
+}
+
+/// The value applying the caller's own function `function` to `args` COMPUTED.
+///
+/// This engine answers an application whose body ends in a CALL with that call deferred —
+/// a function of no arguments standing for the application still to be made, which is how
+/// a tail call is optimised — from the second application of one function onward. A
+/// reading that took that answer as the value would read a function where the expression
+/// computed a document: the language defines the application as the value its body's own
+/// last call produces, so the deferral is FORCED here, in the one place this seam applies
+/// a caller's function.
+///
+/// Only a deferral is forced: a function of no arguments is what one is, and a function
+/// the body really answered with carries the parameters it was written with. Each forcing
+/// is charged to `left`, as every other step this seam takes over a caller's own value is,
+/// so a chain of deferrals is bounded by the budget of the call that asked for it.
+pub(super) fn answered<'a>(
+    context: &FunctionContext<'a, '_>,
+    function: &'a Value<'a>,
+    args: &[&'a Value<'a>],
+    left: &mut usize,
+) -> Result<&'a Value<'a>> {
+    let mut answer = context.evaluate_function(function, args)?;
+    while answer.is_function() && answer.arity() == 0 {
+        walked(left)?;
+        answer = context.evaluate_function(answer, &[])?;
+    }
+    Ok(answer)
 }
 
 /// Charge ONE value to a walk's budget, or report the walk as asking for more than one

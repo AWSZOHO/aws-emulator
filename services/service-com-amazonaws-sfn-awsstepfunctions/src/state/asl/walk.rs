@@ -501,12 +501,28 @@ impl Interpreter<'_> {
         // ([`super::super::jsonata::take_failed_field`]), so this state starts with
         // none.
         super::super::jsonata::clear_failed_field();
+        // Nor a failure another state's own `Catch` took over ([`Interpreter::caught_fault`]).
+        self.caught_fault = None;
         let ran = self.run_state(name, state, raw, at, scope, entered);
         // Whatever this state's turn reached, the entry it was not to record is behind
         // it: the next state the walk enters records its own.
         self.skipping_entry = false;
         match ran {
-            Ok(step) => Ok(step),
+            Ok(step) => {
+                // A failure of this state's own expressions its `Catch` took over is
+                // recorded where it happened all the same: the event says which field of
+                // which state could not be evaluated, which a handler answering for it
+                // does not change ([`Interpreter::caught_fault`]).
+                if let Some(caught) = self.caught_fault.take() {
+                    let own_document = caught
+                        .failure
+                        .cause
+                        .as_deref()
+                        .is_some_and(is_unnamed_producer);
+                    self.push_evaluation_failure(name, state, &caught, from, own_document);
+                }
+                Ok(step)
+            }
             Err(fault) => {
                 // Whether the document that outgrew what a state may carry is THIS
                 // state's own: the quota sentence names no producer until the state that
@@ -4115,6 +4131,11 @@ impl Interpreter<'_> {
             // over the ERROR OUTPUT the catcher was handed, since that is the document
             // its own members read.
             let error_output = failure.payload();
+            // The failure this state's own expressions raised is recorded where it
+            // happened, whether or not this catcher answers for it: the state's own turn
+            // is what knows where that event belongs among its events, so the fault is
+            // left for it ([`Interpreter::caught_fault`]).
+            self.caught_fault = Some(Box::new(failure.clone().at(at)));
             let value = match language {
                 JSONATA => self
                     .jsonata_output(catcher, effective, None, Some(&error_output), context)

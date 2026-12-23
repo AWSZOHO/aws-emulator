@@ -981,14 +981,56 @@ fn thrown_account(why: &::jsonata_rs::Error) -> String {
         );
     }
     let rendered = language_numbers(&why.to_string().replace('`', "\""));
-    let Some((code, message)) = rendered.split_once(": ") else {
-        return rendered;
-    };
-    match code.split_once(" @ ") {
-        Some((code, _offset)) => format!("{code}: {message}"),
+    match coded(&rendered) {
+        Some((code, message)) => format!("{code}: {message}"),
         None => rendered,
     }
 }
+
+/// The error CODE and the MESSAGE of the engine's own rendering `rendered`, or `None` for
+/// a rendering that opens with no code of the language at all.
+///
+/// The language states one of its failures as the code, a colon and the message for that
+/// code; this engine writes the code, then a separator of its own, and then either the
+/// offset into the expression text it stopped at followed by the message, or — for a
+/// failure whose message is a TEXT rather than a template, which is what the language's
+/// deliberate failures carry ("the message given to `$error`", "the message of a failed
+/// assertion") — the message alone. Both are the one sentence, so both are read here and
+/// written as the language writes it.
+///
+/// The message is taken WHOLE: it is a caller's own text as readily as a template of the
+/// language's, so anything this reading looks for — a colon, a separator, a run of digits
+/// — may be spelled inside it, and only an offset written where the rendering writes one
+/// is dropped.
+fn coded(rendered: &str) -> Option<(&str, &str)> {
+    let (code, rest) = rendered.split_once(ENGINE_SEPARATOR)?;
+    let mut written = code.chars();
+    let names_a_code = code.len() == CODE_BYTES
+        && written
+            .next()
+            .is_some_and(|class| class.is_ascii_uppercase())
+        && written.all(|digit| digit.is_ascii_digit());
+    if !names_a_code {
+        return None;
+    }
+    let message = match rest.split_once(": ") {
+        Some((offset, message))
+            if !offset.is_empty() && offset.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            message
+        }
+        _ => rest,
+    };
+    Some((code, message))
+}
+
+/// What this engine writes between the code of a failure and what follows it, where the
+/// language writes a colon.
+const ENGINE_SEPARATOR: &str = " @ ";
+
+/// How the codes of the language are written: the letter naming the class of failure, and
+/// four digits.
+const CODE_BYTES: usize = 5;
 
 /// The account a REPLACEMENT or a READING worded for a failure the language carries
 /// under a code the engine's error type has no variant of — its own refusal of a
@@ -2052,7 +2094,7 @@ mod tests {
                 "a single-argument sort over values it does not order",
                 r#"$sort([1, "a"])"#,
                 "D3070: The single argument form of the sort function can only be applied to an \
-                 array of strings or an array of numbers. Use the second argument to specify a \
+                 array of strings or an array of numbers.  Use the second argument to specify a \
                  comparison function",
             ),
             (
@@ -2433,6 +2475,360 @@ mod tests {
                 value, &produced,
                 "case {case:?}: expected {produced} from {text:?}, got {value}"
             );
+        }
+    }
+
+    /// A failure the language words with a MESSAGE rather than with a template of its own
+    /// is reported as the language words every failure: the code, a colon and that
+    /// message, whatever the message says.
+    ///
+    /// The engine writes its own separator between the code and what follows it, and for
+    /// these failures writes no offset at all, so the reading has to word them from the
+    /// parts rather than from the sentence's own punctuation. Rows vary along what the
+    /// message is and who wrote it: a text a caller supplied, one that spells the
+    /// punctuation this reading looks for, the language's own default for a call that
+    /// supplied none, and — as the control — the two shapes the engine DOES write an
+    /// offset in front of.
+    #[test]
+    fn a_failure_worded_with_a_message_is_reported_as_the_language_words_it() {
+        // (case, the expression, the account the refusal carries)
+        let cases: [(&str, &str, &str); 6] = [
+            (
+                "an assertion a caller worded",
+                "$assert($.qty > 0, 'quantity must be positive')",
+                "D3141: quantity must be positive",
+            ),
+            (
+                "an assertion whose message spells a colon",
+                "$assert($.qty > 0, 'quantity: must be positive')",
+                "D3141: quantity: must be positive",
+            ),
+            (
+                "an assertion the call worded nothing for",
+                "$assert($.qty > 0)",
+                "D3141: $assert() statement failed",
+            ),
+            (
+                "a failure a caller raised deliberately",
+                "$error('ledger totals disagree')",
+                "D3137: ledger totals disagree",
+            ),
+            (
+                // The control: a failure the engine writes the offset into the expression
+                // text in front of, which is no part of the language's own sentence.
+                "a cast of a text no notation spells",
+                "$number('0b123')",
+                "D3030: Unable to cast value to a number: \"0b123\"",
+            ),
+            (
+                "a call the signature does not admit",
+                "$uppercase(7)",
+                "T0410: Argument 1 of function \"uppercase\" does not match function signature",
+            ),
+        ];
+        let input = json!({ "qty": -1 });
+        for (case, text, expected) in cases {
+            let answered = over(text, &input);
+            let Some(Refused::Threw(account)) = answered.as_ref().err() else {
+                panic!("case {case:?}: expected a thrown refusal, got {answered:?}");
+            };
+            assert_eq!(
+                account, expected,
+                "case {case:?}: expected the account {expected:?}, got {account:?}"
+            );
+        }
+    }
+
+    /// The value an application of a CALLER's own function answers is the value that
+    /// application computed, wherever this seam applies one.
+    ///
+    /// The engine defers an application whose body ends in a call of a function — handing
+    /// back the application still to be made rather than the value — from the second
+    /// application of one function onward, so a reading that took the answer as it stands
+    /// would read a function where the expression computed a document. Rows vary along the
+    /// function the application belongs to (a fold's reducer, a sort's comparator, a
+    /// sift's predicate, a replacement), and each row's body IS such a call, with the same
+    /// computation written as an operator as its control.
+    #[test]
+    fn an_application_of_a_callers_function_answers_what_it_computed() {
+        // (case, the expression, the value it must produce)
+        let cases: [(&str, &str, Value); 8] = [
+            (
+                "a fold whose reducer calls the library",
+                "$reduce([{'k':'a','v':1}, {'k':'b','v':2}], function($acc, $p) \
+                 { $merge([$acc, {$p.k: $p.v}]) }, {})",
+                json!({ "a": 1, "b": 2 }),
+            ),
+            (
+                "a fold whose reducer is an operator",
+                "$reduce([1, 2, 3], function($acc, $n) { $acc + $n }, 0)",
+                json!(6),
+            ),
+            (
+                "a fold that carries a classification",
+                "$reduce([1, 2, 3], function($acc, $n) { $type($acc) }, 'seed')",
+                json!("string"),
+            ),
+            (
+                "a sort whose comparator calls the library",
+                "$sort([3, 1, 2, 5, 4], function($a, $b) { $boolean($a > $b) })",
+                json!([1, 2, 3, 4, 5]),
+            ),
+            (
+                "a sort whose comparator is an operator",
+                "$sort([3, 1, 2, 5, 4], function($a, $b) { $a > $b })",
+                json!([1, 2, 3, 4, 5]),
+            ),
+            (
+                "a sift whose predicate calls the library",
+                "$sift({'a': 1, 'b': 2, 'c': 3}, function($v) { $boolean($v > 1) })",
+                json!({ "b": 2, "c": 3 }),
+            ),
+            (
+                "a sift whose predicate is an operator",
+                "$sift({'a': 1, 'b': 2, 'c': 3}, function($v) { $v > 1 })",
+                json!({ "b": 2, "c": 3 }),
+            ),
+            (
+                "a replacement that calls the library per occurrence",
+                "$replace('abc', /[abc]/, function($m) { $uppercase($m.match) })",
+                json!("ABC"),
+            ),
+        ];
+        let input = json!({});
+        for (case, text, expected) in cases {
+            let answered = over(text, &input);
+            let Ok(Some((value, _))) = answered.as_ref() else {
+                panic!("case {case:?}: expected {expected} from {text:?}, got {answered:?}");
+            };
+            assert_eq!(
+                value, &expected,
+                "case {case:?}: expected {expected} from {text:?}, got {value}"
+            );
+        }
+    }
+
+    /// `$merge` reads an ARRAY OF OBJECTS — the single object a call hands it included,
+    /// which the language reads as the one-member array of it — and a later object's value
+    /// prevails over an earlier one's for a key they share. Every other shape is the
+    /// argument not being the array of values the parameter takes.
+    ///
+    /// Rows vary along what the call hands it: objects that share a key and objects that
+    /// do not, a single object, an empty array, no value at all, and the two shapes the
+    /// parameter does not take — a value of another kind, and an array one of whose
+    /// members is of another kind.
+    #[test]
+    fn merge_reads_an_array_of_objects_and_refuses_every_other_shape() {
+        /// What one expression of the table comes to: the value it produces — `None` for
+        /// one that produces no value at all — or the account it is refused with.
+        type Produced = Result<Option<Value>, &'static str>;
+        // (case, the expression, what it comes to)
+        let cases: [(&str, &str, Produced); 8] = [
+            (
+                "objects with keys of their own",
+                "$merge([{'a': 1}, {'b': 2}])",
+                Ok(Some(json!({ "a": 1, "b": 2 }))),
+            ),
+            (
+                "a key two of them carry, where the later object prevails",
+                "$merge([{'a': 1, 'b': 1}, {'a': 2}])",
+                Ok(Some(json!({ "a": 2, "b": 1 }))),
+            ),
+            (
+                "a single object, read as the one-member array of it",
+                "$merge({'a': 1})",
+                Ok(Some(json!({ "a": 1 }))),
+            ),
+            (
+                "an array holding an empty object",
+                "$merge([{}, {'k': 1}])",
+                Ok(Some(json!({ "k": 1 }))),
+            ),
+            ("no objects at all", "$merge([])", Ok(Some(json!({})))),
+            ("a value that is not there", "$merge($absent)", Ok(None)),
+            (
+                "a value of another kind",
+                "$merge('abc')",
+                Err("T0412: Argument 1 of function \"merge\" must be an array of \"objects\""),
+            ),
+            (
+                "an array one of whose members is of another kind",
+                "$merge([{'a': 1}, 2])",
+                Err("T0412: Argument 1 of function \"merge\" must be an array of \"objects\""),
+            ),
+        ];
+        let input = json!({});
+        for (case, text, expected) in cases {
+            let answered = over(text, &input);
+            match (&expected, &answered) {
+                (Ok(Some(wanted)), Ok(Some((value, _)))) => assert_eq!(
+                    value, wanted,
+                    "case {case:?}: expected {wanted} from {text:?}, got {value}"
+                ),
+                (Ok(None), Ok(None)) => {}
+                (Err(account), Err(Refused::Threw(thrown))) => assert_eq!(
+                    thrown, account,
+                    "case {case:?}: expected the account {account:?}, got {thrown:?}"
+                ),
+                _ => panic!("case {case:?}: expected {expected:?} from {text:?}, got {answered:?}"),
+            }
+        }
+    }
+
+    /// `$keys` gathers the key names of the OBJECTS a value holds: an object's own names,
+    /// and for an array the names of every object among its members, each once and in the
+    /// order they were first seen. A value that carries no names at all produces NOTHING.
+    ///
+    /// Rows vary along what the value is: one object, an array of objects, an array
+    /// holding one object among values of other kinds, an array of none, a nested array, a
+    /// value of a kind that carries no names, and a key two objects share.
+    #[test]
+    fn keys_gathers_the_names_the_objects_a_value_holds_carry() {
+        // (case, the expression, what it comes to — `None` for nothing at all)
+        let cases: [(&str, &str, Option<Value>); 7] = [
+            (
+                "an object's own names",
+                "$keys($.pair)",
+                Some(json!(["one", "two"])),
+            ),
+            (
+                "an array of objects",
+                "$keys([{'k': 1}, {'j': 2}])",
+                Some(json!(["k", "j"])),
+            ),
+            (
+                // One name is a sequence of one, which the language reads as that name.
+                "an array holding one object among values of other kinds",
+                "$keys(['a', {'k': 1}, 2])",
+                Some(json!("k")),
+            ),
+            (
+                "a name two of the objects carry, answered once",
+                "$keys([{'k': 1}, {'j': 2}, {'k': 3}])",
+                Some(json!(["k", "j"])),
+            ),
+            (
+                "an array nested inside an array",
+                "$keys([[{'k': 1}]])",
+                Some(json!("k")),
+            ),
+            ("an array of values that carry no names", "$keys(['a', 2])", None),
+            ("a value of a kind that carries none", "$keys(7)", None),
+        ];
+        let input = json!({ "pair": { "one": 1, "two": [2] } });
+        for (case, text, expected) in cases {
+            let answered = over(text, &input);
+            match (&expected, &answered) {
+                (Some(wanted), Ok(Some((value, _)))) => assert_eq!(
+                    value, wanted,
+                    "case {case:?}: expected {wanted} from {text:?}, got {value}"
+                ),
+                (None, Ok(None)) => {}
+                _ => panic!("case {case:?}: expected {expected:?} from {text:?}, got {answered:?}"),
+            }
+        }
+    }
+
+    /// A call whose arguments the signature reads by taking its first parameter from the
+    /// expression's CONTEXT ITEM is answered for that subject rather than refused, so the
+    /// two failures the language documents for a separator of the wrong kind stay
+    /// distinguishable: one produces NOTHING and the other is the signature's own refusal.
+    ///
+    /// Rows vary along the kind the separator is, which is what decides which reading the
+    /// signature makes of the call: a string (the control, which splits), a number (which
+    /// the trailing numeric parameter takes, leaving the subject to a context item that is
+    /// no string), and an object (which no parameter of the signature takes).
+    #[test]
+    fn a_separator_of_another_kind_is_read_against_the_whole_signature() {
+        /// What one expression of the table comes to: the value it produces — `None` for
+        /// one that produces no value at all — or the account it is refused with.
+        type Produced = Result<Option<Value>, &'static str>;
+        // (case, the expression, what it comes to — `Ok(None)` for nothing at all)
+        let cases: [(&str, &str, Produced); 4] = [
+            (
+                "a string separator",
+                "$split('a,b', ',')",
+                Ok(Some(json!(["a", "b"]))),
+            ),
+            ("a numeric separator", "$split('a,b', 2)", Ok(None)),
+            (
+                "an object separator",
+                "$split('a,b', {})",
+                Err("T0410: Argument 2 of function \"split\" does not match function signature"),
+            ),
+            (
+                "a numeric separator beside a limit, which no parameter is left for",
+                "$split('a,b', 2, 1)",
+                Err("T0410: Argument 3 of function \"split\" does not match function signature"),
+            ),
+        ];
+        let input = json!({});
+        for (case, text, expected) in cases {
+            let answered = over(text, &input);
+            match (&expected, &answered) {
+                (Ok(Some(wanted)), Ok(Some((value, _)))) => assert_eq!(
+                    value, wanted,
+                    "case {case:?}: expected {wanted} from {text:?}, got {value}"
+                ),
+                (Ok(None), Ok(None)) => {}
+                (Err(account), Err(Refused::Threw(thrown))) => assert_eq!(
+                    thrown, account,
+                    "case {case:?}: expected the account {account:?}, got {thrown:?}"
+                ),
+                _ => panic!("case {case:?}: expected {expected:?} from {text:?}, got {answered:?}"),
+            }
+        }
+    }
+
+    /// The function a fold is given must take at least the two arguments a fold applies it
+    /// with — the accumulator and the value — and a call handing one that takes fewer is
+    /// refused rather than folded with the arguments it has.
+    ///
+    /// Rows vary along how many arguments that function takes, on either side of the two:
+    /// none, one, the two it applies with, and the four the language's own signature for a
+    /// reducer declares.
+    #[test]
+    fn a_fold_whose_function_takes_fewer_than_two_arguments_is_refused() {
+        /// What the language refuses such a fold with.
+        const REFUSED: &str = "D3050: The second argument of reduce function must be a function \
+                               with at least two arguments";
+        // (case, the expression, what it comes to)
+        let cases: [(&str, &str, Result<Value, &str>); 4] = [
+            (
+                "a function of no arguments",
+                "$reduce([1, 2, 3], function() { 1 })",
+                Err(REFUSED),
+            ),
+            (
+                "a function of one argument",
+                "$reduce([1, 2, 3], function($acc) { $acc })",
+                Err(REFUSED),
+            ),
+            (
+                "the two arguments a fold applies with",
+                "$reduce([1, 2, 3], function($acc, $n) { $acc + $n })",
+                Ok(json!(6)),
+            ),
+            (
+                "every argument the language's own reducer signature declares",
+                "$reduce([1, 2, 3], function($acc, $n, $i, $all) { $acc + $i + $count($all) })",
+                Ok(json!(10)),
+            ),
+        ];
+        let input = json!({});
+        for (case, text, expected) in cases {
+            let answered = over(text, &input);
+            match (&expected, &answered) {
+                (Ok(wanted), Ok(Some((value, _)))) => assert_eq!(
+                    value, wanted,
+                    "case {case:?}: expected {wanted} from {text:?}, got {value}"
+                ),
+                (Err(account), Err(Refused::Threw(thrown))) => assert_eq!(
+                    thrown, account,
+                    "case {case:?}: expected the account {account:?}, got {thrown:?}"
+                ),
+                _ => panic!("case {case:?}: expected {expected:?} from {text:?}, got {answered:?}"),
+            }
         }
     }
 }

@@ -109,6 +109,16 @@ struct Iteration {
     retry_count: u64,
     variables: BTreeMap<String, Value>,
     assigned: BTreeMap<String, String>,
+    /// The event the state this iteration's own walk has entered was entered at, which a
+    /// diagnosis of THAT state's expressions names ([`super::reported_by_state`]).
+    ///
+    /// It belongs to the iteration for the same reason the three above do: the states of
+    /// one iteration are entered at events of their own, and the `Map` state around them
+    /// is still the state a diagnosis of ITS own expressions names — the `ItemSelector`
+    /// it projects the NEXT item through among them — so what the enclosing walk stands
+    /// at is put back when this iteration stops, exactly as it is for a state list walked
+    /// to its end in one go.
+    entered_at: i64,
     /// The context object (`$$`) root this iteration's states read: the CHILD workflow
     /// execution's for a Distributed Map's item, the enclosing walk's for an inline
     /// `Map`'s.
@@ -1172,6 +1182,9 @@ impl Interpreter<'_> {
             retry_count: 0,
             variables: self.variables.clone(),
             assigned: BTreeMap::new(),
+            // Until one of its own states is entered, a failure reported while this
+            // iteration runs belongs to the `Map` state that is running it.
+            entered_at: self.entered_at,
             base_context,
             scope,
             child,
@@ -1239,6 +1252,9 @@ impl Interpreter<'_> {
             std::mem::replace(&mut self.variables, std::mem::take(&mut iteration.variables));
         let enclosing_assigned =
             std::mem::replace(&mut self.assigned, std::mem::take(&mut iteration.assigned));
+        // And the entry event of the enclosing `Map` state, which a diagnosis of its own
+        // expressions names ([`Iteration::entered_at`]).
+        let enclosing_entry = std::mem::replace(&mut self.entered_at, iteration.entered_at);
         let enclosing_context = std::mem::replace(
             &mut self.base_context,
             std::mem::take(&mut iteration.base_context),
@@ -1299,6 +1315,7 @@ impl Interpreter<'_> {
         iteration.retry_count = std::mem::replace(&mut self.retry_count, enclosing_retry);
         iteration.variables = std::mem::replace(&mut self.variables, enclosing_variables);
         iteration.assigned = std::mem::replace(&mut self.assigned, enclosing_assigned);
+        iteration.entered_at = std::mem::replace(&mut self.entered_at, enclosing_entry);
         iteration.base_context = std::mem::replace(&mut self.base_context, enclosing_context);
         iteration.started = std::mem::replace(&mut self.started, enclosing_started);
         iteration.held = std::mem::replace(&mut self.held, enclosing_held);
