@@ -78,6 +78,21 @@ pub struct MetricGroupResponse {
     pub metric_group: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#VersionEntryResponse")]
+#[derive(Debug, Clone, Default)]
+pub struct VersionEntryResponse {
+    pub version: String,
+    pub action: String,
+    pub status: String,
+    pub status_reason: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#EphemeralDetails")]
+#[derive(Debug, Clone)]
+pub struct EphemeralDetails {
+    pub cluster_will_be_deleted_at: ::aws_smithy_types::DateTime,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#ConflictException")]
 #[derive(Debug, Clone, Default)]
 pub struct ConflictException {
@@ -153,5 +168,13 @@ pub const STREAM_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETED", "DE
 
 /// The values `ValidationExceptionReason` accepts on the wire.
 pub const VALIDATION_EXCEPTION_REASON_VALUES: &[&str] = &["cannotParse", "deletionProtectionEnabled", "fieldValidationFailed", "other", "unknownOperation"];
+
+
+/// The values `VersionAction` accepts on the wire.
+pub const VERSION_ACTION_VALUES: &[&str] = &["ALLOW", "CANCEL", "DECOMMISSION", "DEFAULT", "DRAIN"];
+
+
+/// The values `VersionStatus` accepts on the wire.
+pub const VERSION_STATUS_VALUES: &[&str] = &["COMPLETE", "FAILED", "IN_PROGRESS", "PENDING_MULTI_REGION_SYNC"];
 
 

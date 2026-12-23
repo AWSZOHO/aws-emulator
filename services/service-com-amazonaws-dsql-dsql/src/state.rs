@@ -81,7 +81,7 @@ use ::sha2::{Digest, Sha256};
 use crate::ops::types::{
     ClusterStatusReason, ConflictException, EncryptionDetails, InternalServerException,
     MultiRegionProperties, ResourceNotFoundException, ServiceQuotaExceededException, StatusReason,
-    TargetDefinition, ValidationException, ValidationExceptionField,
+    TargetDefinition, ValidationException, ValidationExceptionField, VersionEntryResponse,
 };
 
 /// Whether the customer managed key a cluster's `kmsEncryptionKey` names EXISTS —
@@ -112,6 +112,12 @@ pub use cluster_sql::ClusterSql;
 /// create asks for them, an update replaces them and a read reports them.
 pub mod metric_groups;
 pub use metric_groups::*;
+
+/// The EARLY-ACCESS options a cluster is created with: how long an EPHEMERAL cluster
+/// exists before the clock deletes it, the early-access FEATURES in effect on it and
+/// the major VERSIONS it runs on.
+pub mod cluster_early_access;
+pub use cluster_early_access::*;
 
 /// POINT-IN-TIME RECOVERY: how far back a cluster can be recovered to, the window
 /// that leaves open — for a live cluster and for a deleted one — the source a cluster
@@ -513,6 +519,31 @@ pub struct Cluster {
     /// Dropped when the window closes
     /// ([`ComAmazonawsDsqlDsqlState::close_elapsed_recovery_windows`]).
     pub database: Option<Arc<DatabaseEngine>>,
+    /// WHEN the clock deletes this cluster automatically, for a cluster created
+    /// with an `ephemeral` lifetime, and `None` for one that is not ephemeral.
+    ///
+    /// The instant the lifetime its create named runs out
+    /// ([`ephemeral_deletion_due_at`]), which is what a read reports as the
+    /// cluster's `ephemeral` ([`ephemeral_details`]) and when the clock starts the
+    /// cluster's deletion, whether or not anybody calls
+    /// ([`ComAmazonawsDsqlDsqlState::delete_clusters_whose_ephemeral_lifetime_elapsed`]).
+    /// Fixed for the cluster's whole life: "you can't change how long an ephemeral
+    /// cluster exists after you create it" (`smithy_query(query="doc",
+    /// shape="CreateClusterInput", member="ephemeral")`).
+    pub ephemeral_deleted_at: Option<SystemTime>,
+    /// The early-access features in effect on this cluster, as
+    /// `EarlyAccessFeature` spells them on the wire. A SET, for the reason
+    /// [`Self::metric_groups`] is one, and fixed for the cluster's whole life:
+    /// "you can't add or remove early-access features after you create the
+    /// cluster". Empty for a cluster created without the member.
+    pub early_access: std::collections::BTreeSet<String>,
+    /// The major versions this cluster runs on, as `MvrVersion` spells them —
+    /// the version its create named, or the version of the cluster it was created
+    /// FROM, and empty for a cluster whose version this service holds none of
+    /// ([the early-access module docs](cluster_early_access)). Reported with the
+    /// most recent action for each version and the status of that action
+    /// ([`reported_versions`]).
+    pub versions: Vec<String>,
 }
 
 impl Cluster {
@@ -1219,16 +1250,108 @@ impl ComAmazonawsDsqlDsqlState {
     ///
     /// A change can owe a FURTHER change of its own ([`Self::owed_after`]), so the
     /// passes run until nothing more moves, bounded by [`Self::SETTLE_PASSES`].
-    /// The clock owes one change that is not a status: the recovery window of a
-    /// deleted cluster closes, which drops the data that window was holding
-    /// ([`Self::close_elapsed_recovery_windows`]).
+    /// The clock owes two changes that are not a status of their own: an EPHEMERAL
+    /// cluster whose lifetime has run out starts deleting, which is what every
+    /// later pass then carries through
+    /// ([`Self::delete_clusters_whose_ephemeral_lifetime_elapsed`]), and the
+    /// recovery window of a deleted cluster closes, which drops the data that window
+    /// was holding ([`Self::close_elapsed_recovery_windows`]).
     pub fn settle(&mut self, now: SystemTime) {
+        self.delete_clusters_whose_ephemeral_lifetime_elapsed(now);
         for _ in 0..Self::SETTLE_PASSES {
             if !self.settle_once(now) {
                 break;
             }
         }
         self.close_elapsed_recovery_windows(now);
+    }
+
+    /// Start the deletion of every EPHEMERAL cluster whose lifetime has run out at
+    /// `now`.
+    ///
+    /// "The amount of time that the cluster exists before Aurora DSQL deletes it
+    /// automatically" (`smithy_query(query="doc", shape="CreateClusterInput",
+    /// member="ephemeral")`): the deletion is Aurora DSQL's own and is owed at the
+    /// instant the lifetime runs out whether or not anybody calls, so it is
+    /// materialised here beside every other change the clock makes due — and it is
+    /// started at the instant it FELL due, not at the instant a request happened to
+    /// notice, so the `deletionTime` every reader sees is the same one.
+    ///
+    /// It is not a caller's `DeleteCluster`, so the cluster's deletion protection —
+    /// which is what refuses a CALL — does not hold it off: the lifetime the create
+    /// asked for is what decides it. Everything after the start is the deletion
+    /// chain any other deletion goes through ([`Self::start_cluster_deletion`]).
+    ///
+    /// The scan is over [`Self::clusters`], capped at [`MAX_CLUSTERS`], so its cost
+    /// is bounded by a constant the way [`Self::settle_once`]'s is.
+    fn delete_clusters_whose_ephemeral_lifetime_elapsed(&mut self, now: SystemTime) {
+        let elapsed: Vec<(String, SystemTime)> = self
+            .clusters
+            .values()
+            .filter(|cluster| !cluster.deletion_in_flight())
+            .filter_map(|cluster| {
+                cluster
+                    .ephemeral_deleted_at
+                    .filter(|due_at| *due_at <= now)
+                    .map(|due_at| (cluster.identifier.clone(), due_at))
+            })
+            .collect();
+        for (identifier, due_at) in elapsed {
+            self.start_cluster_deletion(&identifier, due_at);
+        }
+    }
+
+    /// Start the deletion of the cluster `identifier` names, as of `at`, reporting
+    /// whether this call is what started it.
+    ///
+    /// The ONE place a cluster's removal begins, so the deletion a caller asks for
+    /// and the one the clock owes an ephemeral cluster go through the same chain: the
+    /// instant the cluster was deleted is recorded — which is what a read reports as
+    /// its `deletionTime` and the instant its recovery window is measured from — the
+    /// cluster enters the first leg of the chain, and the clock is left owing the
+    /// rest of it. A multi-Region cluster unwinds its peering first, reporting
+    /// [`STATUS_PENDING_DELETE`] until the removal itself starts; a single-Region
+    /// cluster's removal starts straight away.
+    ///
+    /// A peering is a relationship BOTH clusters carry, so the start also takes this
+    /// cluster's half out of every OTHER cluster's configuration
+    /// ([`Self::unwind_peerings_with`]): no surviving cluster is left naming a
+    /// cluster this service is retiring. Whether THIS cluster had a configuration of
+    /// its own does not decide it — a cluster named by a peer is peered with it
+    /// either way.
+    ///
+    /// `false` for a cluster this store does not hold and for one whose deletion is
+    /// already under way, which starts nothing and leaves the chain where it is
+    /// ([`Cluster::deletion_in_flight`]). What REFUSES a deletion — the status gate
+    /// and the cluster's deletion protection — is the asking operation's to state;
+    /// this is the write itself.
+    pub fn start_cluster_deletion(&mut self, identifier: &str, at: SystemTime) -> bool {
+        let Some(cluster) = self.clusters.get_mut(identifier) else {
+            return false;
+        };
+        if cluster.deletion_in_flight() {
+            return false;
+        }
+        cluster.deletion_time = Some(at);
+        let unwinding_peering = cluster.is_multi_region();
+        cluster.status = if unwinding_peering {
+            STATUS_PENDING_DELETE
+        } else {
+            STATUS_DELETING
+        }
+        .to_string();
+        // The clock, not a later caller, finishes the deletion.
+        cluster.pending = Some(PendingTransition {
+            due_at: at + SETTLE_AFTER,
+            next_status: if unwinding_peering {
+                STATUS_DELETING
+            } else {
+                STATUS_DELETED
+            },
+        });
+        let arn = cluster.arn.clone();
+        self.unwind_peerings_with(&arn, at);
+        true
     }
 
     /// Drop the DATA of every deleted cluster whose recovery window has closed at
@@ -3504,6 +3627,30 @@ pub fn multi_region_switch_requested(properties: Option<&MultiRegionProperties>)
     properties.is_some_and(|properties| properties.multi_region_enabled.unwrap_or(false))
 }
 
+/// Whether a request's `multiRegionProperties` asks for a MULTI-REGION cluster at
+/// all: the switch is on, or the configuration names a witness Region or peer
+/// clusters.
+///
+/// The question [`Cluster::is_multi_region`] answers of a STORED cluster, asked of
+/// the configuration a create carries — by the checks that have to answer it before
+/// any cluster is minted, such as the one that refuses an ephemeral multi-Region
+/// cluster ([`requested_early_access`]). A configuration carrying only the switch
+/// turned off, or an empty peer list, asks for the single-Region cluster a request
+/// carrying no configuration at all asks for.
+pub fn multi_region_cluster_requested(properties: Option<&MultiRegionProperties>) -> bool {
+    multi_region_switch_requested(properties)
+        || properties.is_some_and(|properties| {
+            properties
+                .witness_region
+                .as_deref()
+                .is_some_and(|witness| !witness.trim().is_empty())
+                || properties
+                    .clusters
+                    .as_deref()
+                    .is_some_and(|peers| !peers.is_empty())
+        })
+}
+
 /// The `multiRegionProperties` a request's configuration is PERSISTED as: the
 /// switch taken off, and no configuration at all for one that carried only the
 /// switch.
@@ -3884,6 +4031,16 @@ pub struct RecordedClusterCreation {
     /// `UpdateCluster` can rewrite the period afterwards, which is why the one the
     /// create answered is kept here.
     pub recovery_period_in_days: i32,
+    /// The `versions` the call answered, if it answered any.
+    ///
+    /// The versions a cluster runs on do not change, but the STATUS each entry
+    /// reports for the most recent action on its version follows the cluster's own
+    /// status ([`reported_versions`]), which the clock moves on — so the entries the
+    /// original call answered are kept here rather than re-derived when its retry
+    /// arrives. The cluster's `ephemeral` and `earlyAccess` are not: both are fixed
+    /// at creation and no later call writes either, so a retry renders them from the
+    /// stored record like the rest of the cluster's identity.
+    pub versions: Option<Vec<VersionEntryResponse>>,
 }
 
 impl RecordedClusterCreation {
@@ -3912,6 +4069,7 @@ impl RecordedClusterCreation {
                 RECOVERY_DETAILS_MEMBER,
                 &self.recovery_period_in_days.to_string(),
             )
+            .answering(VERSIONS_MEMBER, &encode_versions(self.versions.as_deref()))
     }
 
     /// The answer `recorded` holds, or `None` when it is missing any member a
@@ -3935,6 +4093,7 @@ impl RecordedClusterCreation {
                 .answered(RECOVERY_DETAILS_MEMBER)?
                 .parse()
                 .ok()?,
+            versions: decode_versions(recorded.answered(VERSIONS_MEMBER)?)?,
         })
     }
 }

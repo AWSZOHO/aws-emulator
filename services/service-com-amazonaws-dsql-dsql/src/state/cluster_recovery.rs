@@ -57,6 +57,11 @@ use super::{Cluster, PendingTransition, SETTLE_AFTER, STATUS_CREATING};
 /// these.
 pub const RECOVERY_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The member a request's recovery period arrives in
+/// (`smithy_query(query="operation", operation="CreateCluster,UpdateCluster")`:
+/// `recoveryPeriodInDays`), which a refusal about that member names.
+pub const RECOVERY_PERIOD_IN_DAYS_MEMBER: &str = "recoveryPeriodInDays";
+
 /// The recovery period a cluster created without a `recoveryPeriodInDays` and
 /// without a `source` holds: "if you don't specify `recoveryPeriodInDays` and you
 /// create a new cluster, it defaults to 0" (`smithy_query(query="doc",
@@ -390,6 +395,9 @@ mod tests {
             has_been_active: true,
             failure: None,
             database: None,
+            ephemeral_deleted_at: None,
+            early_access: Default::default(),
+            versions: Default::default(),
         }
     }
 

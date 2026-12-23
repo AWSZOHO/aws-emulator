@@ -195,6 +195,9 @@ fn stored_cluster(identifier: &str, case: &Case, now: SystemTime) -> Cluster {
         has_been_active: case.has_been_active,
         failure: None,
         database: None,
+        ephemeral_deleted_at: None,
+        early_access: Default::default(),
+        versions: Default::default(),
     }
 }
 

@@ -36,6 +36,9 @@ pub struct GetClusterOutput {
     pub creation_progress_percent: Option<i32>,
     pub status_reason: Option<ClusterStatusReason>,
     pub metric_groups: Option<Vec<MetricGroupResponse>>,
+    pub versions: Option<Vec<VersionEntryResponse>>,
+    pub ephemeral: Option<EphemeralDetails>,
+    pub early_access: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#ClusterStatusReason")]

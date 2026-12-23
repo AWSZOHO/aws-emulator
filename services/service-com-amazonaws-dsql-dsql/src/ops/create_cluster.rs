@@ -52,7 +52,21 @@
 //! recovery window is not a refusal: the cluster is created and the clock settles it
 //! into `FAILED`, carrying the reason code for exactly that case
 //! (`state::STATUS_REASON_SOURCE_TIME_OUT_OF_RANGE`), which is the one status a
-//! cluster reports a `statusReason` with.
+//! cluster reports a `statusReason` with. Such a cluster also runs the SOURCE
+//! cluster's major version, the request being unable to name one of its own.
+//!
+//! A request may also name the cluster's EARLY-ACCESS options — the `ephemeral`
+//! lifetime after which Aurora DSQL deletes the cluster automatically, the
+//! `earlyAccess` features to enable on it and the major `versions` to create it on.
+//! The three are interlocked, each stating conditions that weigh it against the
+//! others, against the cluster's Region count and against its recovery period, and a
+//! request contradicting one of them is refused with `ValidationException` (400) with
+//! nothing created (`state::requested_early_access`, which also reads the lifetime's
+//! span). The cluster holds what the request asked for, every read reports it, and
+//! the clock — not a later caller, and whatever the cluster's deletion protection
+//! says, since that refuses a CALL — starts the deletion of an ephemeral cluster at
+//! the instant its lifetime runs out
+//! (`state::ComAmazonawsDsqlDsqlState::start_cluster_deletion`).
 //!
 //! ## Shape of an operation
 //!
@@ -282,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request's own members are read against the store while it is held; the
         // store is RELEASED again before the document's principals are resolved
         // below, which is a call out to this account's IAM.
-        let (identifier, arn, restore) = {
+        let (identifier, arn, restore, early_access) = {
             let mut state = state.lock();
             state.settle(now);
 
@@ -357,6 +371,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
             }
 
+            // The EARLY-ACCESS options the request asks for: how long an ephemeral
+            // cluster exists, the features in effect on it and the major version it
+            // runs on. The three members are interlocked — each states conditions
+            // weighing it against the others, against the cluster's Region count and
+            // against the recovery period, none of which the model can express — so a
+            // request whose members contradict one another is refused here, before
+            // any cluster is minted, and a request whose members agree yields the
+            // options the cluster is stored with
+            // (`crate::state::requested_early_access`).
+            let requested_early_access = crate::state::RequestedEarlyAccess {
+                ephemeral: input.ephemeral.as_deref(),
+                early_access: input.early_access.as_deref(),
+                versions: input.versions.as_deref(),
+                configures_a_multi_region_cluster: crate::state::multi_region_cluster_requested(
+                    input.multi_region_properties.as_ref(),
+                ),
+                recovery_period_in_days: input.recovery_period_in_days,
+                names_a_source: input.source.is_some(),
+            };
+            let early_access =
+                match crate::state::requested_early_access(&requested_early_access) {
+                    Ok(options) => options,
+                    Err(invalid) => {
+                        return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
+                    }
+                };
+
             // The cluster a `source` names is resolved against the store BEFORE
             // anything is minted, because what it names decides what this call
             // creates: "the source cluster must be in the same partition, Amazon
@@ -405,6 +446,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(PlannedRestore {
                         source_cluster_arn: source_cluster.arn.clone(),
                         source_recovery_period_in_days: source_cluster.recovery_period_in_days,
+                        // "A cluster that you create from a source uses the source
+                        // cluster's version" (`smithy_query(query="doc",
+                        // shape="CreateClusterInput", member="versions")`), so the
+                        // created cluster runs on the versions the source runs on,
+                        // read off the source's own record.
+                        source_versions: source_cluster.versions.clone(),
                         source_database: source_cluster.database.clone(),
                         within_the_window: crate::state::is_within_the_recovery_window(
                             source_cluster,
@@ -434,7 +481,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
                 }
             }
-            (identifier, arn, restore)
+            (identifier, arn, restore, early_access)
         };
 
         // The same rule the other entry point applies to a document it attaches: a
@@ -647,11 +694,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // How far back this cluster can be recovered to: the period the
             // request named, the SOURCE cluster's when it named a source and no
             // period of its own, and none otherwise
-            // (`crate::state::created_recovery_period`).
+            // (`crate::state::created_recovery_period`). An EPHEMERAL cluster
+            // takes no period from its source: "you can't recover an ephemeral
+            // cluster to an earlier point in time. Its recovery period is 0, even
+            // if you create it from a source cluster that has a recovery period"
+            // (`smithy_query(query="doc", shape="CreateClusterInput",
+            // member="ephemeral")`) — and a request naming a period above 0 beside
+            // a lifetime is refused above, so the period such a cluster is stored
+            // with is 0 either way.
             recovery_period_in_days: crate::state::created_recovery_period(
                 input.recovery_period_in_days,
                 restore
                     .as_ref()
+                    .filter(|_| early_access.ephemeral_lifetime.is_none())
                     .map(|planned| planned.source_recovery_period_in_days),
             ),
             // The cluster this one's data was created FROM, which every read of it
@@ -676,6 +731,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             database: opened
                 .as_ref()
                 .map(|plane| ::std::sync::Arc::clone(plane.database())),
+            // WHEN the clock deletes this cluster automatically, for a cluster
+            // created with an `ephemeral` lifetime: the instant that lifetime runs
+            // out, measured from the creation this call is performing
+            // (`crate::state::ephemeral_deletion_due_at`).
+            ephemeral_deleted_at: crate::state::ephemeral_deletion_due_at(
+                now,
+                early_access.ephemeral_lifetime,
+            ),
+            // The early-access features the request enabled, which are fixed for
+            // the cluster's whole life.
+            early_access: early_access.features.clone(),
+            // The major version this cluster runs on: the one the request named,
+            // or the SOURCE cluster's for a cluster created from a source — the
+            // two cannot both be named (`crate::state::requested_early_access`).
+            versions: match restore.as_ref() {
+                Some(planned) => planned.source_versions.clone(),
+                None => early_access.versions.clone(),
+            },
         };
         // The clock, not a later caller, owes this cluster the status its
         // configuration settles into: `ACTIVE` for a single-Region cluster, and
@@ -724,6 +797,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .map(|details| details.recovery_period_in_days)
                     .unwrap_or_default(),
+                // The `versions` this call answered: the status each entry reports
+                // follows the cluster's own status, which the clock moves on
+                // (`crate::state::RecordedClusterCreation`).
+                versions: created.versions.clone(),
             };
             state
                 .tokens(crate::state::TokenScope::CreateCluster)
@@ -753,7 +830,7 @@ const QUOTA_CODE_CLUSTERS_PER_ACCOUNT: &str = "clusters-per-account";
 /// Region's endpoint is not this request's token at all, rather than this
 /// request's token carrying different parameters.
 fn create_fingerprint(input: &CreateClusterInput) -> String {
-    crate::state::request_fingerprint(&[
+    let mut parts = vec![
         input.deletion_protection_enabled.to_string(),
         crate::state::fingerprint_optional(input.kms_encryption_key.as_deref()),
         crate::state::fingerprint_multi_region(input.multi_region_properties.as_ref()),
@@ -765,7 +842,19 @@ fn create_fingerprint(input: &CreateClusterInput) -> String {
             input.recovery_period_in_days.map(|days| days.to_string()),
         ),
         crate::state::fingerprint_source(input.source.as_ref()),
-    ])
+    ];
+    // The early-access members are part of what the cluster IS, so a token
+    // presented again with different ones names a different request
+    // (`crate::state::fingerprint_early_access`).
+    parts.extend(crate::state::fingerprint_early_access(
+        &crate::state::RequestedEarlyAccess {
+            ephemeral: input.ephemeral.as_deref(),
+            early_access: input.early_access.as_deref(),
+            versions: input.versions.as_deref(),
+            ..crate::state::RequestedEarlyAccess::default()
+        },
+    ));
+    crate::state::request_fingerprint(&parts)
 }
 
 /// The member a create's source cluster arrives in, as the caller spells it on
@@ -804,6 +893,10 @@ struct PlannedRestore {
     /// The source cluster's own recovery period, which the created cluster copies
     /// when the request names none ([`crate::state::created_recovery_period`]).
     source_recovery_period_in_days: i32,
+    /// The major versions the source cluster runs on, which the created cluster runs
+    /// on too: "a cluster that you create from a source uses the source cluster's
+    /// version".
+    source_versions: Vec<String>,
     /// The source cluster's database, or `None` when this emulator holds none for
     /// it — a cluster whose data plane could not be opened.
     source_database: Option<crate::state::cluster_restore::ClusterDatabase>,
@@ -928,6 +1021,16 @@ fn created_cluster_output(
         // it was just stored with — the empty list for a cluster collecting none
         // (`crate::state::reported_metric_groups`).
         metric_groups: Some(crate::state::reported_metric_groups(&cluster.metric_groups)),
+        // The major versions the created cluster runs on, with the most recent
+        // action for each and the status of that action
+        // (`crate::state::reported_versions`).
+        versions: crate::state::reported_versions(cluster),
+        // When the clock deletes the created cluster automatically, for an
+        // ephemeral cluster (`crate::state::ephemeral_details`).
+        ephemeral: crate::state::ephemeral_details(cluster),
+        // The early-access features in effect on the created cluster
+        // (`crate::state::reported_early_access`).
+        early_access: crate::state::reported_early_access(cluster),
     }
 }
 
@@ -970,5 +1073,15 @@ fn replayed_cluster_output(
         metric_groups: Some(crate::state::reported_metric_groups(
             &answered.metric_groups,
         )),
+        // The entries the original call answered: the versions a cluster runs on do
+        // not change, but the status each entry reports follows the cluster's own
+        // status, which the clock has moved on since
+        // ([`crate::state::RecordedClusterCreation`]).
+        versions: answered.versions,
+        // Both members are fixed at creation and no later call writes either, so
+        // they are rendered from the stored record like the rest of the cluster's
+        // identity.
+        ephemeral: crate::state::ephemeral_details(cluster),
+        early_access: crate::state::reported_early_access(cluster),
     }
 }

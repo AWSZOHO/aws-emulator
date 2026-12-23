@@ -159,6 +159,9 @@ fn stored_cluster(identifier: &str, status: &str) -> Cluster {
         has_been_active: true,
         failure: None,
         database: None,
+        ephemeral_deleted_at: None,
+        early_access: Default::default(),
+        versions: Default::default(),
     }
 }
 

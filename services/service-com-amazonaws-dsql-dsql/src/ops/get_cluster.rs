@@ -19,6 +19,14 @@
 //! still owes it one (`state::creation_progress_percent`) and, for a cluster whose
 //! creation failed, why (`state::Cluster::status_reason`).
 //!
+//! The report also carries the EARLY-ACCESS options the cluster was created with,
+//! each read off its record: when the clock deletes an ephemeral cluster
+//! automatically (`state::ephemeral_details`), the early-access features in effect
+//! on it (`state::reported_early_access`) and the major versions it runs on, with
+//! the most recent action for each and the status of that action
+//! (`state::reported_versions`) — and none of the three for a cluster created
+//! without them.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -263,6 +271,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             metric_groups: Some(crate::state::reported_metric_groups(
                 &cluster.metric_groups,
             )),
+            // The major versions this cluster runs on, with the most recent action
+            // for each and the status of that action
+            // (`crate::state::reported_versions`).
+            versions: crate::state::reported_versions(cluster),
+            // When the clock deletes this cluster automatically, reported only for
+            // an ephemeral cluster (`crate::state::ephemeral_details`).
+            ephemeral: crate::state::ephemeral_details(cluster),
+            // The early-access features in effect on this cluster
+            // (`crate::state::reported_early_access`).
+            early_access: crate::state::reported_early_access(cluster),
         })
     }
 }

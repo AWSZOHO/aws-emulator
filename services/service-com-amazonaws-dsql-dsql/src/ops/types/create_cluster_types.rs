@@ -24,6 +24,9 @@ pub struct CreateClusterInput {
     pub source: Option<ClusterSource>,
     pub metric_groups: Option<Vec<MetricGroupRequest>>,
     pub bypass_policy_lockout_safety_check: bool,
+    pub ephemeral: Option<String>,
+    pub early_access: Option<Vec<String>>,
+    pub versions: Option<Vec<CreateClusterVersionEntry>>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.dsql#ClusterSource")]
@@ -55,6 +58,12 @@ pub struct Timespec {
     pub nanoseconds: i32,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.dsql#CreateClusterVersionEntry")]
+#[derive(Debug, Clone, Default)]
+pub struct CreateClusterVersionEntry {
+    pub version: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.dsql#CreateClusterOutput")]
 #[derive(Debug, Clone)]
 pub struct CreateClusterOutput {
@@ -69,5 +78,8 @@ pub struct CreateClusterOutput {
     pub recovery_details: Option<RecoveryDetails>,
     pub source: Option<ClusterSourceDetails>,
     pub metric_groups: Option<Vec<MetricGroupResponse>>,
+    pub versions: Option<Vec<VersionEntryResponse>>,
+    pub ephemeral: Option<EphemeralDetails>,
+    pub early_access: Option<Vec<String>>,
 }
 

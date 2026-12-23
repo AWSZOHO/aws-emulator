@@ -10,7 +10,9 @@
 //! removal also unwinds the OTHER side of every peering this cluster was part of:
 //! each surviving cluster's `multiRegionProperties` stops naming it, and a survivor
 //! left naming no peer at all keeps no multi-Region configuration
-//! ([`crate::state::ComAmazonawsDsqlDsqlState::unwind_peerings_with`]). A cluster with
+//! ([`crate::state::ComAmazonawsDsqlDsqlState::start_cluster_deletion`], the one
+//! place a cluster's removal begins — the clock starts the same one for an ephemeral
+//! cluster whose lifetime has run out). A cluster with
 //! deletion protection enabled is refused with `ValidationException` (400) — the
 //! condition is permanent until the caller changes the cluster, not a transient
 //! conflict; an unknown identifier with `ResourceNotFoundException` (404).
@@ -287,51 +289,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(conflict) = cluster.delete_conflict() {
                 return Err(DeleteClusterErrorModeled::ConflictException(conflict).into());
             }
-
-            // WHEN the cluster was deleted, which is what `GetCluster` reports as
-            // its `deletionTime` once it is `DELETED` and the instant its recovery
-            // window is measured from: the window closes a recovery period after
-            // this call, and until then the deleted cluster is still readable and
-            // its data still restorable (`crate::state::recovery_window_open`).
-            cluster.deletion_time = Some(now);
-
-            // A multi-Region cluster's deletion unwinds its peering first: it
-            // reports `PENDING_DELETE` until the removal itself starts, which the
-            // clock then carries on to `DELETING` and to the cluster going away. A
-            // single-Region cluster has no peering to unwind, so its removal starts
-            // straight away.
-            let unwinding_peering = cluster.is_multi_region();
-            cluster.status = if unwinding_peering {
-                crate::state::STATUS_PENDING_DELETE
-            } else {
-                crate::state::STATUS_DELETING
-            }
-            .to_string();
-            // The clock, not a later caller, finishes the deletion.
-            cluster.pending = Some(crate::state::PendingTransition {
-                due_at: now + crate::state::SETTLE_AFTER,
-                next_status: if unwinding_peering {
-                    crate::state::STATUS_DELETING
-                } else {
-                    crate::state::STATUS_DELETED
-                },
-            });
         }
 
         let creation_time = cluster.creation_time;
-        let deleted = delete_cluster_output(cluster);
 
-        // A peering is a relationship BOTH clusters carry, so the call that starts
-        // this cluster's removal takes its half out of every OTHER cluster's
-        // configuration, before the removal itself: no surviving cluster is left
-        // naming a cluster this service is retiring, and none has its status
-        // recomputed from such a reference. Whether THIS cluster had a
-        // configuration of its own does not decide it — a cluster named by a peer
-        // is peered with it either way — so the unwinding runs for every deletion
-        // that starts, and for a cluster no other names there is nothing to unwind.
+        // The removal itself, through the ONE place a cluster's deletion starts
+        // ([`crate::state::ComAmazonawsDsqlDsqlState::start_cluster_deletion`]): it
+        // records WHEN the cluster was deleted — which is what `GetCluster` reports
+        // as its `deletionTime` and the instant its recovery window is measured
+        // from — enters the first leg of the delete chain, leaves the rest of the
+        // chain to the clock, and takes this cluster's half out of every peering it
+        // was part of. The clock owes an ephemeral cluster the same deletion at the
+        // instant its lifetime runs out, which is why neither this handler nor that
+        // clock states the chain itself.
         if starting {
-            state.unwind_peerings_with(&deleted.arn, now);
+            state.start_cluster_deletion(&input.identifier, now);
         }
+
+        let Some(cluster) = state.clusters.get(&input.identifier) else {
+            // The delete chain leaves the cluster in the store until the clock
+            // retires it, so this cannot be reached from the start above; a cluster
+            // this store no longer holds is the modelled not-found either way.
+            return Err(DeleteClusterErrorModeled::ResourceNotFoundException(
+                crate::state::cluster_not_found(&region, &input.identifier),
+            )
+            .into());
+        };
+        let deleted = delete_cluster_output(cluster);
 
         if let Some(token) = input.client_token {
             // Recorded whichever branch answered: a delete of a cluster already
