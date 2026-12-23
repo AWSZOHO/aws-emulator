@@ -170,8 +170,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Tearing the domain down is itself a change being applied to it — the one this
         // answer reports the progress of — so it is recorded as one. It names no option:
         // the delete changes no part of the configuration, it takes the whole domain
-        // away.
-        domain.begin_change(PROCESSING_STATUS_DELETING, &[], now);
+        // away, so it asks for no deployment of one either.
+        domain.begin_change(
+            PROCESSING_STATUS_DELETING,
+            &[],
+            crate::state::DEPLOYMENT_NONE,
+            now,
+        );
         domain.processing_until = None;
 
         // The domain's storage goes with it, so the permission the service held on the key

@@ -660,16 +660,103 @@ pub fn subnet_outside_vpc<'a>(
     })
 }
 
+/// The name Amazon EC2 gives the security group every VPC is created with, which is the
+/// group a placement that names none of its own runs under.
+///
+/// One per VPC and never deletable on its own, so the name identifies it inside a VPC the
+/// way an id identifies a group of the account.
+const DEFAULT_SECURITY_GROUP_NAME: &str = "default";
+
+/// The EC2 filter that selects security groups by the VPC they govern traffic in
+/// (`vpc-id`), and the one that selects them BY NAME (`group-name`) — both listed by
+/// `DescribeSecurityGroups`'s own `Filters` documentation.
+const SECURITY_GROUP_VPC_FILTER: &str = "vpc-id";
+const SECURITY_GROUP_NAME_FILTER: &str = "group-name";
+
+/// The identifier of the DEFAULT security group of `vpc_id`, as the service that owns
+/// security groups reports it, or `None` where that service reports none — an emulator with
+/// no EC2 to ask, a hop that failed, or a VPC it holds no record of.
+///
+/// `VPCOptions$SecurityGroupIds` is "the list of security group IDs associated with the VPC
+/// endpoints for the domain. If you do not provide a security group ID, OpenSearch Service
+/// uses the default security group for the VPC", so a placement that names no group of its
+/// own is placed behind THAT group — a group of the account's network, which is EC2's to
+/// name and is resolved there rather than built here.
+pub async fn resolve_default_security_group(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    vpc_id: &str,
+) -> Option<String> {
+    let client = ec2(ctx, region)?;
+    let in_vpc = ::aws_sdk_ec2::types::Filter::builder()
+        .name(SECURITY_GROUP_VPC_FILTER)
+        .values(vpc_id)
+        .build();
+    let by_name = ::aws_sdk_ec2::types::Filter::builder()
+        .name(SECURITY_GROUP_NAME_FILTER)
+        .values(DEFAULT_SECURITY_GROUP_NAME)
+        .build();
+    match client
+        .describe_security_groups()
+        .filters(in_vpc)
+        .filters(by_name)
+        .send()
+        .await
+    {
+        Ok(output) => output
+            .security_groups()
+            .iter()
+            .find_map(|group| group.group_id().map(str::to_owned)),
+        Err(error) => {
+            // At `warn`, for the reason every other hop into that service warns: a
+            // deployment where this one fails is one where the group a placement runs
+            // under was never resolved, and it IS why the placement reports none.
+            ::tracing::warn!(
+                %region,
+                %vpc_id,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the default security group of a placement's VPC could not be resolved against EC2"
+            );
+            None
+        }
+    }
+}
+
 /// `VPCOptions` as the service reports it back, with the two members EC2 derives from the
 /// subnets filled in from what EC2 answered for them.
 ///
-/// [`stored_vpc_options`] is what stores the members the REQUEST carried; this adds the
-/// derived ones, and adds nothing where the subnets resolved to nothing.
-pub fn placed_vpc_options(input: VPCOptions, placements: &[SubnetPlacement]) -> VPCDerivedInfo {
-    let mut options = stored_vpc_options(input);
-    options.vpc_id = placed_vpc(placements);
-    options.availability_zones = placed_zones(placements);
-    options
+/// The members the REQUEST carried are stored as it sent them; this adds the derived ones,
+/// and adds nothing where the subnets resolved to nothing.
+///
+/// A placement inside a VPC is never behind NO security group: "if you do not provide a
+/// security group ID, OpenSearch Service uses the default security group for the VPC"
+/// (`VPCOptions$SecurityGroupIds`), so a request that names none is placed behind
+/// `default_group` — the group of that VPC the service that owns groups reports
+/// ([`resolve_default_security_group`]) — and where that service reports none, the request's
+/// own value stands rather than one this service invented.
+pub fn placed_vpc_options(
+    input: VPCOptions,
+    placements: &[SubnetPlacement],
+    default_group: Option<&str>,
+) -> VPCDerivedInfo {
+    let security_group_ids = match default_group {
+        Some(group_id)
+            if input
+                .security_group_ids
+                .as_ref()
+                .is_none_or(Vec::is_empty) =>
+        {
+            Some(vec![group_id.to_owned()])
+        }
+        _ => input.security_group_ids,
+    };
+    VPCDerivedInfo {
+        vpc_id: placed_vpc(placements),
+        subnet_ids: input.subnet_ids,
+        availability_zones: placed_zones(placements),
+        security_group_ids,
+        egress_enabled: input.egress_enabled,
+    }
 }
 
 /// The Service Quotas service code the account's Amazon VPC quotas are published under.

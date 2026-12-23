@@ -1199,3 +1199,197 @@ async fn a_domains_published_addresses_resolve_in_its_stacks_outputs() {
         }
     }
 }
+
+/// The stack the re-tagging rule below is asserted over, and the domain it deploys.
+const RETAG_STACK: &str = "sim-osrb-retag";
+const RETAG_DOMAIN: &str = "sim-osrb-retag";
+
+/// The tags the deployment that CREATES that domain declares.
+const RETAG_CREATED_TAGS: &[(&str, &str)] = &[("tier", "search"), ("owner", "platform")];
+
+/// One revision of that declaration: the tags it states, which are the COMPLETE set the
+/// domain is then to carry beside CloudFormation's own, and the access policy it states
+/// beside them — every revision moves a property `UpdateDomainConfig` carries as well, which
+/// is what a client changing a deployed resource does.
+struct RetagRow {
+    case: &'static str,
+    tags: &'static [(&'static str, &'static str)],
+    /// The `Sid` the revision's access-policy statement carries, so each revision states a
+    /// document of its own.
+    statement_id: &'static str,
+}
+
+/// The table: every way one deployment's tag set differs from the last — a key re-valued, a
+/// key added, a key dropped, and a set that shares no key with the one before it.
+const RETAG_ROWS: &[RetagRow] = &[
+    RetagRow {
+        case: "a tag re-valued",
+        tags: &[("tier", "warm"), ("owner", "platform")],
+        statement_id: "RevisionOne",
+    },
+    RetagRow {
+        case: "a tag added beside the ones already carried",
+        tags: &[("tier", "warm"), ("owner", "platform"), ("stage", "beta")],
+        statement_id: "RevisionTwo",
+    },
+    RetagRow {
+        case: "a tag the revision no longer declares",
+        tags: &[("tier", "warm"), ("stage", "beta")],
+        statement_id: "RevisionThree",
+    },
+    RetagRow {
+        case: "a set sharing no key with the one before it",
+        tags: &[("team", "data")],
+        statement_id: "RevisionFour",
+    },
+];
+
+/// The template one revision deploys: the domain, with `tags` as its `Tags` and a policy
+/// document carrying `statement_id`.
+fn retag_template(tags: &[(&str, &str)], statement_id: &str) -> String {
+    let declared: Vec<Value> = tags
+        .iter()
+        .map(|(key, value)| serde_json::json!({ "Key": key, "Value": value }))
+        .collect();
+    serde_json::json!({
+        "Resources": {
+            "Domain": {
+                "Type": "AWS::OpenSearchService::Domain",
+                "Properties": {
+                    "DomainName": RETAG_DOMAIN,
+                    "EngineVersion": "OpenSearch_2.11",
+                    "ClusterConfig": {
+                        "InstanceType": "t3.small.search",
+                        "InstanceCount": 1,
+                    },
+                    "AccessPolicies": {
+                        "Version": "2012-10-17",
+                        "Statement": [{
+                            "Sid": statement_id,
+                            "Effect": "Allow",
+                            "Principal": { "AWS": "*" },
+                            "Action": "es:ESHttpGet",
+                            "Resource": "*",
+                        }],
+                    },
+                    "Tags": declared,
+                },
+            },
+        },
+        "Outputs": {
+            "DomainArn": { "Value": { "Fn::GetAtt": ["Domain", "Arn"] } },
+        },
+    })
+    .to_string()
+}
+
+/// The tags the domain must carry for one revision: exactly the ones it declares, plus the
+/// three records CloudFormation keeps on every resource it manages — so a key the revision
+/// dropped is gone and a key it re-valued carries the new value.
+fn assert_domain_tags(
+    held: &BTreeMap<String, String>,
+    declared: &[(&str, &str)],
+    case: &str,
+) {
+    for (key, value) in declared {
+        assert_eq!(
+            held.get(*key).map(String::as_str),
+            Some(*value),
+            "case {case:?}: expected the declared tag {key}={value} on the deployed domain, \
+             got {held:?}"
+        );
+    }
+    let stated: Vec<&str> = declared.iter().map(|(key, _)| *key).collect();
+    for key in held.keys() {
+        assert!(
+            stated.contains(&key.as_str()) || key.starts_with("aws:cloudformation:"),
+            "case {case:?}: the domain must carry only the tags this deployment states \
+             beside CloudFormation's own, got {key:?} in {held:?}"
+        );
+    }
+    assert_eq!(
+        held.get("aws:cloudformation:stack-name").map(String::as_str),
+        Some(RETAG_STACK),
+        "case {case:?}: CloudFormation's own records must stay on the domain, got {held:?}"
+    );
+}
+
+/// RULE: the `Tags` of a deployed resource are reconciled ON the resource the stack already
+/// has, through the owning service's own tagging API — so a revision that states them
+/// differently leaves the deployed resource carrying exactly the set the revision declares
+/// (beside CloudFormation's own records), rather than the set its create was given.
+/// `CreateDomain`'s `TagList` applies only to the domain it creates and `UpdateDomainConfig`
+/// carries no tag member, so `AddTags`/`RemoveTags` is the only way the set can move.
+#[tokio::test]
+async fn a_revision_reconciles_the_deployed_domains_tags() {
+    let router = build_router();
+    let case = "the deployment that creates the domain";
+    let (status, body) = cloudformation(
+        &router,
+        "CreateStack",
+        &[
+            ("StackName", RETAG_STACK),
+            (
+                "TemplateBody",
+                &retag_template(RETAG_CREATED_TAGS, "Created"),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from CreateStack, got {status} with {body}"
+    );
+    let described = settle_stack(&router, case, RETAG_STACK).await;
+    assert_eq!(
+        xml_text(&described, "StackStatus"),
+        "CREATE_COMPLETE",
+        "case {case:?}: expected the stack to deploy, got {described} with reasons {:?}",
+        resource_reasons(&router, RETAG_STACK).await
+    );
+    let outputs: BTreeMap<String, String> = outputs_of(&described);
+    let arn = outputs
+        .get("DomainArn")
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: no DomainArn output in {described}"));
+    assert_domain_tags(&domain_tags(&router, case, &arn).await, RETAG_CREATED_TAGS, case);
+
+    for row in RETAG_ROWS {
+        let case = row.case;
+        let (status, body) = cloudformation(
+            &router,
+            "UpdateStack",
+            &[
+                ("StackName", RETAG_STACK),
+                ("TemplateBody", &retag_template(row.tags, row.statement_id)),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from UpdateStack, got {status} with {body}"
+        );
+        let settled = settle_stack(&router, case, RETAG_STACK).await;
+        assert_eq!(
+            xml_text(&settled, "StackStatus"),
+            "UPDATE_COMPLETE",
+            "case {case:?}: expected the revision to deploy, got {settled} with reasons {:?}",
+            resource_reasons(&router, RETAG_STACK).await
+        );
+
+        // The domain is the SAME domain — the revision changed no identity — and it carries
+        // exactly the set this deployment states.
+        let (read_status, reported) = describe_domain(&router, RETAG_DOMAIN).await;
+        assert_eq!(
+            read_status, 200,
+            "case {case:?}: expected the deployed domain to read back, got {read_status} with \
+             {reported}"
+        );
+        assert_eq!(
+            reported.get("ARN").and_then(Value::as_str),
+            Some(arn.as_str()),
+            "case {case:?}: an in-place revision must leave the domain's ARN, got {reported}"
+        );
+        assert_domain_tags(&domain_tags(&router, case, &arn).await, row.tags, case);
+    }
+}

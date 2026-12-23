@@ -1937,6 +1937,14 @@ impl Provisioner {
                 route53_in_place::retag_health_check(ctx, region, resource, declared, propagated)
                     .await
             }
+            // A domain's tags are Amazon OpenSearch Service's own `AddTags`/`RemoveTags`:
+            // `CreateDomain`'s `TagList` applies to the domain that call creates and to no
+            // domain that already exists, and `UpdateDomainConfig` carries no tag member at
+            // all — so this is where the set a domain is to end up carrying is reconciled
+            // ([`retag_opensearch_domain`]).
+            Self::OpenSearchServiceDomain => {
+                retag_opensearch_domain(ctx, region, resource, declared, propagated).await
+            }
             // A repository's tags are Amazon ECR's own `TagResource`/`UntagResource`:
             // `CreateRepository`'s `tags` list applies to the repository that call creates and
             // to no repository that already exists, which is why

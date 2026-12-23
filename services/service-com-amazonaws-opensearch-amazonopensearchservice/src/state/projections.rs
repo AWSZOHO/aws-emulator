@@ -110,20 +110,6 @@ pub fn updated_iam_identity_center_options(
     options
 }
 
-/// `VPCOptions` as the service reports it back (`VPCDerivedInfo`).
-///
-/// The VPC id and the availability zones are DERIVED from the subnets by EC2, which
-/// this emulator does not model, so they stay absent rather than being invented.
-pub fn stored_vpc_options(input: VPCOptions) -> VPCDerivedInfo {
-    VPCDerivedInfo {
-        vpc_id: None,
-        subnet_ids: input.subnet_ids,
-        availability_zones: None,
-        security_group_ids: input.security_group_ids,
-        egress_enabled: input.egress_enabled,
-    }
-}
-
 /// `AIMLOptionsInput` as the service reports it back.
 ///
 /// The emulator applies the change in one step, so a feature's current state is the

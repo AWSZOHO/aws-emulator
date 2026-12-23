@@ -1962,6 +1962,13 @@ pub(super) const OPENSEARCH_SIGNING_NAME: &str = "es";
 /// (`smithy_query(query="operation", operation="CreateDomain,DescribeDomain,DeleteDomain")`).
 pub(super) const OPENSEARCH_DOMAIN_URI: &str = "/2021-01-01/opensearch/domain";
 
+/// Where that service binds its TAGGING operations: `ListTags` is `GET` and `AddTags` is
+/// `POST` on the first, and `RemoveTags` is `POST` on the second
+/// (`smithy_query(query="operation", operation="AddTags,RemoveTags,ListTags")`). A tag read
+/// carries the resource's ARN as the `arn` query parameter its `@httpQuery` declares.
+pub(super) const OPENSEARCH_TAGS_URI: &str = "/2021-01-01/tags";
+pub(super) const OPENSEARCH_TAGS_REMOVAL_URI: &str = "/2021-01-01/tags-removal";
+
 /// The properties of an `AWS::OpenSearchService::Domain` that `CreateDomain` does NOT take
 /// verbatim:
 ///
@@ -2344,6 +2351,86 @@ pub(super) async fn update_domain(
         )
         .await?,
     )))
+}
+
+/// Bring the tags of the domain a resource record names to the ones this deployment gives
+/// it, through Amazon OpenSearch Service's own `AddTags` and `RemoveTags`.
+///
+/// `CreateDomain`'s `TagList` applies to the domain that call creates and to no domain that
+/// already exists, and `UpdateDomainConfig` carries no tag member at all, so this is where
+/// the set a domain is to end up carrying is reconciled. The set is the declaration's own
+/// `Tags` beside the ones CloudFormation propagates ([`tags_of`]) — the same set the create
+/// applied — so a key outside it is one this deployment no longer gives the resource and is
+/// removed ("removes the specified set of tags from an Amazon OpenSearch Service domain",
+/// `RemoveTags`), and a key in it with another value is re-valued ("attaches tags to an
+/// existing Amazon OpenSearch Service domain", `AddTags`). Where the two sets already agree
+/// nothing is called at all, which is what makes this safe to ask on every deployment.
+///
+/// That service tags a domain by the ARN it minted for it, which is the ARN the domain
+/// itself reports (`DomainStatus$ARN`) rather than one rebuilt here; a domain it no longer
+/// holds has no tags to reconcile.
+pub(super) async fn retag_opensearch_domain(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<(), Refusal> {
+    let desired = tags_of(declared, propagated);
+    let Some(arn) = read_domain(ctx, region, &resource.physical_resource_id)
+        .await?
+        .as_ref()
+        .and_then(|status| status.get("ARN"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+    else {
+        return Ok(());
+    };
+    let listed = call_rest_json(
+        ctx,
+        OPENSEARCH_SIGNING_NAME,
+        region,
+        "GET",
+        &format!(
+            "{OPENSEARCH_TAGS_URI}?arn={}",
+            percent_encoded(&arn)
+        ),
+        None,
+    )
+    .await?;
+    // That service answers its tag read under `TagList`, as the same `[{Key, Value}]` list a
+    // declaration's `Tags` property is written as, so one reader serves both sides.
+    let held = declared_key_value_pairs(listed.get("TagList"));
+    let (added, removed) = tag_delta(&held, &desired);
+    if !added.is_empty() {
+        call_rest_json(
+            ctx,
+            OPENSEARCH_SIGNING_NAME,
+            region,
+            "POST",
+            OPENSEARCH_TAGS_URI,
+            Some(&serde_json::json!({
+                "ARN": arn,
+                "TagList": tags_as_list(&added, UPPER_CASED_TAG),
+            })),
+        )
+        .await?;
+    }
+    if !removed.is_empty() {
+        call_rest_json(
+            ctx,
+            OPENSEARCH_SIGNING_NAME,
+            region,
+            "POST",
+            OPENSEARCH_TAGS_REMOVAL_URI,
+            Some(&serde_json::json!({
+                "ARN": arn,
+                "TagKeys": tag_keys_as_list(&removed),
+            })),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The published attributes of a domain Amazon OpenSearch Service now reports as settled:

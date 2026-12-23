@@ -26,15 +26,16 @@
 //!    carried only where the step encountered something — absent, not empty, otherwise;
 //! 4. the stages a configuration change publishes are the phases of the deployment
 //!    applying it, which follow from WHERE it is applied: a change confined to the
-//!    domain's endpoint configuration is applied at that endpoint, in two stages, while
+//!    domain's endpoint configuration is applied at that endpoint, one the service needs
+//!    no blue/green deployment for is applied on the cluster the domain already runs, and
 //!    one that reshapes the cluster is applied by deploying it anew — with
 //!    `TotalNumberOfStages` counting the list the change actually goes through.
 //!
 //! The rows differ along what the rules generalise over: the kind of run (check and
 //! upgrade), a single-minor hop, a two-digit minor, a crossing from the Elasticsearch line
 //! to the OpenSearch one, and — for the stages — an endpoint-only change through two
-//! different members of that container, a change that reshapes the cluster, a setting on
-//! the running cluster, and the two kinds asked for together in one call.
+//! different members of that container, a change that reshapes the cluster, two settings on
+//! the running cluster, and two kinds asked for together in one call.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
@@ -348,6 +349,21 @@ const ENDPOINT_STAGES: [(&str, &str); 2] = [
     ),
 ];
 
+/// The stages the service publishes for a change applied TO THE RUNNING CLUSTER — the
+/// deployment `DryRunResults$DeploymentType` calls `DynamicUpdate`, "no blue/green
+/// deployment required": the validation and the application, and no phase of provisioning
+/// an environment nothing provisions.
+const DYNAMIC_STAGES: [(&str, &str); 2] = [
+    (
+        "Validating",
+        "Validating the configuration change against the domain.",
+    ),
+    (
+        "Applying changes",
+        "Applying the configuration change to the cluster the domain runs.",
+    ),
+];
+
 /// The stages the service publishes for a change applied by DEPLOYING the domain's
 /// cluster anew, in the order it performs them: the phases of that deployment, spelled out
 /// here rather than read off the implementation's own catalog so a case fails when the
@@ -371,29 +387,45 @@ const CLUSTER_STAGES: [(&str, &str); 4] = [
     ),
 ];
 
-/// One change every stage case is asserted over: the body to send and whether the service
-/// applies it at the domain's endpoint rather than by deploying the cluster anew.
-fn stage_rows() -> Vec<(&'static str, Value, bool)> {
+/// Where the service applies one change, which is what decides the stages it publishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppliedAt {
+    /// At the domain's endpoint ([`ENDPOINT_STAGES`]).
+    Endpoint,
+    /// On the cluster the domain already runs ([`DYNAMIC_STAGES`]).
+    RunningCluster,
+    /// On a cluster deployed anew for it ([`CLUSTER_STAGES`]).
+    NewCluster,
+}
+
+/// One change every stage case is asserted over: the body to send and where the service
+/// applies it.
+fn stage_rows() -> Vec<(&'static str, Value, AppliedAt)> {
     vec![
         (
             "a TLS policy change, applied at the endpoint",
             json!({ "DomainEndpointOptions": { "TLSSecurityPolicy": "Policy-Min-TLS-1-2-PFS-2023-10" } }),
-            true,
+            AppliedAt::Endpoint,
         ),
         (
             "an HTTPS requirement, applied at the endpoint",
             json!({ "DomainEndpointOptions": { "EnforceHTTPS": true } }),
-            true,
+            AppliedAt::Endpoint,
         ),
         (
             "a cluster reshaped, applied by deploying it anew",
             json!({ "ClusterConfig": { "InstanceType": "r6g.xlarge.search", "InstanceCount": 4 } }),
-            false,
+            AppliedAt::NewCluster,
         ),
         (
             "a setting on the running cluster",
             json!({ "SnapshotOptions": { "AutomatedSnapshotStartHour": 3 } }),
-            false,
+            AppliedAt::RunningCluster,
+        ),
+        (
+            "a policy change, applied on the running cluster",
+            json!({ "AccessPolicies": "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }),
+            AppliedAt::RunningCluster,
         ),
         (
             "an endpoint change and a cluster change in one call",
@@ -401,7 +433,7 @@ fn stage_rows() -> Vec<(&'static str, Value, bool)> {
                 "DomainEndpointOptions": { "EnforceHTTPS": true },
                 "ClusterConfig": { "InstanceType": "r6g.xlarge.search", "InstanceCount": 4 },
             }),
-            false,
+            AppliedAt::NewCluster,
         ),
     ]
 }
@@ -435,8 +467,9 @@ fn published_stages(status: &Value, case: &str) -> Vec<(String, String)> {
 }
 
 /// RULE 4: the stages a change publishes follow from where the service applies it — the
-/// endpoint application for a change confined to the domain's endpoint configuration, and
-/// the cluster deployment for every other.
+/// endpoint application for a change confined to the domain's endpoint configuration, the
+/// application on the running cluster for a change that needs no blue/green deployment, and
+/// the cluster deployment for a change that can only be applied on a new cluster.
 #[tokio::test]
 async fn the_stages_a_change_publishes_follow_from_where_it_is_applied() {
     let emulator = Emulator::new();
@@ -447,16 +480,17 @@ async fn the_stages_a_change_publishes_follow_from_where_it_is_applied() {
     }
 
     // The stages the cluster deployment goes through, as the service names its phases.
-    let cluster_stages: Vec<(String, String)> = CLUSTER_STAGES
-        .iter()
-        .map(|(name, description)| ((*name).to_string(), (*description).to_string()))
-        .collect();
-    let endpoint_stages: Vec<(String, String)> = ENDPOINT_STAGES
-        .iter()
-        .map(|(name, description)| ((*name).to_string(), (*description).to_string()))
-        .collect();
+    let named = |stages: &[(&str, &str)]| -> Vec<(String, String)> {
+        stages
+            .iter()
+            .map(|(name, description)| ((*name).to_string(), (*description).to_string()))
+            .collect()
+    };
+    let cluster_stages = named(&CLUSTER_STAGES);
+    let endpoint_stages = named(&ENDPOINT_STAGES);
+    let dynamic_stages = named(&DYNAMIC_STAGES);
 
-    for (index, (case, body, at_the_endpoint)) in rows.into_iter().enumerate() {
+    for (index, (case, body, applied_at)) in rows.into_iter().enumerate() {
         let name = format!("stage-kind-{index}");
         let updated = emulator.update_config(&name, body.clone()).await;
         assert_eq!(
@@ -466,10 +500,10 @@ async fn the_stages_a_change_publishes_follow_from_where_it_is_applied() {
         );
 
         let in_flight = progress_status(&emulator, &name, None).await;
-        let expected = if at_the_endpoint {
-            &endpoint_stages
-        } else {
-            &cluster_stages
+        let expected = match applied_at {
+            AppliedAt::Endpoint => &endpoint_stages,
+            AppliedAt::RunningCluster => &dynamic_stages,
+            AppliedAt::NewCluster => &cluster_stages,
         };
         assert_eq!(
             &published_stages(&in_flight, case),

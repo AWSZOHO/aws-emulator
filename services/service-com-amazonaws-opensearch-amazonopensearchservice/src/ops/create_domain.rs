@@ -332,6 +332,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(group_ids) => resolve_security_groups(ctx, &region, group_ids).await,
         };
 
+        // A placement that names no security group of its own is not a placement behind
+        // none: "if you do not provide a security group ID, OpenSearch Service uses the
+        // default security group for the VPC" (`VPCOptions$SecurityGroupIds`), so the group
+        // the domain reports is that one — a group of the account's network, resolved in
+        // the service that owns it ([`crate::state::vpc_network::resolve_default_security_group`])
+        // before this store is touched, like every other fact about that network.
+        let default_security_group = match input
+            .vpc_options
+            .as_ref()
+            .filter(|options| {
+                options
+                    .security_group_ids
+                    .as_ref()
+                    .is_none_or(Vec::is_empty)
+            })
+            .and_then(|_| placed_vpc(&placements))
+        {
+            None => None,
+            Some(vpc_id) => {
+                crate::state::vpc_network::resolve_default_security_group(ctx, &region, &vpc_id)
+                    .await
+            }
+        };
+
         // A VPC-access domain is reached through network interfaces carrying the security
         // groups the request names, so the list has to fit on one: a list past the
         // account's own security-groups-per-network-interface quota asks for an interface
@@ -843,7 +867,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             snapshot_options: input.snapshot_options,
             vpc_options: input
                 .vpc_options
-                .map(|options| placed_vpc_options(options, &placements)),
+                .map(|options| {
+                    placed_vpc_options(options, &placements, default_security_group.as_deref())
+                }),
             cognito_options: input.cognito_options,
             encryption_at_rest_options,
             node_to_node_encryption_options: input.node_to_node_encryption_options,
@@ -1075,7 +1101,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the ones the provisioning in flight is applying, so each reports
         // `OptionState::Processing` until it settles and each is a pending property of
         // the change.
-        domain.begin_change(PROCESSING_STATUS_CREATING, &touched, now);
+        // The cluster a create provisions is a NEW cluster, so the change it starts is of
+        // the kind that provisions one; it publishes no stage of that deployment while
+        // there is still no cluster to apply anything to.
+        domain.begin_change(
+            PROCESSING_STATUS_CREATING,
+            &touched,
+            crate::state::DEPLOYMENT_BLUE_GREEN,
+            now,
+        );
 
         store.domains.insert(name.clone(), domain);
         let stored = store

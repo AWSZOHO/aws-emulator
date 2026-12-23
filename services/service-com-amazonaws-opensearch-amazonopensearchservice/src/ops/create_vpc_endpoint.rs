@@ -321,6 +321,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let now = ::std::time::SystemTime::now();
+
+        // A placement that names no security group of its own is not a placement behind
+        // none: "if you do not provide a security group ID, OpenSearch Service uses the
+        // default security group for the VPC" (`VPCOptions$SecurityGroupIds`), so that is
+        // the group the endpoint reports — resolved in the service that owns it
+        // ([`crate::state::vpc_network::resolve_default_security_group`]) before this store
+        // is touched, like every other fact about that network, and by the same rule the
+        // domain paths apply.
+        let default_security_group = match input
+            .vpc_options
+            .security_group_ids
+            .as_ref()
+            .is_none_or(Vec::is_empty)
+            .then(|| placed_vpc(&placements))
+            .flatten()
+        {
+            None => None,
+            Some(vpc_id) => {
+                crate::state::vpc_network::resolve_default_security_group(
+                    ctx,
+                    &request_region(ctx.parts()),
+                    &vpc_id,
+                )
+                .await
+            }
+        };
+
         let mut store = state.lock();
 
         // Whatever the clock already owed the endpoints this call reads is materialised
@@ -385,7 +412,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The creator of the endpoint", which is the account this emulator serves.
             owner: ::engine::emulator_account_id().to_string(),
             domain_arn: input.domain_arn,
-            vpc_options: placed_vpc_options(input.vpc_options, &placements),
+            vpc_options: placed_vpc_options(
+                input.vpc_options,
+                &placements,
+                default_security_group.as_deref(),
+            ),
             // The endpoint is not up the instant the call returns: it is being
             // provisioned, and the clock owes it the status that provisioning leaves it
             // in once the span has passed — a span sized so a client polling the

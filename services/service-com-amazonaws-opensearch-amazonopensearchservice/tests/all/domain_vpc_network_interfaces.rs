@@ -59,7 +59,11 @@ fn interface_description(domain_name: &str) -> String {
 
 /// The Amazon EC2 client for this emulator, over the in-process callback — the same seam a
 /// handler reaches another service through.
-fn ec2(emulator: &Emulator) -> ::aws_sdk_ec2::Client {
+///
+/// `pub(crate)` because a sibling suite builds its network through the same client
+/// ([`crate::vpc_placement_security_groups`]): one client, called twice, rather than a
+/// second copy that can drift from this one.
+pub(crate) fn ec2(emulator: &Emulator) -> ::aws_sdk_ec2::Client {
     let callback = emulator.callback();
     let config = ::aws_sdk_ec2::Config::builder()
         .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())

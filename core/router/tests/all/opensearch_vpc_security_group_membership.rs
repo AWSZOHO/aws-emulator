@@ -148,6 +148,17 @@ fn named_subnets(estate: &[Network], subnets: &[(usize, usize)]) -> Vec<String> 
         .collect()
 }
 
+/// The groups a create's placement must REPORT: the ids it named, or — where it named none
+/// — the default group of the VPC its subnets are in, since "if you do not provide a
+/// security group ID, OpenSearch Service uses the default security group for the VPC"
+/// (`VPCOptions$SecurityGroupIds`).
+fn reported_groups(estate: &[Network], row: &CreateRow) -> Vec<String> {
+    if row.groups.is_empty() {
+        return vec![estate[row.subnets[0].0].default_group.clone()];
+    }
+    named_groups(estate, row.groups)
+}
+
 /// One `CreateDomain` to make.
 struct CreateRow {
     case: &'static str,
@@ -476,6 +487,7 @@ async fn a_vpc_domain_carries_security_groups_of_its_own_vpc() {
         let case = row.case;
         let subnets = named_subnets(&estate, row.subnets);
         let groups = named_groups(&estate, row.groups);
+        let behind = reported_groups(&estate, row);
         let answer = create_domain(&router, create_body(row.name, &subnets, &groups)).await;
 
         if !row.accepted {
@@ -526,9 +538,9 @@ async fn a_vpc_domain_carries_security_groups_of_its_own_vpc() {
                  {named_subnets:?}"
             );
             assert_eq!(
-                named_groups, groups,
-                "case {case:?}: {source} must report the security groups the request named, \
-                 got {named_groups:?}"
+                named_groups, behind,
+                "case {case:?}: {source} must report the security groups the placement is \
+                 behind, got {named_groups:?}"
             );
             assert_eq!(
                 vpc_id.as_deref(),

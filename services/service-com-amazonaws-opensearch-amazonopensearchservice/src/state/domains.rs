@@ -508,18 +508,24 @@ impl Domain {
     /// each, with its own properties. They are stored sorted and deduplicated, so the
     /// same change reports the same list twice.
     ///
-    /// A change the service BEGINS APPLYING to a running cluster is applied by
-    /// deploying that cluster anew, so the record carries the stages that deployment
-    /// goes through ([`stage_plan`]) and the clock advances them over the change's own
-    /// window. A change that deploys nothing records none: the one a create starts has
-    /// no cluster to apply anything to yet — it waits for one, and says so through
-    /// every descriptor of the domain — and the one a delete records applies no
-    /// configuration at all.
+    /// A change the service BEGINS APPLYING to a running cluster goes through the phases
+    /// of the deployment that applies it, so the record carries that deployment's stages
+    /// ([`stage_plan`], chosen from the `deployment` kind the call analysed the change as)
+    /// and the clock advances them over the change's own window. A change that deploys
+    /// nothing records none: the one a create starts has no cluster to apply anything to
+    /// yet — it waits for one, and says so through every descriptor of the domain — and
+    /// the one a delete records applies no configuration at all.
     ///
     /// Which span the work is owed is [`domain_status_work_span`]'s to state: the
     /// provisioning a create starts is owed its own window, and so is work on a domain that
     /// already exists.
-    pub fn begin_change(&mut self, status: &str, properties: &[&str], now: SystemTime) {
+    pub fn begin_change(
+        &mut self,
+        status: &str,
+        properties: &[&str],
+        deployment: &str,
+        now: SystemTime,
+    ) {
         let mut properties: Vec<String> =
             properties.iter().map(|option| option.to_string()).collect();
         properties.sort();
@@ -534,7 +540,7 @@ impl Domain {
         self.processing_until = Some(now + domain_status_work_span(status, deploys));
         let completes_at = self.processing_until;
         let stages = match (deploys, completes_at) {
-            (true, Some(due)) => stage_plan(&properties, now, due),
+            (true, Some(due)) => stage_plan(&properties, deployment, now, due),
             _ => Vec::new(),
         };
         self.changes.push_back(ConfigChange {
@@ -549,6 +555,7 @@ impl Domain {
             revert_to: None,
             cancelled: false,
             stages,
+            deployment_type: deployment.to_string(),
             // Set by the call that starts a cloned blue/green upgrade and by every
             // `UpdateClone` that manages it ([`Self::mark_cloned_blue_green_change`]); an
             // ordinary configuration change belongs to no such upgrade.
@@ -809,6 +816,7 @@ impl Domain {
             self.begin_change(
                 PROCESSING_STATUS_UPGRADING_ENGINE_VERSION,
                 &properties,
+                DEPLOYMENT_BLUE_GREEN,
                 now,
             );
         }

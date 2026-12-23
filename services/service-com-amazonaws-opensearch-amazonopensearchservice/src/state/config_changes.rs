@@ -52,6 +52,14 @@ pub struct ConfigChange {
     /// for the cluster it would be applied to, and the one a delete records, which
     /// applies no configuration at all.
     pub stages: Vec<ChangeStage>,
+    /// Which kind of deployment applies this change — one of
+    /// `DryRunResults$DeploymentType`'s values ([`DEPLOYMENT_BLUE_GREEN`] and its
+    /// siblings), as the call that started the change analysed it.
+    ///
+    /// What it decides is the phases that deployment goes through ([`change_stages`]) and
+    /// the `TotalNumberOfStages` counted beside them: a change applied on the cluster the
+    /// domain already runs publishes no phase of provisioning a new one.
+    pub deployment_type: String,
     /// Whether this change belongs to the domain's CLONED BLUE/GREEN upgrade — the
     /// `UpgradeDomain` that started it and every `UpdateClone` that managed it since.
     ///
@@ -174,7 +182,8 @@ impl ConfigChange {
             total_number_of_stages: if self.properties.is_empty() {
                 0
             } else {
-                i32::try_from(stage_count(&self.properties)).unwrap_or(i32::MAX)
+                i32::try_from(stage_count(&self.properties, &self.deployment_type))
+                    .unwrap_or(i32::MAX)
             },
             change_progress_stages: Some(
                 self.stages.iter().map(ChangeStage::to_stage).collect(),

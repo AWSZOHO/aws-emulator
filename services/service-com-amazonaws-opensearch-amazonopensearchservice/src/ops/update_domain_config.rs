@@ -236,6 +236,7 @@ fn merge(
     domain: &mut Domain,
     input: UpdateDomainConfigInput,
     placements: &[SubnetPlacement],
+    default_security_group: Option<&str>,
     now: SystemTime,
 ) -> Vec<&'static str> {
     let mut touched: Vec<&'static str> = Vec::new();
@@ -253,7 +254,11 @@ fn merge(
         touched.push(OPT_SNAPSHOT_OPTIONS);
     }
     if let Some(vpc_options) = input.vpc_options {
-        domain.vpc_options = Some(placed_vpc_options(vpc_options, placements));
+        domain.vpc_options = Some(placed_vpc_options(
+            vpc_options,
+            placements,
+            default_security_group,
+        ));
         touched.push(OPT_VPC_OPTIONS);
     }
     if let Some(cognito_options) = input.cognito_options {
@@ -694,6 +699,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // A change that names no security group of its own does not leave the placement
+        // behind none: "if you do not provide a security group ID, OpenSearch Service uses
+        // the default security group for the VPC" (`VPCOptions$SecurityGroupIds`), so that
+        // is the group the domain is placed behind — resolved in the service that owns it
+        // before this store is touched, like every other fact about that network, and by
+        // the same rule the create path applies.
+        let default_security_group = match input
+            .vpc_options
+            .as_ref()
+            .filter(|options| {
+                options
+                    .security_group_ids
+                    .as_ref()
+                    .is_none_or(Vec::is_empty)
+            })
+            .and_then(|_| placed_vpc(&placements))
+        {
+            None => None,
+            Some(vpc_id) => {
+                crate::state::vpc_network::resolve_default_security_group(
+                    ctx,
+                    &crate::state::request_region(ctx.parts()),
+                    &vpc_id,
+                )
+                .await
+            }
+        };
+
         // The security groups a change names have to fit on the network interface a
         // VPC-access domain is reached through: a list past the account's own
         // security-groups-per-network-interface quota asks for an interface the account's
@@ -959,7 +992,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateDomainConfigErrorModeled::ValidationException(refusal).into());
         }
 
-        let touched = merge(&mut merged, input, &placements, now);
+        let touched = merge(
+            &mut merged,
+            input,
+            &placements,
+            default_security_group.as_deref(),
+            now,
+        );
         // A block the update INTRODUCES is completed the same way the create completes
         // one: a volume switched to `gp3` gets the baseline performance the service
         // provisions it at, so the merged configuration is a whole one whichever call
@@ -1200,8 +1239,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // passed, and until then the options this call set report
             // `OptionState::Processing` and are the pending properties of the change
             // `DescribeDomainChangeProgress` reports. An update that changed nothing
-            // starts no change, so none is recorded for it.
-            merged.begin_change(PROCESSING_STATUS_MODIFYING, &touched, now);
+            // starts no change, so none is recorded for it. The change goes through the
+            // phases of the deployment that applies it, which is the kind this call
+            // analysed it as ([`deployment_type`]).
+            merged.begin_change(PROCESSING_STATUS_MODIFYING, &touched, deployment, now);
             // This change can be gone back from, so the change record carries the
             // configuration it was applied on top of.
             merged.record_revert(before);

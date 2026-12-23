@@ -9,8 +9,10 @@
 //! A change the service has BEGUN APPLYING carries the sequence of phases the deployment
 //! that applies it goes through ([`change_stages`]) — which phases those are follows from
 //! WHERE the change is applied: one confined to the domain's endpoint configuration is
-//! applied at that endpoint ([`ENDPOINT_CHANGE_STAGES`]) and every other one by deploying
-//! the cluster anew ([`CHANGE_STAGES`]) — each with the span of the change's own
+//! applied at that endpoint ([`ENDPOINT_CHANGE_STAGES`]), one the service puts in place on
+//! the cluster the domain already runs is applied there ([`DYNAMIC_CHANGE_STAGES`]), and one
+//! it can only apply by provisioning a new cluster goes through that deployment
+//! ([`CHANGE_STAGES`]) — each with the span of the change's own
 //! provisioning window it is worked on in. The clock is what advances them: a stage
 //! whose span has begun is being worked on and one whose span has passed is done, so a
 //! caller polling the change watches the stages advance without anything having to be
@@ -76,6 +78,26 @@ pub const CHANGE_STAGES: [(&str, &str); 4] = [
     ),
 ];
 
+/// The phases the service goes through to apply a change TO THE RUNNING CLUSTER, in the
+/// order it performs them: the proposed configuration is validated and then applied to the
+/// cluster the domain already runs.
+///
+/// The deployment `DryRunResults$DeploymentType` calls `DynamicUpdate` — "no blue/green
+/// deployment required" — so no new environment is provisioned for it, no data is copied
+/// onto one and nothing is switched over ([`CHANGE_STAGES`], the phases of the deployment
+/// that does each of those). The names the service itself publishes for them are not in the
+/// model, so the phases are named for the work each performs.
+pub const DYNAMIC_CHANGE_STAGES: [(&str, &str); 2] = [
+    (
+        "Validating",
+        "Validating the configuration change against the domain.",
+    ),
+    (
+        "Applying changes",
+        "Applying the configuration change to the cluster the domain runs.",
+    ),
+];
+
 /// The phases the service goes through to apply a change confined to the domain's
 /// ENDPOINT configuration, in the order it performs them: the proposed configuration is
 /// validated and then applied at the endpoint the domain is reached on.
@@ -100,29 +122,42 @@ pub const ENDPOINT_CHANGE_STAGES: [(&str, &str); 2] = [
 /// it is applied there; every other option configures the cluster or a setting on it.
 pub const ENDPOINT_OPTIONS: [&str; 1] = [OPT_DOMAIN_ENDPOINT_OPTIONS];
 
-/// The phases the deployment applying a change of `properties` goes through: those of the
-/// endpoint application for a change confined to the domain's endpoint configuration
-/// ([`ENDPOINT_OPTIONS`]), and those of a cluster deployment for every other change.
+/// The phases the deployment applying a change of `properties` goes through, where that
+/// deployment is of the kind `deployment` ([`DEPLOYMENT_BLUE_GREEN`] and its siblings):
+/// those of the endpoint application for a change confined to the domain's endpoint
+/// configuration ([`ENDPOINT_OPTIONS`]), those of applying it to the running cluster for a
+/// change the service puts in place there ([`DYNAMIC_CHANGE_STAGES`]), and those of a
+/// cluster deployment for a change it can only apply by provisioning a new one.
+///
+/// The stages follow the DEPLOYMENT that applies the change, so a change reported as
+/// needing no blue/green deployment does not publish that deployment's phases — a client
+/// watching one cannot see a new environment being provisioned for a change nothing
+/// provisions one for.
 ///
 /// ONE statement of the choice, so the stages a change publishes and the
 /// `TotalNumberOfStages` counted beside them can never be drawn from different lists.
-pub fn change_stages(properties: &[String]) -> &'static [(&'static str, &'static str)] {
+pub fn change_stages(
+    properties: &[String],
+    deployment: &str,
+) -> &'static [(&'static str, &'static str)] {
     let at_the_endpoint = !properties.is_empty()
         && properties
             .iter()
             .all(|option| ENDPOINT_OPTIONS.contains(&option.as_str()));
     if at_the_endpoint {
         &ENDPOINT_CHANGE_STAGES
+    } else if deployment == DEPLOYMENT_DYNAMIC_UPDATE {
+        &DYNAMIC_CHANGE_STAGES
     } else {
         &CHANGE_STAGES
     }
 }
 
-/// How many stages a change of `properties` goes through — the denominator its
-/// provisioning window is divided into shares by, and the `TotalNumberOfStages` it
-/// reports. Never zero, so the window is always divisible by it.
-pub fn stage_count(properties: &[String]) -> u32 {
-    u32::try_from(change_stages(properties).len())
+/// How many stages a change of `properties` applied by a `deployment` goes through — the
+/// denominator its provisioning window is divided into shares by, and the
+/// `TotalNumberOfStages` it reports. Never zero, so the window is always divisible by it.
+pub fn stage_count(properties: &[String], deployment: &str) -> u32 {
+    u32::try_from(change_stages(properties, deployment).len())
         .unwrap_or(1)
         .max(1)
 }
@@ -211,15 +246,16 @@ impl ChangeStage {
 /// completes.
 pub fn stage_plan(
     properties: &[String],
+    deployment: &str,
     started_at: SystemTime,
     completes_at: SystemTime,
 ) -> Vec<ChangeStage> {
     let window = completes_at
         .duration_since(started_at)
         .unwrap_or(DOMAIN_WORK);
-    let count = stage_count(properties);
+    let count = stage_count(properties, deployment);
     let share = window / count;
-    let mut stages: Vec<ChangeStage> = change_stages(properties)
+    let mut stages: Vec<ChangeStage> = change_stages(properties, deployment)
         .iter()
         .zip(0u32..)
         .map(|((name, description), steps)| {

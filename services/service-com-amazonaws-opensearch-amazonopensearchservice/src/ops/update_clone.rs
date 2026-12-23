@@ -247,7 +247,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Each of those moves is a configuration change of the domain, and it is one of the
         // cloned blue/green upgrade — which is what makes a progress read of it report the
         // upgrade's state. It changes no `DomainConfig` option, so it names none.
-        domain.begin_change(crate::state::PROCESSING_STATUS_MODIFYING, &[], now);
+        domain.begin_change(
+            crate::state::PROCESSING_STATUS_MODIFYING,
+            &[],
+            crate::state::DEPLOYMENT_BLUE_GREEN,
+            now,
+        );
         domain.mark_cloned_blue_green_change();
 
         let upgrade = domain
