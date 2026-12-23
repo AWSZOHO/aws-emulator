@@ -403,7 +403,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         pool_id,
                         family: state::ADDRESS_FAMILY_IPV4,
                         pool_member: IPV4_IPAM_POOL_ID_PARAMETER,
-                        cidr_member: CIDR_BLOCK_PARAMETER,
                         netmask_member: IPV4_NETMASK_LENGTH_PARAMETER,
                         named_cidr: named_cidr_block.clone(),
                         netmask_length: input.ipv4_netmask_length,
@@ -436,7 +435,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         pool_id,
                         family: state::ADDRESS_FAMILY_IPV6,
                         pool_member: IPV6_IPAM_POOL_ID_PARAMETER,
-                        cidr_member: IPV6_CIDR_BLOCK_PARAMETER,
                         netmask_member: IPV6_NETMASK_LENGTH_PARAMETER,
                         named_cidr: requested_ipv6.clone(),
                         netmask_length: input.ipv6_netmask_length,
@@ -633,8 +631,6 @@ struct VpcPoolSpace<'a> {
     family: &'a str,
     /// The request member the pool was named by, which a refusal about the pool names.
     pool_member: &'a str,
-    /// The request member a named RANGE came from, which a refusal about that range names.
-    cidr_member: &'a str,
     /// The request member a SIZE came from, which a refusal about that size names.
     netmask_member: &'a str,
     /// The range the request named, canonical, if it named one.
@@ -680,7 +676,6 @@ fn vpc_block_from_pool(
         pool_id,
         family,
         pool_member,
-        cidr_member,
         netmask_member,
         named_cidr,
         netmask_length,
@@ -714,7 +709,14 @@ fn vpc_block_from_pool(
     let block = match named_cidr.clone() {
         Some(canonical) => {
             state::require_resource_allocation_cidr(&pool, pool_id, &canonical)?;
-            store.require_ipam_pool_space(pool_id, cidr_member, &canonical)?;
+            // The space the pool has to hand out, read through the one reader of that question
+            // ([`crate::state::ComAmazonawsEc2Amazonec2State::ipam_pool_space_fault`]) — and
+            // worded as THIS operation words it: a VPC asks a pool for a range by creating a
+            // resource on it, and both faults a named range can have answer one sentence that
+            // names neither ([`PROVIDED_CIDR_NOT_AVAILABLE`]).
+            if store.ipam_pool_space_fault(pool_id, &canonical).is_some() {
+                return Err(state::invalid_parameter_value(PROVIDED_CIDR_NOT_AVAILABLE));
+            }
             canonical
         }
         None => {
@@ -768,6 +770,18 @@ const IPV4_IPAM_POOL_ID_PARAMETER: &str = "ipv4IpamPoolId";
 
 /// The IPv6 pool's own parameter (`$Ipv6IpamPoolId`) — see [`CIDR_BLOCK_PARAMETER`].
 const IPV6_IPAM_POOL_ID_PARAMETER: &str = "ipv6IpamPoolId";
+
+/// What a request naming BOTH an IPAM pool and the range it wants out of it is refused with
+/// when the pool cannot hand that range out: the whole sentence, with nothing of the request or
+/// the pool in it.
+///
+/// A VPC takes its space out of a pool by being CREATED on it, and the two ways a named range
+/// can fail to be space the pool has to give — it is not inside anything provisioned to the pool,
+/// or it meets a range the pool has already assigned — are answered by this one sentence, which
+/// states both rather than saying which of them it was.
+const PROVIDED_CIDR_NOT_AVAILABLE: &str = "The provided cidr either overlaps with an existing \
+                                           allocation or is not a subnet of any pool cidrs in \
+                                           the pool.";
 
 /// The smallest IPv6 block a VPC may be allocated out of an IPAM pool, and the largest: "you
 /// can choose a netmask length from /44 to /60 in increments of /4" (the Amazon VPC IPAM User

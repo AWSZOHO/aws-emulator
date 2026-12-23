@@ -180,6 +180,24 @@ pub fn ipam_pool_allocation_modifiable_bytes(view: &IpamPoolAllocation) -> usize
     view.description.as_deref().unwrap_or_default().len()
 }
 
+/// Why a pool cannot hand out a range a request NAMED
+/// ([`ComAmazonawsEc2Amazonec2State::ipam_pool_space_fault`]).
+///
+/// The two classes have different remedies — provision the range to the pool, or release what
+/// already holds it — so they are read apart here, and a caller words them as its own operation
+/// states them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpamPoolSpaceFault {
+    /// The range sits inside nothing provisioned to the pool, so the pool does not hold that
+    /// space at all.
+    OutsideProvisionedSpace,
+    /// The range meets one already assigned out of the pool, which is the range named here.
+    OverlapsAllocation {
+        /// The lowest-addressed assigned range the requested one meets.
+        held: String,
+    },
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// Whether another IPAM pool allocation fits inside the store's ceiling
     /// ([`MAX_STORED_RECORDS_PER_STORE`]) — the same contract as
@@ -336,31 +354,46 @@ impl ComAmazonawsEc2Amazonec2State {
         member: &str,
         cidr: &str,
     ) -> Result<(), Scaffolded<E>> {
+        match self.ipam_pool_space_fault(pool_id, cidr) {
+            None => Ok(()),
+            Some(IpamPoolSpaceFault::OutsideProvisionedSpace) => {
+                Err(invalid_parameter_value(format!(
+                    "Invalid value '{cidr}' for {member}. It is not within a CIDR provisioned to \
+                     the IPAM pool '{pool_id}'"
+                )))
+            }
+            Some(IpamPoolSpaceFault::OverlapsAllocation { held }) => {
+                Err(invalid_parameter_value(format!(
+                    "Invalid value '{cidr}' for {member}. It overlaps with the CIDR '{held}' \
+                     already allocated from the IPAM pool '{pool_id}'"
+                )))
+            }
+        }
+    }
+
+    /// Why the pool `pool_id` cannot hand out the range `cidr` — `None` for a range it can.
+    ///
+    /// The ONE reading of that question, asked by every caller that takes a NAMED range out of a
+    /// pool however it words its own refusal: a range outside everything provisioned to the pool
+    /// is space the pool does not hold, and one meeting a range already assigned out of it would
+    /// hand the same addresses out twice ([`Self::require_ipam_pool_space`] is the wording for a
+    /// caller that names the member and the range it met).
+    pub fn ipam_pool_space_fault(&self, pool_id: &str, cidr: &str) -> Option<IpamPoolSpaceFault> {
         if !self
             .ipam_pool_provisioned_cidrs(pool_id)
             .iter()
             .any(|held| cidr_block_contains_block(held, cidr))
         {
-            return Err(invalid_parameter_value(format!(
-                "Invalid value '{cidr}' for {member}. It is not within a CIDR provisioned to \
-                 the IPAM pool '{pool_id}'"
-            )));
+            return Some(IpamPoolSpaceFault::OutsideProvisionedSpace);
         }
-        if let Some(held) = self
-            .ipam_pool_allocated_cidrs(pool_id)
+        self.ipam_pool_allocated_cidrs(pool_id)
             .into_iter()
             // The range a refusal NAMES is the lowest-addressed assigned range the requested one
             // meets: the reader above hands its ranges back in address order, so taking the FIRST
             // overlap makes the sentence a function of the space the pool has assigned rather
             // than of the order its allocations happen to be stored in.
             .find(|held| cidr_blocks_overlap(held, cidr))
-        {
-            return Err(invalid_parameter_value(format!(
-                "Invalid value '{cidr}' for {member}. It overlaps with the CIDR '{held}' \
-                 already allocated from the IPAM pool '{pool_id}'"
-            )));
-        }
-        Ok(())
+            .map(|held| IpamPoolSpaceFault::OverlapsAllocation { held })
     }
 
     /// The first block of `netmask_length` bits the pool `pool_id` has free to hand out, inside

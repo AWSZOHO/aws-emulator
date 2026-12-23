@@ -15,6 +15,12 @@ Issue-Commit: 2986c932db5644b5e53751894a3faacc2d59c288
 
 > _Note: this issue was identified against the code base at commit `2986c932db5644b5e53751894a3faacc2d59c288`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _RESOLUTION: causes 1, 2 and 4 were already closed when this report was last worked, and cause 3
+> is closed by the change that moved this file. Cause 5
+> (`ec2.cpucredit-unlimited-sustains-guest-throughput-on-surplus-credits`) is NOT closed by it: it
+> is filed on its own, with what was measured about it, as
+> `issues/things-that-do-not-work/20261222T000000Z-ec2-a-burstable-guest-workload-script-needs-more-shell-commands-than-one-request-can-run.md`._
+
 ## Operation
 CreateDefaultSubnet, DeleteIpamPool, CreateVpc, DescribeSnapshots, DescribeSnapshotAttribute
 
