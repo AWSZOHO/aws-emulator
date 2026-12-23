@@ -182,7 +182,7 @@ pub use ai_recommendation_job::{
     ai_recommendation_admissible_metrics, ai_recommendation_compute_spec_refusal,
     ai_recommendation_job_not_deletable,
     ai_recommendation_job_not_found, ai_recommendation_job_not_running,
-    ai_recommendation_performance_target_refusal, AIRecommendationJob,
+    ai_recommendation_performance_target_refusal, AIRecommendationJob, NumericTargetsUnavailable,
     AI_RECOMMENDATION_JOB_ENDS_AFTER, AI_RECOMMENDATION_JOB_ENTITY, AI_RECOMMENDATION_JOB_KIND,
     AI_RECOMMENDATION_JOB_QUOTA, AI_RECOMMENDATION_JOB_STOPS_AFTER,
     AI_RECOMMENDATION_OPTIMIZE_MODEL_DEFAULT, AI_RECOMMENDATION_RANKING_ONLY_METRICS,
