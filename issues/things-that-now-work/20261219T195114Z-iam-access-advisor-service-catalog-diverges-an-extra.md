@@ -56,3 +56,26 @@ The replay's divergence key lists mismatching ServiceName/ServiceNamespace membe
 2. Replay wire fixture iam-service-access-analysis-and-role-template-reports and let it reach step task#4.
 3. That step calls iam GenerateServiceLastAccessedDetails for the probe principal and then GetServiceLastAccessedDetails with the returned JobId.
 4. Compare the ServicesLastAccessed list in the 200 response against the recorded AWS response element by element: from the entry where AWS reports ServiceNamespace 'cassandra', the emulator instead reports 'cases'/'Amazon Connect Cases' and every subsequent namespace/name pair is one position later than AWS reports it; the 'cassandra' entry also carries ServiceName 'Amazon Keyspaces' instead of 'Amazon Keyspaces (for Apache Cassandra)'.
+
+## Resolution
+
+Fixed: the catalog's membership and labels at the positions this report enumerates. The
+report enumerates one entry per service prefix the published access-advisor data covers and
+no entry for any other prefix, so the prefix a product's cases capability is published under
+is now a row a read accepts and no report enumerates, and the Keyspaces namespace carries the
+name that data publishes for it (`src/state/reported_services.rs`). Replaying
+iam-service-access-analysis-and-role-template-reports#task#4 then agrees element by element
+from the start of the list through the run this report cites — the cited positions report
+'cassandra', 'ce', 'chatbot', 'chime' and 'cleanrooms' — and on past it: four more rows the
+same rule corrects were found the same way, by replaying position by position (the elastic
+DocumentDB prefix and the activation and support prefixes of one appliance family are rows no
+report enumerates; the appliance-and-software service and the inference service are rows every
+report does, the latter absent from the catalog altogether).
+
+Still open: `ServicesLastAccessed.member[*].ServiceName` past that verified prefix. The first
+position that still differs is member[118], whose ServiceNamespace MATCHES ('emr-containers')
+while its ServiceName does not, and member[120] after it. The replay withholds the recorded
+names, and the spellings the service's own documentation, its `sdkId` and the recorded Service
+Quotas inventory publish for that prefix were each tried and rejected. Closing it needs the
+same evidence shape this report carries for the positions it enumerates: the index, the
+recorded ServiceNamespace and the recorded ServiceName at the first still-diverging position.
