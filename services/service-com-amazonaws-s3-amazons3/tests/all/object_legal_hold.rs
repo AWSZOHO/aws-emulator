@@ -612,11 +612,18 @@ async fn a_legal_hold_call_this_emulator_cannot_serve_answers_what_is_wrong() {
     }
 
     // A `versionId` the bucket holds no version of that key for: the key itself is there,
-    // so what is missing is the version. The ids below are the shapes a client sends — a
-    // generated-looking one, one that is not a minted id at all, and the literal `null`
-    // that names the version of a key written before versioning was enabled, which this
-    // Object Lock enabled bucket has never held.
-    for missing in ["3HL4kqtJlcpXroDTDmjVBH40Nrjfkd", "not-a-minted-id", "null"] {
+    // so what is missing is the version. The ids below are the shapes a client sends — the
+    // published example of a generated id, another token of that same published shape, and
+    // the literal `null` that names the version of a key written before versioning was
+    // enabled, which this Object Lock enabled bucket has never held. Each is SHAPED like a
+    // version id, which is what makes the answer about the absent version rather than about
+    // the argument ([`super::version_addressed_subresource_arguments`] holds that other
+    // half).
+    for missing in [
+        "3HL4kqtJlcpXroDTDmJ_RGrmHJ1PyFCY",
+        "absent-version-of-this-key-00000",
+        "null",
+    ] {
         for (operation, answer) in [
             (
                 "PutObjectLegalHold",

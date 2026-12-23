@@ -293,6 +293,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectTagging<
             ));
         }
 
+        // A `versionId` that is not SHAPED like one cannot name a version of anything, so it
+        // is a malformed ARGUMENT rather than an absent version: `InvalidArgument` with HTTP
+        // 400, naming the parameter and echoing the token it rejected, the way every other
+        // operation of this service that takes one `versionId` judges the same parameter
+        // ([`crate::state::version_id_is_well_formed`] decides it). Judged BEFORE the version
+        // it addresses is looked up, which is what leaves `NoSuchVersion`/404 for a
+        // well-formed id the bucket holds no version for — and after the addressed bucket is
+        // resolved, because a bucket this account does not hold is what the service answers
+        // first.
+        let addressed_bucket_held = store.bucket(&input.bucket).is_some();
+        if let Some(version_id) = version_id
+            .filter(|_| addressed_bucket_held)
+            .filter(|version_id| !crate::state::version_id_is_well_formed(version_id))
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_version_id(version_id));
+        }
+
         // The ADDRESS is resolved first, so a request naming a bucket or a key this
         // emulator does not hold answers that — the way the service orders the refusals —
         // rather than reporting whatever is wrong with a tag set no object could have

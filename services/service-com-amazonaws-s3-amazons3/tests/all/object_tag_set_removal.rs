@@ -405,9 +405,14 @@ async fn a_removal_parameter_this_emulator_cannot_serve_is_refused_not_guessed()
 
     // `versionId` names ONE version of an object, and a tag set belongs to that version: "to
     // delete tags of a specific object version, add the versionId query parameter in the
-    // request" (`DeleteObjectTagging`). An id no version of the key carries is that version's
-    // own 404, and nothing is removed for it.
-    for version in ["3HL4kqtJlcpXroDTDmjVBH40Nrjfkd", "NoSuchVersionAtAll00000000000000"] {
+    // request" (`DeleteObjectTagging`). An id of the published SHAPE that no version of the
+    // key carries is that version's own 404, and nothing is removed for it; a token that is
+    // not shaped like a version id is the refused argument instead
+    // ([`super::version_addressed_subresource_arguments`]).
+    for version in [
+        "3HL4kqtJlcpXroDTDmJ_RGrmHJ1PyFCY",
+        "absent-version-of-this-key-00000",
+    ] {
         let refused = delete_object_tagging(
             &router,
             "removal-unserved",

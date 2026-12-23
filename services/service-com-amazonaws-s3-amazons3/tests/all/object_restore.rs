@@ -659,10 +659,10 @@ async fn a_restore_this_emulator_cannot_serve_answers_what_is_wrong_with_it() {
             message: None,
         },
         RefusalRow {
-            case: "a versionId the bucket holds no version for",
+            case: "a versionId of the published shape the bucket holds no version for",
             bucket: "restore-refusals",
             key: "archived",
-            query: String::from("&versionId=not-a-version-this-store-minted"),
+            query: String::from("&versionId=3HL4kqtJlcpXroDTDmJ_RGrmHJ1PyFCY"),
             headers: Vec::new(),
             payload: a_day.clone(),
             status: 404,

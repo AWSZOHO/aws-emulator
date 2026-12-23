@@ -241,8 +241,8 @@ async fn a_version_a_tagging_call_cannot_address_is_answered_about_that_version(
     // (case, the version id addressed, the status and code expected)
     let rows: [(&str, String, u16, &str); 3] = [
         (
-            "an id no version of the key carries",
-            "3HL4kqtJlcpXroDTDmjVBH40Nrjfkd".to_string(),
+            "an id of the published shape no version of the key carries",
+            "3HL4kqtJlcpXroDTDmJ_RGrmHJ1PyFCY".to_string(),
             404,
             "NoSuchVersion",
         ),

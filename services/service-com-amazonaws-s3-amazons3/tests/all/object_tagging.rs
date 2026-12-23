@@ -625,8 +625,9 @@ async fn a_tagging_parameter_this_emulator_cannot_serve_is_refused_not_guessed()
     // "to retrieve tags of any other version, use the versionId query parameter"
     // (`GetObjectTagging`). The ids below are the shapes a client sends: the literal `null`,
     // which names the version a write made while the bucket was not versioning-enabled —
-    // this object's — and a generated-looking id no version of the key carries, which is
-    // that version's own 404.
+    // this object's — and ids of the published SHAPE that no version of the key carries,
+    // which is that version's own 404. A token that is not shaped like a version id is the
+    // refused argument instead ([`super::version_addressed_subresource_arguments`]).
     let read = get_object_tagging(&router, "tag-unserved", "versioned", "&versionId=null").await;
     assert_eq!(
         (read.status, tag_set_of(&read)),
@@ -636,7 +637,10 @@ async fn a_tagging_parameter_this_emulator_cannot_serve_is_refused_not_guessed()
         read.status,
         text(&read)
     );
-    for version in ["3HL4kqtJlcpXroDTDmjVBH40Nrjfkd", "NoSuchVersionAtAll00000000000000"] {
+    for version in [
+        "3HL4kqtJlcpXroDTDmJ_RGrmHJ1PyFCY",
+        "absent-version-of-this-key-00000",
+    ] {
         let read = get_object_tagging(
             &router,
             "tag-unserved",

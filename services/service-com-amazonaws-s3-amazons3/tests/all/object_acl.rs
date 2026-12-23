@@ -1095,7 +1095,7 @@ async fn an_acl_call_naming_an_address_this_emulator_does_not_hold_answers_its_o
             "a versionId this store never minted",
             bucket,
             key,
-            "&versionId=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+            "&versionId=3HL4kqtJlcpXroDTDmJ_RGrmHJ1PyFCY".to_string(),
             404,
             "NoSuchVersion",
         ),

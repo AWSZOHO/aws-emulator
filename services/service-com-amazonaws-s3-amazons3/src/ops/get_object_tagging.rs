@@ -218,6 +218,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(bucket) = store.bucket(&input.bucket) else {
             return Err(GetObjectTaggingErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };
+        // A `versionId` that is not SHAPED like one cannot name a version of anything, so it
+        // is a malformed ARGUMENT rather than an absent version: `InvalidArgument` with HTTP
+        // 400, naming the parameter and echoing the token it rejected, the way every other
+        // operation of this service that takes one `versionId` judges the same parameter
+        // ([`crate::state::version_id_is_well_formed`] decides it). Judged BEFORE the version
+        // it addresses is looked up, which is what leaves `NoSuchVersion`/404 for a
+        // well-formed id the bucket holds no version for — and after the addressed bucket is
+        // resolved, because a bucket this account does not hold is what the service answers
+        // first.
+        if let Some(version_id) =
+            version_id.filter(|version_id| !crate::state::version_id_is_well_formed(version_id))
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_version_id(version_id));
+        }
         // "To use this operation, you must have permission to perform the
         // `s3:GetObjectTagging` action" (this operation's own documentation), so a signed
         // request is authorized against the documents in force on the principal it signed for
