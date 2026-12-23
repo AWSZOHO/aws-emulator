@@ -23,6 +23,12 @@ use crate::ops::types::{
     ValidationException, ValidationExceptionField, WorkforceSignInConfig,
 };
 
+/// The curation-policy resource: its stored record, its published versions and the
+/// derivations every read of one projects.
+mod curation_policies;
+
+pub use curation_policies::*;
+
 /// The region a resource is recorded in when the request carries no SigV4
 /// credential scope to read one from (an unsigned, in-process call).
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -332,6 +338,8 @@ pub struct ComAmazonawsContextContextState {
     pub connections: HashMap<String, StoredConnection>,
     /// Every agent context this account holds, by `agentContextId`.
     pub agent_contexts: HashMap<String, StoredAgentContext>,
+    /// Every curation policy this account holds, by `curationPolicyId`.
+    pub curation_policies: HashMap<String, StoredCurationPolicy>,
     /// What a `clientToken` already produced, keyed by `<operation>#<token>`.
     pub idempotency: HashMap<String, RememberedCreate>,
     /// The order those tokens were remembered in, so the oldest is evicted first.
@@ -559,14 +567,12 @@ impl ComAmazonawsContextContextState {
     /// Whether this account holds the curation policy `identifier` names.
     ///
     /// `curationPolicyIds`' doc on CreateAgentContext: "If a policy doesn't exist,
-    /// the request fails with ResourceNotFoundException." No operation of this
-    /// emulator creates a curation policy yet, so the account provably holds none
-    /// and every id names a policy that does not exist. The lookup lives here so
-    /// that implementing the curation-policy store later changes this one answer
-    /// rather than each caller.
+    /// the request fails with ResourceNotFoundException", so the question each
+    /// caller asks is existence, which `CreateCurationPolicy` is what answers: a
+    /// policy this store holds under the id the identifier names, whichever of the
+    /// two forms the member accepts the request carried.
     pub fn holds_curation_policy(&self, identifier: &str) -> bool {
-        let _ = identifier;
-        false
+        self.curation_policy(identifier).is_some()
     }
 }
 
@@ -1141,6 +1147,16 @@ pub fn minimum_entries(member: &str, minimum: usize, operation: &str) -> Validat
     field_validation(
         member,
         format!("{member} must contain at least {minimum} {noun} on {operation}."),
+    )
+}
+
+/// The modelled 400 for a numeric member whose DOCUMENTED range is narrower than the
+/// `@range` its shape models, so the boundary walk admits a value the service does
+/// not: the member, and the bounds every value it accepts lies between.
+pub fn value_out_of_range(member: &str, minimum: i64, maximum: i64) -> ValidationException {
+    field_validation(
+        member,
+        format!("{member} must be from {minimum} to {maximum}."),
     )
 }
 
