@@ -314,11 +314,13 @@ pub async fn invoke(
         request.insert("code".to_string(), Value::String(encrypted));
     }
     // What the function ANSWERS decides nothing: a sender is handed the message to deliver,
-    // not the outcome to amend. A function that could not be invoked at all, or that
-    // reported an error, is the trigger's own failure and is the issuing operation's to
-    // report ([`super::invoke`]).
+    // not the outcome to amend — the event it receives carries no response half to fill in
+    // ([`pending`]) — so its reply is not read at all, and a function that returned WITHOUT
+    // one has delivered the message exactly as one that returned a document did. A function
+    // that could not be invoked at all, or that reported an error, is the trigger's own
+    // failure and is the issuing operation's to report ([`super::invoke`]).
     match super::invoke(ctx, &dispatch).await? {
-        Verdict::Answered(_) => Ok(()),
+        Verdict::Answered(_) | Verdict::Returned => Ok(()),
         // An invocation that did not REACH the function delivered nothing: this trigger is the
         // WHOLE delivery path of the medium it serves — the pool "routes all email
         // notifications ... to a Lambda function" and sends none itself (this service's model)
