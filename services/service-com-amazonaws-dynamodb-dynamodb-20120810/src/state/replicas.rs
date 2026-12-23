@@ -1320,6 +1320,7 @@ impl Table {
                     // The replica's index comes into being with the replica's table, so its
                     // credit is what has accrued since rather than the source index's.
                     read_budget: CapacityBudget::accrued_since(now),
+                    write_budget: CapacityBudget::accrued_since(now),
                     ..index.clone()
                 })
                 .collect(),

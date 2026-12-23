@@ -546,6 +546,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             table.check_index_keys(&item).map_err(lift)?;
             table.key_of_item(&item).map_err(lift)?
         };
+        // An item a TRANSACTION is committing is written by nothing else while that
+        // transaction is in flight: the write is "rejected because there is an ongoing
+        // transaction for the item" (`TransactionConflictException`), which is the answer a
+        // single-item write that reaches one of those items is given
+        // ([`crate::state::TransactionLocks`]). Asked before the condition is read, because
+        // what is held is the item itself.
+        if store.transaction_locks.held(&region, &name, &key, now) {
+            return Err(PutItemErrorModeled::TransactionConflictException(
+                TransactionConflictException {
+                    message: Some(crate::state::TRANSACTION_ONGOING_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         // The condition is read against the item this put would replace, which is the
         // only state it can speak about ("replace an existing item if it has certain
         // attribute values").

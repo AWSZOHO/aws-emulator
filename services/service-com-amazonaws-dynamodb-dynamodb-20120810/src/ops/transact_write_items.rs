@@ -389,6 +389,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // WHO this request speaks for, resolved before this service's store is locked
         // ([`crate::state::authorization`]).
         let caller = crate::state::request_caller(&*self.engine, ctx);
+        // Everything this transaction decides it decides under ONE hold of the store, which
+        // is what makes it atomic; the block ends where that hold does, so the items it took
+        // for its commit can be given back with the store free (below).
+        let (lease, committed) = {
         let mut store = state.lock();
         store.apply_due_transitions(now);
 
@@ -517,6 +521,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The items the transaction is about are TAKEN for it before any of them is READ,
+        // which is where a transaction's items are held: an item another transaction is
+        // already committing cancels this one — "there is an ongoing TransactWriteItems
+        // operation that conflicts with a concurrent TransactWriteItems request. In this case
+        // the TransactWriteItems operation fails with a TransactionCanceledException" (that
+        // error's own doc). The action that named each held item reports the documented
+        // conflict reason and every other action the null code, exactly as every other
+        // cancellation reports its actions
+        // ([`crate::state::CANCELLATION_CODE_TRANSACTION_CONFLICT`]); no condition of this
+        // transaction was evaluated and nothing of it is applied or metered.
+        let addressed: Vec<(String, crate::state::ItemKey)> = bound
+            .iter()
+            .filter_map(|element| element.as_ref().ok())
+            .map(|element| (element.table.clone(), element.prepared.key.clone()))
+            .collect();
+        let lease = match store.transaction_locks.acquire(&region, &addressed, now) {
+            Ok(lease) => lease,
+            Err(conflicted) => {
+                let codes: Vec<&str> = (0..addressed.len())
+                    .map(|at| {
+                        if conflicted.contains(&at) {
+                            crate::state::CANCELLATION_CODE_TRANSACTION_CONFLICT
+                        } else {
+                            crate::state::CANCELLATION_CODE_NONE
+                        }
+                    })
+                    .collect();
+                let cancellation_reasons: Vec<CancellationReason> = codes
+                    .iter()
+                    .map(|code| CancellationReason {
+                        code: Some((*code).to_string()),
+                        message: (*code
+                            == crate::state::CANCELLATION_CODE_TRANSACTION_CONFLICT)
+                            .then(|| crate::state::TRANSACTION_ONGOING_MESSAGE.to_string()),
+                        item: None,
+                    })
+                    .collect();
+                return Err(TransactWriteItemsErrorModeled::TransactionCanceledException(
+                    TransactionCanceledException {
+                        message: Some(crate::state::transaction_cancelled_message(&codes)),
+                        cancellation_reasons: Some(cancellation_reasons),
+                    },
+                )
+                .into());
+            }
+        };
+
+        // Everything from here to the response is the transaction's COMMIT, and the items it
+        // holds are given back once it is done ([`crate::state::TransactionLocks::release`]) —
+        // whichever way it ends, which is why the rest of the work answers into a value
+        // instead of returning from here.
+        let committed = (|| -> Result<Self::Output, Self::Error> {
         // Pass two reads every action against the item its key holds: its condition
         // first, and the update it states only where that condition held
         // ([`resolve_element`]). A transaction only lands once all of it is known to be
@@ -805,15 +861,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // And the capacity those units stand for is TAKEN from each table's budget, now
         // that the ledger has settled it: the admission above only asked whether each table
         // had capacity, so this is where the transaction's cost drains it
-        // ([`crate::state::Table::charge_write_capacity`]) and so throttles what comes
-        // after it.
+        // ([`crate::state::Table::charge_itemised_write_capacity`]) and so throttles what
+        // comes after it — the table's own units against the table and each global secondary
+        // index's against that index, exactly as the ledger itemises them.
         for (table_name, capacity) in ledger
             .itemised()
-            .map(|(name, capacity)| (name.to_string(), capacity.total()))
-            .collect::<Vec<(String, f64)>>()
+            .map(|(name, capacity)| (name.to_string(), capacity.clone()))
+            .collect::<Vec<(String, crate::state::WriteCapacity)>>()
         {
             if let Ok(table) = store.table_mut(&region, &table_name) {
-                table.charge_write_capacity(capacity, now);
+                table.charge_itemised_write_capacity(&capacity, now);
             }
         }
         // ...and so is the capacity each PARTITION KEY of those tables consumed, on the
@@ -864,6 +921,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then(|| ledger.item_collection_metrics())
                 .flatten(),
         })
+        })();
+        // The items stay held for the rest of the commit window with this store FREE, so a
+        // request that reaches one of them while the transaction is still in flight observes
+        // it and is answered the refusal that fact earns
+        // ([`crate::state::TRANSACTION_COMMIT_WINDOW`]); the lease is given back before this
+        // call answers, so a caller that serialises its own writes never meets it.
+        (lease, committed)
+        };
+        ::tokio::time::sleep(crate::state::TRANSACTION_COMMIT_WINDOW).await;
+        state.lock().transaction_locks.release(&lease);
+        committed
     }
 }
 

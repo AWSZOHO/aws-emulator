@@ -2211,6 +2211,7 @@ fn resolve_indexes(
                 // An index added now has only just come into being, so its credit is what
                 // has accrued since ([`crate::state::CapacityBudget::accrued_since`]).
                 read_budget: crate::state::CapacityBudget::accrued_since(now),
+                write_budget: crate::state::CapacityBudget::accrued_since(now),
             });
         }
         if let Some(delete) = &update.delete {

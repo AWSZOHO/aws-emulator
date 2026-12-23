@@ -332,6 +332,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // WHO this request speaks for, resolved before this service's store is locked
         // ([`crate::state::authorization`]).
         let caller = crate::state::request_caller(&*self.engine, ctx);
+        // Everything this call decides it decides under ONE hold of the store, which is what
+        // makes a transaction atomic; the block ends where that hold does, so the items a
+        // write transaction took for its commit can be given back with the store free.
+        let (lease, answered) = {
         let mut store = state.lock();
         store.apply_due_transitions(now);
 
@@ -399,6 +403,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 requested_capacity,
             );
         }
+        let mut lease: Option<crate::state::TransactionLease> = None;
         let answered = write_transaction(
             &*self.engine,
             ctx,
@@ -412,11 +417,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             token,
             &canonical,
             requested_capacity,
+            &mut lease,
         );
         // Every change the transaction made reaches its table's stream before the
         // response does; a cancelled one rolls its queued changes back with the items,
         // so there is nothing to hand over for it.
         crate::state::publish_item_changes(&*self.engine, &mut store, now);
+        (lease, answered)
+        };
+        // The items a write transaction took stay held for the rest of its commit window
+        // with this store FREE, so a request that reaches one of them while the transaction
+        // is still in flight observes it ([`crate::state::TRANSACTION_COMMIT_WINDOW`]); they
+        // are given back before this call answers.
+        if let Some(lease) = lease {
+            ::tokio::time::sleep(crate::state::TRANSACTION_COMMIT_WINDOW).await;
+            state.lock().transaction_locks.release(&lease);
+        }
         answered
     }
 }
@@ -796,6 +812,9 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     token: Option<&str>,
     canonical: &str,
     requested_capacity: Option<&str>,
+    // `lease`: where this call records the items it TOOK for its commit, so the caller can
+    // give them back once the store is free ([`crate::state::TransactionLocks`]).
+    lease: &mut Option<crate::state::TransactionLease>,
 ) -> Result<ExecuteTransactionOutput, ExecuteTransactionError> {
     let elements = entries.len();
     // Pass one resolves every statement against the stored items and reads its
@@ -1176,6 +1195,51 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         return Err(lift(defect));
     }
 
+    // The items this transaction is about are TAKEN for it before any predicate of it is
+    // weighed, which is where a transaction's items are held: an item another transaction is
+    // already committing cancels this one — "there is an ongoing TransactWriteItems operation
+    // that conflicts with a concurrent TransactWriteItems request"
+    // (`TransactionCanceledException`), which is the same fact whichever surface the
+    // transaction arrived on. The statement that named each held item reports the documented
+    // conflict reason and every other statement the null code; nothing is applied and nothing
+    // is metered.
+    let addressed: Vec<(String, crate::state::ItemKey)> = planned
+        .iter()
+        .map(|statement| (statement.table.clone(), statement.key.clone()))
+        .collect();
+    match store.transaction_locks.acquire(region, &addressed, now) {
+        Ok(taken) => *lease = Some(taken),
+        Err(conflicted) => {
+            let codes: Vec<&str> = (0..planned.len())
+                .map(|at| {
+                    if conflicted.contains(&at) {
+                        crate::state::CANCELLATION_CODE_TRANSACTION_CONFLICT
+                    } else {
+                        crate::state::CANCELLATION_CODE_NONE
+                    }
+                })
+                .collect();
+            let cancellation_reasons: Vec<CancellationReason> = codes
+                .iter()
+                .map(|code| CancellationReason {
+                    code: Some((*code).to_string()),
+                    message: (*code == crate::state::CANCELLATION_CODE_TRANSACTION_CONFLICT)
+                        .then(|| crate::state::TRANSACTION_ONGOING_MESSAGE.to_string()),
+                    item: None,
+                })
+                .collect();
+            return Err(
+                ExecuteTransactionErrorModeled::TransactionCanceledException(
+                    TransactionCanceledException {
+                        message: Some(crate::state::transaction_cancelled_message(&codes)),
+                        cancellation_reasons: Some(cancellation_reasons),
+                    },
+                )
+                .into(),
+            );
+        }
+    }
+
     // "All of which must either succeed or fail": one unmet predicate cancels the whole
     // transaction, and the reasons report what each statement's own outcome was, in
     // request order.
@@ -1415,14 +1479,16 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     // And the capacity those units stand for is TAKEN from each table's budget, now that
     // the ledger has settled it: the admission above only asked whether each table had
     // capacity, so this is where the transaction's cost drains it
-    // ([`crate::state::Table::charge_write_capacity`]) and so throttles what comes after it.
-    for (table_name, units) in recorded
+    // ([`crate::state::Table::charge_itemised_write_capacity`]) and so throttles what comes
+    // after it — the table's own units against the table and each global secondary index's
+    // against that index, exactly as the ledger itemises them.
+    for (table_name, capacity) in recorded
         .itemised()
-        .map(|(name, capacity)| (name.to_string(), capacity.total()))
-        .collect::<Vec<(String, f64)>>()
+        .map(|(name, capacity)| (name.to_string(), capacity.clone()))
+        .collect::<Vec<(String, crate::state::WriteCapacity)>>()
     {
         if let Ok(table) = store.table_mut(region, &table_name) {
-            table.charge_write_capacity(units, now);
+            table.charge_itemised_write_capacity(&capacity, now);
         }
     }
     // ...and so is the capacity each PARTITION KEY of those tables consumed, on the units

@@ -1054,6 +1054,7 @@ fn restored_indexes(
             // Restored WITH the table, so its credit is what has accrued since the restore,
             // exactly as an index created with a table has.
             read_budget: crate::state::CapacityBudget::accrued_since(now),
+            write_budget: crate::state::CapacityBudget::accrued_since(now),
         });
     }
     Ok(indexes)

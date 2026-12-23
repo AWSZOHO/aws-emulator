@@ -1422,6 +1422,22 @@ pub const CANCELLATION_CODE_VALIDATION_ERROR: &str = "ValidationError";
 /// than answered a top-level lookup failure ([`cancelled_element_reasons`]).
 pub const CANCELLATION_CODE_RESOURCE_NOT_FOUND: &str = "ResourceNotFound";
 
+/// The `CancellationReason$Code` an action whose item ANOTHER transaction is committing
+/// carries: "there is an ongoing `TransactWriteItems` operation that conflicts with a
+/// concurrent `TransactWriteItems` request. In this case the `TransactWriteItems` operation
+/// fails with a `TransactionCanceledException`" (that error's own doc), reported per action
+/// as the documented reason code for it ("Cancellation reason codes and possible error
+/// messages" in the `TransactWriteItems` doc).
+pub const CANCELLATION_CODE_TRANSACTION_CONFLICT: &str = "TransactionConflict";
+
+/// The sentence a write refused for an item a transaction is already committing states,
+/// whichever surface refuses it: the per-action cancellation reason of a transaction
+/// ([`CANCELLATION_CODE_TRANSACTION_CONFLICT`]) and the message of the
+/// `TransactionConflictException` a single-item write earns — "operation was rejected
+/// because there is an ongoing transaction for the item" is what that error means, and this
+/// is the sentence DynamoDB states it with.
+pub const TRANSACTION_ONGOING_MESSAGE: &str = "Transaction is ongoing for the item";
+
 /// The code a statement that would store an item at a key ALREADY HOLDING one reports:
 /// a PartiQL `INSERT` is a put that must not replace, so its failure is a duplicate
 /// primary key rather than a condition the statement stated.
@@ -1771,12 +1787,35 @@ impl WriteLedger {
     }
 
     /// Add the item collection one item write landed in, when the table has one.
+    ///
+    /// ONE ENTRY PER COLLECTION, however many of the call's writes landed in it: the
+    /// member is "a list of tables that were processed by `TransactWriteItems` and, for
+    /// each table, information about any item collections that were affected by individual
+    /// `UpdateItem`, `PutItem`, or `DeleteItem` operations"
+    /// (`TransactWriteItemsOutput$ItemCollectionMetrics`), and what one entry reports is
+    /// that collection — its `ItemCollectionKey`, "the partition key value of the item
+    /// collection", and the "estimate of item collection size, in gigabytes ... for the
+    /// table and all its local secondary indexes" (`ItemCollectionMetrics`). Those are
+    /// facts of the COLLECTION rather than of the write that reached it, so a collection two
+    /// of the call's writes landed in is one entry and not two — which is what lets a client
+    /// summing `SizeEstimateRangeGB` across the entries watch its item collections against
+    /// the documented 10 GB limit.
+    ///
+    /// The newest reading WINS: the figures are read off the stored table after each write
+    /// lands, so the last one taken for a collection is the one that accounts for every
+    /// write of this call that reached it. The order entries are reported in follows the
+    /// first write into each collection.
     pub fn record_metrics(&mut self, table: &str, metrics: Option<ItemCollectionMetrics>) {
-        if let Some(metrics) = metrics {
-            self.metrics
-                .entry(table.to_string())
-                .or_default()
-                .push(metrics);
+        let Some(metrics) = metrics else {
+            return;
+        };
+        let reported = self.metrics.entry(table.to_string()).or_default();
+        match reported
+            .iter()
+            .position(|held| same_collection(held, &metrics))
+        {
+            Some(position) => reported[position] = metrics,
+            None => reported.push(metrics),
         }
     }
 
@@ -1839,6 +1878,23 @@ impl WriteLedger {
                 .map(|(table, metrics)| (table.clone(), metrics.clone()))
                 .collect()
         })
+    }
+}
+
+/// Whether two `ItemCollectionMetrics` are about the SAME item collection: the collection
+/// a write landed in is identified by its `ItemCollectionKey`, "the partition key value of
+/// the item collection ... the same as the partition key value of the item"
+/// (`ItemCollectionMetrics$ItemCollectionKey`), so that key — and nothing of the size
+/// estimate beside it — is what one entry stands for.
+///
+/// A table with no local secondary index reports no metrics at all, so both keys are
+/// present wherever this is asked; an entry that carries none still names one collection,
+/// which is why two keyless entries are the same one.
+fn same_collection(held: &ItemCollectionMetrics, reported: &ItemCollectionMetrics) -> bool {
+    match (&held.item_collection_key, &reported.item_collection_key) {
+        (Some(held), Some(reported)) => same_item(held, reported),
+        (None, None) => true,
+        _ => false,
     }
 }
 

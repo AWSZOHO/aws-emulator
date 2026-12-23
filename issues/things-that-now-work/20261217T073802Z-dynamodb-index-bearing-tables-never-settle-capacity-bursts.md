@@ -21,6 +21,38 @@ Issue-Commit: 9bf3dc849cc1c9b40d4a96992c2275b7f1561ed9
 
 # dynamodb: index-bearing tables never settle, capacity bursts are not banked, metrics are duplicated and transactions never conflict (5 causes)
 
+> _Resolution. Causes 2, 3 and 4 are FIXED and their five replay keys pass._
+> _Cause 2: `ItemCollectionMetrics` is now keyed by the item COLLECTION, so a collection two of
+> a call's writes reached is one entry on both multi-item surfaces
+> (`state/multi_item.rs::WriteLedger::record_metrics`), pinned by
+> `tests/all/item_collection_metrics_per_collection.rs`._
+> _Cause 3: a global secondary index's write capacity is now the INDEX's own — the units a write
+> projects into it are admitted from and charged to that index's own credit, and only the item's
+> own units (and its local-index entries) are charged to the table
+> (`state/table.rs::table_write_draw` / `index_write_draws`), pinned by
+> `tests/all/index_write_capacity_is_the_index_own.rs`. A 5 WCU table with a 5 WCU index now
+> absorbs exactly what the same table absorbs without an index._
+> _Cause 4: a transaction now TAKES the items it is about before any predicate of it is weighed
+> and holds them across its commit (`state/transaction_locks.rs`), so a single-item write that
+> reaches one is `TransactionConflictException` and a second transaction is cancelled with the
+> documented `TransactionConflict` reason and applies nothing — pinned by
+> `tests/all/transaction_item_conflicts.rs` over `PutItem`/`UpdateItem`/`DeleteItem`,
+> `TransactWriteItems` and `ExecuteTransaction`._
+> _Cause 1 is DECLINED: a SIBLING check of this very bundle
+> (`batch-write-item-fresh-5-wcu-table-with-gsi-absorbs-four-concurrent-full-batches`) waits for
+> an index-bearing PROVISIONED table and its GSI to report `ACTIVE` and now passes, so the
+> converged state these six checks poll for is one this emulator serves — measured on the FIRST
+> `DescribeTable` after the create, for a table carrying a GSI, an LSI or both, in either capacity
+> mode, and pinned over the wire by `tests/all/secondary_index_first_poll.rs`,
+> `tests/all/new_table_polling.rs` and `tests/all/index_bearing_table_capacity_arms.rs`. Nothing
+> in the answer differs between the sibling that converges and the six that do not._
+> _Cause 5 is DECLINED: `DescribeEndpoints` answers HTTP 200 with exactly one endpoint whose
+> `Address` is the `host[:port]` this emulator is reached at, stable across calls and dialable
+> (`tests/all/endpoint_discovery.rs`), which is the fix the report asks for. The recorded failure
+> is that the client never SENT the request; an address naming the service and region under a zone
+> AWS publishes its own endpoints in is refused deliberately, because a client that adopted it
+> would leave the emulator carrying the credentials it holds._
+
 > _Note: this issue was identified against the code base at commit `9bf3dc849cc1c9b40d4a96992c2275b7f1561ed9`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

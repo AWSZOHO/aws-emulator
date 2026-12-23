@@ -2302,6 +2302,136 @@ impl Table {
         admitted
     }
 
+    /// What ONE write itemised as `capacity` draws on the capacity the TABLE itself is
+    /// provisioned for: the units the item cost, plus those of every LOCAL secondary index
+    /// entry it projected, plus those of every GLOBAL secondary index that is provisioned for
+    /// no capacity of its own.
+    ///
+    /// A local secondary index has no provisioning to exceed — "local secondary indexes
+    /// consume provisioned throughput from the table" (the `LocalSecondaryIndex` doc states
+    /// that it shares the table's capacity, and a request states no throughput for one) — so
+    /// its entries are charged against the table. A GLOBAL one "has its own provisioned
+    /// throughput settings for read and write activity that are separate from those of the
+    /// table" (`GlobalSecondaryIndex$ProvisionedThroughput`), so its entries are charged
+    /// against the index ([`Self::index_write_draws`]) and are no part of what the table is
+    /// held to; an index of an ON-DEMAND table is provisioned for nothing of its own, so it
+    /// falls back to the table's ceiling, exactly as a READ of such an index does
+    /// ([`Self::admit_read_from`]).
+    fn table_write_draw(&self, capacity: &WriteCapacity) -> f64 {
+        capacity
+            .local_secondary_indexes
+            .values()
+            .chain(
+                capacity
+                    .global_secondary_indexes
+                    .iter()
+                    .filter(|(name, _)| self.index_write_ceiling(name).is_none())
+                    .map(|(_, units)| units),
+            )
+            .fold(capacity.table, |total, units| total + units)
+    }
+
+    /// What that same write draws on each GLOBAL secondary index that IS provisioned for
+    /// capacity of its own: the index's name, the units the write projected into it and the
+    /// write units per second that index is provisioned for.
+    ///
+    /// The other half of [`Self::table_write_draw`]: between them the two account for every
+    /// unit of the write exactly once, so a table and an index provisioned alike each serve
+    /// what they were provisioned for instead of the table serving both.
+    fn index_write_draws(&self, capacity: &WriteCapacity) -> Vec<(String, f64, i64)> {
+        capacity
+            .global_secondary_indexes
+            .iter()
+            .filter_map(|(name, units)| {
+                self.index_write_ceiling(name)
+                    .map(|rate| (name.clone(), *units, rate))
+            })
+            .collect()
+    }
+
+    /// The write units per second the global secondary index `name` is PROVISIONED for, or
+    /// `None` where that index bounds nothing of its own — the write half of
+    /// [`Self::index_read_ceiling`], by the same rule.
+    fn index_write_ceiling(&self, name: &str) -> Option<i64> {
+        if self.billing_mode.as_str() != "PROVISIONED" {
+            return None;
+        }
+        self.global_secondary_indexes
+            .iter()
+            .find(|index| index.name == name)
+            .and_then(|index| index.provisioned_throughput.as_ref())
+            .map(|throughput| throughput.write_capacity_units)
+            .filter(|units| *units > 0)
+    }
+
+    /// Whether the credit the global secondary index `name` has accrued at its own rate
+    /// admits a write of `units`, WITHOUT taking any of it.
+    ///
+    /// The index's credit answers exactly the question the table's does
+    /// ([`Self::admit_one_item_write`]): a write arriving while the index still holds capacity
+    /// is served and charged what it consumed, and one whose own draw is larger than a second
+    /// of the index's rate is served while the index has not already lent that much ahead of
+    /// its refill ([`table_lending_allowance`]) — so no legal write is refused for its size on
+    /// an index either.
+    fn index_write_admits(
+        &self,
+        name: &str,
+        units: f64,
+        rate: i64,
+        now: SystemTime,
+        shortfall: Shortfall,
+    ) -> bool {
+        self.global_secondary_indexes
+            .iter()
+            .find(|index| index.name == name)
+            .is_none_or(|index| {
+                if shortfall == Shortfall::SpendsTheCredit && draw_past_the_rate(rate, units) {
+                    index.write_budget.covers_borrowing(
+                        rate,
+                        BURST_CAPACITY_WINDOW,
+                        0.0,
+                        now,
+                        table_lending_allowance(rate, units),
+                    )
+                } else {
+                    index
+                        .write_budget
+                        .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
+                }
+            })
+    }
+
+    /// Take `units` from that index's own credit, by the rule the table's budget is spent
+    /// from ([`Shortfall`]).
+    fn spend_index_write(
+        &mut self,
+        name: &str,
+        units: f64,
+        rate: i64,
+        now: SystemTime,
+        shortfall: Shortfall,
+    ) {
+        let past_the_rate = draw_past_the_rate(rate, units);
+        if let Some(index) = self
+            .global_secondary_indexes
+            .iter_mut()
+            .find(|index| index.name == name)
+        {
+            match shortfall {
+                Shortfall::SpendsTheCredit if !past_the_rate => {
+                    index
+                        .write_budget
+                        .spend(rate, BURST_CAPACITY_WINDOW, units, now);
+                }
+                Shortfall::SpendsTheCredit | Shortfall::LeavesTheDeficit => {
+                    index
+                        .write_budget
+                        .take_borrowing(rate, BURST_CAPACITY_WINDOW, units, now);
+                }
+            }
+        }
+    }
+
     /// The admission both of those entry points are, over what a draw the credit cannot cover
     /// leaves behind ([`Shortfall`]).
     fn admit_one_item_write(
@@ -2311,7 +2441,8 @@ impl Table {
         now: SystemTime,
         shortfall: Shortfall,
     ) -> Result<(), WriteThrottle> {
-        let total = capacity.total();
+        let total = self.table_write_draw(capacity);
+        let index_draws = self.index_write_draws(capacity);
         let ceiling = self.write_ceiling();
         let partition_window = self.partition_burst_window();
         // Whether the table's own ceiling has credit left for a request at all, which decides
@@ -2354,6 +2485,16 @@ impl Table {
                 return Err(throttle);
             }
         }
+        // ...and the credit each GLOBAL secondary index the write fans out to has accrued at
+        // ITS own rate, because that index is provisioned separately from the table: an
+        // under-provisioned index turns the write down while the table still has capacity,
+        // and an index provisioned like its table serves what it was provisioned for instead
+        // of spending the table's credit a second time.
+        for (name, units, rate) in &index_draws {
+            if !self.index_write_admits(name, *units, *rate, now, shortfall) {
+                return Err(WriteThrottle::IndexProvisioned);
+            }
+        }
         // The partition holds the TABLE's items: an index entry this write fans out to
         // is a write to that index's own partitions, so the key's ceiling is measured
         // against the units the table itself took. That ceiling is a RATE too, so it does not
@@ -2392,6 +2533,11 @@ impl Table {
         // the ceiling's own rate ([`KeyWriteBudgets::take_borrowing`]).
         self.key_write_budgets
             .take_borrowing(partition, capacity.table, now, partition_window);
+        // The units each global secondary index took are charged against that index's own
+        // credit, by the same rule ([`Self::spend_index_write`]).
+        for (name, units, rate) in index_draws {
+            self.spend_index_write(&name, units, rate, now, shortfall);
+        }
         Ok(())
     }
 
@@ -2434,8 +2580,12 @@ impl Table {
         now: SystemTime,
     ) {
         if let Some((rate, _)) = self.write_ceiling() {
+            let draw = self.table_write_draw(capacity);
             self.write_budget
-                .spend(rate, BURST_CAPACITY_WINDOW, capacity.total(), now);
+                .spend(rate, BURST_CAPACITY_WINDOW, draw, now);
+        }
+        for (name, units, rate) in self.index_write_draws(capacity) {
+            self.spend_index_write(&name, units, rate, now, Shortfall::SpendsTheCredit);
         }
         let partition_window = self.partition_burst_window();
         self.key_write_budgets
@@ -2456,7 +2606,15 @@ impl Table {
     /// could never get through.
     pub fn can_ever_admit_item_write(&self, capacity: &WriteCapacity) -> bool {
         if let Some((rate, _)) = self.write_ceiling() {
-            if capacity.total() > burst_ceiling(rate, BURST_CAPACITY_WINDOW) {
+            if self.table_write_draw(capacity) > burst_ceiling(rate, BURST_CAPACITY_WINDOW) {
+                return false;
+            }
+        }
+        // And the same question of each index the write fans out to, over that index's own
+        // provisioning: a draw past everything the index's credit can ever hold is one no
+        // later attempt would be admitted either.
+        for (_, units, rate) in self.index_write_draws(capacity) {
+            if units > burst_ceiling(rate, BURST_CAPACITY_WINDOW) {
                 return false;
             }
         }
@@ -2521,7 +2679,8 @@ impl Table {
         }
         // Neither budget is borrowed from unless BOTH have the room to lend: a write
         // that is refused did no work, so it owes no capacity anywhere.
-        let total = capacity.total();
+        let total = self.table_write_draw(capacity);
+        let index_draws = self.index_write_draws(capacity);
         let ceiling = self.write_ceiling();
         let partition_window = self.partition_burst_window();
         if let Some((rate, throttle)) = ceiling {
@@ -2543,6 +2702,32 @@ impl Table {
                 return Err(throttle);
             }
         }
+        // Each global secondary index lends from its own credit by the same rule, because its
+        // provisioning is its own ([`Self::index_write_draws`]).
+        for (name, units, rate) in &index_draws {
+            let covered = self
+                .global_secondary_indexes
+                .iter()
+                .find(|index| &index.name == name)
+                .is_none_or(|index| match borrowing {
+                    Borrowing::BothCeilings => index.write_budget.covers_borrowing(
+                        *rate,
+                        BURST_CAPACITY_WINDOW,
+                        *units,
+                        now,
+                        progress_borrowing_allowance(),
+                    ),
+                    Borrowing::PartitionCeiling => {
+                        index
+                            .write_budget
+                            .covers_within(*rate, BURST_CAPACITY_WINDOW, *units, now)
+                    }
+                });
+            if !covered {
+                self.pending_throttle_events.write_turned_down(now);
+                return Err(WriteThrottle::IndexProvisioned);
+            }
+        }
         if !self.key_write_budgets.covers_borrowing(
             partition,
             capacity.table,
@@ -2556,6 +2741,9 @@ impl Table {
         if let Some((rate, _)) = ceiling {
             self.write_budget
                 .take_borrowing(rate, BURST_CAPACITY_WINDOW, total, now);
+        }
+        for (name, units, rate) in index_draws {
+            self.spend_index_write(&name, units, rate, now, Shortfall::LeavesTheDeficit);
         }
         self.key_write_budgets
             .take_borrowing(partition, capacity.table, now, partition_window);
@@ -2629,6 +2817,22 @@ impl Table {
                 self.write_budget
                     .spend(rate, BURST_CAPACITY_WINDOW, units, now);
             }
+        }
+    }
+
+    /// [`Self::charge_write_capacity`] over a draw ITEMISED the way the response reports it:
+    /// the table's own units and those of every index the write fanned out to.
+    ///
+    /// The capacity each of them draws on is its own — a global secondary index "has its own
+    /// provisioned throughput settings for read and write activity that are separate from
+    /// those of the table" (`GlobalSecondaryIndex$ProvisionedThroughput`) — so the figures a
+    /// settled ledger carries are charged exactly where a single-item write of the same
+    /// itemisation charges them ([`Self::table_write_draw`], [`Self::index_write_draws`]),
+    /// rather than summed onto the table alone.
+    pub fn charge_itemised_write_capacity(&mut self, capacity: &WriteCapacity, now: SystemTime) {
+        self.charge_write_capacity(self.table_write_draw(capacity), now);
+        for (name, units, rate) in self.index_write_draws(capacity) {
+            self.spend_index_write(&name, units, rate, now, Shortfall::SpendsTheCredit);
         }
     }
 

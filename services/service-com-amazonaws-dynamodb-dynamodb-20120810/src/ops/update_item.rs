@@ -537,6 +537,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 table.sort_key_name().map(ToString::to_string),
             )
         };
+        // An item a TRANSACTION is committing is written by nothing else while that
+        // transaction is in flight ([`crate::state::TransactionLocks`]): the update is
+        // "rejected because there is an ongoing transaction for the item"
+        // (`TransactionConflictException`), asked before the condition is read because what
+        // is held is the item itself.
+        if store.transaction_locks.held(&region, &name, &key, now) {
+            return Err(UpdateItemErrorModeled::TransactionConflictException(
+                TransactionConflictException {
+                    message: Some(crate::state::TRANSACTION_ONGOING_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         let before = store
             .active_table(&region, &name, now)
             .map_err(lift)?

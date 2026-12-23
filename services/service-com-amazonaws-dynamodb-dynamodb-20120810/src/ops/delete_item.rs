@@ -436,6 +436,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(lift)?;
             table.key_of_key_map(&input.key).map_err(lift)?
         };
+        // An item a TRANSACTION is committing is written by nothing else while that
+        // transaction is in flight ([`crate::state::TransactionLocks`]): the delete is
+        // "rejected because there is an ongoing transaction for the item"
+        // (`TransactionConflictException`), asked before the condition is read because what
+        // is held is the item itself.
+        if store.transaction_locks.held(&region, &name, &key, now) {
+            return Err(DeleteItemErrorModeled::TransactionConflictException(
+                TransactionConflictException {
+                    message: Some(crate::state::TRANSACTION_ONGOING_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         // The condition is read against the item this delete would remove, which is
         // the only state it can speak about ("deletes the item if it exists, or if it
         // has an expected attribute value").

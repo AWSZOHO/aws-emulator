@@ -1524,6 +1524,7 @@ pub(crate) fn validated_indexes(
             // The index comes into being with the table, so its credit is what has accrued
             // since ([`crate::state::CapacityBudget::accrued_since`]).
             read_budget: crate::state::CapacityBudget::accrued_since(now),
+            write_budget: crate::state::CapacityBudget::accrued_since(now),
         });
     }
     Ok(indexes)
