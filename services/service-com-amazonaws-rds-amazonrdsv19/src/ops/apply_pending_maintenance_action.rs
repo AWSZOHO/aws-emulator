@@ -448,4 +448,113 @@ mod tests {
             }
         }
     }
+
+    /// RULE: the refusal a `ResourceIdentifier` that resolves to nothing earns is a CLASS, not
+    /// only a sentence — a value that addresses no DB cluster is refused as a parameter value
+    /// (HTTP 400, wire code `InvalidParameterValue`), and only an ARN addressing a DB cluster
+    /// this endpoint does not hold renders the modelled not-found fault (HTTP 404, wire code
+    /// `ResourceNotFoundFault`).
+    ///
+    /// The status and the code are what a client branches on, so they are asserted off the
+    /// error channel the handler returns, exactly as the framework's error tail reads them:
+    /// the awsQuery code where the model declares one, the shape name otherwise.
+    #[test]
+    fn each_unresolved_value_earns_the_status_and_code_its_form_earns() {
+        use smithy_server_runtime::OperationError;
+
+        // The rows span what the rule generalises over: the ARN resource types that carry a
+        // maintenance action and those that carry none, the fields around the type (partition,
+        // Region, account), another vendor's ARN, an ARN carrying no identifier, and values
+        // that are no ARN at all.
+        let rows: &[(&str, &str, u16, &str, String)] = &[
+            (
+                "a DB instance ARN",
+                "arn:aws:rds:us-west-2:000000000000:db:orders-1",
+                400,
+                "InvalidParameterValue",
+                unknown_resource_message("arn:aws:rds:us-west-2:000000000000:db:orders-1"),
+            ),
+            (
+                "a DB instance ARN of another Region and account",
+                "arn:aws:rds:eu-west-1:210987654321:db:orders-1",
+                400,
+                "InvalidParameterValue",
+                unknown_resource_message("arn:aws:rds:eu-west-1:210987654321:db:orders-1"),
+            ),
+            (
+                "a DB snapshot ARN, which carries no maintenance action",
+                "arn:aws:rds:us-west-2:000000000000:snapshot:orders-snap",
+                400,
+                "InvalidParameterValue",
+                unknown_resource_message("arn:aws:rds:us-west-2:000000000000:snapshot:orders-snap"),
+            ),
+            (
+                "another vendor's cluster ARN",
+                "arn:aws:redshift:us-west-2:000000000000:cluster:orders-cluster",
+                400,
+                "InvalidParameterValue",
+                unknown_resource_message(
+                    "arn:aws:redshift:us-west-2:000000000000:cluster:orders-cluster",
+                ),
+            ),
+            (
+                "a DB cluster ARN carrying no identifier",
+                "arn:aws:rds:us-west-2:000000000000:cluster:",
+                400,
+                "InvalidParameterValue",
+                unknown_resource_message("arn:aws:rds:us-west-2:000000000000:cluster:"),
+            ),
+            (
+                "a bare identifier, which is no ARN",
+                "orders-1",
+                400,
+                "InvalidParameterValue",
+                unknown_resource_message("orders-1"),
+            ),
+            (
+                "no value at all",
+                "",
+                400,
+                "InvalidParameterValue",
+                unknown_resource_message(""),
+            ),
+            (
+                "a DB cluster ARN",
+                "arn:aws:rds:us-west-2:000000000000:cluster:orders-cluster",
+                404,
+                "ResourceNotFoundFault",
+                resource_not_found_message("orders-cluster"),
+            ),
+            (
+                "a DB cluster ARN of the China partition",
+                "arn:aws-cn:rds:cn-north-1:000000000000:cluster:orders-cluster",
+                404,
+                "ResourceNotFoundFault",
+                resource_not_found_message("orders-cluster"),
+            ),
+        ];
+        for (case, value, status, code, sentence) in rows {
+            let error = unresolved(value);
+            assert_eq!(
+                error.http_status(),
+                *status,
+                "case {case:?}: expected HTTP {status} for {value:?}, got {}",
+                error.http_status()
+            );
+            // The code the framework's error tail renders: the model's own awsQuery code where
+            // it declares one, the shape name otherwise.
+            let rendered = error
+                .query_error_code()
+                .unwrap_or_else(|| error.shape_name());
+            assert_eq!(
+                rendered, *code,
+                "case {case:?}: expected the wire code {code:?} for {value:?}, got {rendered:?}"
+            );
+            let carried = format!("{error:?}");
+            assert!(
+                carried.contains(sentence.as_str()),
+                "case {case:?}: expected the refusal to carry {sentence:?}, got {carried:?}"
+            );
+        }
+    }
 }
