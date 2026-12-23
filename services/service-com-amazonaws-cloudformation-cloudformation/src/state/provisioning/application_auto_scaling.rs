@@ -31,8 +31,19 @@
 //!   under the same names;
 //! * `SuspendedState` is that call's own member and travels as written.
 //!
-//! The type declares no `Tags` property, so there is no tag for CloudFormation to propagate
-//! to one of these resources.
+//! `Tags` is the one property whose value does NOT travel with every call: the target IS
+//! taggable — `RegisterScalableTarget$Tags` "assigns one or more tags to the scalable target",
+//! and `ListTagsForResource` reports them off the `ScalableTargetARN` the register answered — so
+//! a declaration's own tags and the ones CloudFormation propagates to the resource travel with
+//! the CREATE's register. They travel with no LATER call of it: "use this parameter to tag the
+//! scalable target when it is created. To tag an existing scalable target, use the TagResource
+//! operation." So the set a target that already exists is to carry is reconciled through that
+//! service's own `TagResource` and `UntagResource` instead ([`retag`]), which is what a
+//! deployment that restates a tag differently — the resource's own or the stack's — asks of it.
+//!
+//! A scaling POLICY is not taggable at all: that service's tagging calls address a scalable
+//! target, so there is no call that could carry a tag to a policy and CloudFormation propagates
+//! none to one.
 //!
 //! `AWS::ApplicationAutoScaling::ScalingPolicy`'s properties are `PutScalingPolicy`'s own
 //! members under the same names, plus `ScalingTargetId`: "the CloudFormation-generated ID of
@@ -51,11 +62,12 @@
 //! policy whose `ScalingTargetId` is a `Ref` of the target resource is re-pointed at that
 //! composite before its own create is made.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use super::{call_json_rpc, Created, Refusal, AWS_JSON_1_1};
+use super::{applicable_tags, call_json_rpc, Created, Refusal, AWS_JSON_1_1};
+use crate::state::provisioner::{reported_tag_map, tag_delta, tags_as_map, tags_of};
 use crate::state::StoredResource;
 
 /// The resource types this module provisions. Visible to the rest of this service's state
@@ -122,8 +134,10 @@ const IDENTITY_MEMBERS: [&str; 3] = ["ResourceId", "ScalableDimension", "Service
 ///
 /// Source: `RegisterScalableTarget`'s member list
 /// (`smithy_query(query="operation",operation="RegisterScalableTarget")`), intersected with
-/// the properties the type publishes. `Tags` is a member of the call that the TYPE does not
-/// publish, so no declaration can carry one.
+/// the properties the type publishes. `Tags` is NOT one of them: that member is create-time
+/// only, so it travels with the register this module makes for a target it is CREATING
+/// ([`create_target`]) and with no later one, the set of a target that already exists being
+/// reconciled through that service's tagging calls ([`retag`]).
 const TARGET_MEMBERS: &[&str] = &[
     "MaxCapacity",
     "MinCapacity",
@@ -146,7 +160,13 @@ const TARGET_PROPERTIES: &[&str] = &[
     "ScheduledActions",
     "ServiceNamespace",
     "SuspendedState",
+    TAGS,
 ];
+
+/// The property carrying the tags the target is to hold, which is `RegisterScalableTarget`'s
+/// own `Tags` member — the one property of this type that reaches the owning service through
+/// more than one call ([`retag`]).
+const TAGS: &str = "Tags";
 
 /// The property carrying the scheduled actions on a target, one `PutScheduledAction` each.
 const SCHEDULED_ACTIONS: &str = "ScheduledActions";
@@ -241,16 +261,18 @@ fn scaling_target_id(identity: &Map<String, Value>) -> String {
 /// a client that deployed the stack reads the target back with `DescribeScalableTargets` and
 /// the policy with `DescribeScalingPolicies`, and the policy really steers the resource.
 ///
-/// Neither type publishes a `Tags` property, so CloudFormation propagates no tag to one of
-/// these resources: there is no call that could carry one.
+/// A TARGET carries the tags its declaration asks for and the ones CloudFormation propagates
+/// to the resource, through the register's own `Tags` member. A POLICY is not taggable, so
+/// CloudFormation propagates no tag to one: there is no call that could carry one.
 pub(super) async fn create(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kind: Kind,
     resource: &StoredResource,
+    propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     match kind {
-        Kind::ScalableTarget => create_target(ctx, region, resource).await,
+        Kind::ScalableTarget => create_target(ctx, region, resource, propagated).await,
         Kind::ScalingPolicy => put_policy(ctx, region, &resource.properties, resource).await,
     }
 }
@@ -261,8 +283,10 @@ async fn create_target(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
+    propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
-    register_target(ctx, region, &resource.properties, resource).await?;
+    let tags = target_tags(&resource.properties, propagated);
+    register_target(ctx, region, &resource.properties, resource, &tags).await?;
     for action in declared_scheduled_actions(&resource.properties) {
         put_scheduled_action(ctx, region, &resource.properties, resource, &action).await?;
     }
@@ -278,16 +302,25 @@ async fn create_target(
 }
 
 /// Register the target one declaration states.
+///
+/// `tags` is the set the target is to be CREATED with, which travels with this call and with no
+/// later one ([`TARGET_MEMBERS`]): a register that re-states a target that already exists
+/// carries none, and the set such a target is to end up with is reconciled through that
+/// service's own tagging calls ([`retag`]).
 async fn register_target(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     declared: &Value,
     resource: &StoredResource,
+    tags: &[(String, String)],
 ) -> Result<(), Refusal> {
     refuse_unapplied_properties(declared, &resource.resource_type, TARGET_PROPERTIES)?;
     let mut request = declared_members(declared, TARGET_MEMBERS);
     for (member, value) in target_identity(declared, resource)? {
         request.insert(member, value);
+    }
+    if !tags.is_empty() {
+        request.insert(TAGS.to_string(), Value::Object(tags_as_map(tags)));
     }
     call_application_auto_scaling(ctx, region, "RegisterScalableTarget", &Value::Object(request))
         .await
@@ -383,7 +416,10 @@ pub(super) async fn update(
     }
     match kind {
         Kind::ScalableTarget => {
-            register_target(ctx, region, declared, resource).await?;
+            // No tag travels with THIS register: the target already exists, and the set it is
+            // to end up carrying — the declaration's own tags among it — is reconciled through
+            // that service's tagging calls after the configuration change ([`retag`]).
+            register_target(ctx, region, declared, resource, &[]).await?;
             let declared_actions = declared_scheduled_actions(declared);
             for action in &declared_actions {
                 put_scheduled_action(ctx, region, declared, resource, action).await?;
@@ -407,6 +443,173 @@ pub(super) async fn update(
         Kind::ScalingPolicy => put_policy(ctx, region, declared, resource).await.map(Some),
     }
 }
+
+/// The tags CloudFormation gives a scalable target: the ones its own declaration asks for,
+/// then the ones the stack propagates to the resource ([`tags_of`]), less every key in AWS's
+/// reserved namespace ([`applicable_tags`]).
+///
+/// Application Auto Scaling refuses a reserved key on every call that takes a CALLER's tag set,
+/// and this module reaches it over the same path a caller's request takes — so the records
+/// CloudFormation keeps of its own are left off rather than sent to be refused, which is the
+/// position that helper states for such a service. The set is the same on the create's own
+/// register and on the reconciliation of a target that already exists, so one deployment cannot
+/// put a key there that the next takes away.
+fn target_tags(declared: &Value, propagated: &[(String, String)]) -> Vec<(String, String)> {
+    applicable_tags(&tags_of(declared, propagated))
+}
+
+/// Bring the tags of a scalable target that ALREADY EXISTS to the set this deployment gives it,
+/// through Application Auto Scaling's own `TagResource` and `UntagResource`.
+///
+/// `RegisterScalableTarget$Tags` applies to the target that call CREATES and to no target that
+/// already exists ("to tag an existing scalable target, use the TagResource operation"), and no
+/// other call of that service carries a tag — so this is where the set a target is to end up
+/// carrying is reconciled: a deployment that re-states the resource's own `Tags` differently, or
+/// one whose STACK-level tags moved, is a change to the tags of the target.
+///
+/// Only the keys CLOUDFORMATION itself gave the target before this deployment
+/// (`applied_before`) may be taken away; a key put on the target through that service's own
+/// `TagResource` is nobody's to remove here. What the target holds NOW is read from that service
+/// rather than from the stack's record, so the target ends up with the declared set whatever
+/// else touched it, and a target whose tags already agree has nothing called about it. A target
+/// that service no longer holds has no tag set to reconcile.
+///
+/// A scaling POLICY has none either: that service's tagging calls address a scalable target, so
+/// there is no tag set on a policy to bring into step.
+pub(super) async fn retag(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &BTreeSet<String>,
+) -> Result<(), Refusal> {
+    if kind != Kind::ScalableTarget {
+        return Ok(());
+    }
+    let identity = target_identity(declared, resource)?;
+    let Some(arn) = registered_target_arn(ctx, region, &identity).await? else {
+        return Ok(());
+    };
+    let Some(held) = listed_target_tags(ctx, region, &arn).await? else {
+        return Ok(());
+    };
+    let (added, removed) = tag_delta(&held, &target_tags(declared, propagated));
+    let removed: Vec<String> = removed
+        .into_iter()
+        .filter(|key| applied_before.contains(key))
+        .collect();
+    if !added.is_empty() {
+        // `TagResource` MERGES the map it is given, so what it carries is the keys this
+        // deployment adds or re-values and nothing else.
+        let mut request = Map::new();
+        request.insert(RESOURCE_ARN.to_string(), Value::String(arn.clone()));
+        request.insert(TAGS.to_string(), Value::Object(tags_as_map(&added)));
+        call_application_auto_scaling(ctx, region, "TagResource", &Value::Object(request)).await?;
+    }
+    if !removed.is_empty() {
+        let mut request = Map::new();
+        request.insert(RESOURCE_ARN.to_string(), Value::String(arn));
+        request.insert(
+            TAG_KEYS.to_string(),
+            Value::Array(removed.into_iter().map(Value::String).collect()),
+        );
+        call_application_auto_scaling(ctx, region, "UntagResource", &Value::Object(request))
+            .await?;
+    }
+    Ok(())
+}
+
+/// The member the tagging family names the target it acts on by: "the Amazon Resource Name
+/// (ARN) of the Application Auto Scaling scalable target" (`TagResource$ResourceARN`), which is
+/// the `ScalableTargetARN` the target's own registration answered.
+const RESOURCE_ARN: &str = "ResourceARN";
+
+/// The member `UntagResource` takes the keys to drop in (`UntagResource$TagKeys`).
+const TAG_KEYS: &str = "TagKeys";
+
+/// The ARN Application Auto Scaling holds the target `identity` names under, read with that
+/// service's own `DescribeScalableTargets` — the `ScalableTargetARN` it reports for a registered
+/// target, which is the handle its tagging family addresses one by.
+///
+/// `None` for an identity that service holds no target for, which has no tag set to reconcile.
+/// The ARN is asked for rather than kept, because it is the owning service's: a target
+/// deregistered and registered again is a different resource carrying a different ARN, and what
+/// the tagging calls must address is the target that exists now.
+async fn registered_target_arn(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    identity: &Map<String, Value>,
+) -> Result<Option<String>, Refusal> {
+    let mut request = Map::new();
+    request.insert(
+        "ServiceNamespace".to_string(),
+        identity
+            .get("ServiceNamespace")
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    request.insert(
+        "ResourceIds".to_string(),
+        Value::Array(vec![identity.get("ResourceId").cloned().unwrap_or(Value::Null)]),
+    );
+    request.insert(
+        "ScalableDimension".to_string(),
+        identity
+            .get("ScalableDimension")
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    let answered = call_application_auto_scaling(
+        ctx,
+        region,
+        "DescribeScalableTargets",
+        &Value::Object(request),
+    )
+    .await?;
+    Ok(answered
+        .get("ScalableTargets")
+        .and_then(Value::as_array)
+        .and_then(|targets| targets.first())
+        .and_then(|target| target.get(SCALABLE_TARGET_ARN))
+        .and_then(Value::as_str)
+        .filter(|arn| !arn.is_empty())
+        .map(ToString::to_string))
+}
+
+/// The member a registered target's own ARN is reported under
+/// (`ScalableTarget$ScalableTargetARN`).
+const SCALABLE_TARGET_ARN: &str = "ScalableTargetARN";
+
+/// The tags Application Auto Scaling holds for the target `arn` names, with its own
+/// `ListTagsForResource` — "a list of tags. Each tag consists of a tag key and a tag value" —
+/// or `None` for a target that service no longer holds, which has no tag set to reconcile.
+async fn listed_target_tags(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    arn: &str,
+) -> Result<Option<Vec<(String, String)>>, Refusal> {
+    let mut request = Map::new();
+    request.insert(RESOURCE_ARN.to_string(), Value::String(arn.to_string()));
+    match call_application_auto_scaling(
+        ctx,
+        region,
+        "ListTagsForResource",
+        &Value::Object(request),
+    )
+    .await
+    {
+        Ok(answered) => Ok(Some(reported_tag_map(&answered, TAGS))),
+        Err(refusal) if refusal.code == RESOURCE_NOT_FOUND => Ok(None),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The code Application Auto Scaling answers for a scalable target the ARN of a tagging call
+/// names and it does not hold (`ResourceNotFoundException`, the modelled 404 of that family),
+/// which is what says there is no tag set left to reconcile.
+const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// Whether a changed declaration moves the resource onto ANOTHER scalable target, which is a
 /// different resource rather than a change to this one.
@@ -713,11 +916,15 @@ mod tests {
             );
         }
         for property in TARGET_PROPERTIES {
-            let placed = TARGET_MEMBERS.contains(property) || *property == SCHEDULED_ACTIONS;
+            let placed = TARGET_MEMBERS.contains(property)
+                || *property == SCHEDULED_ACTIONS
+                // The tag set travels with the create's own register and, for a target that
+                // already exists, with that service's tagging calls ([`retag`]).
+                || *property == TAGS;
             assert!(
                 placed,
-                "case {property:?}: expected the property to be a register member or the \
-                 target's scheduled actions, got neither"
+                "case {property:?}: expected the property to be a register member, the \
+                 target's scheduled actions or its tags, got none of them"
             );
         }
         for property in POLICY_PROPERTIES {
@@ -791,6 +998,95 @@ mod tests {
                 policy_identity(&properties, &policy).is_err(),
                 "case {case:?}: expected a composite that names no target to be refused, got an \
                  identity"
+            );
+        }
+    }
+
+    /// One row of [`a_targets_tags_are_its_own_declarations_plus_the_stacks`]: a declaration,
+    /// the stack's own tags, and the set the target is to be given.
+    struct TagRow {
+        case: &'static str,
+        properties: Value,
+        propagated: &'static [(&'static str, &'static str)],
+        wanted: &'static [(&'static str, &'static str)],
+    }
+
+    /// RULE: the tags a stack gives a scalable target are the ones its own declaration asks for
+    /// plus the ones the stack propagates under every key that declaration does not use, less
+    /// the keys that service refuses a caller — and a declaration carrying tags is a declaration
+    /// this module applies rather than one it refuses as unapplied.
+    ///
+    /// The rows differ along what the rule generalises over: which spelling the declaration
+    /// writes its tag set in, how many tags it states, whether the stack's own tags reach keys
+    /// the declaration states and keys it does not, and whether a key is in the reserved
+    /// namespace.
+    #[test]
+    fn a_targets_tags_are_its_own_declarations_plus_the_stacks() {
+        let rows: Vec<TagRow> = vec![
+            TagRow {
+                case: "a declaration with no tags under a stack that propagates one",
+                properties: serde_json::json!({"MinCapacity": 1}),
+                propagated: &[("sim2real", "a-stack")],
+                wanted: &[("sim2real", "a-stack")],
+            },
+            TagRow {
+                case: "the list spelling most types publish",
+                properties: serde_json::json!({"Tags": [{"Key": "Environment", "Value": "test"}]}),
+                propagated: &[("sim2real", "a-stack")],
+                wanted: &[("Environment", "test"), ("sim2real", "a-stack")],
+            },
+            TagRow {
+                case: "the map spelling, two declared tags",
+                properties: serde_json::json!({"Tags": {"Environment": "test", "owner": "search"}}),
+                propagated: &[],
+                wanted: &[("Environment", "test"), ("owner", "search")],
+            },
+            TagRow {
+                case: "a stack tag under a key the declaration already states",
+                properties: serde_json::json!({
+                    "Tags": [{"Key": "Environment", "Value": "staging"}]
+                }),
+                propagated: &[("Environment", "test"), ("team", "orders")],
+                wanted: &[("Environment", "staging"), ("team", "orders")],
+            },
+            TagRow {
+                case: "the records CloudFormation keeps of its own, which that service refuses a \
+                       caller",
+                properties: serde_json::json!({"Tags": [{"Key": "Environment", "Value": "test"}]}),
+                propagated: &[
+                    ("aws:cloudformation:stack-name", "a-stack"),
+                    ("sim2real", "a-stack"),
+                ],
+                wanted: &[("Environment", "test"), ("sim2real", "a-stack")],
+            },
+        ];
+        for TagRow {
+            case,
+            properties,
+            propagated,
+            wanted,
+        } in &rows
+        {
+            let propagated: Vec<(String, String)> = propagated
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect();
+            let computed = target_tags(properties, &propagated);
+            let expected: Vec<(String, String)> = wanted
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect();
+            assert_eq!(
+                computed, expected,
+                "case {case:?}: expected the target to be given {expected:?}, got {computed:?}"
+            );
+            // A declaration carrying tags is one this module APPLIES: `Tags` is a published
+            // property of the type, so it is not refused as a property nothing acts on.
+            let target = declared(APPLICATION_AUTO_SCALING_SCALABLE_TARGET, properties.clone());
+            assert!(
+                refuse_unapplied_properties(properties, &target.resource_type, TARGET_PROPERTIES)
+                    .is_ok(),
+                "case {case:?}: expected the declaration to be applied, got a refusal"
             );
         }
     }

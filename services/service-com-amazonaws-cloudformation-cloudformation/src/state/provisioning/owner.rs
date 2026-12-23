@@ -258,10 +258,12 @@ impl Owner {
             Self::ApiGatewayRestApi(kind) => {
                 apigateway_rest_api::create(ctx, region, kind, resource, propagated).await
             }
-            // Neither of these types publishes a `Tags` property, so CloudFormation
-            // propagates no tag to one: there is no call that could carry one.
+            // A scalable TARGET is taggable: `RegisterScalableTarget$Tags` is the tag map that
+            // call takes, so the target carries the tags CloudFormation gives the resource
+            // beside its own. A scaling POLICY is not — that service's tagging calls address a
+            // scalable target — so CloudFormation propagates no tag to one.
             Self::ApplicationAutoScaling(kind) => {
-                application_auto_scaling::create(ctx, region, kind, resource).await
+                application_auto_scaling::create(ctx, region, kind, resource, propagated).await
             }
             // Every one of these types IS taggable: its `Tags` property is the tag map each
             // AppConfig create takes, so the resource carries the tags CloudFormation gives it
@@ -1968,8 +1970,25 @@ impl Owner {
             // Nor are the tags of an api or a stage that already exists ([`Provisioner::retag`]'s
             // own default), so nothing is asked about those either.
             Self::ApiGatewayRestApi(_) => Ok(()),
-            // Neither of these types is taggable, so nothing is asked about their tags.
-            Self::ApplicationAutoScaling(_) => Ok(()),
+            // The tags of a scalable TARGET that already exists ARE reconciled:
+            // `RegisterScalableTarget`'s `Tags` member applies to the target that call creates
+            // and to no target that already exists ("to tag an existing scalable target, use the
+            // TagResource operation"), so the set a target is to end up carrying is reconciled
+            // through that service's own `TagResource` and `UntagResource`, against the ARN it
+            // addresses a target by ([`application_auto_scaling::retag`]). A scaling POLICY is
+            // not taggable, so nothing is asked about its tags.
+            Self::ApplicationAutoScaling(kind) => {
+                application_auto_scaling::retag(
+                    ctx,
+                    region,
+                    kind,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                )
+                .await
+            }
             // The tags of an AppConfig resource that already exists ARE reconciled: every `Tags`
             // member that service takes is on a CREATE, and no call that CHANGES one of these
             // resources carries a tag at all — so the set each is to end up carrying is
