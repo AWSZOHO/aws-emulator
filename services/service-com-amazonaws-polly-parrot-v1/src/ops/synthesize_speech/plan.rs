@@ -207,7 +207,18 @@ fn volume_keyword(value: &str) -> Option<f32> {
 
 /// A setting that is either a keyword or a percentage: an unsigned percentage is the
 /// absolute setting, a signed one is a change to the current value.
-fn keyword_or_percent(value: &str, current: f32, keyword: impl Fn(&str) -> Option<f32>) -> f32 {
+///
+/// `bounds` is the range the documentation publishes for that percentage, which is a
+/// RENDERING bound: a document asking for a setting outside it is spoken at the bound it
+/// passed rather than refused, and it is the setting the document ends up ASKING for that
+/// the range holds — so a change written relative to the current value is bounded by the
+/// value it lands on, exactly as an absolute one is.
+fn keyword_or_percent(
+    value: &str,
+    current: f32,
+    keyword: impl Fn(&str) -> Option<f32>,
+    bounds: ssml::Bounds,
+) -> f32 {
     if let Some(from_keyword) = keyword(value) {
         return from_keyword;
     }
@@ -218,11 +229,18 @@ fn keyword_or_percent(value: &str, current: f32, keyword: impl Fn(&str) -> Optio
             } else {
                 1.0 + magnitude as f32 / 100.0
             };
-            (current * change).max(0.0)
+            rendered_setting(current * change, bounds)
         }
-        Some((false, magnitude)) => (magnitude as f32 / 100.0).max(0.0),
+        Some((false, magnitude)) => rendered_setting(magnitude as f32 / 100.0, bounds),
         None => current,
     }
+}
+
+/// The multiplier a setting of `multiplier` is rendered at, once the published
+/// percentage range is applied to it (1.0 being one hundred percent).
+fn rendered_setting(multiplier: f32, bounds: ssml::Bounds) -> f32 {
+    let percent = f64::from(multiplier.max(0.0)) * 100.0;
+    (bounds.rendered(percent) / 100.0) as f32
 }
 
 /// How `<say-as interpret-as>` reads its content.
@@ -590,9 +608,11 @@ impl<'a> Builder<'a> {
                     // where the element sits rather than when it closes.
                     match name.as_str() {
                         "break" => {
+                            // The documented maximum pause is a rendering bound: a
+                            // longer one is rendered as a pause of that length.
                             let time = attribute(element, "time")
                                 .and_then(|value| ssml::duration_ms(&value))
-                                .map(|ms| ms as f32);
+                                .map(|ms| ssml::BREAK_TIME_MS_BOUNDS.rendered(ms) as f32);
                             let strength = attribute(element, "strength");
                             self.pause(time.unwrap_or_else(|| {
                                 break_strength_ms(strength.as_deref().unwrap_or("medium"))
@@ -835,10 +855,20 @@ impl Frame {
         match name {
             "prosody" => {
                 if let Some(rate) = attribute(element, "rate") {
-                    prosody.rate = keyword_or_percent(&rate, prosody.rate, rate_keyword);
+                    prosody.rate = keyword_or_percent(
+                        &rate,
+                        prosody.rate,
+                        rate_keyword,
+                        ssml::PROSODY_RATE_PERCENT_BOUNDS,
+                    );
                 }
                 if let Some(pitch) = attribute(element, "pitch") {
-                    prosody.pitch = keyword_or_percent(&pitch, prosody.pitch, pitch_keyword);
+                    prosody.pitch = keyword_or_percent(
+                        &pitch,
+                        prosody.pitch,
+                        pitch_keyword,
+                        ssml::Bounds::UNBOUNDED,
+                    );
                 }
                 if let Some(volume) = attribute(element, "volume") {
                     prosody.volume = match volume_keyword(&volume) {
@@ -885,7 +915,8 @@ impl Frame {
                 if let Some(length) = attribute(element, "vocal-tract-length") {
                     // A longer vocal tract resonates LOWER, so the formants scale by the
                     // inverse of the length.
-                    let scaled = keyword_or_percent(&length, 1.0, |_| None);
+                    let scaled =
+                        keyword_or_percent(&length, 1.0, |_| None, ssml::Bounds::UNBOUNDED);
                     if scaled > 0.0 {
                         prosody.formant_scale = 1.0 / scaled;
                     }

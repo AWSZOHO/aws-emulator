@@ -45,7 +45,10 @@
 //!   tag set, each tag's attributes and each attribute's value domain (see
 //!   [`ssml::SUPPORTED_ELEMENTS`]) — so a document that is not well-formed, or markup
 //!   outside that vocabulary, is `InvalidSsmlException` rather than a green light for a
-//!   document the real service refuses;
+//!   document the real service refuses. A value RANGE the documentation publishes for an
+//!   attribute is not part of that vocabulary check: it bounds what is rendered, not what
+//!   is admitted, so a well-formed value outside the range is synthesized at the nearest
+//!   bound (see [`ssml::Bounds`]) and only a value of the wrong FORM is refused;
 //! * `RequestCharacters` is the billed character count — every character of plain
 //!   text, and for `ssml` the text content only, because "SSML tags are not counted
 //!   as billed characters";
@@ -380,6 +383,13 @@ pub const DEFAULT_TEXT_TYPE: &str = "text";
 /// that is the tag's published name) and lists only the attributes documented for it;
 /// the [`Domain`] on each attribute is the value set documented for that attribute.
 /// Nothing in this table is derived from any request the emulator has seen.
+///
+/// A value RANGE the documentation publishes for an attribute is NOT part of that
+/// vocabulary: the published minimum of a `<prosody rate>` percentage and the published
+/// maximum of a `<break time>` pause bound what the service RENDERS, not what it admits,
+/// so a well-formed value outside the range is synthesized at the nearest bound. Those
+/// ranges live in [`ssml::Bounds`] and are read by the renderer; what this table decides
+/// is only whether a value has the published FORM.
 pub mod ssml {
     /// What an attribute accepts, as the tag's documentation states it.
     #[derive(Debug, Clone, Copy)]
@@ -389,20 +399,14 @@ pub mod ssml {
         /// A keyword, or a relative loudness in decibels (`+6dB`, `-6dB`).
         KeywordsOrDecibels(&'static [&'static str]),
         /// A keyword, or a percentage: an UNSIGNED percentage is an absolute setting
-        /// and is bounded below by `min_percent`, while a SIGNED one is a change
-        /// relative to the current value and so carries no such floor.
-        KeywordsOrPercent {
-            /// The keywords the attribute also accepts.
-            keywords: &'static [&'static str],
-            /// The smallest percentage the documentation allows.
-            min_percent: f64,
-        },
-        /// A duration in seconds or milliseconds (`2s`, `500ms`), at most `max_ms`
-        /// where the documentation publishes a cap.
-        Duration {
-            /// The documented maximum, in milliseconds.
-            max_ms: Option<f64>,
-        },
+        /// and a SIGNED one is a change relative to the current value. A percentage
+        /// range the documentation publishes is a rendering bound ([`Bounds`]), so no
+        /// bound is checked here.
+        KeywordsOrPercent(&'static [&'static str]),
+        /// A duration in seconds or milliseconds (`2s`, `500ms`). A maximum the
+        /// documentation publishes is a rendering bound ([`Bounds`]), so no cap is
+        /// checked here.
+        Duration,
         /// A language tag, as `xml:lang` carries one.
         LanguageTag,
         /// A free value the service passes through — a mark name, an alias, a phoneme
@@ -419,16 +423,10 @@ pub mod ssml {
                 Self::KeywordsOrDecibels(keywords) => {
                     keywords.contains(&value) || decibels(value).is_some()
                 }
-                Self::KeywordsOrPercent {
-                    keywords,
-                    min_percent,
-                } => {
-                    keywords.contains(&value)
-                        || percentage(value)
-                            .is_some_and(|(signed, magnitude)| signed || magnitude >= *min_percent)
+                Self::KeywordsOrPercent(keywords) => {
+                    keywords.contains(&value) || percentage(value).is_some()
                 }
-                Self::Duration { max_ms } => duration_ms(value)
-                    .is_some_and(|ms| max_ms.is_none_or(|max| ms <= max)),
+                Self::Duration => duration_ms(value).is_some(),
                 Self::LanguageTag => {
                     !value.is_empty()
                         && value.split('-').all(|subtag| {
@@ -536,8 +534,58 @@ pub mod ssml {
     /// seconds.
     pub const MAX_BREAK_MS: f64 = 10_000.0;
 
-    /// The smallest `<prosody rate>` percentage the documentation allows.
+    /// The smallest `<prosody rate>` percentage the documentation publishes.
     pub const MIN_RATE_PERCENT: f64 = 20.0;
+
+    /// A value range the documentation publishes for an attribute.
+    ///
+    /// A published range is a RENDERING bound, not an admission one: a well-formed value
+    /// outside it is synthesized at the nearest bound rather than refused, so the range
+    /// is consulted by the renderer ([`super::plan`]) and never by [`Domain::accepts`].
+    #[derive(Debug, Clone, Copy)]
+    pub struct Bounds {
+        /// The smallest value the documentation publishes, where it publishes one.
+        pub min: Option<f64>,
+        /// The largest value the documentation publishes, where it publishes one.
+        pub max: Option<f64>,
+    }
+
+    impl Bounds {
+        /// An attribute whose documentation publishes no range: every value of the right
+        /// form is rendered as written.
+        pub const UNBOUNDED: Self = Self {
+            min: None,
+            max: None,
+        };
+
+        /// The value inside this range that `value` is rendered at: `value` itself when
+        /// it is inside the range, and the bound it passed when it is not.
+        pub fn rendered(&self, value: f64) -> f64 {
+            let floored = match self.min {
+                Some(min) if value < min => min,
+                _ => value,
+            };
+            match self.max {
+                Some(max) if floored > max => max,
+                _ => floored,
+            }
+        }
+    }
+
+    /// The pause range of `<break time>`, in milliseconds: a pause longer than the
+    /// documented ten-second maximum is rendered as a ten-second one.
+    pub const BREAK_TIME_MS_BOUNDS: Bounds = Bounds {
+        min: None,
+        max: Some(MAX_BREAK_MS),
+    };
+
+    /// The range of a `<prosody rate>` percentage: a rate below the documented twenty
+    /// percent is spoken at twenty percent. The transcription carries no published
+    /// maximum, so none is imposed.
+    pub const PROSODY_RATE_PERCENT_BOUNDS: Bounds = Bounds {
+        min: Some(MIN_RATE_PERCENT),
+        max: None,
+    };
 
     /// Every element Amazon Polly's supported-SSML-tags documentation publishes, with
     /// that documentation's attributes and value domains.
@@ -553,12 +601,7 @@ pub mod ssml {
             name: "break",
             attributes: &[
                 ("strength", Domain::Keywords(BREAK_STRENGTH)),
-                (
-                    "time",
-                    Domain::Duration {
-                        max_ms: Some(MAX_BREAK_MS),
-                    },
-                ),
+                ("time", Domain::Duration),
             ],
         },
         Element {
@@ -588,23 +631,11 @@ pub mod ssml {
             name: "prosody",
             attributes: &[
                 ("volume", Domain::KeywordsOrDecibels(PROSODY_VOLUME)),
-                (
-                    "rate",
-                    Domain::KeywordsOrPercent {
-                        keywords: PROSODY_RATE,
-                        min_percent: MIN_RATE_PERCENT,
-                    },
-                ),
-                (
-                    "pitch",
-                    Domain::KeywordsOrPercent {
-                        keywords: PROSODY_PITCH,
-                        min_percent: 0.0,
-                    },
-                ),
+                ("rate", Domain::KeywordsOrPercent(PROSODY_RATE)),
+                ("pitch", Domain::KeywordsOrPercent(PROSODY_PITCH)),
                 // The maximum-duration attribute, which the documentation spells with
-                // the vendor prefix and publishes no cap for.
-                ("amazon:max-duration", Domain::Duration { max_ms: None }),
+                // the vendor prefix.
+                ("amazon:max-duration", Domain::Duration),
             ],
         },
         Element {
@@ -635,13 +666,7 @@ pub mod ssml {
             attributes: &[
                 ("name", Domain::Keywords(EFFECT_NAME)),
                 ("phonation", Domain::Keywords(EFFECT_PHONATION)),
-                (
-                    "vocal-tract-length",
-                    Domain::KeywordsOrPercent {
-                        keywords: &[],
-                        min_percent: 0.0,
-                    },
-                ),
+                ("vocal-tract-length", Domain::KeywordsOrPercent(&[])),
             ],
         },
         Element {
