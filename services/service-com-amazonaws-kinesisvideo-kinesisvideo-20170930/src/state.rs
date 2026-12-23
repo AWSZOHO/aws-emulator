@@ -33,7 +33,7 @@ mod remint_rule;
 
 pub use announced_channel_endpoint::announced_channel_endpoint_authority;
 pub use page_token::{
-    page_bound, untruncated_listing_start, NotThisListingsToken, PageTokenCodec,
+    page_bound, untruncated_listing_start, NotThisListingsToken, Page, PageTokenCodec,
 };
 pub use data_endpoint::{
     data_plane_of, endpoint_serves_stream, ensure_data_endpoint, published_endpoint,
