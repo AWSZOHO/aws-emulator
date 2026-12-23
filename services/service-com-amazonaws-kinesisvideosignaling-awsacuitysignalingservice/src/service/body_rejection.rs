@@ -9,26 +9,25 @@
 //! body member outside its modelled `@length`, or outside the value set of an enumerated
 //! type, refused by that layer rather than by the service: HTTP 400 with the whole body being
 //! the fixed sentence `service_common::front_door::INVALID_REQUEST_BODY`, which names neither
-//! the member, nor the limit or the value set, nor the value the caller sent.
+//! the member, nor the limit or the value set, nor the value the caller sent, announced under
+//! that layer's own error code `service_common::front_door::BAD_REQUEST_EXCEPTION`.
 //!
-//! That wording is NOT restated here: it is `service_common::front_door`'s, the door each
-//! operation is served behind ([`super::EmulatedService::new`]), and the two classes it
-//! answers for are that module's own `length_or_enum_body` wording. What this module owns is
-//! the two things that are this endpoint's:
+//! Neither the wording nor the code is restated here: both are
+//! `service_common::front_door`'s, the door each operation is served behind
+//! ([`super::EmulatedService::new`]), and the two classes it answers for are that module's own
+//! `length_or_enum_body` refusal, answered whole — code and sentence together — because the
+//! refusal is that layer's and not this service's ([`super::error_type_locator`] owns which
+//! layer's identity a failure names).
 //!
-//! * WHICH violations the door is asked about, because this endpoint does not apply every
-//!   requirement the model states ([`super::unenforced_member_patterns`]) and a door asked
-//!   about a requirement the service does not apply would refuse a request AWS serves;
-//! * WHICH error shape the refusal is announced under
-//!   ([`super::error_type_locator::BODY_REJECTION_SHAPE`]) — the shape THIS model declares
-//!   for a value outside a modelled constraint, which is the class such a body broke, rather
-//!   than the shared constant the door words it with by default, which this model does not
-//!   declare and no client generated from it can resolve
-//!   ([`super::error_type_locator`] owns that rule).
+//! What this module owns is the one thing that IS this endpoint's: WHICH violations the door
+//! is asked about, because this endpoint does not apply every requirement the model states
+//! ([`super::unenforced_member_patterns`]) and a door asked about a requirement the service
+//! does not apply would refuse a request AWS serves.
 //!
-//! What still tells a client that the DOOR refused the body, rather than the service, is the
-//! envelope and not the identity: the one fixed sentence, under the lowercase member rather
-//! than under the `Message` this model's error shapes declare.
+//! What tells a client that the DOOR refused the body, rather than the service, is therefore
+//! the whole answer: the door's own error code in the header a `restJson1` client resolves the
+//! error from, beside the one fixed sentence, under the lowercase member rather than under the
+//! `Message` this model's error shapes declare.
 //!
 //! What the service's OWN code cannot use it refuses itself, in its own modelled wording: a
 //! `ChannelARN` it cannot parse is [`super::channel_refusal::INVALID_CHANNEL_ARN`] under the
@@ -39,11 +38,9 @@ use ::service_common::front_door::{length_or_enum_body, RefusedWithEchoes};
 use ::service_common::validation::SubmittedEcho;
 use ::smithy_server_runtime::{Refused, Violation};
 
-use super::error_type_locator::BODY_REJECTION_SHAPE;
-
 /// How this endpoint's front door words a body it refused: the shared
-/// `length_or_enum_body` wording, asked about the violations this endpoint APPLIES alone,
-/// announced under the shape this model declares for that class.
+/// `length_or_enum_body` refusal — its own code and its own sentence — asked about the
+/// violations this endpoint APPLIES alone.
 ///
 /// A request whose only violations are requirements this endpoint does not apply is not a
 /// body rejection at all — the door answers `None` for it and the layers behind it serve the
@@ -55,16 +52,13 @@ pub fn applied_body_wording(refused: &[(Violation, SubmittedEcho)]) -> Option<Re
         .filter(|(violation, _)| !super::unenforced_member_patterns::is_unapplied(violation))
         .cloned()
         .collect();
-    length_or_enum_body(&applied).map(|worded| Refused {
-        code: BODY_REJECTION_SHAPE.to_string(),
-        message: worded.message,
-    })
+    length_or_enum_body(&applied)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::service_common::front_door::INVALID_REQUEST_BODY;
+    use ::service_common::front_door::{BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY};
     use ::smithy_server_runtime::ViolationKind;
 
     /// Every error shape THIS service's model declares: the four errors bound to every
@@ -72,8 +66,8 @@ mod tests {
     /// (`smithy_query(query="digest")` reports common_errors
     /// `ClientLimitExceededException,InvalidArgumentException,NotAuthorizedException,
     /// ResourceNotFoundException` and `GetIceServerConfig` errors `InvalidClientException,
-    /// SessionExpiredException`). Written out here, from the model, so this test fails if a
-    /// refusal is ever announced under a name no client of this model can resolve.
+    /// SessionExpiredException`). Written out here, from the model, so this test fails if the
+    /// refusal of a layer ahead of the service is ever attributed to one of them.
     const MODELLED_ERROR_SHAPES: &[&str] = &[
         "ClientLimitExceededException",
         "InvalidArgumentException",
@@ -83,14 +77,24 @@ mod tests {
         "SessionExpiredException",
     ];
 
-    /// RULE: the shape a refused body is announced under is one this model DECLARES — the
-    /// shape for a value outside a modelled constraint, which is what such a body broke.
+    /// RULE: a refusal raised ahead of the service's application code is announced under that
+    /// LAYER's own error code — never under a shape of this model, which declares none of the
+    /// layer's refusals.
     #[test]
-    fn the_shape_a_refused_body_names_is_one_this_model_declares() {
+    fn a_refused_body_is_announced_under_the_doors_own_code() {
+        let answered = applied_body_wording(&[refused("clientId", ViolationKind::MinLength(1))])
+            .expect("a length violation this endpoint applies is a body rejection");
+        assert_eq!(
+            answered.code, BAD_REQUEST_EXCEPTION,
+            "case \"an empty viewer client id\": expected the door's own code \
+             {BAD_REQUEST_EXCEPTION:?}, got {:?}",
+            answered.code
+        );
         assert!(
-            MODELLED_ERROR_SHAPES.contains(&BODY_REJECTION_SHAPE),
-            "case {BODY_REJECTION_SHAPE:?}: the shape a refused body is announced under must \
-             be one of {MODELLED_ERROR_SHAPES:?}, got {BODY_REJECTION_SHAPE:?}"
+            !MODELLED_ERROR_SHAPES.contains(&answered.code.as_str()),
+            "case \"an empty viewer client id\": a refusal raised ahead of the service must not \
+             be announced under one of this model's shapes ({MODELLED_ERROR_SHAPES:?}), got {:?}",
+            answered.code
         );
     }
 
@@ -211,8 +215,8 @@ mod tests {
             if let Some(answered) = answered {
                 assert_eq!(
                     (answered.code.as_str(), answered.message.as_str()),
-                    (BODY_REJECTION_SHAPE, INVALID_REQUEST_BODY),
-                    "case {case:?}: expected a shape of this model and the one fixed sentence"
+                    (BAD_REQUEST_EXCEPTION, INVALID_REQUEST_BODY),
+                    "case {case:?}: expected the door's own code and the one fixed sentence"
                 );
             }
         }

@@ -5,10 +5,10 @@
 //!
 //! The rule these pin, over a TABLE of failures rather than one recorded request:
 //!
-//! > Every failure this endpoint answers names its error shape in `x-amzn-errortype` as the
-//! > shape's BARE name — the value `restJson1` defines for that header, with no namespace
-//! > before it and no locator suffix after it — whichever layer answered and whichever shape it
-//! > named, while a success names no shape at all.
+//! > Every failure this endpoint answers names its error in `x-amzn-errortype` as the error's
+//! > BARE name — the value `restJson1` defines for that header, with no namespace
+//! > before it and no locator suffix after it — whichever layer answered and whichever error it
+//! > named, while a success names no error at all.
 //!
 //! The rows differ along what the rule generalises over: the error CLASS (a body outside a
 //! modelled `@length`, a value outside an enumerated type's value set, an ARN the service
@@ -54,10 +54,11 @@ const ABSENT_ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/ab
 /// (`smithy_query(query="shape", shape="ClientId,Username")`: len 1..256).
 const CLIENT_ID_MAX: usize = 256;
 
-/// The shape a refusal of this endpoint names for a value outside a modelled constraint: the
-/// one THIS model declares for that class (`smithy_query(query="shape",
-/// shape="InvalidArgumentException")`: httpError 400), whichever layer refused the value.
-const BODY_REJECTION_SHAPE: &str = "InvalidArgumentException";
+/// The error the layer AHEAD of the service names for a body it would not accept: that
+/// layer's own code, which this model declares no shape for — the refusal is raised before the
+/// code owning the modelled errors runs (`service_common::front_door`). Spelled out here
+/// rather than read off the implementation, so this suite pins the wire form of that name too.
+const BODY_REJECTION_CODE: &str = "BadRequestException";
 
 /// The emulator a row drives: the shared engine, and a router carrying this one service.
 fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
@@ -167,7 +168,8 @@ struct Row {
     route: &'static str,
     body: String,
     status: u16,
-    /// The shape a client must resolve from the header.
+    /// The bare error name a client must resolve from the header — a modelled shape where the
+    /// service's own layers answered, the door's own code where the layer ahead of them did.
     shape: &'static str,
 }
 
@@ -192,7 +194,7 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             })
             .to_string(),
             status: 400,
-            shape: BODY_REJECTION_SHAPE,
+            shape: BODY_REJECTION_CODE,
         },
         Row {
             // The modelled `Service` enumeration admits `TURN` alone
@@ -206,28 +208,28 @@ async fn every_failure_names_its_shape_by_its_bare_name() {
             })
             .to_string(),
             status: 400,
-            shape: BODY_REJECTION_SHAPE,
+            shape: BODY_REJECTION_CODE,
         },
         Row {
             case: "an empty ClientId",
             route: GET_ICE_SERVER_CONFIG,
             body: serde_json::json!({ "ChannelARN": ARN, "ClientId": "" }).to_string(),
             status: 400,
-            shape: BODY_REJECTION_SHAPE,
+            shape: BODY_REJECTION_CODE,
         },
         Row {
             case: "a SenderClientId past its modelled maximum",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body(ARN, &"s".repeat(CLIENT_ID_MAX + 1), "eA=="),
             status: 400,
-            shape: BODY_REJECTION_SHAPE,
+            shape: BODY_REJECTION_CODE,
         },
         Row {
             case: "an empty MessagePayload",
             route: SEND_ALEXA_OFFER_TO_MASTER,
             body: offer_body(ARN, "alexa-1", ""),
             status: 400,
-            shape: BODY_REJECTION_SHAPE,
+            shape: BODY_REJECTION_CODE,
         },
         // ---- The service's OWN modelled errors: a value it cannot use, and a channel the
         // registry does not hold, on both routes.

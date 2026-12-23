@@ -16,13 +16,14 @@
 //!
 //! ```text
 //! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: InvalidArgumentException
+//! x-amzn-errortype: BadRequestException
 //!
 //! {"message":"Invalid request body"}
 //! ```
 //!
-//! — the one fixed sentence the layer ahead of this service states for a body it refused
-//! ([`super::body_rejection`]), and nothing else beside it; and, for a refusal this service's
+//! — the one fixed sentence the layer ahead of this service states for a body it refused,
+//! under that layer's own error code ([`super::body_rejection`]), and nothing else beside it;
+//! and, for a refusal this service's
 //! own code states, that modelled shape's `Message` alone
 //! ([`super::channel_refusal`]).
 //!

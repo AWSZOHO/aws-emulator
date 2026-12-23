@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! HTTP/1.1 400 Bad Request
-//! x-amzn-errortype: InvalidArgumentException
+//! x-amzn-errortype: BadRequestException
 //!
 //! {"message":"Invalid request body"}
 //! ```
@@ -31,8 +31,8 @@
 //! A success names no shape, so it carries no such header at all: the header belongs to the
 //! RESPONSE and to no modelled shape, so no handler of this service sets it.
 //!
-//! WHICH shape the header names is therefore the one question about it this crate answers, and
-//! [`super::error_type_locator`] is where it is answered: the failure CLASS decides, never the
-//! layer that happened to answer. Nothing about the header is decided in this module; it is the
+//! WHICH error the header names is therefore the one question about it this crate answers, and
+//! [`super::error_type_locator`] is where it is answered: the layer that RAISED the failure
+//! owns the identity named there. Nothing about the header is decided in this module; it is the
 //! signpost to the one that decides it, so a reader who comes here for the question finds where
 //! it is answered.
