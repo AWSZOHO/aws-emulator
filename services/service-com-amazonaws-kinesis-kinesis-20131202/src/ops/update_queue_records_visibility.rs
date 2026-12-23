@@ -257,17 +257,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             receipt_handle: handle,
                         });
                     }
-                    // The one sentence the record surface states this fault in
-                    // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): it quotes nothing of
-                    // the entry, so the handle is simply moved into the entry below.
+                    // The sentence the record surface states this fault in, selected by how the
+                    // value the entry carried is written
+                    // ([`crate::state::unresolvable_receipt_handle_message`]) — read before the
+                    // handle is moved into the entry below, since the sentence can quote it.
                     crate::state::VisibilityChange::HandleNotValid => {
+                        let error_message = crate::state::unresolvable_receipt_handle_message(
+                            crate::state::QueueRecordPath::Queue,
+                            &handle,
+                        );
                         failed.push(UpdateQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,
                             error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
                                 .to_string(),
-                            error_message: Some(
-                                crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
-                            ),
+                            error_message: Some(error_message),
                         });
                     }
                     // A bound broken INSIDE an entry is the entry's own failure, reported in

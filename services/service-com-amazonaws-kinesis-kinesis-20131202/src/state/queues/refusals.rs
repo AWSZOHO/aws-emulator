@@ -172,17 +172,81 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
 /// one of another queue — a sibling queue of the same stream included — and one the service never
 /// issued are alike not a handle this queue holds a record under.
 ///
-/// RECORDED: entirely FIXED text, and it quotes nothing of the request back. ONE sentence for the
-/// whole surface, whichever path the operation addresses, whichever operation reports the entry,
-/// however many entries the batch carried and however the value the entry carried is written:
-/// what the entry tells a client is that the handle it presented names no record of this queue,
-/// which it reads off that sentence and the `ErrorCode` beside it
-/// ([`ENTRY_ERROR_CODE_INVALID_ARGUMENT`]).
+/// RECORDED: entirely FIXED text, and it quotes nothing of the request back — the sentence states
+/// the CLASS of the fault, which a client reads off it and the `ErrorCode` beside it
+/// ([`ENTRY_ERROR_CODE_INVALID_ARGUMENT`]). The same sentence whichever operation reports the
+/// entry and however many entries the batch carried. Stated for a value the service could not read
+/// as one of the tokens it hands a handle out as at all ([`is_receipt_handle_token`]); a value
+/// written as such a token is quoted back instead ([`unissued_receipt_handle_message`]).
 ///
-/// THE one owner of it for every batch operation of the record surface — the two
-/// acknowledgements, the two visibility updates and the restore — so none of them ever words one
-/// entry failure differently from the rest.
+/// THE one owner of it for the batch operations that address the DEAD-LETTER path, so none of them
+/// ever words one entry failure differently from the rest; the operations that address the LIVE
+/// path word the same fault their own way ([`RECEIPT_HANDLE_INVALID_MESSAGE`]).
 pub const RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
+
+/// How a batch entry of the LIVE queue record path states the same fault: a handle the queue
+/// cannot act on, worded as the live path words it.
+///
+/// RECORDED: the two paths of the record surface state this one fault in two sentences, and this
+/// is the live path's — entirely FIXED text that quotes nothing of the request back, exactly as
+/// the dead-letter path's sentence is ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]), and stated for the
+/// same kind of value.
+pub const RECEIPT_HANDLE_INVALID_MESSAGE: &str = "The input receipt handle is invalid.";
+
+/// Whether `receipt_handle` is WRITTEN as one of the opaque tokens a receive hands a handle out
+/// as: a non-empty value of the alphabet a handle is encoded in ([`receipt_handle`], whose codec
+/// is base64), and nothing else.
+///
+/// RECORDED: it decides which sentence a batch entry carrying a handle the queue cannot act on
+/// states. A value in that alphabet is a token the caller was plausibly handed, so the refusal
+/// names it ([`unissued_receipt_handle_message`]) and a consumer presenting a batch of handles
+/// can tell WHICH of them was rejected; a value carrying a character no such token does was never
+/// one, so the entry states the class alone and echoes nothing
+/// ([`RECEIPT_HANDLE_INVALID_MESSAGE`], [`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
+///
+/// The LENGTH of the value is not part of this reading: what a handle may be is the `@length` of
+/// 1..1024 its own member declares ([`MAX_RECEIPT_HANDLE_LENGTH`]), applied to every entry ahead
+/// of a handler, so the reading here is of the ALPHABET alone.
+pub fn is_receipt_handle_token(receipt_handle: &str) -> bool {
+    !receipt_handle.is_empty()
+        && receipt_handle
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
+/// How a batch entry states the refusal of a value that IS written as one of those tokens and
+/// names no record this queue holds: the fixed text with ONE variable part, the value the entry
+/// carried, in double quotes.
+///
+/// RECORDED: the quoted value is taken from the REQUEST entry and echoed only once it is known to
+/// be written as a token ([`is_receipt_handle_token`]), so nothing this service could not read as
+/// a handle is handed back, and the quoted text is inside the bound the member itself puts on a
+/// handle.
+pub fn unissued_receipt_handle_message(receipt_handle: &str) -> String {
+    format!("The input receipt handle {receipt_handle:?} is not a valid receipt handle.")
+}
+
+/// The sentence ONE batch entry of the queue record surface states for a receipt handle the queue
+/// cannot act on, for every operation of that surface: selected by how the value the entry
+/// carried is WRITTEN, which is the only thing about it the service can judge.
+///
+/// A value written as one of the tokens a receive hands out is quoted back
+/// ([`unissued_receipt_handle_message`]); any other value earns the fixed class sentence of the
+/// record path the operation addressed ([`RECEIPT_HANDLE_INVALID_MESSAGE`] for the live path,
+/// [`RECEIPT_HANDLE_NOT_VALID_MESSAGE`] for the dead-letter one).
+///
+/// THE one owner of that selection, so the five batch operations cannot word one entry failure
+/// differently.
+pub fn unresolvable_receipt_handle_message(path: QueueRecordPath, receipt_handle: &str) -> String {
+    if is_receipt_handle_token(receipt_handle) {
+        return unissued_receipt_handle_message(receipt_handle);
+    }
+    match path {
+        QueueRecordPath::Queue => RECEIPT_HANDLE_INVALID_MESSAGE,
+        QueueRecordPath::DeadLetter => RECEIPT_HANDLE_NOT_VALID_MESSAGE,
+    }
+    .to_string()
+}
 
 /// The longest a receipt handle a request carries may be, as its own member declares
 /// (`smithy_query(query="shape",shape="ReceiptHandle")` -> `@length` 1..1024).

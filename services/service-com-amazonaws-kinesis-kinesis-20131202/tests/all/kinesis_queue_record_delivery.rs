@@ -1613,10 +1613,13 @@ const VISIBILITY_TIMEOUT_BOUNDS: (i64, i64) = (0, 43_200);
 /// InternalFailureException" (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`).
 const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
-/// The sentence the record surface states for a receipt handle it cannot act on: entirely fixed
-/// text, quoting nothing of the request, and one sentence for every batch operation of the
-/// surface, whichever record path it addresses.
+/// The sentence the DEAD-LETTER record path states for a receipt handle it cannot act on:
+/// entirely fixed text, quoting nothing of the request, for every batch operation addressing that
+/// path.
 const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
+
+/// The same fault as the LIVE record path words it (see [`UNISSUED_HANDLE_MESSAGE`]).
+const LIVE_UNISSUED_HANDLE_MESSAGE: &str = "The input receipt handle is invalid.";
 
 /// A receipt handle no delivery of any queue was ever issued under.
 const UNISSUED_HANDLE: &str = "unissued-receipt-handle";
@@ -1768,7 +1771,7 @@ async fn a_visibility_update_reports_each_entrys_own_fault_inside_the_batch() {
             "UpdateQueueRecordsVisibility",
             &live_queue,
             &live_handle,
-            UNISSUED_HANDLE_MESSAGE,
+            LIVE_UNISSUED_HANDLE_MESSAGE,
         ),
         (
             "the dead-letter record path",

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two rules this module derives rather than stores, each over a SET of inputs: which
-//! of a queue's records each receive path serves, and where in the stream delivery begins.
-//! How a batch entry words the refusal of a receipt handle the queue holds no record under is
-//! ONE FIXED sentence for the whole record surface ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]),
-//! pinned on the wire — through real requests, over every batch operation and every shape of
-//! value — in the queue suites.
+//! The rules this module derives rather than stores, each over a SET of inputs: which
+//! of a queue's records each receive path serves, where in the stream delivery begins, and how a
+//! batch entry words the refusal of a receipt handle the queue holds no record under — the
+//! sentence the whole record surface selects by how the value the entry carried is WRITTEN
+//! ([`unresolvable_receipt_handle_message`]). The same wording is pinned on the wire — through
+//! real requests, over every batch operation and every shape of value — in the queue suites.
 
 use super::*;
 
@@ -178,5 +178,95 @@ fn delivery_begins_at_the_configured_position_raised_to_the_trim_horizon() {
             actual, expected,
             "case {case:?}: expected delivery to begin at {expected:?}, got {actual:?}"
         );
+    }
+}
+
+/// RULE: the sentence a batch entry carries for a receipt handle the queue cannot act on follows
+/// how the value the entry carried is WRITTEN — a value written as one of the opaque tokens a
+/// receive hands a handle out as is quoted back in the message, whichever record path the
+/// operation addressed, and any other value earns the fixed class sentence of that path, with
+/// nothing of the request in it.
+#[test]
+fn the_entry_sentence_for_a_handle_the_queue_cannot_act_on_follows_how_the_value_is_written() {
+    // The template itself, spelled out once rather than rebuilt: the fixed text and the quotes
+    // around the value are what a client matches on, so a case states them literally.
+    for path in [QueueRecordPath::Queue, QueueRecordPath::DeadLetter] {
+        let actual = unresolvable_receipt_handle_message(path, "AQEBtoken");
+        assert_eq!(
+            actual, "The input receipt handle \"AQEBtoken\" is not a valid receipt handle.",
+            "case \"the template on {path:?}\": expected the quoted sentence, got {actual:?}"
+        );
+    }
+
+    // (case, the value the entry carried, whether it is written as one of those tokens). The rows
+    // span how a value can be written: a word, words carrying each character no encoded token
+    // does, a digest, a complete encoded token, an unterminated group of the same alphabet, a
+    // token of the very form a receive mints ([`receipt_handle`]), one character, and a value at
+    // the longest its own member admits ([`MAX_RECEIPT_HANDLE_LENGTH`]).
+    let minted = receipt_handle(&queue_arn(DEFAULT_REGION, "q", anchor()), "r", 1);
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("a word", "not-a-handle".to_string(), false),
+        (
+            "a value carrying an underscore",
+            "unissued_receipt_handle".to_string(),
+            false,
+        ),
+        ("a value carrying a space", "two words".to_string(), false),
+        (
+            "a value carrying a character outside ASCII",
+            "handle\u{00e9}".to_string(),
+            false,
+        ),
+        ("a hex digest", "0".repeat(64), true),
+        (
+            "a complete encoded token",
+            "bm90LWEtcmVjZWlwdC1oYW5kbGU=".to_string(),
+            true,
+        ),
+        (
+            "an unterminated group of the same alphabet",
+            "bm90LWlzc3VlZC1oZXJl".to_string(),
+            true,
+        ),
+        ("a handle a receive would hand out", minted, true),
+        ("one character", "a".to_string(), true),
+        (
+            "a value at the longest the member admits",
+            "A".repeat(MAX_RECEIPT_HANDLE_LENGTH),
+            true,
+        ),
+        (
+            "a value one character past that length",
+            "A".repeat(MAX_RECEIPT_HANDLE_LENGTH + 1),
+            true,
+        ),
+    ];
+    for (case, value, written_as_a_token) in rows {
+        for (path, class_sentence) in [
+            (QueueRecordPath::Queue, RECEIPT_HANDLE_INVALID_MESSAGE),
+            (
+                QueueRecordPath::DeadLetter,
+                RECEIPT_HANDLE_NOT_VALID_MESSAGE,
+            ),
+        ] {            let case = format!("{case} on {path:?}");
+            let actual = unresolvable_receipt_handle_message(path, &value);
+            let expected = if written_as_a_token {
+                format!("The input receipt handle {value:?} is not a valid receipt handle.")
+            } else {
+                class_sentence.to_string()
+            };
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            // The same requirement read the other way: the value reaches the sentence only where
+            // it is written as a token.
+            assert_eq!(
+                actual.contains(value.as_str()),
+                written_as_a_token,
+                "case {case:?}: expected the value to be quoted only where it is written as a \
+                 token, got {actual:?}"
+            );
+        }
     }
 }

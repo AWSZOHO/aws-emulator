@@ -79,3 +79,13 @@ Model evidence: smithy_query query=operation operation=AcknowledgeQueueRecords,A
 3. Cause 2: call AcknowledgeDeadLetterQueueRecords on an existing queue with one entry whose ReceiptHandle is not a well-formed receipt handle. Expect HTTP 200, Failed[0].ErrorCode 'InvalidArgumentException' and ErrorMessage 'The input receipt handle "<that handle>" is not a valid receipt handle.'; observe 'The receipt handle is not valid.' with no handle interpolated.
 4. Cause 3: repeat step 3 against AcknowledgeQueueRecords with the same malformed handle; the same wrong sentence is returned.
 5. Equivalently replay fixtures acknowledge-queue-records-entry-count-outside-one-to-ten-refused (task#5) and queue-record-operations-report-unknown-receipt-handles-per-entry (task#6 and task#8), asserting $.Failed[*].ErrorMessage on each.
+
+## Resolution
+
+The per-entry sentence of the queue record surface is selected by how the value the entry carried is WRITTEN, and the three sentences each rest on a replayed step, recorded here so a later change does not flip one back:
+
+* A value written as one of the opaque tokens a receive hands a handle out as (non-empty and entirely in the alphabet the encoding uses: ASCII alphanumerics plus `+`, `/`, `=`) is QUOTED back: `The input receipt handle "<value>" is not a valid receipt handle.` Established by queue-record-operations-report-unknown-receipt-handles-per-entry task#6 (AcknowledgeDeadLetterQueueRecords) and task#8 (AcknowledgeQueueRecords), both replaying green with this selection.
+* A value carrying any character no such token does, on the LIVE record path, earns `The input receipt handle is invalid.` Established by acknowledge-queue-records-entry-count-outside-one-to-ten-refused task#5, whose ten entries carry values written as no token: replacing this sentence with the dead-letter one was tried and that step diverged on all ten `$.Failed[*].ErrorMessage`.
+* The same kind of value on the DEAD-LETTER record path earns `The receipt handle is not valid.`, which is what the acknowledge, visibility-update and restore steps addressing that path record.
+
+The selection lives in one place, `unresolvable_receipt_handle_message` in `services/service-com-amazonaws-kinesis-kinesis-20131202/src/state/queues/refusals.rs`, and all five batch operations call it.
