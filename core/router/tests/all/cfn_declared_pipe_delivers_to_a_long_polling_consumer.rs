@@ -335,6 +335,18 @@ fn pipe_role(statements: Value) -> Value {
 /// leg, the two pipe execution roles, and the WELL-PERMISSIONED leg's pipe. No resource is named,
 /// so every physical id — the pipe's own name included — is the deployment's to compute.
 pub(crate) fn template(prefix: &str) -> String {
+    deployment(prefix, false)
+}
+
+/// The same deployment with the UNDER-PERMISSIONED leg's pipe declared too, so the one stack
+/// holds both `AWS::Pipes::Pipe` resources and has to stabilise each of them before it publishes
+/// its outputs. Its name is published as `PipeBadName`.
+pub(crate) fn template_declaring_both_pipes(prefix: &str) -> String {
+    deployment(prefix, true)
+}
+
+/// The deployment, with the under-permissioned leg's pipe declared when `declared_bad_pipe`.
+fn deployment(prefix: &str, declared_bad_pipe: bool) -> String {
     let arn_of = |logical: &str| json!({ "Fn::GetAtt": [logical, "Arn"] });
     let queue = || json!({ "Type": "AWS::SQS::Queue" });
     let forwarder = |result: &str| {
@@ -350,7 +362,7 @@ pub(crate) fn template(prefix: &str) -> String {
             },
         })
     };
-    json!({
+    let mut document = json!({
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": format!("the {prefix} pipes deployment"),
         "Resources": {
@@ -449,8 +461,26 @@ pub(crate) fn template(prefix: &str) -> String {
             "ForwarderFunctionBadArn": { "Value": arn_of("ForwarderFunctionBad") },
             "PipeGoodName": { "Value": { "Ref": "PipeGood" } },
         },
-    })
-    .to_string()
+    });
+    if declared_bad_pipe {
+        // The under-permissioned leg's pipe, DECLARED beside the well-permissioned one in the
+        // same deployment: the shape a client writes to assert that only the correctly scoped
+        // pipe delivers, where the stack itself has to stabilise the under-permissioned pipe.
+        document["Resources"]["PipeBad"] = json!({
+            "Type": "AWS::Pipes::Pipe",
+            "Properties": {
+                "RoleArn": arn_of("PipeRoleBad"),
+                "Source": arn_of("SourceQueueBad"),
+                "SourceParameters": { "SqsQueueParameters": { "BatchSize": 1 } },
+                "Target": arn_of("ForwarderFunctionBad"),
+                "TargetParameters": {
+                    "LambdaFunctionParameters": { "InvocationType": "REQUEST_RESPONSE" },
+                },
+            },
+        });
+        document["Outputs"]["PipeBadName"] = json!({ "Value": { "Ref": "PipeBad" } });
+    }
+    document.to_string()
 }
 
 /// Put one record carrying `marker` on the queue at `url`.

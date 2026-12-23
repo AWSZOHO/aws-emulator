@@ -57,3 +57,34 @@ Actual (emulator): the run is cut off at the 60 s harness cap with none of 2-5 o
 5. DescribePipe on the BAD pipe: expect CurrentState in {RUNNING, START_FAILED, CREATE_FAILED}.
 6. SendMessage a second marked body to the BAD source queue; over a window sized to the latency measured in step 4, expect that marker NEVER to appear downstream and GetQueueAttributes(ApproximateNumberOfMessages) on the bad source queue to stay >= 1.
 7. Re-replay lambda__pipes__sqs.deploy-pipes-missing-role-negative to confirm the fix.
+
+## Resolution
+
+SERVED. The non-delivery this report names is not reproducible in the configuration it names, and no
+handler changed: a later reader must NOT take the pipes data plane or the `AWS::Pipes::Pipe` provider
+as having been repaired here. What changed is that the ONE configuration this report states and no
+suite drove — BOTH pipes declared as `AWS::Pipes::Pipe` resources of the SAME stack, so the
+deployment itself has to stabilise the under-permissioned one before it publishes its outputs — is
+now a row of
+`core/router/tests/all/cfn_pipes_missing_role_differential.rs`, beside the row where that pipe is
+added with `CreatePipe` over the deployment's resources.
+
+What the table asserts, per row, over one deployment each: the stack reaches `CREATE_COMPLETE` and
+publishes its queue urls with both pipes in it; the correctly scoped pipe's marker reaches its Lambda
+target and the body that handler forwards reads back off the good result queue (the positive
+control, read by a long poll that was already in flight when the record was sent); the
+under-permissioned pipe is accepted and comes to rest in a startup state of the model's own
+`PipeState`; its marker never appears on its result queue however long that queue is watched; and its
+source still reports `ApproximateNumberOfMessages` 1 with `…NotVisible` 0 and hands that record to
+the next consumer that receives.
+
+Where the harness cap lands, from the keys the filings of this one check carry: the October filings
+recorded `_drain_for_marker#7|Timeout|resp = sqs.receive_message(QueueUrl=queue_url,
+MaxNumberOfMessages=10, WaitTimeSeconds=5)` — the helper the positive control's `_poll_until` probe
+reads with — and one recorded `_poll_until#7|AssertionError`, i.e. a wait that exhausted its OWN
+budget. Every filing since carries `run#18|Timeout|resp = sqs.receive_message(`: a `receive_message`
+written directly in `run`, past the deploy, past the control's wait and past the pipe-state poll, and
+inside the check's own unconditional non-delivery window. That window does not break early, so the
+60 s replay cap is reached inside it however fast the emulator answers; the whole sequence runs in a
+few seconds here, in process and on the binary a client starts
+(`core/router/tests/all/pipes_deployed_sqs_source_lambda_target.rs`).
