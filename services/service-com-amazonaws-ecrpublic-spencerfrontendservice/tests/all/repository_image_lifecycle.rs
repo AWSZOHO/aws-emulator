@@ -47,6 +47,14 @@ mod repository_state;
 #[path = "repository_image_lifecycle/repository_association.rs"]
 mod repository_association;
 
+/// How this service WORDS the premium-tier business-rule refusals — the tier a request
+/// named, and the member another member's value requires — across BOTH tier-gated
+/// operations. A child module of this suite for the reason [`image_status`] is one: it
+/// drives the same front door through the helpers below, and the `#[path]` names its file
+/// because this suite's own module path is set by one (see `tests/all.rs`).
+#[path = "repository_image_lifecycle/tier_and_pairing_clauses.rs"]
+mod tier_and_pairing_clauses;
+
 /// The `X-Amz-Target` prefix from the crate's `OPERATIONS.md` wire-protocol section.
 const TARGET_PREFIX: &str = "SpencerFrontendService";
 

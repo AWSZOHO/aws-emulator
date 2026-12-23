@@ -339,6 +339,34 @@ pub fn selected_repository_type(requested: Option<&str>) -> &str {
     }
 }
 
+/// The member every request that SELECTS a tier names it in, as this service spells that
+/// member path in a refusal clause: the wire member `repositoryType`
+/// (`smithy_query(query="operation", operation="SetImageStatus")`).
+pub const REPOSITORY_TYPE_PARAMETER: &str = "repositoryType";
+
+/// What this service tells a caller whose request named a repository tier the operation it
+/// called does not serve.
+///
+/// One clause for every such operation, because it is one rule: an operation that acts only
+/// on a premium repository ("You can set the image status only in a `PREMIUM` repository",
+/// "you can set the state only for a `PREMIUM` repository" — `smithy_query(query="doc",
+/// shape="SetImageStatusRequest", member="repositoryType")` and its `SetRepositoryState`
+/// sibling) refuses any other tier as an invalid parameter, in the service's
+/// `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'` template over
+/// the member that names the tier — so the refusal says WHICH member was wrong and which
+/// value was rejected, both read off the request.
+///
+/// `capability` is what the tier does not support, as that operation names what it does
+/// ("setting image status", "setting repository state"). The rejected tier is quoted from
+/// the request; the tier that does support it is [`PREMIUM_REPOSITORY_TYPE`].
+pub fn tier_does_not_support_message(capability: &str, requested_type: &str) -> String {
+    format!(
+        "Invalid parameter at '{REPOSITORY_TYPE_PARAMETER}' failed to satisfy constraint: \
+         '{REPOSITORY_TYPE_PARAMETER} '{requested_type}' does not support {capability}; only \
+         '{PREMIUM_REPOSITORY_TYPE}' does'"
+    )
+}
+
 /// Whether the account that owns this registry is a verified Amazon Web Services
 /// Marketplace vendor.
 ///
