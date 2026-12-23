@@ -17,7 +17,11 @@
 //! the cluster against, and the one assessment type this API models is the move to
 //! the EXPRESS broker category — so a target outside the Express broker types the
 //! service offers is refused from the request alone, before any record is written
-//! ([`crate::state::assessment_target_instance_type_violation`]).
+//! and before the cluster is resolved
+//! ([`crate::state::assessment_target_instance_type_violation`]). The member is
+//! optional, so a request that OMITS it asks the scan to recommend a type itself —
+//! but a request that CARRIES it has submitted a value, the empty string included,
+//! and every submitted value is judged by that one rule.
 //!
 //! Authentication is NOT this handler's business: the emulator verifies every
 //! request signature centrally (see `AGENTS.md`), so the modelled
@@ -241,12 +245,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // assessment reports readiness to move a cluster's brokers to the Express
         // category, so a target outside the Express broker types the service offers
         // names no migration it could assess
-        // ([`crate::state::assessment_target_instance_type_violation`]).
+        // ([`crate::state::assessment_target_instance_type_violation`]). Judged
+        // wherever the member is CARRIED: the empty string is a value this request
+        // submitted for it, not the omission that asks the scan to recommend a type.
         if let Some(target) = input
             .assessment_parameters
             .as_ref()
             .and_then(|parameters| parameters.target_instance_type.as_deref())
-            .filter(|target| !target.is_empty())
         {
             if let Some(reason) = crate::state::assessment_target_instance_type_violation(target) {
                 return Err(bad_request(
@@ -276,13 +281,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // transitions the clock already owed this cluster are materialised before
         // the scan reads its state.
         let Some(cluster) = state.settled_cluster_in(&region, &input.cluster_arn, now) else {
-            return Err(
-                CreateAssessmentErrorModeled::NotFoundException(NotFoundException {
-                    invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                })
-                .into(),
-            );
+            return Err(CreateAssessmentErrorModeled::NotFoundException(
+                crate::state::assessed_cluster_not_found(),
+            )
+            .into());
         };
         // An assessment is about the brokers a cluster runs, and a serverless
         // cluster's brokers are the service's: there is no broker type of its own

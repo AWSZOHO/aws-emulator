@@ -275,6 +275,11 @@ pub use assessment::*;
 /// move, and the status and progress derived from the instants it holds.
 mod topic_reassignment;
 pub use topic_reassignment::*;
+/// How the assessment-findings listing reads the PAGE SIZE it was asked for, and
+/// where that reading is applied: a function of the request line and of the
+/// operation's own input schema alone, so it sits beside this module.
+mod page_size;
+pub use page_size::*;
 /// The service's published Apache Kafka version catalog: the rows the listing
 /// pages, and every version-aware answer derived from them.
 mod kafka_versions;
@@ -401,6 +406,31 @@ pub const MIN_VOLUME_SIZE_GB: i32 = 1;
 /// `EBSStorageInfo$VolumeSize` the update writes, and the handler is what
 /// enforces it.
 pub const MAX_VOLUME_SIZE_GB: i32 = 16_384;
+
+/// The member a storage-mode refusal names, as the request spells it on the wire
+/// (`StorageMode`'s `jsonName`).
+pub const STORAGE_MODE_MEMBER: &str = "storageMode";
+
+/// The storage mode `UpdateStorage` moves a cluster to: the TIERED tier, which is
+/// the one that operation is documented to set — "Updates cluster broker volume size
+/// (or) sets cluster storage mode to TIERED" (`UpdateStorage`'s own model
+/// documentation).
+pub const UPDATED_STORAGE_MODE: &str = "TIERED";
+
+/// Why `storage_mode` is a storage mode a storage update will not put a cluster on,
+/// or `None` when it is the one it does ([`UPDATED_STORAGE_MODE`]).
+///
+/// The update sets ONE of the modes the `StorageMode` enum names, so every other
+/// value of that enum — the local tier a cluster starts on included — names a change
+/// this update does not make. It is a fact of the REQUEST, so it is judged before
+/// the cluster the request addresses is resolved and whatever that cluster is
+/// currently on. The sentence is MSK's: fixed text (`Updating storage to ` and
+/// ` isn't supported.`) around the mode the request named, which is a value of the
+/// member's own enum and nothing else the caller wrote.
+pub fn update_storage_mode_violation(storage_mode: &str) -> Option<String> {
+    (storage_mode != UPDATED_STORAGE_MODE)
+        .then(|| format!("Updating storage to {storage_mode} isn't supported."))
+}
 
 /// How many cluster operations the registry keeps for one cluster, newest first.
 ///
@@ -1243,6 +1273,31 @@ pub fn cluster_not_found(cluster_arn: &str) -> crate::ops::types::NotFoundExcept
     crate::ops::types::NotFoundException {
         invalid_parameter: Some(CLUSTER_ARN_MEMBER.to_string()),
         message: Some(cluster_not_found_message(cluster_arn)),
+    }
+}
+
+/// The message Amazon MSK answers an ASSESSMENT CREATE whose `ClusterArn` names no
+/// cluster this endpoint holds: fixed text end to end, stating that the cluster the
+/// request specified is the one that does not exist without naming it.
+///
+/// The surface that refuses is what decides which of this service's absence
+/// sentences is stated, since every absence it can report is the same
+/// `NotFoundException`: the assessment-create surface states THIS one, so a caller
+/// told its create was refused knows it was the cluster it asked to assess that was
+/// missing and not the assessment it was creating; a reader of an assessment states
+/// the service's one fixed sentence ([`RESOURCE_NOT_FOUND_MESSAGE`]), and the
+/// topic-reassignment surface names the cluster ([`cluster_not_found_message`]).
+/// Nothing of the request reaches the text.
+pub const ASSESSED_CLUSTER_NOT_FOUND_MESSAGE: &str =
+    "The cluster specified in the request does not exist.";
+
+/// The refusal that create answers for a cluster ARN this endpoint holds no cluster
+/// under: the modelled `NotFoundException`, naming `ClusterArn` as the parameter at
+/// fault and stating [`ASSESSED_CLUSTER_NOT_FOUND_MESSAGE`].
+pub fn assessed_cluster_not_found() -> crate::ops::types::NotFoundException {
+    crate::ops::types::NotFoundException {
+        invalid_parameter: Some(CLUSTER_ARN_MEMBER.to_string()),
+        message: Some(ASSESSED_CLUSTER_NOT_FOUND_MESSAGE.to_string()),
     }
 }
 

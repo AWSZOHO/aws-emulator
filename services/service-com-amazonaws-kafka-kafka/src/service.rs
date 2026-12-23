@@ -47,9 +47,18 @@
 /// request that resolves a modelled operation is served through it.
 pub mod management_events;
 
+/// This front door's PAGE-SIZE leg, in `service/page_size_order.rs`: the findings
+/// listing reads the page size it was asked for itself, stating the interval its own
+/// member declares and serving the one value outside it that names no page at all —
+/// neither of which the modelled walk's range check can answer. It is wired in where
+/// the entry is built below.
+pub mod page_size_order;
+
 use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, Violation,
+    http, ErasedOperation, ErasedServiceDefinition, Operation, Refusal, Refused, Service,
+    Violation,
 };
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 /// The error code this service answers an input-constraint violation with.
@@ -64,17 +73,26 @@ use std::sync::Arc;
 /// mentions.
 const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 
-/// The members this service carries OUTSIDE the request body: every query-string
-/// parameter its operations declare, spelled as a refusal's member path spells it
-/// (lowerCamel).
+/// The members a refusal of this service can only be about a value the request
+/// carried OUTSIDE its body: the query-string parameters its operations declare,
+/// spelled as a refusal's member path spells it (lowerCamel), MINUS every name an
+/// operation of this service also binds in a BODY.
 ///
 /// From `smithy_query(query="operation",operation="<op>")` on this crate's
 /// `smithy-model/com-amazonaws-kafka-kafka.json`: `maxResults` and `nextToken`
-/// (every paginated list), the list filters (`assessmentType`, `category`,
-/// `clusterNameFilter`, `clusterTypeFilter`, `replicatorNameFilter`,
-/// `severity`, `statusFilter`, `topicNameFilter`), `tagKeys` (`UntagResource`)
-/// and `clusterArn` (`GetCompatibleKafkaVersions`, the one operation that carries
-/// a cluster reference in the query string rather than in a path segment).
+/// (every paginated list), the list filters (`category`, `clusterNameFilter`,
+/// `clusterTypeFilter`, `replicatorNameFilter`, `severity`, `statusFilter`,
+/// `topicNameFilter`), `tagKeys` (`UntagResource`) and `clusterArn`
+/// (`GetCompatibleKafkaVersions`, the one operation that carries a cluster
+/// reference in the query string rather than in a path segment).
+///
+/// A name is listed only where EVERY refusal this service can make about it is
+/// about a value carried outside a body, because a refusal names the member alone
+/// and not the operation it was refused for: `assessmentType` is therefore NOT
+/// listed, since `CreateAssessment` binds it in its JSON body as a required enum
+/// member — the only binding of that name a value can be refused at, as
+/// `ListAssessments` binds it to a query parameter targeting an unconstrained,
+/// optional string, which declares nothing for a value to break.
 ///
 /// The path segments this service binds (`ClusterArn`, `Arn`, `ReplicatorArn`,
 /// `ChannelArn`, `AssessmentArn`, `ClusterOperationArn`,
@@ -83,7 +101,6 @@ const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 /// the URI did not carry routes to no operation at all — so no refusal is ever
 /// about one. Everything else a refusal can be about travels in the JSON body.
 const QUERY_STRING_MEMBERS: &[&str] = &[
-    "assessmentType",
     "category",
     "clusterArn",
     "clusterNameFilter",
@@ -170,7 +187,15 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// endpoint's enum gate reads the CALLING identity, which is resolved from the
     /// engine's own IAM and STS stores.
     body_member_endpoints: Vec<BodyMemberEndpoint<Eng>>,
+    /// The findings listing, served so that the page size it was asked for is read
+    /// by the operation itself ([`page_size_order`]) rather than range-checked by the
+    /// modelled walk in this service's generic wording.
+    page_size_order: page_size_order::PageSizeOrder<FindingsListing<Eng>>,
 }
+
+/// The operation served through [`page_size_order::PageSizeOrder`], named once so
+/// the field above and the dispatch below cannot name two different operations.
+type FindingsListing<Eng> = crate::ops::list_assessment_findings::ListAssessmentFindings<Eng>;
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
@@ -194,6 +219,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     engine: Arc::clone(&engine),
                 })
                 .collect(),
+            page_size_order: page_size_order::PageSizeOrder(PhantomData),
             // Every modelled operation is served through this service's own
             // management-event recorder (see [`management_events`]), so each call it
             // serves is recorded in the account's event history.
@@ -230,17 +256,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The operations carrying a value the modelled request walk would report as
         // an unreadable body — a cluster's network type, a topic's counts — are
         // served through the endpoint that reads that member first
-        // ([`BodyMemberEndpoint`]); every other operation, and everything else about
-        // those, resolves through the generated routing table exactly as before. A
-        // request is matched by the routing key the protocol resolves for it, so the
-        // claim comes from the model's own HTTP bindings rather than from a method
-        // and path spelled here.
+        // ([`BodyMemberEndpoint`]), and the findings listing through the seam that
+        // lets it read its own page size ([`page_size_order`]); every other
+        // operation, and everything else about those, resolves through the generated
+        // routing table exactly as before. A request is matched by the routing key
+        // the protocol resolves for it, so the claim comes from the model's own HTTP
+        // bindings rather than from a method and path spelled here.
         let key = self
             .entry
             .wire_protocol(req)
             .protocol()
             .routing_key(req)
             .ok()?;
+        if key == <FindingsListing<Eng> as Operation>::NAME {
+            return Some(&self.page_size_order as &dyn ErasedOperation);
+        }
         self.body_member_endpoints
             .iter()
             .find(|endpoint| endpoint.served.routing_key == key)

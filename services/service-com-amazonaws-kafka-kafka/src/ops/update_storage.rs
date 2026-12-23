@@ -12,7 +12,10 @@
 //!
 //! A request this region holds no cluster for is a `NotFoundException` whatever its
 //! body asks for: the resource named in the URI is resolved before anything in the
-//! body is judged.
+//! body is JUDGED AGAINST THE CLUSTER. What the body asks for is judged first where
+//! the answer is a fact of the request alone: the only storage mode this update sets
+//! is the tiered one ([`crate::state::update_storage_mode_violation`]), so a request
+//! naming another is refused on that member whatever cluster it addresses.
 //!
 //! ## Shape of an operation
 //!
@@ -189,6 +192,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The storage this update puts a cluster ON, judged from the REQUEST alone:
+        // the operation "sets cluster storage mode to TIERED" (its own model
+        // documentation), so a request asking for any other mode of the enum names a
+        // change this update does not make — whatever cluster it addresses and
+        // whatever storage that cluster is currently on, which is why it is answered
+        // ahead of the cluster lookup
+        // ([`crate::state::update_storage_mode_violation`]).
+        if let Some(storage_mode) = input.storage_mode.as_deref() {
+            // The stored `StorageMode` is what every reader reports, so only a
+            // value the model's enum names may be written: the catalog is the
+            // generated `STORAGE_MODE_VALUES`, never a literal list here.
+            if !STORAGE_MODE_VALUES.contains(&storage_mode) {
+                return Err(
+                    UpdateStorageErrorModeled::BadRequestException(BadRequestException {
+                        invalid_parameter: Some(crate::state::STORAGE_MODE_MEMBER.to_string()),
+                        message: Some(format!(
+                            "StorageMode must be one of {}, not {storage_mode}.",
+                            STORAGE_MODE_VALUES.join(", ")
+                        )),
+                    })
+                    .into(),
+                );
+            }
+            if let Some(reason) = crate::state::update_storage_mode_violation(storage_mode) {
+                return Err(
+                    UpdateStorageErrorModeled::BadRequestException(BadRequestException {
+                        invalid_parameter: Some(crate::state::STORAGE_MODE_MEMBER.to_string()),
+                        message: Some(reason),
+                    })
+                    .into(),
+                );
+            }
+        }
+
         let now = std::time::SystemTime::now();
         let mut state = state.lock();
 
@@ -266,24 +303,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into(),
             );
-        }
-
-        if let Some(storage_mode) = change.storage_mode.as_deref() {
-            // The stored `StorageMode` is what every reader reports, so only a
-            // value the model's enum names may be written: the catalog is the
-            // generated `STORAGE_MODE_VALUES`, never a literal list here.
-            if !STORAGE_MODE_VALUES.contains(&storage_mode) {
-                return Err(
-                    UpdateStorageErrorModeled::BadRequestException(BadRequestException {
-                        invalid_parameter: Some("storageMode".to_string()),
-                        message: Some(format!(
-                            "StorageMode must be one of {}, not {storage_mode}.",
-                            STORAGE_MODE_VALUES.join(", ")
-                        )),
-                    })
-                    .into(),
-                );
-            }
         }
 
         if let Some(volume_size) = change.volume_size_gb {

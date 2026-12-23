@@ -15,6 +15,19 @@
 //! this call asks for an action on the cluster its `ClusterArn` names, decided on
 //! the ARN as submitted ([`crate::state::authorization`]).
 //!
+//! The PAGE SIZE is read off this request's own parts, because a page size this
+//! listing does not serve as asked is taken off the request line the modelled walk
+//! reads ([`crate::service::page_size_order`]) — that walk would range-check the
+//! member ahead of this handler, and in the service's generic wording. A page size
+//! the listing does not serve is a fact of the REQUEST alone, so it is answered
+//! before anything the request names is resolved, stating the interval the member
+//! declares; the zero that names no page at all is served as though the request had
+//! bound no page size ([`crate::state::SubmittedPageSize`]).
+//!
+//! What an absence NAMES is the resource the findings were asked for: an assessment's
+//! ARN carries its cluster's own resource id, so a cluster this endpoint does not
+//! hold is an assessment it does not hold either, and both absences read alike.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -276,31 +289,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(DEFAULT_FINDINGS_RESULTS as usize)
             .clamp(1, MAX_FINDINGS_RESULTS as usize);
 
+        // Read from the request as the CALLER wrote it, because a page size this
+        // listing does not serve as asked is taken off the request line the modelled
+        // walk reads ([`crate::service::page_size_order`]) so that it is answered
+        // here instead. A page size the listing does not serve is a fact of the
+        // REQUEST, so it is answered before anything the request names is resolved;
+        // the zero that names no page at all is served as though no page size had
+        // been bound, which is the default `page_size` above.
+        if let Some(reason) = crate::state::submitted_page_size(
+            ctx.parts().uri.query(),
+            Self::INPUT_SCHEMA,
+        )
+        .refusal()
+        {
+            return Err(page_size_refused(reason));
+        }
+
         let now = std::time::SystemTime::now();
         let mut state = state.lock();
+        // The CLUSTER the call is scoped to is resolved first: it is what the URI
+        // addresses the assessment under, so an endpoint holding no cluster for that
+        // ARN holds no findings to page. The refusal names the resource the request
+        // asked for the findings OF — an assessment's own ARN carries its cluster's
+        // resource id, so a cluster this endpoint does not hold is an assessment it
+        // does not hold either.
         if state
             .settled_cluster_in(&region, &input.cluster_arn, now)
             .is_none()
         {
-            return Err(
-                ListAssessmentFindingsErrorModeled::NotFoundException(NotFoundException {
-                    invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                })
-                .into(),
-            );
+            return Err(absent_findings_resource());
         }
 
         let Some(assessment) =
             state.settled_assessment_in(&region, &input.cluster_arn, &input.assessment_arn, now)
         else {
-            return Err(
-                ListAssessmentFindingsErrorModeled::NotFoundException(NotFoundException {
-                    invalid_parameter: Some(crate::state::ASSESSMENT_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                })
-                .into(),
-            );
+            return Err(absent_findings_resource());
         };
 
         // "Returns the findings for a COMPLETED assessment": a scan still running
@@ -355,4 +378,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token,
         })
     }
+}
+
+/// Refuse the request with the modelled `BadRequestException` naming the page-size
+/// member and stating `reason`.
+fn page_size_refused(reason: &str) -> ListAssessmentFindingsError {
+    ListAssessmentFindingsErrorModeled::BadRequestException(BadRequestException {
+        invalid_parameter: Some(crate::state::MAX_RESULTS_MEMBER.to_string()),
+        message: Some(reason.to_string()),
+    })
+    .into()
+}
+
+/// The refusal this listing answers for a resource it holds no findings under: the
+/// modelled `NotFoundException` naming the member that carried the resource the
+/// findings were asked for, and the service's one fixed sentence for a resource it
+/// does not hold.
+///
+/// The one place this operation words that refusal, because the two lookups it can
+/// miss on — the cluster the call is scoped to and the assessment it names — are the
+/// same missing resource to a caller: an assessment's ARN carries its cluster's own
+/// resource id, so neither resolving is that assessment not existing.
+fn absent_findings_resource() -> ListAssessmentFindingsError {
+    ListAssessmentFindingsErrorModeled::NotFoundException(NotFoundException {
+        invalid_parameter: Some(crate::state::ASSESSMENT_ARN_MEMBER.to_string()),
+        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
 }

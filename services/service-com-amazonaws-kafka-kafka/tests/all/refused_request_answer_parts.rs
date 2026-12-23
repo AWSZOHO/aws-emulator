@@ -200,8 +200,8 @@ async fn the_sentence_a_refused_value_reads_follows_where_the_request_carried_it
 
     // The body rows span the violation classes the model can produce, over
     // nested enums, element lengths, patterns and absent required members; the
-    // query-string rows span the two bounds `MaxResults` declares and two operations
-    // that declare different maxima.
+    // query-string rows span the two bounds `MaxResults` declares and three listings
+    // that bind it, one of them cluster-scoped.
     let long_group = "g".repeat(MAX_CONSUMER_GROUP_PATTERN_LENGTH + 1);
     let long_topic = "t".repeat(MAX_SELECTION_PATTERN_LENGTH + 1);
     let long_name = "r".repeat(129);
@@ -301,20 +301,32 @@ async fn the_sentence_a_refused_value_reads_follows_where_the_request_carried_it
             withheld: vec!["maxResults".to_string()],
         },
         Refused {
-            // The same member with ANOTHER modelled maximum (1..500), so the row is
-            // about where the value travelled rather than about one bound.
-            case: "ListAssessmentFindings: maxResults above its own modelled maximum",
+            // A member a LIST of this service binds to the query string, carried here in
+            // a CREATE's body as the required enum it is: the refusal names the member
+            // alone, so what decides the sentence is the binding a value can be refused
+            // at — this one.
+            case: "CreateAssessment: an assessmentType outside its enum",
+            method: "POST",
+            uri: format!("/v1/clusters/{}/assessments", pct(&cluster)),
+            body: Some(json!({ "assessmentType": "NOT_A_MODELLED_TYPE" })),
+            expected: INVALID_REQUEST_BODY,
+            withheld: vec![
+                "assessmentType".to_string(),
+                "NOT_A_MODELLED_TYPE".to_string(),
+            ],
+        },
+        Refused {
+            // Another listing of the same query member, on a CLUSTER-scoped surface, so
+            // the row is about where the value travelled rather than about one listing.
+            // `ListAssessmentFindings` is not a row here: that listing reads its page
+            // size itself, after the resources its URI addresses have resolved
+            // (`cluster_scoped_refusal_classes`), so rule 1 does not govern it.
+            case: "ListAssessments: maxResults above the modelled maximum",
             method: "GET",
-            uri: format!(
-                "/v1/clusters/{}/assessments/{}/findings?maxResults=501",
-                pct(&cluster),
-                pct(&kafka_arn(&format!(
-                    "configuration-assessment/never-minted/{ISSUED_IDENTIFIER}"
-                )))
-            ),
+            uri: format!("/v1/clusters/{}/assessments?maxResults=101", pct(&cluster)),
             body: None,
             expected: PARAMETERS_NOT_VALID,
-            withheld: vec!["501".to_string(), "maxResults".to_string()],
+            withheld: vec!["101".to_string(), "maxResults".to_string()],
         },
     ];
 
