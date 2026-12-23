@@ -123,6 +123,9 @@ async fn registry() -> MultiServiceRouter {
                 images: BTreeMap::new(),
                 tag_index: BTreeMap::new(),
                 layers: BTreeMap::new(),
+                // In no association with a repository of the other tier: nothing in this
+                // suite reads one.
+                associated_repository: None,
                 logo: None,
             },
         );

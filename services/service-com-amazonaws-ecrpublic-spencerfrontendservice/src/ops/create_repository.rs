@@ -308,6 +308,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A new repository holds no image layer until a `CompleteLayerUpload` against
             // it finalises one.
             layers: ::std::collections::BTreeMap::new(),
+            // A new repository is in no association until `AssociateRepositories` pairs it
+            // with a repository of the other tier.
+            associated_repository: None,
             // The logo payload the catalog record this create supplied names, which is
             // what `crate::service` serves at the `logoUrl` that record carries.
             logo: record.logo,

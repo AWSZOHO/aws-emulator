@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateRepositories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateRepositories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateRepositories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Breaks the association between a FREE and a PREMIUM repository of one public registry.
+//! The association is persisted on both stored repositories
+//! ([`crate::state::StoredRepository::associated_repository`]), so the pair this call
+//! removes is the pair `DescribeRepositories` stops reporting afterwards.
+//!
+//! Three rules turn this operation:
+//!
+//! * the pair spans the two tiers — "one repository must be `FREE` and the other must be
+//!   `PREMIUM`" — so a request naming one tier for both ends describes no association this
+//!   registry can hold and is refused as an invalid parameter before anything is looked up;
+//! * both ends have to be repositories of the registry the request names, each addressed by
+//!   name AND tier ([`crate::state::ComAmazonawsEcrpublicSpencerfrontendserviceState::repository_in`]),
+//!   and the SOURCE is resolved first, so a request whose source names no repository is told
+//!   about the source rather than about the end it asked to disassociate;
+//! * only an association that is really held can be broken — "the specified repositories
+//!   aren't associated" (`AssociationNotFoundException`) — which also makes a second call
+//!   for the same pair a refusal rather than a second success.
 //!
 //! ## Shape of an operation
 //!
@@ -182,18 +191,171 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateRepositories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateRepositoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateRepositories"))
+        // Authorization comes first: a call the caller's identity-based policies do not
+        // allow is refused before this handler reads or writes anything, so a refused call
+        // leaves both repositories exactly as they were. The request addresses BOTH ends of
+        // the association, so the caller must be allowed the action on each of them.
+        if let Some(denied) = crate::state::authorization::denied_on_repositories(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &[
+                input.repository_name.clone(),
+                input.associated_repository_name.clone(),
+            ],
+        ) {
+            return Err(denied);
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DisassociateRepositoriesErrorModeled::ServerException(ServerException {
+                    message: Some(
+                        "The ECR Public emulator could not reach its state store.".to_string(),
+                    ),
+                })
+                .into(),
+            );
+        };
+
+        // "One repository must be FREE and the other must be PREMIUM": a request naming one
+        // tier for both ends describes a pair no association of this registry can be, so it
+        // is a parameter refusal, decided without reading or writing anything. Both members
+        // target the `RepositoryType` enum, so each value that reaches here is a declared
+        // tier and the only way they can disagree with the rule is by being equal.
+        if input.repository_type == input.associated_repository_type {
+            return Err(invalid_parameter(tiers_must_differ(&input.repository_type)));
+        }
+
+        let mut store = state.lock();
+        // `registryId` says which registry the pair is looked for in: a value naming a
+        // registry this service does not serve holds no repository of either name, so the
+        // answer is the repository-level miss of the SOURCE rather than a parameter refusal.
+        let requested_registry = input.registry_id.as_deref();
+        let serves_registry = store.serves_requested_registry(requested_registry);
+        // The source end is resolved FIRST, so a request that is wrong about both ends is
+        // told about the source: the end it names as `repositoryName` is the repository the
+        // association is being removed FROM.
+        if !serves_registry
+            || store
+                .repository_in(&input.repository_name, &input.repository_type)
+                .is_none()
+        {
+            let message =
+                store.repository_not_found_in(&input.repository_name, requested_registry);
+            return Err(repository_not_found(message));
+        }
+        if store
+            .repository_in(
+                &input.associated_repository_name,
+                &input.associated_repository_type,
+            )
+            .is_none()
+        {
+            let message = store
+                .repository_not_found_in(&input.associated_repository_name, requested_registry);
+            return Err(repository_not_found(message));
+        }
+
+        let registry_id = store.registry_id.clone();
+        // Both ends exist, so the remaining question is whether THIS pair is the association
+        // either of them holds. It is decided against the source's stored end, which the
+        // pairing keeps in step with the associated repository's own.
+        let source_holds_pair = store
+            .repository_in(&input.repository_name, &input.repository_type)
+            .is_some_and(|repository| {
+                repository.associated_with(
+                    &input.associated_repository_name,
+                    &input.associated_repository_type,
+                )
+            });
+        if !source_holds_pair {
+            return Err(
+                DisassociateRepositoriesErrorModeled::AssociationNotFoundException(
+                    AssociationNotFoundException {
+                        message: Some(repositories_not_associated(&input, &registry_id)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The association is a fact about the pair, so breaking it clears the end BOTH
+        // records carry: a reader that asks about either repository afterwards is told about
+        // no association.
+        if let Some(repository) =
+            store.repository_in_mut(&input.repository_name, &input.repository_type)
+        {
+            repository.associated_repository = None;
+        }
+        if let Some(repository) = store.repository_in_mut(
+            &input.associated_repository_name,
+            &input.associated_repository_type,
+        ) {
+            repository.associated_repository = None;
+        }
+        drop(store);
+
+        // The response states the association that was removed, which is the pair the
+        // request named, under the registry id the look-up was served from.
+        Ok(DisassociateRepositoriesOutput {
+            registry_id: Some(registry_id),
+            repository_name: Some(input.repository_name),
+            repository_type: Some(input.repository_type),
+            associated_repository_name: Some(input.associated_repository_name),
+            associated_repository_type: Some(input.associated_repository_type),
+        })
     }
+}
+
+/// What a caller that named one tier for both ends of the association is told.
+///
+/// The service's `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'`
+/// template over the member that names the other end's tier, carrying the tier the request
+/// named on both ends and the rule the operation states: "one repository must be `FREE` and
+/// the other must be `PREMIUM`" (`smithy_query(query="doc",
+/// shape="DisassociateRepositories")`).
+fn tiers_must_differ(requested_type: &str) -> String {
+    format!(
+        "Invalid parameter at 'associatedRepositoryType' failed to satisfy constraint: \
+         'associatedRepositoryType '{requested_type}' must differ from repositoryType \
+         '{requested_type}'; one repository must be '{free}' and the other must be \
+         '{premium}''",
+        free = crate::state::DEFAULT_REPOSITORY_TYPE,
+        premium = crate::state::PREMIUM_REPOSITORY_TYPE
+    )
+}
+
+/// What a caller that asked to break an association neither repository holds is told: the
+/// two repositories it named, each with the tier it named them in, and the registry they
+/// were looked for in — "check the repository names and types"
+/// (`AssociationNotFoundException$message`).
+fn repositories_not_associated(input: &DisassociateRepositoriesInput, registry_id: &str) -> String {
+    format!(
+        "The repository with name '{}' and type '{}' isn't associated with the repository \
+         with name '{}' and type '{}' in the registry with id '{registry_id}'",
+        input.repository_name,
+        input.repository_type,
+        input.associated_repository_name,
+        input.associated_repository_type
+    )
+}
+
+/// Refuse a repository name this registry does not hold in the tier the request named, with
+/// the message every operation of this service states for a repository-level miss.
+fn repository_not_found(message: String) -> DisassociateRepositoriesError {
+    DisassociateRepositoriesErrorModeled::RepositoryNotFoundException(
+        RepositoryNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// Refuse a parameter this operation cannot serve, with the one client-input error every
+/// ECR Public operation declares.
+fn invalid_parameter(message: String) -> DisassociateRepositoriesError {
+    DisassociateRepositoriesErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+    })
+    .into()
 }

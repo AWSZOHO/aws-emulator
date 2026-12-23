@@ -87,8 +87,8 @@ use std::time::SystemTime;
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    ImageDetail, ImageIdentifier, ImageTagDetail, ReferencedImageDetail, RegistryCatalogData,
-    Repository, RepositoryCatalogData, RepositoryCatalogDataInput, Tag,
+    AssociatedRepository, ImageDetail, ImageIdentifier, ImageTagDetail, ReferencedImageDetail,
+    RegistryCatalogData, Repository, RepositoryCatalogData, RepositoryCatalogDataInput, Tag,
     UnsupportedCommandException,
 };
 
@@ -647,6 +647,33 @@ pub struct StoredTag {
     pub created_at: SystemTime,
 }
 
+/// The OTHER END of a repository association: the repository a repository of this registry
+/// is paired with in the gallery, by the two things that address one — its name and its
+/// tier.
+///
+/// `AssociatedRepository` carries exactly this pair, and a repository is addressed by name
+/// AND tier ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::repository_in`]), so an
+/// association names both: "one repository must be `FREE` and the other must be `PREMIUM`"
+/// (`AssociateRepositories`, `DisassociateRepositories`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssociationEnd {
+    /// The associated repository's name.
+    pub name: String,
+    /// The tier it sits in, which is the other tier from the repository holding this end.
+    pub repository_type: String,
+}
+
+impl AssociationEnd {
+    /// This end as the modelled `AssociatedRepository` shape, which is how every reporting
+    /// operation states one.
+    pub fn as_associated_repository(&self) -> AssociatedRepository {
+        AssociatedRepository {
+            repository_name: Some(self.name.clone()),
+            repository_type: Some(self.repository_type.clone()),
+        }
+    }
+}
+
 /// One image layer a completed upload put into a repository: the blob's own bytes and the
 /// size the registry counted over them.
 ///
@@ -735,6 +762,17 @@ pub struct StoredRepository {
     /// (`crate::service::registry_v2`), so the content a push uploaded has to still be
     /// there to be served.
     pub layers: BTreeMap<String, StoredLayer>,
+    /// The repository this one is associated with, or `None` while it is in no association
+    /// at all.
+    ///
+    /// "A repository can have only one associated repository"
+    /// (`AssociationAlreadyExistsException`), so ONE end is held rather than a list, and
+    /// `associatedRepositories` reports it as the one-entry list the model declares
+    /// ([`Self::as_repository`]). The association is a fact about the PAIR — "the
+    /// repositories aren't associated" (`AssociationNotFoundException`) — so both records
+    /// carry the end that names the other, and a call that makes or breaks one writes both:
+    /// each repository then reports the association whichever end a reader asks about.
+    pub associated_repository: Option<AssociationEnd>,
     /// The logo payload this repository currently publishes, which is the asset
     /// [`RepositoryCatalogData::logo_url`] names, or `None` while the catalog record
     /// supplies none.
@@ -1114,9 +1152,10 @@ impl StoredRepository {
     ///
     /// `associatedRepositories` is "the repositories that are associated with this
     /// repository" — an association a caller makes with `AssociateRepositories` and breaks
-    /// with `DisassociateRepositories`, between one free and one premium repository. This
-    /// repository is in none, and the member is neither required nor defaulted, so it is
-    /// absent rather than reported as an empty list.
+    /// with `DisassociateRepositories`, between one free and one premium repository — so it
+    /// is read off the end this record holds ([`Self::associated_repository`]). A
+    /// repository in no association reports the member as ABSENT rather than as an empty
+    /// list: it is neither required nor defaulted, so there is nothing to state.
     pub fn as_repository(&self, registry_uri: &str) -> Repository {
         Repository {
             repository_arn: Some(self.arn.clone()),
@@ -1124,8 +1163,24 @@ impl StoredRepository {
             repository_name: Some(self.name.clone()),
             repository_uri: Some(registry_address::repository_uri(registry_uri, &self.name)),
             created_at: Some(as_timestamp(self.created_at)),
-            associated_repositories: None,
+            associated_repositories: self
+                .associated_repository
+                .as_ref()
+                .map(|end| vec![end.as_associated_repository()]),
         }
+    }
+
+    /// Whether this repository is associated with the repository `name` names in tier
+    /// `repository_type`.
+    ///
+    /// The pair is matched on BOTH halves of the other end's address, because that is what
+    /// addresses a repository here: an association with the same name in the other tier is
+    /// an association with another repository ("check the repository names and types",
+    /// `AssociationNotFoundException`).
+    pub fn associated_with(&self, name: &str, repository_type: &str) -> bool {
+        self.associated_repository.as_ref().is_some_and(|end| {
+            end.name == name && end.repository_type == repository_type
+        })
     }
 }
 

@@ -39,6 +39,14 @@ mod image_status;
 #[path = "repository_image_lifecycle/repository_state.rs"]
 mod repository_state;
 
+/// The ASSOCIATION between a free and a premium repository of this registry, and what
+/// breaking one leaves a later reader. A child module of this suite for the reason
+/// [`image_status`] is one: it drives the same front door through the helpers below, and
+/// the `#[path]` names its file because this suite's own module path is set by one (see
+/// `tests/all.rs`).
+#[path = "repository_image_lifecycle/repository_association.rs"]
+mod repository_association;
+
 /// The `X-Amz-Target` prefix from the crate's `OPERATIONS.md` wire-protocol section.
 const TARGET_PREFIX: &str = "SpencerFrontendService";
 
