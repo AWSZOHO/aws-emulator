@@ -301,8 +301,9 @@ pub const EVENT_BEHAVIOR_CHANGED_TO_UNGRACEFUL: &str = "executionBehaviorChanged
 /// spells the default out.
 pub const DEFAULT_BLOCK_TIMEOUT_MINUTES: u64 = 60;
 
-/// The Region a request that carries no SigV4 credential scope is attributed to.
-/// Matches the Region generated emulators default to.
+/// The Region a request that names no Region is attributed to — one carrying no SigV4
+/// credential scope, and one whose scope's Region field is no Region label
+/// ([`request_region`]). Matches the Region generated emulators default to.
 pub const DEFAULT_REGION: &str = "us-east-1";
 
 /// The `Route53HealthCheckStatus` this emulator reports for a health check it lists,
@@ -575,8 +576,16 @@ fn is_recovery_execution_id(value: &str) -> bool {
     id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && is_region_label(region)
 }
 
-/// Whether `value` is a Region label of the form `RecoveryExecutionId`'s pattern requires:
-/// two lowercase letters, one or more lowercase-letter segments, and a trailing number.
+/// Whether `value` is an Amazon Web Services Region LABEL: two lowercase letters, one or
+/// more lowercase-letter segments, and a trailing number.
+///
+/// This is the grammar every Region-carrying shape of this model states for the field —
+/// `Region`'s own pattern `^[a-z]{2}-[a-z-]+-\d+$` and the Region part of
+/// `RecoveryExecutionId`'s `^[a-z]{2}(-[a-z]+)+-[0-9]+/[0-9a-fA-F]{16}$` — so a value this
+/// reports is a value of the `Region` shape, and text outside it names no Region at all.
+/// Every place this service reads a Region out of something a caller controls goes through
+/// it ([`is_recovery_execution_id`], [`request_region`]), so no part of a request is
+/// reported back as a Region without having been read as one.
 fn is_region_label(value: &str) -> bool {
     let mut segments = value.split('-');
     let Some(first) = segments.next() else {
@@ -3097,7 +3106,16 @@ pub fn materialise_plan_members(plan: &mut Plan) {
 }
 
 /// The Region a request is scoped to: the Region of its SigV4 credential scope, or
-/// [`DEFAULT_REGION`] when it carries none.
+/// [`DEFAULT_REGION`] when it carries no Region.
+///
+/// The credential scope's Region field is caller-supplied text, and this value is both
+/// reported in a modelled `Region` member (`GetPlanEvaluationStatusResponse$region`) and
+/// used to decide which Region's plans a `...InRegion` read reports, so it is read under
+/// the Region grammar every model states for the field ([`is_region_label`]) rather than
+/// taken as text: a scope whose Region field is not a Region label names no Region, and
+/// such a request falls back to the same default as one carrying no scope at all. Without
+/// that reading the service would serialise whatever the caller signed with into a member
+/// its own model says is a Region.
 ///
 /// This service's plans are global (their ARN has an empty Region segment), so a
 /// request's Region matters only to the `...InRegion` operations, which report what the
@@ -3105,8 +3123,56 @@ pub fn materialise_plan_members(plan: &mut Plan) {
 pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
     ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
         .map(|scope| scope.region)
-        .filter(|region| !region.is_empty())
+        .filter(|region| is_region_label(region))
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
+}
+
+#[cfg(test)]
+mod region_label_tests {
+    use super::*;
+
+    /// The grammar [`is_region_label`] reads, over a table spanning what a Region label is
+    /// made of — the number of segments, the geography, the digit — and the ways a value
+    /// departs from it: case, separator, a missing part, and length. Every accepted row is
+    /// a value of the `Region` shape's pattern `^[a-z]{2}-[a-z-]+-\d+$`
+    /// (`smithy_query(query="shape", shape="Region", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`).
+    #[test]
+    fn only_a_region_label_is_read_as_a_region() {
+        let long = format!("us-{}-1", "e".repeat(300));
+        let cases: Vec<(&str, &str, bool)> = vec![
+            ("a two-segment Region", "us-east-1", true),
+            ("another continent", "eu-central-1", true),
+            ("the southern hemisphere", "ap-southeast-2", true),
+            ("a three-segment Region", "us-gov-west-1", true),
+            ("a multi-digit number", "ap-southeast-10", true),
+            ("a long but well-formed label", &long, true),
+            ("a word", "local", false),
+            ("a bare token", "test", false),
+            ("underscores for separators", "us_east_1", false),
+            ("upper case", "US-EAST-1", false),
+            ("no trailing number", "us-east", false),
+            ("an empty number", "us-east-", false),
+            ("a one-letter prefix", "u-east-1", false),
+            ("a three-letter prefix", "usa-east-1", false),
+            ("digits for the prefix", "12-east-1", false),
+            ("an empty middle segment", "us--1", false),
+            ("a digit inside a segment", "us-ea5t-1", false),
+            ("no segments at all", "us", false),
+            ("nothing", "", false),
+            ("a path", "us-east-1/plan", false),
+            ("an authority", "us-east-1:443", false),
+            ("surrounding space", " us-east-1 ", false),
+        ];
+
+        for (case, value, expected) in cases {
+            let actual = is_region_label(value);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected is_region_label({value:?}) to be {expected}, got \
+                 {actual}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

@@ -264,7 +264,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_evaluated_version: Some(record.version()),
             last_evaluation_time: record.plan.updated_at,
             // Region switch is a regional API: the evaluation reported is the one held by
-            // the Region the request reached.
+            // the Region the request reached — the Region of its credential scope, read
+            // under the Region grammar this member's shape states.
             region: Some(crate::state::request_region(ctx)),
             evaluation_state: Some(evaluation_state),
             warnings: Some(page),
