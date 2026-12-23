@@ -171,18 +171,20 @@ pub(crate) async fn listed_job_run_ids(
     }
 }
 
-/// Submit `count` job runs AT ONCE, each under its own client token, and answer what each
-/// submission was answered, in submission order.
-async fn submit_together(
+/// Submit one job run per body AT ONCE, and answer what each submission was answered, in the
+/// order the bodies were given. Shared with the suites beside this one, so one hand-off of a
+/// burst of submissions serves them all.
+pub(crate) async fn submit_together(
     router: &Arc<MultiServiceRouter>,
     application_id: &str,
-    count: usize,
+    bodies: Vec<serde_json::Value>,
 ) -> Vec<Answer> {
-    let tasks: Vec<_> = (0..count)
-        .map(|ordinal| {
+    let count = bodies.len();
+    let tasks: Vec<_> = bodies
+        .into_iter()
+        .map(|body| {
             let router = Arc::clone(router);
             let application_id = application_id.to_string();
-            let body = submission(&format!("racer-{ordinal}"), ordinal);
             tokio::spawn(async move { start_job_run(&router, &application_id, body).await })
         })
         .collect();
@@ -193,9 +195,10 @@ async fn submit_together(
     answers
 }
 
-/// Cancel every run AT ONCE, and answer what each cancellation was answered, in the same
-/// order as `job_run_ids`.
-async fn cancel_together(
+/// Cancel every run AT ONCE, each cancel carrying `grace` as its query string, and answer what
+/// each cancellation was answered, in the same order as `job_run_ids`. Shared with the suites
+/// beside this one.
+pub(crate) async fn cancel_together(
     router: &Arc<MultiServiceRouter>,
     application_id: &str,
     job_run_ids: &[String],
@@ -251,7 +254,10 @@ async fn concurrent_submissions_are_each_their_own_run_and_the_teardown_resolves
         }
 
         // Every submission in flight at once answers with a job run of its own.
-        let answers = submit_together(&router, &application_id, row.runs).await;
+        let bodies = (0..row.runs)
+            .map(|ordinal| submission(&format!("racer-{ordinal}"), ordinal))
+            .collect();
+        let answers = submit_together(&router, &application_id, bodies).await;
         let mut job_run_ids: Vec<String> = Vec::with_capacity(row.runs);
         for (ordinal, answer) in answers.iter().enumerate() {
             assert_eq!(
