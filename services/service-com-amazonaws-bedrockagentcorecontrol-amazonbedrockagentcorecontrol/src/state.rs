@@ -4454,11 +4454,13 @@ fn unassumable_role_refusal(subject: &str, member: &str, role_arn: &str) -> Vali
 ///
 /// A browser session reads its enterprise policies and delivers its recordings under
 /// the role the create names, so the browser RUNS AS it: a role this service cannot
-/// take on is one no session could run under. The sandbox families carry the role in
-/// `executionRoleArn` and the recorded refusal names it as the EXECUTION role, which is
-/// what separates this sentence from the one below.
-pub fn browser_execution_role_validation_failed(role_arn: &str) -> ValidationException {
-    unassumable_role_refusal("Execution role", EXECUTION_ROLE_ARN_MEMBER, role_arn)
+/// take on is one no session could run under. The sentence names the role by the
+/// RESOURCE whose role failed — the browser's is the `Browser role`, as the recorded
+/// service words it — while the request member it arrived in, `executionRoleArn`, is
+/// reported in the `fieldList`; that per-resource noun is what separates this sentence
+/// from the one below.
+pub fn browser_role_validation_failed(role_arn: &str) -> ValidationException {
+    unassumable_role_refusal("Browser role", EXECUTION_ROLE_ARN_MEMBER, role_arn)
 }
 
 /// The modelled validation error for an execution role this service could not
