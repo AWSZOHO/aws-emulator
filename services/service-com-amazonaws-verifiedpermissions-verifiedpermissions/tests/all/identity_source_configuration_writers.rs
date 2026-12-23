@@ -270,13 +270,18 @@ async fn both_writers_store_one_provider_description_the_same_way() {
         ),
     ];
 
-    let store_id = store_with_validation_off(&router).await;
     for (case, provider, configuration, details) in cases {
-        let created = created_with(&router, &store_id, &provider).await;
-        let updated = updated_to(&router, &store_id, &provider).await;
+        // A policy store holds ONE identity source (the published quota), so the
+        // two writers are driven in a store each — what a read reports about a
+        // provider description is the description, not the store it was written
+        // in.
+        let create_store = store_with_validation_off(&router).await;
+        let update_store = store_with_validation_off(&router).await;
+        let created = created_with(&router, &create_store, &provider).await;
+        let updated = updated_to(&router, &update_store, &provider).await;
 
-        let from_create = read(&router, &store_id, &created).await;
-        let from_update = read(&router, &store_id, &updated).await;
+        let from_create = read(&router, &create_store, &created).await;
+        let from_update = read(&router, &update_store, &updated).await;
 
         assert_eq!(
             from_create["configuration"], configuration,

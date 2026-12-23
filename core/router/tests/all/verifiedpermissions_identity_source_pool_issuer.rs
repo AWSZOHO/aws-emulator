@@ -393,11 +393,24 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
 
         let mut reported = Vec::new();
         for pool in &pools {
+            // A policy store holds ONE identity source (the published quota), so each
+            // pool's source is created in a store of its own — a reported issuer is the
+            // POOL's and names no store.
+            let pool_store = at(
+                case,
+                &avp(
+                    &router,
+                    "CreatePolicyStore",
+                    &json!({ "validationSettings": { "mode": "OFF" } }),
+                )
+                .await,
+                "/policyStoreId",
+            );
             let created = avp(
                 &router,
                 "CreateIdentitySource",
                 &json!({
-                    "policyStoreId": &store,
+                    "policyStoreId": &pool_store,
                     "principalEntityType": PRINCIPAL_TYPE,
                     "configuration": { "cognitoUserPoolConfiguration": {
                         "userPoolArn": &pool.arn,
@@ -413,7 +426,7 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
             let read = avp(
                 &router,
                 "GetIdentitySource",
-                &json!({ "policyStoreId": &store, "identitySourceId": &source }),
+                &json!({ "policyStoreId": &pool_store, "identitySourceId": &source }),
             )
             .await;
             let issuer = at(
@@ -436,7 +449,7 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
             let listed = avp(
                 &router,
                 "ListIdentitySources",
-                &json!({ "policyStoreId": &store }),
+                &json!({ "policyStoreId": &pool_store }),
             )
             .await;
             let items = listed["identitySources"]
@@ -488,15 +501,15 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
                 "case {case:?}: the document under the reported issuer must name it, got {:?}",
                 discovered.text
             );
-            reported.push((source, pool.id.clone(), issuer));
+            reported.push((source, pool_store, pool.id.clone(), issuer));
         }
 
-        // One issuer per POOL, not one per emulator: the two sources of the one store report
-        // issuers that differ, each naming its own pool.
+        // One issuer per POOL, not one per emulator: the two sources report issuers that
+        // differ, each naming its own pool.
         assert_ne!(
-            reported[0].2, reported[1].2,
+            reported[0].3, reported[1].3,
             "case {case:?}: two pools must report two issuers, got {:?} twice",
-            reported[0].2
+            reported[0].3
         );
 
         // A source pointing at a provider OUTSIDE the emulator keeps the issuer the write
@@ -541,7 +554,7 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
         // A pool that is GONE publishes nothing, and the source still reports the member the
         // model requires: the issuer derived from the ARN it stored, which is the form the
         // model documents for it.
-        let (source, pool_id, _) = &reported[1];
+        let (source, pool_store, pool_id, _) = &reported[1];
         cognito(
             &router,
             &host,
@@ -554,7 +567,7 @@ async fn an_identity_source_reports_the_issuer_its_user_pool_publishes() {
             &avp(
                 &router,
                 "GetIdentitySource",
-                &json!({ "policyStoreId": &store, "identitySourceId": source }),
+                &json!({ "policyStoreId": pool_store, "identitySourceId": source }),
             )
             .await,
             "/configuration/cognitoUserPoolConfiguration/issuer",

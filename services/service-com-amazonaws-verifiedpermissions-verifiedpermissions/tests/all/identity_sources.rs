@@ -324,6 +324,17 @@ async fn identity_source_round_trips_every_configuration_it_was_created_with() {
             "case {case:?}: expected the stored lastUpdatedDate {:?}, got {:?}",
             created["lastUpdatedDate"], got["lastUpdatedDate"]
         );
+
+        // A policy store holds ONE identity source (the published quota), so the
+        // row makes room for the next one once its own round trip has been read
+        // back. The ids stay distinct across rows because they are minted from
+        // the store's own strictly increasing counter.
+        ok(
+            &router,
+            "DeleteIdentitySource",
+            &json!({ "policyStoreId": store_id, "identitySourceId": id }),
+        )
+        .await;
     }
 }
 
@@ -416,6 +427,18 @@ async fn a_user_pool_this_emulator_cannot_resolve_is_refused() {
             ),
             "case {case:?}: a refused create must record no client token, got {replayed}"
         );
+
+        // A policy store holds ONE identity source (the published quota), so the
+        // row makes room for the next one.
+        ok(
+            &router,
+            "DeleteIdentitySource",
+            &json!({
+                "policyStoreId": store_id,
+                "identitySourceId": replayed["identitySourceId"],
+            }),
+        )
+        .await;
     }
 }
 
@@ -472,6 +495,15 @@ async fn the_signed_region_decides_which_user_pools_resolve() {
                 json!(expected_issuer),
                 "case {case:?}: expected issuer {expected_issuer}, got {got}"
             );
+            // A policy store holds ONE identity source (the published quota), so
+            // the row makes room for the next one.
+            call_in(
+                &router,
+                signing_region,
+                "DeleteIdentitySource",
+                &json!({ "policyStoreId": store_id, "identitySourceId": id }),
+            )
+            .await;
         } else {
             assert_eq!(
                 error_code(&body),
@@ -724,7 +756,16 @@ async fn a_replayed_client_token_answers_with_the_identity_source_it_created() {
         );
     }
 
-    // A different token creates a second, distinct identity source.
+    // A different token creates a second, distinct identity source — once the
+    // first is deleted, since a policy store holds ONE identity source (the
+    // published quota). The ids stay distinct because they are minted from the
+    // store's own strictly increasing counter.
+    ok(
+        &router,
+        "DeleteIdentitySource",
+        &json!({ "policyStoreId": store_id, "identitySourceId": id }),
+    )
+    .await;
     let other = ok(
         &router,
         "CreateIdentitySource",
@@ -830,6 +871,156 @@ async fn a_store_at_its_identity_source_bound_refuses_the_next_one() {
         got["identitySourceId"], json!(first_id),
         "case \"at-the-bound\": expected the first identity source to still read back, got {got}"
     );
+}
+
+/// The sentence the identity-source quota refusal carries, written out here
+/// rather than imported, so the test states it independently of the code that
+/// renders it.
+const IDENTITY_SOURCE_LIMIT_MESSAGE: &str = "Identity Source Limit Exceeded.";
+
+/// RULE: the quota counts ONE policy store's own identity sources, so a store
+/// that already holds its quota refuses the next create with the modelled 402
+/// naming that store, keeps exactly the source it had, and the very provider it
+/// refused still attaches to a DIFFERENT store.
+///
+/// The rows span what the second create describes: another Cognito user pool, the
+/// same pool again, an OIDC provider beside a Cognito one, and a second OIDC
+/// provider — none of which the quota distinguishes, because what it counts is
+/// the store's sources.
+#[tokio::test]
+async fn the_identity_source_quota_counts_one_stores_own_sources() {
+    let router = router();
+    let first_pool = user_pool_arn(
+        REGION,
+        &super::harness::user_pool(&router, "quota-pool-one").await,
+    );
+    let second_pool = user_pool_arn(
+        REGION,
+        &super::harness::user_pool(&router, "quota-pool-two").await,
+    );
+    let cognito = |arn: &str| {
+        json!({ "configuration": { "cognitoUserPoolConfiguration": { "userPoolArn": arn } } })
+    };
+    let oidc = |issuer: &str| {
+        json!({
+            "principalEntityType": "MyCorp::Person",
+            "configuration": {
+                "openIdConnectConfiguration": {
+                    "issuer": issuer,
+                    "tokenSelection": { "accessTokenOnly": { "principalIdClaim": "sub" } },
+                }
+            },
+        })
+    };
+
+    // (case, the create that fills the store, the create the quota refuses)
+    let cases: Vec<(&str, Value, Value)> = vec![
+        (
+            "another Cognito user pool",
+            cognito(&first_pool),
+            cognito(&second_pool),
+        ),
+        (
+            "the same Cognito user pool again",
+            cognito(&first_pool),
+            cognito(&first_pool),
+        ),
+        (
+            "an OIDC provider beside a Cognito one",
+            cognito(&first_pool),
+            oidc("https://accounts.example.com"),
+        ),
+        (
+            "a second OIDC provider",
+            oidc("https://accounts.example.com"),
+            oidc("https://login.example.org"),
+        ),
+    ];
+
+    for (case, fills, refused) in &cases {
+        let store_a = store(&router).await;
+        let store_b = store(&router).await;
+        let addressed = |members: &Value, store: &str| {
+            let mut request = members.clone();
+            request["policyStoreId"] = json!(store);
+            request
+        };
+
+        let created = ok(&router, "CreateIdentitySource", &addressed(fills, &store_a)).await;
+        let held = created["identitySourceId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+
+        let (status, body) = call(
+            &router,
+            "CreateIdentitySource",
+            &addressed(refused, &store_a),
+        )
+        .await;
+        assert_eq!(
+            status, 402,
+            "case {case:?}: expected HTTP 402 on a store at its quota, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ServiceQuotaExceededException",
+            "case {case:?}: unexpected error code, got {body}"
+        );
+        assert_eq!(
+            body["message"], json!(IDENTITY_SOURCE_LIMIT_MESSAGE),
+            "case {case:?}: expected the message {IDENTITY_SOURCE_LIMIT_MESSAGE:?}, got {body}"
+        );
+        assert_eq!(
+            body["resourceType"], json!("IDENTITY_SOURCE"),
+            "case {case:?}: expected resourceType IDENTITY_SOURCE, got {body}"
+        );
+        assert_eq!(
+            body["resourceId"], json!(store_a),
+            "case {case:?}: expected the refusal to name the store at its quota, got {body}"
+        );
+
+        // The store keeps exactly the source it had: the refusal minted nothing.
+        let listed = ok(
+            &router,
+            "ListIdentitySources",
+            &json!({ "policyStoreId": store_a }),
+        )
+        .await;
+        let ids: Vec<String> = listed["identitySources"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| {
+                item["identitySourceId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            vec![held.clone()],
+            "case {case:?}: expected the store to hold only {held}, got {listed}"
+        );
+
+        // The quota is the STORE's: the very provider it refused is accepted by
+        // another store.
+        let elsewhere = ok(
+            &router,
+            "CreateIdentitySource",
+            &addressed(refused, &store_b),
+        )
+        .await;
+        assert!(
+            looks_like_an_identity_source_id(
+                elsewhere["identitySourceId"].as_str().unwrap_or_default()
+            ),
+            "case {case:?}: expected another store to accept the refused provider, got \
+             {elsewhere}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
