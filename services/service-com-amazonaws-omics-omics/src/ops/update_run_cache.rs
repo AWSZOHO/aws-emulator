@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(&input.id),
             );
             UpdateRunCacheErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::run_cache_not_found_message(&input.id),
+                message: crate::state::update_run_cache_not_found_message(&input.id),
             })
         })?;
 

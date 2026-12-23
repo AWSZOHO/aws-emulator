@@ -431,6 +431,18 @@ pub fn run_cache_not_found_message(run_cache_id: &str) -> String {
     format!("Run Cache {run_cache_id} was not found")
 }
 
+/// What `UpdateRunCache` answers for a modelled `RunCacheId` this emulator holds no cache
+/// under.
+///
+/// The settings update words the condition in the plain `<kind> <id> not found` form this
+/// API's other updates share — `UpdateRunGroup`'s wording for the other numeric-id
+/// resource, with the kind written as one sentence-cased noun phrase — rather than the
+/// readers' own wording in [`run_cache_not_found_message`]. Its only variable part is the
+/// id the REQUEST carried.
+pub fn update_run_cache_not_found_message(run_cache_id: &str) -> String {
+    format!("Run cache {run_cache_id} not found")
+}
+
 /// What an operation that BINDS a run to a run cache answers when the `cacheId` it was
 /// given names no cache this emulator holds (`StartRun`, and the batch form of it).
 ///
@@ -448,19 +460,18 @@ pub fn run_cache_entry_not_found_message(run_cache_id: &str) -> String {
 /// version is missing, which are the same answer: the pair was not found.
 ///
 /// The variable parts are the workflow id and the version name the REQUEST carried.
-/// `GetWorkflowVersion` and `UpdateWorkflowVersion` resolve the same pair and share this
-/// wording; `DeleteWorkflowVersion` words the same condition its own way, so that
-/// operation carries its own wording rather than sharing one.
+/// `GetWorkflowVersion` words this condition its own way, so the READ carries this wording
+/// alone; the operations that WRITE the pair state it as
+/// [`workflow_version_not_found_message`].
 pub fn get_workflow_version_not_found_message(workflow_id: &str, version_name: &str) -> String {
     format!("Workflow {workflow_id} with version name {version_name} not found")
 }
 
-/// The same condition as [`get_workflow_version_not_found_message`], as
-/// `DeleteWorkflowVersion` words it.
-pub fn delete_workflow_version_not_found_message(
-    workflow_id: &str,
-    version_name: &str,
-) -> String {
+/// The same condition as [`get_workflow_version_not_found_message`], as the operations that
+/// WRITE a version through that pair word it (`UpdateWorkflowVersion`,
+/// `DeleteWorkflowVersion`): the fixed text names each resource of the pair by its kind and
+/// nothing else of the request, so one wording serves every writer of a version.
+pub fn workflow_version_not_found_message(workflow_id: &str, version_name: &str) -> String {
     format!("Workflow {workflow_id} version {version_name} not found")
 }
 

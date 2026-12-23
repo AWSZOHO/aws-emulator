@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteWorkflowVersionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::delete_workflow_version_not_found_message(
+                        message: crate::state::workflow_version_not_found_message(
                             &input.workflow_id,
                             &input.version_name,
                         ),
