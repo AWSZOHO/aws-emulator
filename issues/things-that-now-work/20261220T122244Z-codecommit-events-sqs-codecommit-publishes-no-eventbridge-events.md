@@ -44,3 +44,49 @@ Cause 2 — Expected: CreateApprovalRuleTemplate delivers an envelope with detai
 2. Cause 1: create a repository R; create an SQS queue with a policy allowing events.amazonaws.com; put an ENABLED EventBridge rule on {"source":["aws.codecommit"],"detail-type":["CodeCommit Repository State Change"],"resources":[<R's ARN>]} with the queue as target; call codecommit.put_file(repositoryName=R, branchName='main', filePath='seed.txt', fileContent=b'seed\n', commitMessage='seed'). Expect a matching message within seconds — observe none, and the poll runs to its deadline.
 3. Cause 2: with a queue/rule on {"source":["aws.codecommit"],"detail-type":["CodeCommit Approval Rule Template Change"]}, call codecommit.create_approval_rule_template(...), then associate_approval_rule_template_with_repository(approvalRuleTemplateName=T, repositoryName=R), then disassociate_approval_rule_template_from_repository(...). Expect one envelope per call with detail.event approvalRuleTemplateCreated / approvalRuleTemplateAssociatedWithRepository / approvalRuleTemplateDisassociatedFromRepository and detail.repositories mapping R to its repositoryId — observe none.
 4. Re-replay the three check ids in trace_ids.
+
+## Resolution
+
+Both causes are DECLINED as defects of this checkout: the publication each asks for is
+implemented, is published only after the write is accepted, and is delivered to the rule's
+queue — including on the binary a client STARTS, which is where this change adds the coverage
+that was missing.
+
+Cause 1 — a write that moves a reference publishes the repository-state-change envelope at the
+ONE place a reference moves (`Repository::set_branch_tip`) and the one place it is removed
+(`remove_branch_tip`), rendered by `src/state/repository_state_events.rs` and delivered by
+`src/state/event_bus.rs`, so `PutFile`, `CreateCommit`, `CreateBranch`, `DeleteFile`,
+`DeleteBranch`, the branch and pull-request merges and the git transport's push each publish the
+envelope their write owes, with the bare `referenceName` and the full `referenceFullName` as
+distinct members and the commit id the write's own answer reported; a write refused for a parent
+the branch has moved past publishes nothing. This is the same check, with the same replay key,
+that `20261212T025642Z-...`, `20261216T141004Z-...` and `20261220T023402Z-...` were filed for;
+the last of those drove the whole recorded sequence on the started binary and measured the
+branch-creating write's envelope on the queue 14-21 ms after `PutFile` answered.
+
+Cause 2 — each of the four association calls, the create, the three updates and the delete
+renders its change from the stored template and the stored repositories and publishes it
+(`src/ops/associate_approval_rule_template_with_repository.rs`,
+`disassociate_approval_rule_template_from_repository.rs`, their batch siblings and the template's
+own lifecycle handlers, over `src/state/approval_rule_template_events.rs`); a refused associate
+writes nothing and so publishes nothing. The association half carries the repository mapped to
+its `repositoryId` in `detail.repositories` and that repository's ARN as the one `resources`
+entry, beside the template's id, the digest of its stored content, its two dates in the layout
+CodeCommit spells a template's dates in, and the identity that made the change.
+
+What this change adds is the one face of that nothing pinned:
+`core/router/tests/all/codecommit_approval_rule_template_change_on_a_started_emulator.rs` drives
+create, a refused associate, associate, a change made while the repository holds the template,
+and disassociate against the BUILT BINARY on its own port, with request authentication on, over
+TLS, under the wiring a consumer writes — a rule naming this service's source beside a custom
+probe source and narrowing the delivery with a `prefix` filter nested under `detail`, and a queue
+whose grant to `events.amazonaws.com` is conditioned `ArnEquals` on the invoking rule — and each
+accepted change's envelope is handed over, while the refused associate is answered with
+`RepositoryDoesNotExistException` and the probe published after it is the queue's one envelope.
+
+The three checks nonetheless still end at the replay harness's 60 s cap, in the same place and
+for the same reason the sibling checks of this suite do: the scenarios' own `ReceiveMessage`
+waits consume the budget (a quiet hold of 15 s is three five-second long polls, and each bounded
+drain is built from the same), and returning from those waits early contradicts
+`ReceiveMessageRequest$WaitTimeSeconds` — a fidelity regression rather than a fix. The 60 s
+cutoff is the harness's, not an answer this emulator gave.
