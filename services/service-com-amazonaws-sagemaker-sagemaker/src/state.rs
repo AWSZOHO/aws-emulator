@@ -1548,6 +1548,11 @@ pub use lineage_properties::*;
 pub mod lineage_vertex;
 pub use lineage_vertex::*;
 
+/// The lineage a DEPLOYMENT auto-tracks — the entities and edges a model deployed to an
+/// endpoint produces by itself: see `state/deployment_lineage.rs`.
+pub mod deployment_lineage;
+pub use deployment_lineage::*;
+
 /// Every lineage slice under one name, the way `state/lineage.rs` gathers them.
 pub mod lineage;
 
