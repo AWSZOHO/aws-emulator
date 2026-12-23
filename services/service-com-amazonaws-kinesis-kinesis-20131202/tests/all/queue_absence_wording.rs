@@ -61,21 +61,9 @@ const ABSENT_QUEUE_MESSAGE: &str = "The specified queue does not exist.";
 /// The sentence a batch entry of the record surface carries when its receipt handle is not one the
 /// queue holds a record under. Spelled out here rather than borrowed from the crate, so the case
 /// pins the WORDING a client matches on; entirely fixed text, quoting nothing of the request, and
-/// one sentence per PATH — the operations addressing the queue's own live record path state
-/// [`LIVE_UNISSUED_HANDLE_MESSAGE`] and the ones addressing the dead-letter path state this.
+/// ONE sentence for the whole surface — every batch operation states it, whichever record path it
+/// addresses.
 const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
-
-/// The same fault as the LIVE record path words it (see [`UNISSUED_HANDLE_MESSAGE`]).
-const LIVE_UNISSUED_HANDLE_MESSAGE: &str = "The input receipt handle is invalid.";
-
-/// The sentence `operation` carries for a handle it cannot act on: the live path's for the
-/// operations that address the queue's own records, the dead-letter path's for the rest.
-fn unissued_handle_message(operation: &str) -> &'static str {
-    match operation {
-        "AcknowledgeQueueRecords" | "UpdateQueueRecordsVisibility" => LIVE_UNISSUED_HANDLE_MESSAGE,
-        _ => UNISSUED_HANDLE_MESSAGE,
-    }
-}
 
 /// The `@length` maximum of `QueueName` (`smithy_query(query="shape",shape="QueueName")` -> len
 /// 1..128, pattern `^[a-zA-Z0-9_.-]+$`), which is the longest resource identifier a queue ARN of
@@ -467,6 +455,71 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
     }
 }
 
+/// The sentence is the WHOLE surface's, not one batch size's: a batch carrying one entry and one
+/// carrying the ten its member admits report the same `ErrorCode` and the same sentence in every
+/// slot, on every batch operation of the record surface.
+///
+/// The rows span what the rule generalises over: the operation, the number of entries the batch
+/// carries (each bound its `@length` 1..10 publishes), and which slot of the batch is read back.
+#[tokio::test]
+async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carries() {
+    let emulator = Emulator::new();
+    let stream = on_demand_stream(&emulator, "setup", "queue-entry-counts").await;
+    let held = active_queue(&emulator, "setup", "counted", &stream).await;
+
+    // The bounds `Entries` publishes (`smithy_query(query="shape",
+    // shape="UpdateQueueRecordsVisibilityRequestEntries")` -> `@length` 1..10), so the rows sit at
+    // each end of the range the member admits rather than at a count this corpus happened to send.
+    for count in [1_usize, 10] {
+        for (operation, template) in batch_operations() {
+            let case = format!("{operation}/{count} unissued entries");
+            let mut body = request(&template, &held);
+            let entry = body["Entries"][0].clone();
+            let entries: Vec<Value> = (1..=count)
+                .map(|position| {
+                    let mut built = entry.clone();
+                    built["ReceiptHandle"] = json!(format!("unissued-handle-{position:02}"));
+                    built
+                })
+                .collect();
+            body["Entries"] = json!(entries);
+
+            let response = emulator.ok(&case, operation, &body).await;
+            assert_eq!(
+                response["Successful"].as_array().map(Vec::len),
+                Some(0),
+                "case {case}: expected nothing to succeed, got {response}"
+            );
+            assert_eq!(
+                response["Failed"].as_array().map(Vec::len),
+                Some(count),
+                "case {case}: expected one failed entry per entry sent, got {response}"
+            );
+            for position in 1..=count {
+                let slot = &response["Failed"][position - 1];
+                assert_eq!(
+                    slot["ReceiptHandle"].as_str(),
+                    Some(format!("unissued-handle-{position:02}").as_str()),
+                    "case {case}: expected slot {position} to name the handle it carried, got \
+                     {response}"
+                );
+                assert_eq!(
+                    slot["ErrorCode"].as_str(),
+                    Some(INVALID_ARGUMENT_EXCEPTION),
+                    "case {case}: expected {INVALID_ARGUMENT_EXCEPTION} in slot {position}, got \
+                     {response}"
+                );
+                assert_eq!(
+                    slot["ErrorMessage"].as_str(),
+                    Some(UNISSUED_HANDLE_MESSAGE),
+                    "case {case}: expected {UNISSUED_HANDLE_MESSAGE:?} in slot {position}, got \
+                     {response}"
+                );
+            }
+        }
+    }
+}
+
 /// A batch entry whose receipt handle is not one the queue holds a record under is reported
 /// inside the 200, under the `ErrorCode` of the four its own member documents that is about the
 /// value the entry carried, and in the ONE sentence the record surface words that fault with —
@@ -545,11 +598,10 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
                 Some(INVALID_ARGUMENT_EXCEPTION),
                 "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {response}"
             );
-            let expected_message = unissued_handle_message(operation);
             assert_eq!(
                 failed["ErrorMessage"].as_str(),
-                Some(expected_message),
-                "case {case}: expected {expected_message:?}, got {response}"
+                Some(UNISSUED_HANDLE_MESSAGE),
+                "case {case}: expected {UNISSUED_HANDLE_MESSAGE:?}, got {response}"
             );
         }
     }

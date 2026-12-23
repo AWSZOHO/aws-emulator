@@ -173,23 +173,16 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
 /// issued are alike not a handle this queue holds a record under.
 ///
 /// RECORDED: entirely FIXED text, and it quotes nothing of the request back. ONE sentence for the
-/// whole surface, whichever path the operation addresses and however the value the entry carried
-/// is written: what the entry tells a client is that the handle it presented names no record of
-/// this queue, which it reads off that sentence and the `ErrorCode` beside it
+/// whole surface, whichever path the operation addresses, whichever operation reports the entry,
+/// however many entries the batch carried and however the value the entry carried is written:
+/// what the entry tells a client is that the handle it presented names no record of this queue,
+/// which it reads off that sentence and the `ErrorCode` beside it
 /// ([`ENTRY_ERROR_CODE_INVALID_ARGUMENT`]).
 ///
-/// THE one owner of it for the batch operations that address the DEAD-LETTER path, so two of
-/// them never word one entry failure differently; the operations that address the LIVE path word
-/// the same fault their own way ([`RECEIPT_HANDLE_INVALID_MESSAGE`]).
+/// THE one owner of it for every batch operation of the record surface — the two
+/// acknowledgements, the two visibility updates and the restore — so none of them ever words one
+/// entry failure differently from the rest.
 pub const RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
-
-/// How a batch entry of the LIVE queue record path states the same fault: a handle the queue
-/// cannot act on, worded as the live path words it.
-///
-/// RECORDED: the two paths of the record surface state this one fault in two sentences, and this
-/// is the live path's — entirely FIXED text that quotes nothing of the request back, exactly as
-/// the dead-letter path's sentence is ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
-pub const RECEIPT_HANDLE_INVALID_MESSAGE: &str = "The input receipt handle is invalid.";
 
 /// The longest a receipt handle a request carries may be, as its own member declares
 /// (`smithy_query(query="shape",shape="ReceiptHandle")` -> `@length` 1..1024).

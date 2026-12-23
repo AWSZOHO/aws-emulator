@@ -2669,9 +2669,11 @@ pub use function_record::{FunctionRecord, FunctionTeardown, ServingDeployment};
 
 /// The REGION a function belongs to: which functions a request can reach and how a
 /// `FunctionName` is resolved against them; see the module's own header. It states the
-/// readings of [`ComAmazonawsLambdaAwsgirapiserviceState::functions`] themselves, so there
-/// is nothing to re-export here.
+/// readings of [`ComAmazonawsLambdaAwsgirapiserviceState::functions`] themselves, so the one
+/// thing re-exported here is the name-only resolution an operation asks before it states a
+/// refusal about the KIND of qualifier a request named.
 pub mod function_store;
+pub use function_store::names_a_held_function;
 
 /// Whether the regional endpoint a request reached serves this account AT ALL: the Region
 /// opt-in the Account API owns, and the code and sentence a Region the account has not turned

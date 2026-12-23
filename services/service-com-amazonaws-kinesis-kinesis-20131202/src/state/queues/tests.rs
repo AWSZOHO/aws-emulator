@@ -3,9 +3,9 @@
 //! The two rules this module derives rather than stores, each over a SET of inputs: which
 //! of a queue's records each receive path serves, and where in the stream delivery begins.
 //! How a batch entry words the refusal of a receipt handle the queue holds no record under is
-//! one FIXED sentence per record PATH ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`] for the dead-letter
-//! path, [`RECEIPT_HANDLE_INVALID_MESSAGE`] for the live one), pinned on the wire — through
-//! real requests, over every batch operation and every shape of value — in the queue suites.
+//! ONE FIXED sentence for the whole record surface ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]),
+//! pinned on the wire — through real requests, over every batch operation and every shape of
+//! value — in the queue suites.
 
 use super::*;
 

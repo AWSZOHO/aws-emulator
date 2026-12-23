@@ -241,14 +241,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         receipt_handle: handle,
                     });
                 } else {
-                    // The sentence the LIVE record path states this fault in
-                    // ([`crate::state::RECEIPT_HANDLE_INVALID_MESSAGE`]): it quotes nothing of
+                    // The one sentence the record surface states this fault in
+                    // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): it quotes nothing of
                     // the entry, so the handle is simply moved into the entry below.
                     failed.push(AcknowledgeQueueRecordsErrorEntry {
                         receipt_handle: handle,
                         error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT.to_string(),
                         error_message: Some(
-                            crate::state::RECEIPT_HANDLE_INVALID_MESSAGE.to_string(),
+                            crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
                         ),
                     });
                 }
