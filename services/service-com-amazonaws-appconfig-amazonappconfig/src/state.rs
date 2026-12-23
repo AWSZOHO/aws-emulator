@@ -92,6 +92,10 @@ pub mod validators;
 /// holds — the one reading of a `ResourceArn` this service's tagging trio shares.
 mod tagged_resources;
 pub use tagged_resources::*;
+/// Which kind of resource an extension association's `ResourceIdentifier` addresses, and the
+/// not-found refusal that names that kind.
+mod association_resource;
+pub use association_resource::*;
 
 pub use rollout::RolloutBucket;
 
@@ -3374,10 +3378,30 @@ const NOT_FOUND_FULL_STOP: &str = ".";
 /// one.
 const NOT_FOUND_NO_FULL_STOP: &str = "";
 
+/// The token a [`not_found_message`] names a resource kind by, as that kind's recorded
+/// refusals spell it — two words where the recorded sentence carries two
+/// ([`KIND_CONFIGURATION_PROFILE`]). A kind that is the subject of more than one refusal is
+/// spelled here ONCE, so every refusal naming it names it the same way.
+const KIND_APPLICATION: &str = "Application";
+/// See [`KIND_APPLICATION`].
+const KIND_ENVIRONMENT: &str = "Environment";
+/// See [`KIND_APPLICATION`].
+const KIND_CONFIGURATION_PROFILE: &str = "Configuration Profile";
+/// The generic subject a refusal falls back to when the identifier it was handed addresses
+/// no resource kind the operation that refused it looks up — the subject the tagging
+/// operations' shared sentence always carries ([`resource_arn_not_found`]).
+const KIND_RESOURCE: &str = "Resource";
+
+/// The label a [`not_found_message`] echoes an ARN-shaped identifier under: the initialism
+/// in upper case, as the recorded refusals of the operations addressing a resource by its
+/// ARN carry it. A label is the token that message uses and is not derived from the member
+/// name by re-casing it.
+const ARN_LABEL: &str = "ARN";
+
 /// `Message` for an application the account does not hold.
 pub fn application_not_found(application_id: &str) -> String {
     not_found_message(
-        "Application",
+        KIND_APPLICATION,
         &[("Id", application_id)],
         AccountClause::Reported,
         NOT_FOUND_FULL_STOP,
@@ -3387,7 +3411,7 @@ pub fn application_not_found(application_id: &str) -> String {
 /// `Message` for an environment the named application does not hold.
 pub fn environment_not_found(application_id: &str, environment_id: &str) -> String {
     not_found_message(
-        "Environment",
+        KIND_ENVIRONMENT,
         &[
             ("Application Id", application_id),
             ("Environment Id", environment_id),
@@ -3403,7 +3427,7 @@ pub fn configuration_profile_not_found(
     configuration_profile_id: &str,
 ) -> String {
     not_found_message(
-        "Configuration Profile",
+        KIND_CONFIGURATION_PROFILE,
         &[
             ("Application Id", application_id),
             ("Configuration Profile Id", configuration_profile_id),
@@ -3830,8 +3854,8 @@ pub fn extension_not_found() -> String {
 /// (`ResourceArn`) by re-casing it.
 pub fn resource_arn_not_found(resource_arn: &str) -> String {
     not_found_message(
-        "Resource",
-        &[("ARN", resource_arn)],
+        KIND_RESOURCE,
+        &[(ARN_LABEL, resource_arn)],
         AccountClause::Reported,
         NOT_FOUND_FULL_STOP,
     )

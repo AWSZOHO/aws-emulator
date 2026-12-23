@@ -227,10 +227,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ARN of an application, configuration profile, or environment" — resolved
         // against the tree, so an association cannot bind a resource that does not exist.
+        // The identifier carries the KIND of resource it addresses, and the refusal names
+        // that kind: the ARN itself came from the caller, so which resource on that path is
+        // missing is the only thing the refusal adds.
         let Some(resource_arn) =
             store.resolve_association_resource(&input.resource_identifier, &region)
         else {
-            return Err(not_found(crate::state::resource_arn_not_found(
+            return Err(not_found(crate::state::association_resource_not_found(
                 &input.resource_identifier,
             )));
         };
