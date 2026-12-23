@@ -576,9 +576,16 @@ async fn executing_a_planned_recreation_replaces_the_endpoint() {
         .unwrap_or_else(|| {
             panic!("case {case:?}: the replacement {replacement} must exist in the owning service")
         });
+    // Read back through `DescribeAcmeEndpoint`, which serializes each certificate tag in
+    // its wire form: the AWS JSON shape discriminator naming the structure, beside the
+    // `Key` and `Value` the type's property carried.
     assert_eq!(
         held["CertificateTags"],
-        json!([{ "Key": "issued-through", "Value": OTHER_CERTIFICATE_TAG_VALUE }]),
+        json!([{
+            "__type": "Tag",
+            "Key": "issued-through",
+            "Value": OTHER_CERTIFICATE_TAG_VALUE,
+        }]),
         "case {case:?}: the replacement must carry the restated certificate tags, got {held}"
     );
     assert!(

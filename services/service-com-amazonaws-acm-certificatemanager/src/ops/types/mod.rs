@@ -14,6 +14,7 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+pub mod acme_certificate_tag_wire;
 pub mod add_tags_to_certificate_types;
 pub mod create_acme_domain_validation_types;
 pub mod create_acme_endpoint_types;
@@ -70,6 +71,8 @@ pub mod update_certificate_options_types;
 pub mod update_member_certificate_authority_types;
 pub mod update_member_certificate_options_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use acme_certificate_tag_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_tags_to_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

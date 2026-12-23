@@ -180,6 +180,13 @@ pub fn renewal_summary(cert: &Certificate) -> Option<RenewalSummary> {
     })
 }
 
+/// The stored tags of an ACME endpoint as the tag list its projections report: each
+/// modelled [`Tag`] as the WIRE carries it inside `CertificateTags`, which is with the
+/// shape discriminator beside its members ([`AcmeCertificateTag`]).
+pub fn acme_certificate_tag_list(tags: &BTreeMap<String, String>) -> Vec<AcmeCertificateTag> {
+    tag_list(tags).into_iter().map(AcmeCertificateTag::from).collect()
+}
+
 /// A stored ACME endpoint as `DescribeAcmeEndpoint`'s `AcmeEndpoint`.
 ///
 /// `FailureReason` exists only for an endpoint that failed
@@ -206,7 +213,7 @@ pub fn acme_endpoint_detail(
         contact: Some(endpoint.contact.clone()),
         certificate_authority: Some(endpoint.certificate_authority.clone()),
         certificate_tags: (!endpoint.certificate_tags.is_empty())
-            .then(|| tag_list(&endpoint.certificate_tags)),
+            .then(|| acme_certificate_tag_list(&endpoint.certificate_tags)),
         created_at: Some(to_date_time(endpoint.created_at)),
         updated_at: Some(to_date_time(endpoint.updated_at)),
     }

@@ -135,7 +135,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    AcmCertificateMetadata, AcmeAccount, AcmeAccountSummary, AcmeDomainValidation,
+    AcmCertificateMetadata, AcmeAccount, AcmeAccountSummary, AcmeCertificateTag,
+    AcmeDomainValidation,
     AcmeDomainValidationSummary,
     AcmeEndpoint,
     AcmeEndpointSummary,

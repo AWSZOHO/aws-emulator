@@ -35,7 +35,7 @@ pub struct AcmeEndpointSummary {
     pub authorization_behavior: Option<String>,
     pub contact: Option<String>,
     pub certificate_authority: Option<CertificateAuthority>,
-    pub certificate_tags: Option<Vec<Tag>>,
+    pub certificate_tags: Option<Vec<AcmeCertificateTag>>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
