@@ -4887,5 +4887,14 @@ mod large_pages;
 #[path = "ocr/zz_large_probe.rs"]
 mod container_pages;
 
+/// Reading a page set in a SERIF face, which is what most printed documents are set in.
+#[cfg(test)]
+mod serif_pages;
+
+/// The same at either end of the range a document's own text is set at.
+#[cfg(test)]
+#[path = "ocr/zzz_word_probe.rs"]
+mod serif_pages_at_every_size;
+
 #[cfg(test)]
 mod tests;

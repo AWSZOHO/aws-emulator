@@ -134,6 +134,41 @@ pub(super) fn enlarged_pixel_page(lines: &[&str], font: &MonoFont<'static>) -> V
     out.into_inner()
 }
 
+/// `lines` drawn with an OUTLINE face at `size` pixels on a sheet sized for the TEXT it carries
+/// and submitted as it stands, as the grey page the recogniser measures.
+///
+/// The metrics-sized, unenlarged variant of [`tracked_outline_sheet`]: the sheet is as wide as
+/// the face sets the longest line plus a margin, the lines stand at the face's own pitch, and
+/// nothing is resampled — which is what a renderer hands over for a page whose text is set at the
+/// size it is read at.
+pub(super) fn outline_text_page(lines: &[&str], face: &[u8], size: f32) -> image::GrayImage {
+    let font =
+        fontdue::Font::from_bytes(face, fontdue::FontSettings::default()).expect("the face parses");
+    let metrics = font
+        .horizontal_line_metrics(size)
+        .expect("the face sets its lines");
+    let margin = size.ceil() as usize;
+    let width = margin * 2
+        + lines
+            .iter()
+            .map(|line| {
+                line.chars()
+                    .map(|ch| font.metrics(ch, size).advance_width.ceil() as usize)
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0);
+    tracked_outline_sheet(
+        lines,
+        face,
+        size,
+        (width, (metrics.new_line_size.ceil() as usize).max(margin * 2)),
+        1,
+        image::imageops::FilterType::Nearest,
+        1.0,
+    )
+}
+
 /// `lines` drawn with an OUTLINE face at `size` pixels on a sheet `width` pixels across, its
 /// lines `pitch` apart, and the whole sheet enlarged `larger` times with `filter`, as a PNG.
 ///

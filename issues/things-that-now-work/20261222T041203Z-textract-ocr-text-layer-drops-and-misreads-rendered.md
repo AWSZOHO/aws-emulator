@@ -1,17 +1,27 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: textract.detect-document-text-line-and-word-geometry-follows-render-layout textract.analyze-document-truncated-png-rejected textract.analyze-document-tables-cell-grid-maps-rendered-tokens textract.get-document-text-detection-pages-three-page-pdf-by-max-results
+Issue-Trace-Ids: textract.detect-document-text-line-and-word-geometry-follows-render-layout textract.analyze-document-truncated-png-rejected
 Issue-Shape-Id: com.amazonaws.textract#Textract
 Issue-Key: textract.detect-document-text-line-and-word-geometry-follows-render-layout|run#7|AssertionError|assert all(len(v) == 1 for v in found.values()), (
 Issue-Key: textract.analyze-document-truncated-png-rejected|run#9|AssertionError|assert set(_WORDS) <= words, f"WORD blocks {sorted(words)!r} miss some of {list(_WORDS)!r}"
-Issue-Key: textract.analyze-document-tables-cell-grid-maps-rendered-tokens|run#14|AssertionError|assert holders == [pos], f"token {token!r} rendered at {pos!r} was read in cells {holders!r}"
-Issue-Key: textract.get-document-text-detection-pages-three-page-pdf-by-max-results|run#27|AssertionError|assert where == [n], f"marker {marker!r} rendered on page {n} was read on pages {where!r}"
 Issue-Finder-Service: com.amazonaws.textract#Textract
 Issue-Trace-Services: com.amazonaws.textract#Textract
 Issue-Commit: 2733d2ac349ef48bed6d940323a6c1ad1b792b84
 
 # Textract OCR text layer drops and misreads rendered words across AnalyzeDocument (FORMS/TABLES), DetectDocumentText and GetDocumentTextDetection
+
+> _Resolved for causes 1 and 2 only._ The recogniser's template bank held four families and
+> every one of them was a grotesque or a pixel face, so a page set in a SERIF face — which is
+> what most printed documents are set in — was read as the grotesque letter each of its letters
+> stands nearest: a serif `G` as an `O` (the recorded `LEDOER`), a serif `C` as a `G`. The serif
+> outline face is now the bank's fifth family
+> (`services/service-com-amazonaws-textract-textract/src/state/ocr/glyphs.rs`), and the two
+> checks whose keys this file still carries pass.
+>
+> Causes 3 and 4 of the original report — the `TABLES` cell token and the marker on page 2 of a
+> three-page PDF — are NOT resolved and were split out, with their own keys, to
+> `issues/things-that-do-not-work/20261222T041203Z-textract-tables-cell-token-and-async-pdf-page-marker-misread.md`.
 
 > _Note: this issue was identified against the code base at commit `2733d2ac349ef48bed6d940323a6c1ad1b792b84`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

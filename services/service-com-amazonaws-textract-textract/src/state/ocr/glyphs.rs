@@ -522,6 +522,32 @@ const PIXEL_FACES: &[&MonoFont<'static>] = &[
     &ascii::FONT_10X20,
 ];
 
+/// The weights and pixel sizes the SERIF outline face the bank's fifth family is taken from is
+/// rasterised at.
+///
+/// A serif face is NO cut of a grotesque: its `C` and `S` carry bracketed serifs at both
+/// terminals where the grotesque cuts a bare terminal, the bar and spur of its `G` all but close
+/// the aperture a grotesque leaves wide open, its stems carry feet, and its strokes are
+/// modulated — thick where the grotesque is even. Those are the very strokes that tell one round
+/// letter from another, so a page set in a serif face and matched against grotesque templates
+/// alone is read as the grotesque letter each of its letters is NEAREST: its `C` as a `G`, its
+/// `G` as an `O`, its `K` as a `G`. Most printed documents — a statement, a contract, a book
+/// page, a form's body text — are set in one, so the family is as much what a document is really
+/// set in as the sans-serif beside it.
+///
+/// Held at a LADDER of rasters across the range a document's text is set at, for the reason
+/// [`OUTLINE_FACES`] is: what anti-aliasing does to an outline is part of that glyph's shape at
+/// that size. More coarsely than the sans-serif's ladder, since the bank is weighed against every
+/// mark of every page and the serifs a cut carries are the same strokes at any two neighbouring
+/// rasters.
+///
+/// The REGULAR cut alone: what this family is here for is the serif LETTERFORMS, which its
+/// heavier cut draws the same way — while the widest cut the bank holds is also the hard bound
+/// on what ink one character may measure ([`widest_glyph`]), and the `W` of a bold serif cut
+/// stands half again as wide as its capitals, which would take that bound past the width of two
+/// letters of an ordinary line and leave a pair whose ink runs together read as one character.
+const SERIF_RASTERS: &[f32] = &[16.0, 22.0, 30.0, 44.0];
+
 /// Where a line of text sets its characters: the row its glyphs stand on and the height of
 /// its capitals, in the pixels of whatever it was measured on.
 ///
@@ -1637,7 +1663,13 @@ fn bank() -> &'static [Glyph] {
             .chain(
                 OUTLINE_FACES
                     .iter()
-                    .map(|(face, size)| outline_face(face, *size)),
+                    .copied()
+                    .chain(
+                        SERIF_RASTERS
+                            .iter()
+                            .map(|size| (dejavu::serif::regular(), *size)),
+                    )
+                    .map(|(face, size)| outline_face(face, size)),
             )
             .collect();
         (b'!'..=b'~')
@@ -3504,7 +3536,7 @@ mod tests {
         for candidate in &named {
             assert_eq!(
                 candidate.faces.len(),
-                FACES.len() + PIXEL_FACES.len() + OUTLINE_FACES.len() + 1,
+                FACES.len() + PIXEL_FACES.len() + OUTLINE_FACES.len() + SERIF_RASTERS.len() + 1,
                 "case {:?}: every face must draw it",
                 candidate.ch
             );

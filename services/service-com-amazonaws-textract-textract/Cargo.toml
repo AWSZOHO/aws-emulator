@@ -74,6 +74,12 @@ ttf-noto-sans = { version = "0.1", default-features = false, features = [
     "regular",
     "bold",
 ] }
+# The DejaVu SERIF outline face, the recogniser's fifth family: the serif letterforms a
+# printed document is set in, which no cut of a grotesque is shaped like — a `C` with
+# bracketed serifs at both terminals, a `G` whose bar and spur all but close its aperture,
+# a stem that carries a foot. Font data only (the sans cuts of the same family are no part
+# of the bank).
+dejavu = "2.37"
 # Rasterises that outline face at the small pixel sizes documents are set at, so a
 # template is the glyph as it is really drawn at that size, anti-aliasing included.
 fontdue = { version = "0.9", default-features = false, features = ["std"] }
@@ -116,9 +122,6 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs` for the single integration-test target.
 automod = { workspace = true }
-# A sans-serif outline face the recogniser holds NO template of, so a suite can render a
-# page in a face that is not one of its own and assert what the reading does with it.
-dejavu = "2.37"
 # Writes the LZW-compressed stream of a PDF the expansion suite submits, with the same
 # implementation the service measures one with.
 weezl = "0.1"
