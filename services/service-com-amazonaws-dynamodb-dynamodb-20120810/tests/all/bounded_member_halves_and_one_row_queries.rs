@@ -68,12 +68,9 @@ async fn refusal(
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// That sentence over `literal`: the sentence, its separator and the literal the request sent
-/// behind it — and the sentence alone where the request sent no characters at all, the
-/// separator being there to introduce a literal.
+/// behind it — the separator belonging to the SENTENCE, so a request that sent no characters at
+/// all is named behind it as the nothing it is.
 fn conversion_clause(literal: &str) -> String {
-    if literal.is_empty() {
-        return NOT_NUMERIC.to_string();
-    }
     format!("{NOT_NUMERIC}: {literal}")
 }
 

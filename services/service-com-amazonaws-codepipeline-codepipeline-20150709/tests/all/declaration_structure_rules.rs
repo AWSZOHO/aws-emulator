@@ -24,7 +24,8 @@
 //!   the fixed sentence that requirement carries, rather than as a structure defect;
 //! * every constraint one member's value breaks is reported in the same aggregate and
 //!   counted in its envelope, the member's `@pattern` clause ahead of the clause for its
-//!   bound, so an empty value for a member whose target declares both is reported twice;
+//!   bound — while a value carrying no characters at all is reported against its length
+//!   floor alone;
 //! * a `resourceArn` and an approval `token` are held to the length floor their own
 //!   `@pattern` implies and the model leaves unstated, reported after the clause for the
 //!   constraint the model does declare.
@@ -886,9 +887,9 @@ async fn a_declaration_naming_no_artifact_store_is_refused_as_an_input_requireme
 
 /// RULE: every constraint a member's value breaks is reported in one aggregate, counted
 /// in the envelope, with that member's `@pattern` clause ahead of the clause for the bound
-/// it also broke — so an EMPTY value for a member whose target declares both is reported
-/// twice, whether the floor is the model's or one only the service states, while a value
-/// breaking one constraint is reported once.
+/// it also broke — except that a value carrying NO characters is reported against its length
+/// floor alone, whether that floor is the model's or one only the service states, because the
+/// expression is a requirement of the characters a value carries.
 #[tokio::test]
 async fn a_value_is_reported_against_every_constraint_it_breaks() {
     let emulator = emulator_with_fixture().await;
@@ -909,33 +910,35 @@ async fn a_value_is_reported_against_every_constraint_it_breaks() {
                 "reason": "",
             }),
             format!(
-                "2 validation errors detected: Value at 'reason' failed to satisfy \
-                 constraint: Member must satisfy regular expression pattern: \
-                 {REASON_PATTERN}; Value at 'reason' failed to satisfy constraint: Member \
-                 must have length greater than or equal to {min}"
+                "1 validation error detected: Value at 'reason' failed to satisfy constraint: \
+                 Member must have length greater than or equal to {min}"
             ),
         ),
         (
             "an empty pipeline name",
             "GetPipeline",
             json!({"name": ""}),
-            format!(
-                "2 validation errors detected: Value at 'name' failed to satisfy \
-                 constraint: Member must satisfy regular expression pattern: \
-                 {NAME_PATTERN}; Value at 'name' failed to satisfy constraint: Member must \
-                 have length greater than or equal to 1"
-            ),
+            "1 validation error detected: Value at 'name' failed to satisfy constraint: \
+             Member must have length greater than or equal to 1"
+                .to_string(),
         ),
         (
             "an empty resourceArn, whose floor the model does not declare",
             "ListTagsForResource",
             json!({"resourceArn": ""}),
             format!(
-                "2 validation errors detected: Value at 'resourceArn' failed to satisfy \
-                 constraint: Member must satisfy regular expression pattern: \
-                 {RESOURCE_ARN_PATTERN}; Value at 'resourceArn' failed to satisfy \
+                "1 validation error detected: Value at 'resourceArn' failed to satisfy \
                  constraint: Member must have length greater than or equal to \
                  {RESOURCE_ARN_MIN_LENGTH}"
+            ),
+        ),
+        (
+            "a non-empty pipeline name outside the pattern",
+            "GetPipeline",
+            json!({"name": "no spaces allowed"}),
+            format!(
+                "1 validation error detected: Value at 'name' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: {NAME_PATTERN}"
             ),
         ),
         (
@@ -1135,7 +1138,11 @@ async fn an_approval_token_states_the_length_floor_the_model_leaves_unstated() {
             "Value at 'token' failed to satisfy constraint: Member must have length greater \
              than or equal to {APPROVAL_TOKEN_MIN_LENGTH}"
         );
-        let expected = if i64::try_from(token.chars().count()).expect("a short value")
+        let expected = if token.is_empty() {
+            // A value carrying no characters is reported against the floor alone: the
+            // expression is a requirement of the characters a value carries.
+            format!("1 validation error detected: {length_clause}")
+        } else if i64::try_from(token.chars().count()).expect("a short value")
             < APPROVAL_TOKEN_MIN_LENGTH
         {
             format!("2 validation errors detected: {pattern_clause}; {length_clause}")

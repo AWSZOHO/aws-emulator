@@ -294,12 +294,16 @@ fn length_floor(path: &str) -> Option<&'static LengthFloor> {
 
 /// The violations one refusal STATES, from the ones the framework's walk collected.
 ///
-/// Two rules, each applied over every member rather than to one operation's:
+/// Three rules, each applied over every member rather than to one operation's:
 ///
 /// * a value below a length floor the model leaves unstated ([`LENGTH_FLOORS`]) is
 ///   reported for that too, so a value that breaks both the expression and that floor is
 ///   reported against both;
-/// * EVERY constraint one member's value breaks is reported, and within that member the
+/// * a member reported as under a length floor whose value carries NO characters at all is
+///   reported against that floor ALONE ([`stating_the_floor_alone`]): the expression a
+///   member's value must match is a requirement of the characters it carries, and a value
+///   carrying none is held to the floor that is exactly the rule it broke;
+/// * EVERY other constraint one member's value breaks is reported, and within that member the
 ///   expression it must match is stated before any bound on it
 ///   ([`::service_common::validation_message::in_pattern_first_order`], the tree's one home
 ///   for that order): the expression is the shape of the value and a bound is a measure of
@@ -338,9 +342,36 @@ fn stated_violations(violations: &[Violation]) -> Vec<Violation> {
             });
         }
     }
-    ::service_common::validation_message::in_pattern_first_order(&stated)
+    ::service_common::validation_message::in_pattern_first_order(&stating_the_floor_alone(stated))
         .into_iter()
         .cloned()
+        .collect()
+}
+
+/// The violations left once a member whose value carries NO characters is reported against
+/// its length FLOOR alone: the expression such a member's value must match is dropped.
+///
+/// The expression a member declares is a requirement of the CHARACTERS the value carries —
+/// it names the character class each one has to come from — so a value carrying none breaks
+/// the floor that states the value must carry something, and that floor is the rule the
+/// refusal names. The clause is dropped only where the same member IS reported as under a
+/// floor ([`LENGTH_FLOORS`] and the model's own `@length` minimum), so a member that
+/// declares an expression and no minimum at all keeps the one clause its value earns and no
+/// refusal is left with nothing to state.
+fn stating_the_floor_alone(stated: Vec<Violation>) -> Vec<Violation> {
+    let floored: std::collections::BTreeSet<String> = stated
+        .iter()
+        .filter(|violation| matches!(violation.kind, ViolationKind::MinLength(_)))
+        .map(|violation| violation.path.clone())
+        .collect();
+    stated
+        .into_iter()
+        .filter(|violation| {
+            let empty_value = violation.value.as_deref() == Some("");
+            !(empty_value
+                && matches!(violation.kind, ViolationKind::Pattern(_))
+                && floored.contains(&violation.path))
+        })
         .collect()
 }
 

@@ -622,7 +622,7 @@ async fn a_refusal_is_rendered_in_the_envelope_of_the_calls_own_protocol() {
              Member must not be null",
         ),
         (
-            "a value below its length floor, which its pattern refuses too",
+            "a value carrying no characters, reported against its floor alone",
             json!({"name": ""}),
             cbor_body(
                 GET_PIPELINE_INPUT_SCHEMA,
@@ -631,10 +631,8 @@ async fn a_refusal_is_rendered_in_the_envelope_of_the_calls_own_protocol() {
                     version: None,
                 },
             ),
-            "2 validation errors detected: Value at 'name' failed to satisfy constraint: \
-             Member must satisfy regular expression pattern: [A-Za-z0-9.@\\-_]+; Value at \
-             'name' failed to satisfy constraint: Member must have length greater than or \
-             equal to 1",
+            "1 validation error detected: Value at 'name' failed to satisfy constraint: \
+             Member must have length greater than or equal to 1",
         ),
         (
             "a value its pattern does not admit",

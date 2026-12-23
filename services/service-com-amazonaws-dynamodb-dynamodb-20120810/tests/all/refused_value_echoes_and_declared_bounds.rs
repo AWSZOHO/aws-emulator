@@ -60,12 +60,8 @@ const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value"
 
 /// That sentence over `text`: the fixed sentence, and behind it — introduced by the `: `
 /// separator that belongs to the sentence rather than to the text — the text the request sent,
-/// and the sentence ALONE for a request that carried no characters, there being no text for
-/// the separator to introduce.
+/// a request that carried no characters being named behind that separator as the nothing it is.
 fn not_numeric(text: &str) -> String {
-    if text.is_empty() {
-        return NOT_NUMERIC.to_string();
-    }
     format!("{NOT_NUMERIC}: {text}")
 }
 

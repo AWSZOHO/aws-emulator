@@ -40,12 +40,9 @@ const ENVELOPE: &str = "1 validation error detected: ";
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// The clause `text` earns: the fixed sentence, and behind it — introduced by the separator
-/// that belongs to that sentence — the text as the request sent it; a text of NO characters
-/// earns the sentence alone, there being no text for the separator to introduce.
+/// that belongs to that sentence — the text as the request sent it; a text of NO characters is
+/// named behind that separator as the nothing it is.
 fn conversion_clause(text: &str) -> String {
-    if text.is_empty() {
-        return NOT_NUMERIC.to_string();
-    }
     format!("{NOT_NUMERIC}: {text}")
 }
 
