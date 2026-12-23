@@ -294,8 +294,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "If this parameter is set to true, the output includes resources that are
         // managed by Amazon Web Services services"
         // (`DescribeVolumesModificationsRequest$IncludeManagedResources`): no modification
-        // this emulator stores is managed by a service (none carries an `Operator`), so
-        // every stored modification is reported either way and the flag narrows nothing.
+        // this emulator stores is managed by a service (each reports its volume's own
+        // `Operator`, which answers `managed` false), so every stored modification is
+        // reported either way and the flag narrows nothing.
         let _ = input.include_managed_resources;
 
         // The `modifying` -> `optimizing` -> `completed` moves the clock already owed each

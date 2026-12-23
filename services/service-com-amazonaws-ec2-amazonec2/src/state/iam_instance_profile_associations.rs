@@ -225,6 +225,12 @@ impl ComAmazonawsEc2Amazonec2State {
             // (`IamInstanceProfileAssociation$Timestamp`): the instant this record was
             // made, which no later move of the association changes.
             timestamp: Some(system_time_to_date_time(SystemTime::now())),
+            // The element the published snapshot declares nowhere on this shape
+            // (`smithy-model/LOCAL-ADDITIONS.md`) is the projection of ONE operation rather
+            // than a fact the record keeps: the associate and the describe of the recorded
+            // corpus answer an association with no such element, and
+            // `DisassociateIamInstanceProfile` is where it is applied.
+            instance_metadata_path_prefix: None,
         };
         self.add_stored_bytes(payload_bytes.saturating_add(STORED_RECORD_OVERHEAD_BYTES));
         self.iam_instance_profile_association_due_at

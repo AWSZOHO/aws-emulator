@@ -583,9 +583,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target_trim_on_attach: target_trim_on_attach.clone(),
             start_time: Some(system_time_to_date_time(::std::time::SystemTime::now())),
             // "The service provider that manages the resource"
-            // (`VolumeModification$Operator`): this volume is the caller's, not a
-            // service's, so no managing operator.
-            operator: None,
+            // (`VolumeModification$Operator`): the modification is a projection of the
+            // volume it is about, so it reports that volume's OWN answer to the question
+            // ([`crate::state::VolumeRecord`] carries it) rather than a second answer of
+            // its own — a volume no service provider manages answers `managed` false, which
+            // is an answer and not an absent member.
+            operator: current.operator.clone(),
             // "A status message about the modification progress or failure"
             // (`VolumeModification$StatusMessage`): the state and the progress say where
             // this modification is, and nothing about it has failed.

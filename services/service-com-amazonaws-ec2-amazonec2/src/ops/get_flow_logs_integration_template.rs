@@ -3,8 +3,10 @@
 //! @op GetFlowLogsIntegrationTemplate
 //!
 //! Renders the CloudFormation template that integrates ONE flow log [`crate::state`] holds
-//! with Amazon Athena. A REPORTING operation: it reads the flow log and the integration the
-//! request describes and writes nothing, so a later caller sees exactly what it saw.
+//! with Amazon Athena, delivers it to the Amazon S3 location the request names and answers
+//! with that object's address. A REPORTING operation as far as EC2's own state goes: it reads
+//! the flow log and the integration the request describes and writes nothing of its own, so a
+//! later caller sees exactly what it saw.
 //!
 //! Every part of the template is COMPUTED from the flow log and the request:
 //!
@@ -27,9 +29,11 @@
 //! one set of named queries, all reading the single table the flow log implies.
 //!
 //! `ConfigDeliveryS3DestinationArn` is read and held to the form an Amazon S3 location takes,
-//! and the location it names is recorded in the template's own metadata — but no object is
-//! written there: this emulator stores no Amazon S3 object for another service's bucket, so
-//! the generated template is delivered in the response and nowhere else.
+//! the location it names is recorded in the template's own metadata, and the generated
+//! template is DELIVERED there: the object is written through Amazon S3, the service that owns
+//! it, and the call answers with that object's own address rather than with the document
+//! inline — which is what lets a caller hand `Result` to CloudFormation as a template URL.
+//! Nothing is written anywhere else, so this operation changes no state of its own service.
 //!
 //! ## Shape of an operation
 //!
@@ -300,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
-        let result = render_template(&TemplatePlan {
+        let template = render_template(&TemplatePlan {
             flow_log_id: &input.flow_log_id,
             log_format: &flow_log.log_format,
             logs: &logs,
@@ -312,10 +316,149 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             generated_at_secs,
         })?;
 
+        // "To store the CloudFormation template in Amazon S3, specify the location in Amazon
+        // S3" (`$ConfigDeliveryS3DestinationArn`): the template is DELIVERED to that location
+        // and the call answers with the address of the object it wrote, so a caller can hand
+        // `Result` to CloudFormation as a template URL. The write goes to the service that
+        // OWNS the object — Amazon S3, over the emulator's own in-process transport
+        // ([`deliver_template`]) — so the object the answer names is an object that store
+        // really holds.
+        let object_key =
+            delivered_template_key(&config_delivery, &input.flow_log_id, generated_at_secs);
+        deliver_template(ctx, &region, &config_delivery, &object_key, template).await?;
+
         Ok(GetFlowLogsIntegrationTemplateOutput {
-            result: Some(result),
+            result: Some(delivered_template_url(
+                &region,
+                &config_delivery.bucket,
+                &object_key,
+            )),
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Where the generated template is delivered
+// ---------------------------------------------------------------------------
+
+/// What the object one generated template is delivered as is named after: the template this
+/// operation generates, which is what a reader of the bucket tells it by.
+const TEMPLATE_OBJECT_NAME: &str = "VPCFlowLogsIntegrationTemplate";
+
+/// The extension that object name ends in: a CloudFormation template, which the generated
+/// document is readable as either way — every JSON document is also a YAML one, so a
+/// CloudFormation consumer reads this object whichever of the two parsers it reaches for.
+const TEMPLATE_OBJECT_NAME_EXTENSION: &str = ".yml";
+
+/// How the instant the template was generated is written into that object's name: the UTC
+/// calendar time in the basic ISO 8601 form, the same stamp a flow log's own delivered objects
+/// carry (`<account-id>_vpcflowlogs_<region>_<flow log id>_<YYYYMMDDTHHmmZ>_<unique>.log.gz`,
+/// Amazon VPC User Guide, "Flow log files").
+///
+/// Recorded behaviour: the delivered object's name carries the generation instant after the
+/// flow log's own id. The instant itself is a fact of the call rather than of the request.
+const TEMPLATE_OBJECT_NAME_TIMESTAMP: &str = "%Y%m%dT%H%M%SZ";
+
+/// The key the template for `flow_log_id`, generated at `generated_at_secs`, is delivered
+/// under: `<the destination's own key prefix/>VPCFlowLogsIntegrationTemplate_<flow log
+/// id>_<generation instant>.yml`.
+///
+/// The prefix is the one the destination ARN names and nothing else — "to store the
+/// CloudFormation template in Amazon S3, specify the location in Amazon S3"
+/// (`$ConfigDeliveryS3DestinationArn`) — so a caller that asked for a location under a bucket
+/// gets the object there rather than at the bucket's root, and one that named the bucket alone
+/// gets it at the root. The flow log's id and the instant are what keep two templates of one
+/// location apart.
+fn delivered_template_key(
+    destination: &S3Location,
+    flow_log_id: &str,
+    generated_at_secs: i64,
+) -> String {
+    let generated_at = ::chrono::DateTime::from_timestamp(generated_at_secs, 0)
+        .unwrap_or_default()
+        .format(TEMPLATE_OBJECT_NAME_TIMESTAMP);
+    let name =
+        format!("{TEMPLATE_OBJECT_NAME}_{flow_log_id}_{generated_at}{TEMPLATE_OBJECT_NAME_EXTENSION}");
+    if destination.prefix.is_empty() {
+        name
+    } else {
+        format!("{prefix}/{name}", prefix = destination.prefix)
+    }
+}
+
+/// The address the delivered object is read at: the Amazon S3 REST address of `object_key` in
+/// `bucket`, in the Region the call was made in — the form `Result` carries, which a caller
+/// hands to CloudFormation as a template URL.
+fn delivered_template_url(region: &str, bucket: &str, object_key: &str) -> String {
+    format!("https://{bucket}.s3.{region}.amazonaws.com/{object_key}")
+}
+
+/// Write `template` into the destination the request named, at `object_key`.
+///
+/// Amazon S3 OWNS the object, so it is written through that service over the emulator's own
+/// in-process transport (the tree's one construction of that client,
+/// `service_common::s3_client`, the same hop this crate's flow-log delivery and enclave
+/// certificate bundles take): nothing here opens a socket, resolves a name or leaves the
+/// process, and the only caller-supplied value that reaches the client's addressing is the
+/// Region, which [`crate::state::request_region`] has already narrowed to the Region grammar
+/// this service admits.
+///
+/// Only the object store's own ANSWER decides the call: a refusal — the destination bucket is
+/// not there, or the write is not permitted — is reported to the caller as the destination
+/// member being unusable, rather than answered with the address of an object nothing holds.
+/// Every other outcome establishes nothing: an emulator assembled with no Amazon S3 to
+/// deliver to is the same reading every cross-service hop of this tree takes of an unanswered
+/// call.
+///
+/// Call it with NO guard of this service's store held: it awaits.
+async fn deliver_template<E>(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    destination: &S3Location,
+    object_key: &str,
+    template: String,
+) -> Result<(), Scaffolded<E>> {
+    let stored = ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .put_object()
+        .bucket(&destination.bucket)
+        .key(object_key)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(
+            template.into_bytes(),
+        ))
+        .send()
+        .await;
+    let error = match stored {
+        Ok(_) => return Ok(()),
+        Err(error) => error,
+    };
+    let Some(answer) = answered_refusal(&error) else {
+        ::tracing::debug!(
+            bucket = %destination.bucket,
+            key = %object_key,
+            error = ?error,
+            "nothing answered the delivery of a flow logs integration template: this emulator \
+             has no Amazon S3 to store it in"
+        );
+        return Ok(());
+    };
+    Err(crate::state::invalid_parameter_value(format!(
+        "The generated template could not be stored at the Amazon S3 location named by \
+         ConfigDeliveryS3DestinationArn. Amazon S3 answered {answer}."
+    )))
+}
+
+/// What the object store SAID about a failed write, as one sentence — and `None` for a
+/// failure carrying no error code at all, which is not an answer about the bucket or the
+/// object.
+fn answered_refusal<E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata>(
+    error: &E,
+) -> Option<String> {
+    // The trait the two reading methods below belong to is in scope through the bound above.
+    let code = error.code()?.to_string();
+    Some(match error.message() {
+        Some(message) => format!("{code}: {message}"),
+        None => code,
+    })
 }
 
 // ---------------------------------------------------------------------------

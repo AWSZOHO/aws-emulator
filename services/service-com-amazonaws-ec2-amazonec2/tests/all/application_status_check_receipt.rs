@@ -32,11 +32,16 @@ use super::wire::{is_long_id, param, Param};
 /// rather than of the Region.
 const REGION: &str = "us-west-2";
 
-/// The lowest identifier an id this service ISSUES carries: `16^16`, the value above which all
-/// 17 hexadecimal digits of the suffix carry entropy (its leading digit included). An id minted
-/// from a counter prints far below it, as a zero-padded sequence number — which is what this
-/// bound tells an opaque identifier from.
-const LEAST_ISSUED_IDENTIFIER: u128 = 1 << 64;
+/// The lowest identifier an id this service ISSUES carries: `2^60`, the floor the first check's
+/// identifier is drawn above. An EC2 long-form id carries 17 hexadecimal digits for a 64-bit
+/// identifier, so its leading digit is `0` and the identifier itself stays below `2^64`; an id
+/// minted from a counter instead prints far below this floor, as a zero-padded sequence number —
+/// which is what this bound tells an opaque identifier from.
+const LEAST_ISSUED_IDENTIFIER: u128 = 1 << 60;
+
+/// One past the highest identifier such an id can carry: `2^64`, the width of an EC2 resource
+/// identifier, which is why every long-form id EC2 issues reads `<prefix>-0…`.
+const PAST_HIGHEST_ISSUED_IDENTIFIER: u128 = 1 << 64;
 
 /// The emulator the tests drive, as [`super::ec2_query::emulator`] builds it.
 fn emulator() -> MultiServiceRouter {
@@ -136,11 +141,18 @@ async fn a_created_check_carries_an_issued_opaque_id() {
             is_long_id(prefix, &id),
             "case {case:?}: expected {prefix}- and 17 lowercase hex digits, got {id:?}"
         );
+        // The crate's own reading of an id EC2 could have ISSUED, which the long form reads
+        // under its leading `0`: an id outside it is one no EC2 resource ever carries.
+        assert!(
+            ec2::state::issued_id_is_well_formed(prefix, &id),
+            "case {case:?}: expected an id EC2 could have issued ({prefix}-0 and 16 more \
+             lowercase hex digits), got {id:?}"
+        );
         let identifier = identifier_of(&case, &id);
         assert!(
-            identifier >= LEAST_ISSUED_IDENTIFIER,
-            "case {case:?}: an issued id names an opaque identifier rather than a position in \
-             a sequence, got {id:?} ({identifier})"
+            (LEAST_ISSUED_IDENTIFIER..PAST_HIGHEST_ISSUED_IDENTIFIER).contains(&identifier),
+            "case {case:?}: an issued id names an opaque 64-bit identifier rather than a \
+             position in a sequence, got {id:?} ({identifier})"
         );
         // The describe resolves exactly the check the create answered with.
         let described = describe(&router, &case, &id).await;

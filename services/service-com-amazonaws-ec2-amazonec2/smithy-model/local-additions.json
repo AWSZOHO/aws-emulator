@@ -200,6 +200,53 @@
         }
       }
     },
+    "com.amazonaws.ec2#IamInstanceProfileAssociation": {
+      "type": "structure",
+      "members": {
+        "AssociationId": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "AssociationId",
+            "smithy.api#xmlName": "associationId"
+          }
+        },
+        "InstanceId": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "InstanceId",
+            "smithy.api#xmlName": "instanceId"
+          }
+        },
+        "IamInstanceProfile": {
+          "target": "com.amazonaws.ec2#IamInstanceProfile",
+          "traits": {
+            "aws.protocols#ec2QueryName": "IamInstanceProfile",
+            "smithy.api#xmlName": "iamInstanceProfile"
+          }
+        },
+        "State": {
+          "target": "com.amazonaws.ec2#IamInstanceProfileAssociationState",
+          "traits": {
+            "aws.protocols#ec2QueryName": "State",
+            "smithy.api#xmlName": "state"
+          }
+        },
+        "Timestamp": {
+          "target": "com.amazonaws.ec2#DateTime",
+          "traits": {
+            "aws.protocols#ec2QueryName": "Timestamp",
+            "smithy.api#xmlName": "timestamp"
+          }
+        },
+        "InstanceMetadataPathPrefix": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "InstanceMetadataPathPrefix",
+            "smithy.api#xmlName": "instanceMetadataPathPrefix"
+          }
+        }
+      }
+    },
     "com.amazonaws.ec2#String": {
       "type": "string"
     },
@@ -309,6 +356,31 @@
     "com.amazonaws.ec2#HostInstance": {
       "type": "structure",
       "members": {}
+    },
+    "com.amazonaws.ec2#IamInstanceProfile": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.ec2#IamInstanceProfileAssociationState": {
+      "type": "enum",
+      "members": {
+        "associating": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "associating" }
+        },
+        "associated": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "associated" }
+        },
+        "disassociating": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disassociating" }
+        },
+        "disassociated": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "disassociated" }
+        }
+      }
     },
     "com.amazonaws.ec2#Tag": {
       "type": "structure",

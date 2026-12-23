@@ -60,18 +60,22 @@ use super::{same_tags, tag_list_bytes, ComAmazonawsEc2Amazonec2State};
 /// [`ComAmazonawsEc2Amazonec2State::mint_application_status_check_id`].
 pub const APPLICATION_STATUS_CHECK_ID_PREFIX: &str = "asc";
 
-/// The leading hexadecimal digit of the identifier the FIRST application status check of an
-/// account is issued, drawn from `1..=` this.
+/// The lowest identifier the FIRST application status check of an account can be issued, and
+/// one past the highest.
 ///
-/// A 17-digit hexadecimal suffix holds 68 bits, and the identifier is drawn so that EVERY one
-/// of those digits carries entropy: at or above `16^16` the leading digit is above zero too,
-/// the form the endpoint service id of this crate also fills
-/// ([`super::endpoint_service_id`]). It stays low enough that the identifiers drawn ABOVE it
-/// have room for orders of magnitude more checks than [`MAX_APPLICATION_STATUS_CHECKS`], with
-/// the 64 bits under it drawn in full — so the digits of an id carry no hint of being the
-/// account's first, an id EC2 hands out being an opaque identifier rather than a position in a
-/// sequence.
-const MAX_FIRST_APPLICATION_STATUS_CHECK_LEADING_DIGIT: u64 = 2;
+/// An EC2 resource identifier is 64 bits wide — the long id form carries
+/// [`super::LONG_RESOURCE_ID_DIGITS`] hexadecimal digits for it, so its leading digit is `0`
+/// ([`super::issued_id_is_well_formed`] states that rule and the recorded evidence for it) —
+/// and the first one an account is issued is drawn between these two bounds, exactly as the
+/// instance mint draws its own ([`ComAmazonawsEc2Amazonec2State::mint_instance_id`]): high
+/// enough that the digits of the id it prints as carry no hint of being the account's first,
+/// and low enough that the identifiers drawn above it have room for orders of magnitude more
+/// checks than [`MAX_APPLICATION_STATUS_CHECKS`].
+const FIRST_APPLICATION_STATUS_CHECK_IDENTIFIER_FLOOR: u64 = 1 << 60;
+
+/// One past the highest identifier the FIRST check of an account can be issued; see
+/// [`FIRST_APPLICATION_STATUS_CHECK_IDENTIFIER_FLOOR`].
+const FIRST_APPLICATION_STATUS_CHECK_IDENTIFIER_CEILING: u64 = 1 << 62;
 
 /// How far above the highest identifier already issued the next one is drawn: the gap is what
 /// keeps one check's id from being guessable from the id of the check before it, while the
@@ -80,15 +84,16 @@ const MAX_APPLICATION_STATUS_CHECK_IDENTIFIER_STEP: u64 = 1 << 40;
 
 impl ComAmazonawsEc2Amazonec2State {
     /// Mint the id of a fresh application status check: [`APPLICATION_STATUS_CHECK_ID_PREFIX`]
-    /// and 17 lowercase hexadecimal digits of an identifier DRAWN above every one this store
-    /// has already issued a check.
+    /// and the long EC2 resource id form — [`super::LONG_RESOURCE_ID_DIGITS`] lowercase
+    /// hexadecimal digits of a 64-bit identifier DRAWN above every one this store has already
+    /// issued a check, so the id reads `asc-0…` the way every long-form id EC2 issues does.
     ///
     /// An id EC2 issues is an opaque identifier rather than a count of the resources created:
     /// the digits of one carry no hint of how many checks the account has made, so a value a
-    /// caller writes down for itself names no check of the account. That is why every one of
-    /// those digits carries entropy ([`super::drawn_below`], the draw the instance mint makes,
-    /// over the span [`MAX_FIRST_APPLICATION_STATUS_CHECK_LEADING_DIGIT`] opens) rather than the
-    /// store's monotonic counter, whose 17 digits print as a zero-padded sequence number.
+    /// caller writes down for itself names no check of the account. That is why the identifier
+    /// is drawn ([`super::drawn_below`], the draw the instance mint makes) rather than taken
+    /// from the store's monotonic counter, whose 17 digits print as a zero-padded sequence
+    /// number.
     ///
     /// Every draw lands ABOVE each identifier the stored checks already carry, so no check can
     /// be handed an id another holds — including one inside its deletion grace period, which is
@@ -99,19 +104,26 @@ impl ComAmazonawsEc2Amazonec2State {
             .application_status_checks
             .keys()
             .filter_map(|id| super::long_form_identifier(id))
+            .filter_map(|identifier| u64::try_from(identifier).ok())
             .max();
         let drawn = match highest {
-            Some(highest) => highest.saturating_add(u128::from(
-                1 + super::drawn_below(MAX_APPLICATION_STATUS_CHECK_IDENTIFIER_STEP),
-            )),
+            // The step is drawn from the identifiers just above the highest one, which is
+            // what keeps the digits of an id unguessable from the id before it. The add is
+            // saturating, so no draw can leave the space whatever those bounds become.
+            Some(highest) => highest
+                .saturating_add(1 + super::drawn_below(MAX_APPLICATION_STATUS_CHECK_IDENTIFIER_STEP)),
             None => {
-                let leading = u128::from(
-                    1 + super::drawn_below(MAX_FIRST_APPLICATION_STATUS_CHECK_LEADING_DIGIT),
-                );
-                (leading << 64) + u128::from(super::drawn_below(u64::MAX))
+                FIRST_APPLICATION_STATUS_CHECK_IDENTIFIER_FLOOR
+                    + super::drawn_below(
+                        FIRST_APPLICATION_STATUS_CHECK_IDENTIFIER_CEILING
+                            - FIRST_APPLICATION_STATUS_CHECK_IDENTIFIER_FLOOR,
+                    )
             }
         };
-        format!("{APPLICATION_STATUS_CHECK_ID_PREFIX}-{drawn:017x}")
+        format!(
+            "{APPLICATION_STATUS_CHECK_ID_PREFIX}-{drawn:0width$x}",
+            width = super::LONG_RESOURCE_ID_DIGITS
+        )
     }
 }
 

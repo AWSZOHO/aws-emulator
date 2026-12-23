@@ -6,7 +6,7 @@ artefact consumed at build time by `#[smithy_macros::smithy]`, so an edit there
 would be invisible to a reader of the crate's source and lost on the next
 refresh.
 
-The service answers two shapes with an element the snapshot declares nowhere on
+The service answers three shapes with an element the snapshot declares nowhere on
 them. Both are declared in this crate's own source instead, from the small
 overlay model `local-additions.json` beside the snapshot, so each declaration is
 generated the same way every modelled shape is — one member list, one set of
@@ -48,6 +48,22 @@ wire traits, no hand-written schema or serializer. The same mechanism is used by
   (`crate::state::ComAmazonawsEc2Amazonec2State::insert_dhcp_options` and
   `::default_dhcp_options_id`, from `crate::state::DHCP_OPTIONS_TYPE_VPC`), so a
   describe reports what state holds.
+
+## `IamInstanceProfileAssociation$InstanceMetadataPathPrefix`
+
+- **What AWS does**: `DisassociateIamInstanceProfile` answers with the
+  association it took away carrying an `instanceMetadataPathPrefix` element —
+  the instance metadata path, under the metadata root, where the profile's
+  credentials are published, so a client can derive the IMDS credential path
+  from the association report.
+- **What the snapshot declares**: `com.amazonaws.ec2#IamInstanceProfileAssociation`
+  with `associationId`, `instanceId`, `iamInstanceProfile`, `state` and
+  `timestamp` only.
+- **Where it is declared**: `src/ops/types/shared_types.rs`, naming
+  `local-additions.json`. What the element HOLDS is the category this service's
+  own metadata service publishes those credentials at
+  (`crate::state::IAM_SECURITY_CREDENTIALS_METADATA_PATH`), so the member and the
+  path the guest really serves cannot disagree.
 
 `tests/all/local_model_additions.rs` pins the overlay against the snapshot,
 declaration for declaration, so a restatement that drops a member, renames one on

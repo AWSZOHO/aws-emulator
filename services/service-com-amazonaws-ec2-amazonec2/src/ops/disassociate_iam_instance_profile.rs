@@ -10,7 +10,10 @@
 //! removal a transition span later
 //! ([`crate::state::ComAmazonawsEc2Amazonec2State::materialize_due_transitions`] applies
 //! both moves).
-//! An association id this account holds no association for is refused. This is the ONLY
+//! An association id this account holds no association for is refused. The association this
+//! call answers with also names the instance metadata path the profile's credentials were
+//! served under, an element the published model snapshot declares nowhere on the shape
+//! (`smithy-model/LOCAL-ADDITIONS.md`). This is the ONLY
 //! file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -168,8 +171,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The association this call answers with names the instance metadata path the
+        // profile's credentials were served under
+        // (`IamInstanceProfileAssociation$InstanceMetadataPathPrefix`, an element AWS answers
+        // this operation with and the published snapshot declares nowhere on the shape —
+        // `smithy-model/LOCAL-ADDITIONS.md`): the prefix of the very category this service's
+        // own metadata service publishes those credentials at
+        // ([`crate::state::IAM_SECURITY_CREDENTIALS_METADATA_PATH`]), so a client that
+        // derives the IMDS credential path from this answer reads the path the guest really
+        // serves. It is this operation's own projection — the associate and the describe of
+        // the same corpus answer the association with no such element — so it is applied here
+        // rather than stored on the record every reader of it shares.
         Ok(DisassociateIamInstanceProfileOutput {
-            iam_instance_profile_association: Some(association),
+            iam_instance_profile_association: Some(IamInstanceProfileAssociation {
+                instance_metadata_path_prefix: Some(
+                    crate::state::IAM_SECURITY_CREDENTIALS_METADATA_PATH.to_string(),
+                ),
+                ..association
+            }),
         })
     }
 }

@@ -336,7 +336,15 @@ pub struct IamInstanceProfileSpecification {
     pub name: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#IamInstanceProfileAssociation")]
+/// The association between an IAM instance profile and an instance, declared from this crate's
+/// own overlay model: AWS answers the disassociation of one with an
+/// `instanceMetadataPathPrefix` element the published snapshot declares nowhere on this shape,
+/// so the shape is declared from `smithy-model/local-additions.json`, which restates every
+/// member the snapshot declares plus that one (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#IamInstanceProfileAssociation",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct IamInstanceProfileAssociation {
     pub association_id: Option<String>,
@@ -344,6 +352,11 @@ pub struct IamInstanceProfileAssociation {
     pub iam_instance_profile: Option<IamInstanceProfile>,
     pub state: Option<String>,
     pub timestamp: Option<::aws_smithy_types::DateTime>,
+    /// The element the snapshot does not declare: the instance metadata path the profile's
+    /// credentials are published under
+    /// ([`crate::state::IAM_SECURITY_CREDENTIALS_METADATA_PATH`]), which
+    /// `DisassociateIamInstanceProfile` answers with.
+    pub instance_metadata_path_prefix: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#IamInstanceProfile")]

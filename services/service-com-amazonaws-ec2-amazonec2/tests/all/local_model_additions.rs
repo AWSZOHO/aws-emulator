@@ -2,10 +2,11 @@
 
 //! The crate's OVERLAY model held against the published snapshot, declaration for declaration.
 //!
-//! Two shapes of this service are declared from `smithy-model/local-additions.json` rather than
-//! from the snapshot, because AWS answers each of them with one element the snapshot declares
-//! nowhere on it (see `smithy-model/LOCAL-ADDITIONS.md`): `Host$RebootMigration` and
-//! `DhcpOptions$Type`. The snapshot itself is kept EXACTLY as shipped.
+//! Three shapes of this service are declared from `smithy-model/local-additions.json` rather
+//! than from the snapshot, because AWS answers each of them with one element the snapshot declares
+//! nowhere on it (see `smithy-model/LOCAL-ADDITIONS.md`): `Host$RebootMigration`,
+//! `DhcpOptions$Type` and `IamInstanceProfileAssociation$InstanceMetadataPathPrefix`. The
+//! snapshot itself is kept EXACTLY as shipped.
 //!
 //! THE RULE: an overlay is a RESTATEMENT, not a second model. For each shape it declares, its
 //! members are the snapshot's own members — same targets, same wire names — plus exactly the
@@ -23,9 +24,13 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 /// The element each restated shape adds beyond the snapshot's own members.
-const ADDED: [(&str, &str); 2] = [
+const ADDED: [(&str, &str); 3] = [
     ("com.amazonaws.ec2#Host", "RebootMigration"),
     ("com.amazonaws.ec2#DhcpOptions", "Type"),
+    (
+        "com.amazonaws.ec2#IamInstanceProfileAssociation",
+        "InstanceMetadataPathPrefix",
+    ),
 ];
 
 /// The member entries this comparison holds equal: what the member targets and the two names the

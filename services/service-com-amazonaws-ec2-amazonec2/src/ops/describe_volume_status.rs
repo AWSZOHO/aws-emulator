@@ -312,8 +312,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "If this parameter is set to true, the output includes resources that are
         // managed by Amazon Web Services services"
         // (`DescribeVolumeStatusRequest$IncludeManagedResources`): no volume this emulator
-        // stores is managed by a service (`CreateVolume` reports no `Operator`), so every
-        // stored volume is reported either way and the flag narrows nothing.
+        // stores is managed by a service (each reports an `Operator` answering `managed`
+        // false), so every stored volume is reported either way and the flag narrows
+        // nothing.
         let _ = input.include_managed_resources;
 
         // The volume's STATE is no part of this answer — "volume status is based on the
@@ -570,9 +571,12 @@ fn volume_status_item(
         // Volume initialization is reported for a volume being restored from a snapshot;
         // no volume this emulator stores is one.
         initialization_status_details: None,
-        // "Reserved for internal use": no volume this emulator stores is managed by a
-        // service, the same answer `DescribeVolumes` gives for `Operator`.
-        operator: None,
+        // "The service provider that manages the resource" (`VolumeStatusItem$Operator`):
+        // the status item is a projection of the volume it is about, so it reports that
+        // volume's OWN answer to the question — the answer `DescribeVolumes` reports for the
+        // same volume, which for a volume no service provider manages is `managed` false
+        // rather than an absent member.
+        operator: volume.operator.clone(),
         // "The status information related to the Multi-Availability Zone volume. Returned
         // only for Multi-Availability Zone volumes"
         // (`VolumeStatusItem$MultiAvailabilityZoneStatusDetails`): a volume with a standby

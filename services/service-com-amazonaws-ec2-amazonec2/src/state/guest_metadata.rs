@@ -75,6 +75,18 @@ pub const IAM_INFO_PATH: &str = "/latest/meta-data/iam/info";
 /// published under it, one path per role.
 pub const IAM_SECURITY_CREDENTIALS_PATH: &str = "/latest/meta-data/iam/security-credentials";
 
+/// The same category named RELATIVE to the metadata root — the prefix under which an
+/// instance's profile credentials are published ([`IAM_SECURITY_CREDENTIALS_PATH`] is that
+/// category under the service's own root).
+///
+/// Named once because two readers ask for it: the listing of the categories this machine
+/// publishes ([`METADATA_CATEGORIES`]), and the association report that tells a client where
+/// the profile's credentials are read from
+/// (`IamInstanceProfileAssociation$InstanceMetadataPathPrefix`, which
+/// `DisassociateIamInstanceProfile` answers with) — so the member a client derives that path
+/// from and the path the metadata service really serves cannot disagree.
+pub const IAM_SECURITY_CREDENTIALS_METADATA_PATH: &str = "iam/security-credentials";
+
 /// `Code` of the `iam/info` document for an instance whose profile the metadata service
 /// resolved: the word AWS's own document carries.
 const IAM_INFO_SUCCESS: &str = "Success";
@@ -484,7 +496,7 @@ const METADATA_CATEGORIES: &[&str] = &[
     "ami-id",
     "hostname",
     "iam/info",
-    "iam/security-credentials",
+    IAM_SECURITY_CREDENTIALS_METADATA_PATH,
     "instance-id",
     "instance-life-cycle",
     "instance-type",

@@ -21,6 +21,10 @@
 //! * The table's LOCATION is the flow log's own Amazon S3 destination, under the object
 //!   layout that flow log's `DestinationOptions` ask for. The rows differ in whether
 //!   Hive-compatible prefixes were asked for.
+//! * The generated template is DELIVERED to the Amazon S3 location the request named, and
+//!   `Result` is the address of that object rather than the document inline — so every case
+//!   here reads the template back out of the object the call wrote, through Amazon S3's own
+//!   wire. The rows of the delivery table differ in the location the destination ARN names.
 //! * One `AthenaIntegration` is one Athena work group writing to the result location that
 //!   entry named, so a request naming two of them gets two.
 //! * Every refusal answers with ITS OWN code and message, and never with a 501 or a success:
@@ -31,6 +35,9 @@
 //!   flow log store is untouched, and an authorized `DryRun` is answered before the flow log
 //!   is looked up at all.
 
+use std::sync::Arc;
+
+use bytes::Bytes;
 use serde_json::Value;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -43,11 +50,89 @@ use super::ec2_query::{element, error_code, error_message, member};
 /// under, so it is part of the table's location.
 const REGION: &str = "us-east-1";
 
-/// The bucket ARN the seeded flow logs publish to.
+/// The bucket ARN the seeded flow logs publish to, and the bucket it names.
+const LOGS_BUCKET: &str = "flow-logs-bucket";
 const LOGS_BUCKET_ARN: &str = "arn:aws:s3:::flow-logs-bucket/prefix";
 
-/// Where the generated template is asked to be delivered.
+/// The bucket the generated template is asked to be delivered into, and the ARN that names
+/// it. Amazon S3 holds it, so every call of this suite reads the template back out of the
+/// object the call delivered.
+const CONFIG_BUCKET: &str = "flow-logs-config-bucket";
 const CONFIG_BUCKET_ARN: &str = "arn:aws:s3:::flow-logs-config-bucket";
+
+/// What the delivered object's name starts with and ends in: `GetFlowLogsIntegrationTemplate`
+/// delivers the template it generated to the named Amazon S3 location and answers with that
+/// object's address, so the answer is a URL of the destination bucket rather than a document.
+const TEMPLATE_OBJECT_NAME: &str = "VPCFlowLogsIntegrationTemplate";
+const TEMPLATE_OBJECT_EXTENSION: &str = ".yml";
+
+/// EC2 and Amazon S3 over ONE shared engine, exactly as the assembled router mounts them, with
+/// the destination bucket created through Amazon S3's own wire: the template object this
+/// operation delivers is that service's resource, so it is written and read where that service
+/// holds it.
+async fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    // Signature verification is the emulator's own concern and is exercised elsewhere.
+    router.set_request_authentication(false);
+    router.register_service(ec2::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    // Both buckets these cases name: the one the flow logs publish their records to, which a
+    // create resolves where Amazon S3 holds it, and the one the generated template is
+    // delivered into.
+    for bucket in [LOGS_BUCKET, CONFIG_BUCKET] {
+        let (status, body) = s3(&router, "PUT", &format!("/{bucket}")).await;
+        assert_eq!(
+            status, 200,
+            "CreateBucket({bucket}) must succeed, got {status} with {body}"
+        );
+    }
+    (router, engine)
+}
+
+/// One Amazon S3 request over the same router, path style: the status and the body.
+async fn s3(router: &MultiServiceRouter, method: &str, path: &str) -> (u16, String) {
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDTESTEC2/20260101/{REGION}/s3/aws4_request, \
+         SignedHeaders=host;x-amz-date, Signature=00"
+    );
+    let request = http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", format!("s3.{REGION}.amazonaws.com"))
+        .header("authorization", authorization)
+        .body(Bytes::new())
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (status, String::from_utf8_lossy(response.body()).to_string())
+}
+
+/// The object key the address `url` names, held to the form the answer takes: the HTTPS
+/// address of an object of the destination bucket, in the Region the call was made in.
+fn delivered_object_key(case: &str, bucket: &str, url: &str) -> String {
+    let root = format!("https://{bucket}.s3.{REGION}.amazonaws.com/");
+    let key = url.strip_prefix(&root).unwrap_or_else(|| {
+        panic!("case {case:?}: expected an address under {root}, got {url:?}")
+    });
+    assert!(
+        key.ends_with(TEMPLATE_OBJECT_EXTENSION),
+        "case {case:?}: expected a CloudFormation template object, got {url:?}"
+    );
+    key.to_string()
+}
+
+/// The document the object at `key` of `bucket` holds, read through Amazon S3's own wire.
+async fn delivered_object(router: &MultiServiceRouter, case: &str, bucket: &str, key: &str) -> String {
+    let (status, body) = s3(router, "GET", &format!("/{bucket}/{key}")).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the object store must hold {key}, got {status} with {body}"
+    );
+    body
+}
 
 /// Where an integration's Athena query results are asked to go.
 const RESULTS_BUCKET_ARN: &str = "arn:aws:s3:::flow-logs-results-bucket/athena";
@@ -196,22 +281,36 @@ async fn get_template(
     super::ec2_query::call(router, REGION, "GetFlowLogsIntegrationTemplate", params).await
 }
 
-/// The generated template of a served call, parsed as the JSON CloudFormation document it is.
-async fn template(
+/// The address a served call answered with: the `result` member, held to nothing more than
+/// being present.
+async fn template_address(
     router: &MultiServiceRouter,
     case: &str,
     params: &[(String, String)],
-) -> Value {
+) -> String {
     let (status, body) = get_template(router, params).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected HTTP 200, got {status} with body {body}"
     );
-    let rendered = member(&body, "result")
+    member(&body, "result")
         .or_else(|| member(&body, "Result"))
         .unwrap_or_else(|| {
-            panic!("case {case:?}: the response must carry the generated template: {body}")
-        });
+            panic!("case {case:?}: the response must carry the delivered template's address: {body}")
+        })
+}
+
+/// The generated template of a served call, parsed as the JSON CloudFormation document it is —
+/// read back out of the OBJECT the call delivered to the destination bucket, which is what the
+/// answer addresses.
+async fn template(
+    router: &MultiServiceRouter,
+    case: &str,
+    params: &[(String, String)],
+) -> Value {
+    let address = template_address(router, case, params).await;
+    let key = delivered_object_key(case, CONFIG_BUCKET, &address);
+    let rendered = delivered_object(router, case, CONFIG_BUCKET, &key).await;
     let parsed: Value = serde_json::from_str(&rendered).unwrap_or_else(|error| {
         panic!("case {case:?}: the template must be JSON ({error}): {rendered}")
     });
@@ -413,7 +512,7 @@ async fn the_table_maps_the_flow_logs_own_record_format() {
         },
     ];
 
-    let (router, _engine) = super::ec2_query::emulator();
+    let (router, _engine) = emulator().await;
     let vpc_id = create_vpc(&router, "10.240.0.0/16").await;
 
     for row in cases {
@@ -494,7 +593,7 @@ async fn the_partition_load_frequency_decides_the_loader_and_its_schedule() {
         ("monthly", Some("cron(0 0 1 * ? *)")),
     ];
 
-    let (router, _engine) = super::ec2_query::emulator();
+    let (router, _engine) = emulator().await;
     let vpc_id = create_vpc(&router, "10.241.0.0/16").await;
     let flow_log_id = create_s3_flow_log(&router, "loader", &vpc_id, None, false).await;
     let (database, table) = athena_names(&flow_log_id);
@@ -641,7 +740,7 @@ async fn the_loaded_partitions_are_the_days_between_the_two_timestamps() {
         },
     ];
 
-    let (router, _engine) = super::ec2_query::emulator();
+    let (router, _engine) = emulator().await;
     let vpc_id = create_vpc(&router, "10.242.0.0/16").await;
     let flow_log_id = create_s3_flow_log(&router, "partitions", &vpc_id, None, false).await;
 
@@ -690,7 +789,7 @@ async fn the_object_layout_follows_the_flow_logs_destination_options() {
         ("hive-compatible prefixes", true, hive_records_root()),
     ];
 
-    let (router, _engine) = super::ec2_query::emulator();
+    let (router, _engine) = emulator().await;
     let vpc_id = create_vpc(&router, "10.243.0.0/16").await;
 
     for (case, hive_compatible, expected_root) in cases {
@@ -735,7 +834,7 @@ async fn the_object_layout_follows_the_flow_logs_destination_options() {
 /// result location that entry named, over the ONE table the flow log implies.
 #[tokio::test]
 async fn each_athena_integration_gets_its_own_work_group() {
-    let (router, _engine) = super::ec2_query::emulator();
+    let (router, _engine) = emulator().await;
     let vpc_id = create_vpc(&router, "10.244.0.0/16").await;
     let flow_log_id = create_s3_flow_log(&router, "two integrations", &vpc_id, None, false).await;
 
@@ -811,7 +910,7 @@ struct RefusalCase {
 /// these paths.
 #[tokio::test]
 async fn every_refusal_answers_its_own_code_and_writes_nothing() {
-    let (router, engine) = super::ec2_query::emulator();
+    let (router, engine) = emulator().await;
     let vpc_id = create_vpc(&router, "10.245.0.0/16").await;
     let flow_log_id = create_s3_flow_log(&router, "refusals", &vpc_id, None, false).await;
     let cloud_watch_id = create_cloud_watch_logs_flow_log(&router, &vpc_id).await;
@@ -944,7 +1043,7 @@ async fn every_refusal_answers_its_own_code_and_writes_nothing() {
 /// CALLER's permissions and not about the account's resources.
 #[tokio::test]
 async fn a_dry_run_is_answered_before_the_flow_log_is_looked_up() {
-    let (router, engine) = super::ec2_query::emulator();
+    let (router, engine) = emulator().await;
     let vpc_id = create_vpc(&router, "10.246.0.0/16").await;
     let flow_log_id = create_s3_flow_log(&router, "dry run", &vpc_id, None, false).await;
     let integration = integration_params(1, RESULTS_BUCKET_ARN, "daily", None, None);
@@ -983,7 +1082,7 @@ async fn a_dry_run_is_answered_before_the_flow_log_is_looked_up() {
 /// the flow log store is untouched.
 #[tokio::test]
 async fn generating_the_template_changes_nothing_a_later_caller_sees() {
-    let (router, engine) = super::ec2_query::emulator();
+    let (router, engine) = emulator().await;
     let vpc_id = create_vpc(&router, "10.247.0.0/16").await;
     let flow_log_id = create_s3_flow_log(&router, "a read", &vpc_id, None, false).await;
     let params = request_params(
@@ -1028,5 +1127,116 @@ async fn generating_the_template_changes_nothing_a_later_caller_sees() {
         metadata["ConfigDeliveryS3Destination"].as_str(),
         Some("s3://flow-logs-config-bucket/"),
         "the template must name where it was asked to be delivered, got {metadata}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The generated template is delivered to the destination the request named
+// ---------------------------------------------------------------------------
+
+/// THE RULE: "to store the CloudFormation template in Amazon S3, specify the location in
+/// Amazon S3" (`$ConfigDeliveryS3DestinationArn`) — the template is DELIVERED to that location
+/// and `Result` is the address of the object that holds it, so a caller can hand `Result` to
+/// CloudFormation as a template URL. The object is read back through Amazon S3, the service
+/// that owns it.
+///
+/// The rows differ in the location the destination ARN names: the bucket alone, a prefix under
+/// it, and a nested prefix — the key sits under exactly the prefix that ARN named, and is named
+/// after the template, the flow log it integrates and the instant it was generated.
+#[tokio::test]
+async fn the_generated_template_is_delivered_to_the_destination_the_request_named() {
+    let (router, _engine) = emulator().await;
+    let vpc_id = create_vpc(&router, "10.248.0.0/16").await;
+    // One flow log serves every row: what the rows vary is the DESTINATION the template is
+    // delivered to, not the flow log it integrates (and one VPC holds one flow log of a given
+    // configuration).
+    let flow_log_id = create_s3_flow_log(&router, "the delivered template", &vpc_id, None, false)
+        .await;
+
+    // (case, the destination ARN, the key prefix the delivered object must sit under)
+    let rows: [(&str, String, &str); 3] = [
+        ("the bucket alone", CONFIG_BUCKET_ARN.to_string(), ""),
+        (
+            "a prefix under the bucket",
+            format!("{CONFIG_BUCKET_ARN}/templates"),
+            "templates/",
+        ),
+        (
+            "a nested prefix",
+            format!("{CONFIG_BUCKET_ARN}/vpc/flow-logs/templates"),
+            "vpc/flow-logs/templates/",
+        ),
+    ];
+
+    for (case, destination, prefix) in rows {
+        let mut params = vec![
+            param("FlowLogId", &flow_log_id),
+            param("ConfigDeliveryS3DestinationArn", &destination),
+        ];
+        params.extend(integration_params(1, RESULTS_BUCKET_ARN, "none", None, None));
+
+        let address = template_address(&router, case, &params).await;
+        let key = delivered_object_key(case, CONFIG_BUCKET, &address);
+        assert!(
+            key.starts_with(prefix),
+            "case {case:?}: expected the object under {prefix:?}, got {key:?}"
+        );
+        let name = key.strip_prefix(prefix).unwrap_or(&key);
+        assert!(
+            name.starts_with(&format!("{TEMPLATE_OBJECT_NAME}_{flow_log_id}_")),
+            "case {case:?}: expected the object named after the template and the flow log, \
+             got {name:?}"
+        );
+        assert!(
+            !name.contains('/'),
+            "case {case:?}: the object sits directly under the prefix the ARN named, got \
+             {name:?}"
+        );
+
+        // The object the answer addresses is one the object store really holds, and it holds
+        // the template that was generated for THIS flow log.
+        let delivered = delivered_object(&router, case, CONFIG_BUCKET, &key).await;
+        let parsed: Value = serde_json::from_str(&delivered).unwrap_or_else(|error| {
+            panic!("case {case:?}: the delivered object must be the template ({error}): {delivered}")
+        });
+        assert_eq!(
+            parsed["Metadata"]["VPCFlowLogsIntegration"]["FlowLogId"].as_str(),
+            Some(flow_log_id.as_str()),
+            "case {case:?}: the delivered template must integrate the flow log the request \
+             named, got {parsed}"
+        );
+    }
+}
+
+/// A destination the object store holds NO bucket for is refused: the template could not be
+/// delivered, so the call answers no address rather than one for an object nothing holds.
+#[tokio::test]
+async fn a_destination_the_object_store_does_not_hold_is_refused() {
+    let (router, _engine) = emulator().await;
+    let vpc_id = create_vpc(&router, "10.249.0.0/16").await;
+    let flow_log_id = create_s3_flow_log(&router, "an absent bucket", &vpc_id, None, false).await;
+
+    let case = "a destination bucket the account does not hold";
+    let mut params = vec![
+        param("FlowLogId", &flow_log_id),
+        param(
+            "ConfigDeliveryS3DestinationArn",
+            "arn:aws:s3:::no-such-config-bucket",
+        ),
+    ];
+    params.extend(integration_params(1, RESULTS_BUCKET_ARN, "none", None, None));
+    let (status, body) = get_template(&router, &params).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidParameterValue",
+        "case {case:?}: expected the destination to be refused, got {body}"
+    );
+    assert!(
+        error_message(&body).contains("ConfigDeliveryS3DestinationArn"),
+        "case {case:?}: the message must name the member at fault, got {body}"
     );
 }
