@@ -12,9 +12,15 @@
 //! EXCEPT one cannot make the call that one action names: the resource takes the failed status
 //! of the step that made it, carrying the owning service's own 403 refusal (the sentence naming
 //! the role session, the action and the resource ARN, inside the diagnostic its SDK appends and
-//! the envelope CloudFormation quotes a provider's answer in, classified `AccessDenied`), the
-//! stack takes that step's failed terminal status, and nothing of the call is carried out in the
-//! owning service. Restoring the withheld grant lets the next operation through.**
+//! the envelope CloudFormation quotes a provider's answer in), the stack takes that step's
+//! failed terminal status, and nothing of the call is carried out in the owning service.
+//! Restoring the withheld grant lets the next operation through.**
+//!
+//! The CLASS that failure is filed under follows the call that was denied: a denied TAGGING
+//! call is the one CloudFormation singles out, reported inside its tagging-permission guidance
+//! and classified `UnauthorizedTaggingOperation`, while every other denied call is classified
+//! `AccessDenied` — which is `denied_tagging_call_reported_as_a_tagging_permission_error`'s own
+//! rule, held here over the lifecycle rows so the two cannot drift apart.
 //!
 //! The rows differ along what the rule generalises over: WHICH handler permission is withheld
 //! and therefore which lifecycle step cannot be carried out — the create's own call, the call an
@@ -52,8 +58,23 @@ const QUEUE: &str = "Queue";
 const SESSION: &str = "AWSCloudFormation";
 
 /// The `HandlerErrorCode` class a call that was not permitted is reported under, which is what
-/// tells a client whether the failed resource is worth retrying.
+/// tells a client whether the failed resource is worth retrying — and the class a denied
+/// TAGGING call is reported under instead, which says the failure is cleared by adding a tag
+/// permission ([`crate::denied_tagging_call_reported_as_a_tagging_permission_error`] is the
+/// suite about that one).
 const ACCESS_DENIED_CLASS: &str = "AccessDenied";
+const UNAUTHORIZED_TAGGING_CLASS: &str = "UnauthorizedTaggingOperation";
+
+/// The guidance CloudFormation wraps a denied tagging call's answer in, which the two rows
+/// whose denied call is a tagging one read the handler's own answer back out of.
+const TAGGING_GUIDANCE: &str = "Encountered a permissions error performing a tagging \
+     operation, please add required tag permissions. See \
+     https://repost.aws/knowledge-center/cloudformation-tagging-permission-error for how to \
+     resolve.";
+
+/// The opener CloudFormation quotes a provider's answer behind, which the guidance above is
+/// followed by a second time.
+const QUOTED_ANSWER_OPENS: &str = "Resource handler returned message: \"";
 
 /// The name Amazon SQS's own SDK client reports that service under, and the status a service
 /// answers an unauthorized call with — the two values its diagnostic states.
@@ -188,6 +209,10 @@ struct Row {
     withheld: &'static str,
     update: Update,
     fails_at: Option<Step>,
+    /// The class the failure of the denied call is filed under: the tagging one where the call
+    /// the row withholds APPLIES OR REMOVES the queue's tags, the general one otherwise (and
+    /// for the control, whose lifecycle fails nowhere).
+    class: &'static str,
 }
 
 const ROWS: &[Row] = &[
@@ -197,6 +222,7 @@ const ROWS: &[Row] = &[
         withheld: "sqs:CreateQueue",
         update: Update::AddsATag,
         fails_at: Some(Step::Create),
+        class: ACCESS_DENIED_CLASS,
     },
     Row {
         case: "the call an added tag makes",
@@ -204,6 +230,7 @@ const ROWS: &[Row] = &[
         withheld: "sqs:TagQueue",
         update: Update::AddsATag,
         fails_at: Some(Step::Update),
+        class: UNAUTHORIZED_TAGGING_CLASS,
     },
     Row {
         case: "the call a removed tag makes",
@@ -211,6 +238,7 @@ const ROWS: &[Row] = &[
         withheld: "sqs:UntagQueue",
         update: Update::RemovesATag,
         fails_at: Some(Step::Update),
+        class: UNAUTHORIZED_TAGGING_CLASS,
     },
     Row {
         case: "the call a changed attribute makes",
@@ -218,6 +246,7 @@ const ROWS: &[Row] = &[
         withheld: "sqs:SetQueueAttributes",
         update: Update::ChangesAnAttribute,
         fails_at: Some(Step::Update),
+        class: ACCESS_DENIED_CLASS,
     },
     Row {
         case: "the delete's own call",
@@ -225,6 +254,7 @@ const ROWS: &[Row] = &[
         withheld: "sqs:DeleteQueue",
         update: Update::AddsATag,
         fails_at: Some(Step::Delete),
+        class: ACCESS_DENIED_CLASS,
     },
     // A CONTROL: what is withheld is no permission of this type's handlers at all, so every
     // call the lifecycle makes is granted and the whole lifecycle goes through.
@@ -234,6 +264,7 @@ const ROWS: &[Row] = &[
         withheld: "ssm:PutParameter",
         update: Update::AddsATag,
         fails_at: None,
+        class: ACCESS_DENIED_CLASS,
     },
 ];
 
@@ -310,27 +341,53 @@ fn carries_the_tag(tags: &Value) -> bool {
 /// Assert that the `ResourceStatusReason` the queue recorded on its `recorded` event is the
 /// owning service's refusal of a call of `action` on the queue, as CloudFormation reports a
 /// provider's answer: the refusal quoted inside the envelope, that service's SDK diagnostic
-/// closing it, and the failure classified as a call that was not permitted.
+/// closing it, and the failure classified under `class` — the tagging class for a denied
+/// tagging call, where the refusal is reported inside the tagging guidance, and the general
+/// unauthorized class for every other denied call, where it stands alone.
 async fn assert_refused(
     router: &MultiServiceRouter,
     case: &str,
     row_name: &str,
     recorded: &str,
     action: &str,
+    class: &str,
 ) {
     let reason = failed_resource_reason(case, router, REGION, row_name, QUEUE, recorded).await;
-    let (quoted, _token, class) = envelope_parts(case, &reason);
+    let (quoted, _token, reported_class) = envelope_parts(case, &reason);
     assert_eq!(
-        class, ACCESS_DENIED_CLASS,
-        "case {case:?}: expected the failure classified as a call that was not permitted, got \
-         {class:?} out of {reason:?}"
+        reported_class, class,
+        "case {case:?}: expected the failure of the denied call filed under {class:?}, got \
+         {reported_class:?} out of {reason:?}"
     );
+    // The handler's own answer: nested inside the guidance where the denied call was a tagging
+    // one, and standing alone where it was not.
+    let answer = if class == UNAUTHORIZED_TAGGING_CLASS {
+        let nested = quoted
+            .strip_prefix(TAGGING_GUIDANCE)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .and_then(|rest| rest.strip_prefix(QUOTED_ANSWER_OPENS))
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the tagging guidance around the handler's quoted \
+                     answer, got {quoted:?}"
+                )
+            });
+        nested.to_string()
+    } else {
+        assert!(
+            !quoted.contains(TAGGING_GUIDANCE),
+            "case {case:?}: expected no tagging guidance around a denial of a call that is not \
+             a tagging one, got {quoted:?}"
+        );
+        quoted.clone()
+    };
     let sentence = expected_refusal(row_name, action, &queue_arn(row_name));
     assert!(
-        quoted.contains(&sentence),
-        "case {case:?}: expected the refusal {sentence:?} in the reason, got {quoted:?}"
+        answer.contains(&sentence),
+        "case {case:?}: expected the refusal {sentence:?} in the reason, got {answer:?}"
     );
-    assert_sdk_diagnostic_with_attempts(case, &quoted, SQS_SDK_NAME, UNAUTHORIZED_STATUS);
+    assert_sdk_diagnostic_with_attempts(case, &answer, SQS_SDK_NAME, UNAUTHORIZED_STATUS);
 }
 
 /// RULE: a handler call whose IAM action the stack's service role is not granted is not made —
@@ -387,6 +444,7 @@ async fn a_withheld_queue_handler_permission_stops_the_call_that_needs_it() {
                 row.name,
                 resource_status::CREATE_FAILED,
                 row.withheld,
+                row.class,
             )
             .await;
             let held = queue_url(&router, case, row.name).await;
@@ -434,6 +492,7 @@ async fn a_withheld_queue_handler_permission_stops_the_call_that_needs_it() {
                 row.name,
                 resource_status::UPDATE_FAILED,
                 row.withheld,
+                row.class,
             )
             .await;
             // ...and the change the refused call would have made was not made: the queue is as
@@ -483,6 +542,7 @@ async fn a_withheld_queue_handler_permission_stops_the_call_that_needs_it() {
                 row.name,
                 resource_status::DELETE_FAILED,
                 row.withheld,
+                row.class,
             )
             .await;
             assert!(
@@ -566,6 +626,7 @@ async fn restoring_the_withheld_grant_lets_the_next_update_and_the_delete_throug
         name,
         resource_status::UPDATE_FAILED,
         "sqs:TagQueue",
+        UNAUTHORIZED_TAGGING_CLASS,
     )
     .await;
     let tags = queue_tags(&router, case, &url).await;

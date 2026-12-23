@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// The one denial CloudFormation does NOT report as an ordinary authorization failure: the
+/// one a handler's TAGGING call earned, which its plugin wraps in its own guidance and files
+/// under its own class ([`tagging_denial`]).
+mod tagging_denial;
+
 /// The SDK service NAME the diagnostic below names a called service by, per SIGNING name.
 ///
 /// A resource provider calls the service that owns the type through an AWS SDK, and what it
@@ -3436,6 +3441,12 @@ pub(crate) const HANDLER_ERROR_NOT_STABILIZED: &str = "NotStabilized";
 /// the same question of the same code this does
 /// ([`crate::state::provisioner::call_firewall_association`]).
 pub(in crate::state) fn handler_error_code(code: &str) -> &'static str {
+    // A refusal the resource PROVIDER classified itself, before any service answered: its
+    // class travels as its code ([`tagging_denial::UNAUTHORIZED_TAGGING_OPERATION`]), so
+    // there is nothing of an owning service's spelling to read it off.
+    if code == tagging_denial::UNAUTHORIZED_TAGGING_OPERATION {
+        return tagging_denial::UNAUTHORIZED_TAGGING_OPERATION;
+    }
     if let Some(status) = code.strip_prefix(UNNAMED_CODE_PREFIX) {
         // An answer that named no error at all: only the status it came back with says
         // whether the service failed or the request was refused.
@@ -3505,6 +3516,10 @@ pub(in crate::state) fn invalid_request_exception(label: &str, refusal: Refusal)
 /// A type CloudFormation provisions ITSELF has no provider answer to quote, and its failure is
 /// therefore reported in CloudFormation's own words with no envelope around them
 /// ([`own_failure_reason`]).
+///
+/// One refusal is wrapped a second time inside the envelope: the denial of a handler's TAGGING
+/// call, which the plugin states its own guidance about around the answer it was handed
+/// ([`tagging_denial`]).
 pub(in crate::state) fn handler_failure_reason(owner: Option<Owner>, refusal: &Refusal, identifier: &str) -> String {
     // A type CloudFormation provisions itself: no provider answered for the resource, so there
     // is nothing to quote and the refusal stands as it reads.
@@ -3530,6 +3545,15 @@ pub(in crate::state) fn handler_failure_reason(owner: Option<Owner>, refusal: &R
         }
         Some(provisioner) => provisioner.handler_message(class, &refusal.code, message, &token),
         None => message.to_string(),
+    };
+    // A denied TAGGING call is the one refusal the plugin states guidance of its own about,
+    // around the handler's answer as it quotes one ([`tagging_denial`]): the inner answer
+    // stays quoted inside the outer quoting below, which is why the reason carries the
+    // opener twice.
+    let message = if class == tagging_denial::UNAUTHORIZED_TAGGING_OPERATION {
+        tagging_denial::tagging_permission_message(&handler_returned_message(&message))
+    } else {
+        message
     };
     // The class is reported where the type's provider reports one
     // ([`Owner::reports_the_handler_error_class`]); the answer of one whose recorded reason
@@ -3598,16 +3622,28 @@ pub(in crate::state) fn handler_reported_failure_reason(
 /// and a client parses the one shape.
 fn quoted_provider_message(message: &str, token: &str, class: &str) -> String {
     format!(
-        "Resource handler returned message: \"{message}\" (RequestToken: {token}, \
-         HandlerErrorCode: {class})",
+        "{} (RequestToken: {token}, HandlerErrorCode: {class})",
+        handler_returned_message(message),
     )
+}
+
+/// One answer of a resource provider as CloudFormation QUOTES it, with nothing of the
+/// resource request around it: the opener and the answer in quotes.
+///
+/// Spelled once because it is reported at two depths — the envelope around a provider's answer
+/// is this followed by the resource request's own parts, and a provider that wraps an answer
+/// it was handed states the same opener again INSIDE that envelope
+/// ([`tagging_denial::tagging_permission_message`]) — so a client parsing the one shape reads
+/// both.
+fn handler_returned_message(message: &str) -> String {
+    format!("Resource handler returned message: \"{message}\"")
 }
 
 /// The same envelope from a provider that reports no CLASS with its answer
 /// ([`Owner::reports_the_handler_error_class`]): the message quoted and the token of the
 /// resource request it answered, and nothing after it.
 fn unclassified_provider_message(message: &str, token: &str) -> String {
-    format!("Resource handler returned message: \"{message}\" (RequestToken: {token})")
+    format!("{} (RequestToken: {token})", handler_returned_message(message))
 }
 
 /// What a refusal STATES: the message it worded, or — for a service that worded none at all
@@ -3698,16 +3734,29 @@ pub(super) fn already_managed_reason(
 /// refuses it with HTTP 403, so what reaches the resource's event is that service's own
 /// authorization sentence inside the diagnostic its SDK appends ([`sdk_message`]). The call
 /// itself is not made — the decision is already known, and making it would create the very
-/// resource the refusal says was not created. Its code is the one an unauthorized call is
-/// classified under ([`handler_error_code`]'s `AccessDenied` class, which is what tells a
-/// client whether the failed resource is worth retrying) rather than the particular spelling
-/// each service gives that error. `operation` is `None` for a wire this cannot read an
-/// operation name off, which is judged by nothing.
+/// resource the refusal says was not created. Its code is the class the denial is reported
+/// under rather than the particular spelling each service gives that error, which is what tells
+/// a client whether the failed resource is worth retrying: the one an unauthorized call falls
+/// in ([`handler_error_code`]'s `AccessDenied` class) for every call but the one that APPLIES
+/// the declaration's tags, which the provider files under the plugin's own tagging class
+/// instead ([`tagging_denial`]) because that denial is cleared by adding tag permissions.
+/// `operation` is `None` for a wire this cannot read an operation name off, which is judged by
+/// nothing.
 pub(super) fn denied_by_the_service_role(signing_name: &str, operation: Option<&str>) -> Option<Refusal> {
-    let message = crate::state::service_role::refusal(signing_name, operation?)?;
+    let operation = operation?;
+    let message = crate::state::service_role::refusal(signing_name, operation)?;
+    // The call the handler was making is what decides WHICH refusal this is: a denied TAGGING
+    // call is the one the provider classifies itself, under the plugin's own class for a
+    // denial a client clears by adding tag permissions ([`tagging_denial`]). Every other
+    // denied call is the general one, under the class an unauthorized call falls in.
+    let code = if tagging_denial::applies_tags(operation) {
+        tagging_denial::UNAUTHORIZED_TAGGING_OPERATION
+    } else {
+        crate::state::service_role::ACCESS_DENIED
+    };
     Some(Refusal {
         message: sdk_message(signing_name, UNAUTHORIZED_STATUS, UNAUTHORIZED_CODE, &message),
-        code: crate::state::service_role::ACCESS_DENIED.to_string(),
+        code: code.to_string(),
     })
 }
 
