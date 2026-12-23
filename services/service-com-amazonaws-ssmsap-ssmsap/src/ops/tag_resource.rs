@@ -178,27 +178,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ResourceArn` is modelled `@required` with a `@pattern` and every `TagValue`
         // carries its own constraints, so reaching here means the request is well formed
         // (its tag KEYS are read above, which no walk ahead of this handler does). The ARN
-        // still has to NAME something: the resources this service holds are the
-        // registered SAP application and the resources derived from that registration —
-        // its SAP HANA databases and its components — so an ARN naming none
-        // of them is refused rather than a tag persisted against a resource that does not
-        // exist. The error CLASS this route reports that with is its own
-        // ([`crate::scaffolded::NOT_FOUND_CODE`], HTTP 404, carrying
-        // [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]) rather than the modelled
-        // `ResourceNotFoundException` shape name, as the recorded behaviour of the
-        // `/tags/{resourceArn}` routes shows — the three of them answer it alike.
-        // Resolved through [`crate::state::RegionState::holds_resource`], the one
-        // place this service decides what an ARN names, so `TagResource` and
-        // `ListTagsForResource` cannot disagree about it. Reading the Region first mints
-        // no partition for one that holds nothing (`region`, not `region_entry`).
-        if !state
+        // still has to NAME something, or a tag would be persisted against a resource that
+        // does not exist. Which ARNs the `/tags/{resourceArn}` routes serve, and the
+        // refusal the rest are answered with, are both
+        // [`crate::state::RegionState::tagging_target`]'s — the one place this service
+        // decides that and words it — so `TagResource` and `ListTagsForResource` cannot
+        // disagree about either. This handler only lifts what comes back into its own error
+        // channel. Reading the Region first mints no partition for one that holds nothing
+        // (`region`, not `region_entry`).
+        state
             .region(&region)
-            .holds_resource(&region, &input.resource_arn)
-        {
-            return Err(TagResourceError::not_found(
-                crate::state::RESOURCE_NOT_FOUND_MESSAGE,
-            ));
-        }
+            .tagging_target(&region, &input.resource_arn)
+            .map_err(TagResourceError::NotFound)?;
 
         // The resource is held HERE, so its Region's partition already exists and this
         // reach for it mints nothing. The merge, the ceiling on how many tags one

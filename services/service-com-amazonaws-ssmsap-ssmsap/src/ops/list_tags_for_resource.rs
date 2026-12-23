@@ -172,20 +172,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region_state = state.region(&region);
 
         // `ResourceArn` is modelled `@required` with a `@pattern`, so reaching here means
-        // the reference is a well-formed ARN. It still has to NAME something: the
-        // resources this service holds are the registered SAP application and the
-        // resources derived from that registration — its SAP HANA databases and its
-        // components — so an ARN naming none of them is refused rather than answered with
-        // an empty tag set for a resource that does not exist. The error CLASS this route
-        // reports that with is its own ([`crate::scaffolded::NOT_FOUND_CODE`], HTTP 404,
-        // carrying [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]) rather than the modelled
-        // `ResourceNotFoundException` shape name, as the recorded behaviour of the
-        // `/tags/{resourceArn}` routes shows — the three of them answer it alike.
-        if !region_state.holds_resource(&region, &input.resource_arn) {
-            return Err(ListTagsForResourceError::not_found(
-                crate::state::RESOURCE_NOT_FOUND_MESSAGE,
-            ));
-        }
+        // the reference is a well-formed ARN. It still has to NAME something, or the read
+        // would report an empty tag set for a resource that does not exist. Which ARNs the
+        // `/tags/{resourceArn}` routes serve, and the refusal the rest are answered with,
+        // are both [`crate::state::RegionState::tagging_target`]'s — the one place this
+        // service decides that and words it — so the three of them cannot disagree about
+        // either. This handler only lifts what comes back into its own error channel.
+        region_state
+            .tagging_target(&region, &input.resource_arn)
+            .map_err(ListTagsForResourceError::NotFound)?;
 
         // The whole output is the tag set held for that resource, read from the one place
         // every tag of this service is kept (`RegionState::tags_by_arn`, which

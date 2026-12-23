@@ -180,28 +180,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ResourceArn` is modelled `@required` with a `@pattern`, and the keys this call
         // names are read above — which the boundary walk does not do for a `TagKey` — so
-        // reaching here means the request is well formed. The ARN
-        // still has to NAME something: the resources this service holds are the
-        // registered SAP application and the resources derived from that registration —
-        // its SAP HANA databases and its components — so an ARN naming none of them is
-        // refused rather than keys deleted from a resource that does not exist. The error
-        // CLASS this route reports that with is its own
-        // ([`crate::scaffolded::NOT_FOUND_CODE`], HTTP 404, carrying
-        // [`crate::state::RESOURCE_NOT_FOUND_MESSAGE`]) rather than the modelled
-        // `ResourceNotFoundException` shape name, as the recorded behaviour of the
-        // `/tags/{resourceArn}` routes shows — the three of them answer it alike.
-        // Resolved through [`crate::state::RegionState::holds_resource`], the one place
-        // this service decides what an ARN names, so the tagging calls cannot disagree
-        // about it. Reading the Region first mints no partition for one that holds nothing
+        // reaching here means the request is well formed. The ARN still has to NAME
+        // something, or keys would be deleted from a resource that does not exist. Which
+        // ARNs the `/tags/{resourceArn}` routes serve, and the refusal the rest are
+        // answered with, are both [`crate::state::RegionState::tagging_target`]'s — the one
+        // place this service decides that and words it — so the tagging calls cannot
+        // disagree about either. This handler only lifts what comes back into its own error
+        // channel. Reading the Region first mints no partition for one that holds nothing
         // (`region`, not `region_entry`).
-        if !state
+        state
             .region(&region)
-            .holds_resource(&region, &input.resource_arn)
-        {
-            return Err(UntagResourceError::not_found(
-                crate::state::RESOURCE_NOT_FOUND_MESSAGE,
-            ));
-        }
+            .tagging_target(&region, &input.resource_arn)
+            .map_err(UntagResourceError::NotFound)?;
 
         // The resource is held HERE, so its Region's partition already exists and this
         // reach for it mints nothing. Removing only the keys NAMED — and removing nothing

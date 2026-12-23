@@ -2672,6 +2672,38 @@ impl RegionState {
         })
     }
 
+    /// Admit `arn` as the TARGET of an ARN-addressed TAGGING call: `Ok(())` when it names
+    /// a resource this Region holds ([`Self::holds_resource`]), or the not-found refusal
+    /// those routes carry — [`crate::scaffolded::NOT_FOUND_CODE`] at HTTP 404, stating the
+    /// fixed [`RESOURCE_NOT_FOUND_MESSAGE`] — when it names anything else.
+    ///
+    /// The same convention [`Self::permission_target`] holds for the resource-permission
+    /// surface: ONE place decides whether a reference names a resource of this Region AND
+    /// words the refusal, while the error channel stays the handler's — the three calls the
+    /// model binds to `/tags/{resourceArn}` (`ListTagsForResource`, `TagResource`,
+    /// `UntagResource`) each ask HERE and lift what comes back into their own error
+    /// channel. So no one of them can come to resolve an ARN through a different
+    /// predicate, nor to word its refusal differently, nor to report it on a different
+    /// class or status: what resolves for one resolves for all, and what is refused for one
+    /// is refused for all with the same sentence.
+    ///
+    /// Wider than [`Self::permission_target`] on purpose: a tag is held for ANY resource
+    /// this service holds — the registered application and the resources derived from that
+    /// registration alike — so the predicate is the one that answers for all of them,
+    /// rather than the database-only resolution the permission calls are scoped to.
+    pub fn tagging_target(
+        &self,
+        region: &str,
+        arn: &str,
+    ) -> Result<(), crate::scaffolded::NotFoundException> {
+        if self.holds_resource(region, arn) {
+            return Ok(());
+        }
+        Err(crate::scaffolded::NotFoundException::new(
+            RESOURCE_NOT_FOUND_MESSAGE,
+        ))
+    }
+
     /// Admit `arn` as a resource-permission TARGET: `Ok(())` when it names a SAP HANA
     /// DATABASE this Region holds, or the modelled `ValidationException` (HTTP 400,
     /// [`invalid_database_arn`]) when it names anything else.
