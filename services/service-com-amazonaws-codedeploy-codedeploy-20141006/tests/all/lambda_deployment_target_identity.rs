@@ -7,9 +7,9 @@
 //! ON, so it is REPORTED by the function AND that alias — `ListDeploymentTargets`
 //! reports it as `<functionName>:<alias>`, `GetDeploymentTarget` and
 //! `BatchGetDeploymentTargets` answer that id, and the `targetArn` they report is
-//! the alias-qualified function ARN. What NAMES it to a reader is the function
-//! ("the target IDs are the names of Lambda functions"), so the bare function name
-//! and any alias-qualified form of it resolve that one target. Its
+//! the alias-qualified function ARN. That pair is also the SHAPE such an id has
+//! to take, so another alias of the function names another target and the bare
+//! function name names no target at all. Its
 //! `lambdaFunctionInfo` names the function, the alias and the two versions the
 //! AppSpec moves between, with `targetVersionWeight` the SHARE of the production
 //! traffic the target version carries — 1 once the move is complete, and the
@@ -304,13 +304,13 @@ async fn a_lambda_target_is_identified_by_its_function_and_the_alias_traffic_mov
 
         // Only the id the deployment RESOLVED names its target: a Lambda
         // deployment's target is the function AND the alias its traffic moves on,
-        // so the bare function name and another alias of it name no target of this
-        // deployment — the single reader refuses both, and the batch reader, which
-        // answers the targets the deployment holds, carries neither.
+        // so another alias of the same function and another function name no
+        // target of this deployment — the single reader refuses both, and the
+        // batch reader, which answers the targets the deployment holds, carries
+        // neither.
         for named in [
-            row.function.to_string(),
             format!("{}:{}", row.function, "standby"),
-            format!("{}-other", row.function),
+            format!("{}-other:{}", row.function, row.alias),
         ] {
             let (status, body) = emulator
                 .call(

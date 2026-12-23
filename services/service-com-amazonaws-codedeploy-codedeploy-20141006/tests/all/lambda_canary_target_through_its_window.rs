@@ -321,13 +321,12 @@ async fn a_lambda_target_reads_back_while_its_canary_holds_and_after_a_stop() {
             batched["deploymentTargets"][0], target,
             "case {case:?}: expected the batch reader to answer the same target, got {batched:?}"
         );
-        // Only the id the deployment RESOLVED names its target: the bare function
-        // name and another alias of the same function name no target of this
-        // deployment, nor does another function.
+        // Only the id the deployment RESOLVED names its target: another alias of
+        // the same function names another target, and so does another function
+        // under the same alias.
         for named in [
-            row.function.to_string(),
             format!("{}:{}", row.function, "standby"),
-            format!("{}-other", row.function),
+            format!("{}-other:{}", row.function, row.alias),
         ] {
             let (status, body) = emulator
                 .call(

@@ -19,11 +19,12 @@
 //! still counts towards the deployment's outcome.
 //!
 //! A `ServerInstanceLabel` filter selects targets by the ENVIRONMENT they belong
-//! to, which only a blue/green deployment has two of, so against an in-place
-//! deployment it is refused with `InvalidDeploymentInstanceTypeException` ("An
-//! instance type was specified for an in-place deployment. Instance types are
-//! supported for blue/green deployments only") rather than answered with an
-//! empty page; see [`crate::state::INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT`].
+//! to, which only a blue/green deployment OF HOSTS has two of, so a deployment
+//! that has no such property to select on is refused with
+//! `InvalidDeploymentInstanceTypeException` rather than answered with an empty
+//! page — naming the compute platform whose targets are not hosts, or the
+//! in-place style of a deployment of hosts; see
+//! [`crate::state::instance_type_filter_refusal`].
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -260,23 +261,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `TargetLabel`'s Blue and Green, so a deployment whose targets are not
             // hosts at all has no such property to select on, and an in-place
             // deployment of hosts has one environment rather than two. Both are
-            // what `InvalidDeploymentInstanceTypeException` refuses (see
-            // `state::INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT`), rather than the empty
+            // what `InvalidDeploymentInstanceTypeException` refuses, in the words
+            // CodeDeploy refuses each with (`state::instance_type_filter_refusal`,
+            // the gate the instance-shaped lister shares), rather than the empty
             // page that would suggest the deployment has no target of that
             // environment.
-            if filters.iter().any(TargetFilter::selects_on_label)
-                && !(deployment.is_blue_green()
-                    && crate::state::deployment_targets_are_hosts(&deployment.compute_platform))
-            {
-                return Err(
-                    ListDeploymentTargetsErrorModeled::InvalidDeploymentInstanceTypeException(
-                        InvalidDeploymentInstanceTypeException {
-                            message: Some(
-                                crate::state::INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT.to_string(),
-                            ),
-                        },
-                    ),
-                );
+            if filters.iter().any(TargetFilter::selects_on_label) {
+                if let Some(message) = crate::state::instance_type_filter_refusal(deployment) {
+                    return Err(
+                        ListDeploymentTargetsErrorModeled::InvalidDeploymentInstanceTypeException(
+                            InvalidDeploymentInstanceTypeException {
+                                message: Some(message),
+                            },
+                        ),
+                    );
+                }
             }
             let matching: Vec<String> = deployment
                 .targets

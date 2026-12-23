@@ -21,9 +21,11 @@
 //! `InvalidComputePlatformException`; see
 //! [`crate::state::platform_reports_instances`]. An `instanceTypeFilter`
 //! selects instances by the ENVIRONMENT they belong to, which only a blue/green
-//! deployment has two of, so against an in-place deployment it is refused with
-//! `InvalidDeploymentInstanceTypeException`; see
-//! [`crate::state::INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT`].
+//! deployment OF HOSTS has two of, so a deployment with no such property to
+//! select on is refused with `InvalidDeploymentInstanceTypeException` — naming
+//! the compute platform whose targets are not hosts, or the in-place style of a
+//! deployment of hosts; see
+//! [`crate::state::instance_type_filter_refusal`].
 //!
 //! NOTE: an instance this emulator resolves but cannot NAME is not listed — a
 //! Lambda deployment's target is the function its revision's AppSpec names, and
@@ -286,22 +288,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
             // Selecting instances by the environment they belong to only means
-            // anything for a deployment that HAS two environments: that is what
-            // `InvalidDeploymentInstanceTypeException` refuses for an in-place
-            // deployment (see `state::INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT`),
-            // rather than the empty page that would suggest the deployment has
-            // no instance of that environment. The member being PRESENT is what
-            // asks the question, so one listing no value is refused too.
-            if wanted_labels.is_some() && !deployment.is_blue_green() {
-                return Err(
-                    ListDeploymentInstancesErrorModeled::InvalidDeploymentInstanceTypeException(
-                        InvalidDeploymentInstanceTypeException {
-                            message: Some(
-                                crate::state::INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT.to_string(),
-                            ),
-                        },
-                    ),
-                );
+            // anything for a deployment that HAS two environments OF HOSTS: that
+            // is what `InvalidDeploymentInstanceTypeException` refuses, in the
+            // words CodeDeploy refuses each case with
+            // (`state::instance_type_filter_refusal`, the gate the target-shaped
+            // lister shares), rather than the empty page that would suggest the
+            // deployment has no instance of that environment. The member being
+            // PRESENT is what asks the question, so one listing no value is
+            // refused too.
+            if wanted_labels.is_some() {
+                if let Some(message) = crate::state::instance_type_filter_refusal(deployment) {
+                    return Err(
+                        ListDeploymentInstancesErrorModeled::InvalidDeploymentInstanceTypeException(
+                            InvalidDeploymentInstanceTypeException {
+                                message: Some(message),
+                            },
+                        ),
+                    );
+                }
             }
             let matching: Vec<String> = deployment
                 .targets

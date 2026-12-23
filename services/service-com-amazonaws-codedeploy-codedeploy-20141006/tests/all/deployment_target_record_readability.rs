@@ -239,7 +239,10 @@ fn cases() -> Vec<Case<'static>> {
         },
         Case {
             // A Lambda deployment's target is named inside the revision, which
-            // CodeDeploy holds no content of, so no id reaches a record.
+            // CodeDeploy holds no content of, so no id reaches a record. The id
+            // asked for is in the form such a target is reported under — the
+            // function and the alias traffic shifts on — so what it names is all
+            // that is in question.
             case: "a Lambda group, whose target no id names",
             application: "record-lambda-app",
             platform: "Lambda",
@@ -247,10 +250,10 @@ fn cases() -> Vec<Case<'static>> {
             fleet: &[],
             member: None,
             outsiders: &[Asked {
-                target_id: "orderProcessor",
+                target_id: "orderProcessor:live",
                 identifier: Identifier::Derived {
                     service: "lambda",
-                    resource: "function:orderProcessor",
+                    resource: "function:orderProcessor:live",
                 },
             }],
         },

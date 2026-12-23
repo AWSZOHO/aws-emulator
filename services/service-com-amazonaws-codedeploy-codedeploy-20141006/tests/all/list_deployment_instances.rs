@@ -9,8 +9,9 @@
 //! `state::PAGE_SIZE` at a time; a deployment on a compute platform that has no
 //! instances is refused with `InvalidComputePlatformException`, one that has not
 //! started with `DeploymentNotStartedException`, a filter on the environment an
-//! instance belongs to is refused on an in-place deployment with
-//! `InvalidDeploymentInstanceTypeException`, and a filter value outside the
+//! instance belongs to is refused with `InvalidDeploymentInstanceTypeException`
+//! for the compute platform of a deployment whose targets are not hosts and for
+//! the style of an in-place deployment of hosts, and a filter value outside the
 //! model's enum with the error the model gives this operation for it.
 //!
 //! The harness — the router, the `X-Amz-Target` request, the error-code helper
@@ -698,6 +699,100 @@ async fn a_request_that_cannot_be_answered_is_refused_with_its_modelled_error() 
                 .is_some_and(|message| !message.is_empty()),
             "case {case:?}: expected the refusal to carry a message, got {body:?}"
         );
+    }
+}
+
+/// RULE: an `instanceTypeFilter` selects instances by the ENVIRONMENT they
+/// belong to, which only a blue/green deployment OF HOSTS has two of, so a
+/// deployment with no such property to select on is refused with
+/// `InvalidDeploymentInstanceTypeException`, and CodeDeploy words the two ways
+/// that happens apart: a deployment whose targets are not hosts at all is
+/// refused for its COMPUTE PLATFORM, an in-place deployment of hosts for its
+/// STYLE. It is the same gate, and the same sentences, the newer
+/// `ListDeploymentTargets` answers its `ServerInstanceLabel` filter from.
+///
+/// Rows span the platforms this operation serves at all — the Amazon ECS
+/// platform is refused for the platform itself, before any filter is read, which
+/// the refusal table above covers — crossed with the deployment style, and the
+/// filter lists both environments and none.
+#[tokio::test]
+async fn an_environment_filter_is_refused_for_the_platform_or_for_the_style() {
+    let emulator = Emulator::new();
+    register(&emulator, "host-a", &[("Fleet", "deployable")]).await;
+    // (case, the application, its compute platform, the members its group needs,
+    // the sentence the filter is refused with — `None` where the deployment can
+    // be asked it)
+    let cases: &[(&str, &str, &str, Value, Option<&str>)] = &[
+        (
+            "a Lambda deployment",
+            "instance-type-lambda-app",
+            "Lambda",
+            json!({"deploymentStyle": {
+                "deploymentType": "BLUE_GREEN",
+                "deploymentOption": "WITH_TRAFFIC_CONTROL",
+            }}),
+            Some("Instance type filter is not supported for LAMBDA deployment."),
+        ),
+        (
+            "an in-place EC2/on-premises deployment",
+            "instance-type-in-place-app",
+            "Server",
+            fleet_selector(),
+            Some(
+                "An instance type was specified for an in-place deployment. Instance types are \
+                 supported for blue/green deployments only",
+            ),
+        ),
+        (
+            "a blue/green EC2/on-premises deployment",
+            "instance-type-blue-green-app",
+            "Server",
+            blue_green_selector(),
+            None,
+        ),
+    ];
+
+    for (case, application, platform, extras, refusal) in cases {
+        group_with(&emulator, application, platform, extras).await;
+        let deployment_id = deploy(&emulator, application).await;
+        // Started, which is when this operation has instances to report at all;
+        // what the filter is refused for does not depend on its progress.
+        crate::codedeploy_lifecycle::poll_deployment_until(
+            &emulator,
+            &deployment_id,
+            case,
+            crate::codedeploy_lifecycle::GROUP_FREE_DEADLINE,
+            |info| info["startTime"].as_f64().is_some(),
+        )
+        .await;
+
+        for filter in [json!(["Blue"]), json!(["Green"]), json!([])] {
+            let (status, body) = emulator
+                .call(
+                    "ListDeploymentInstances",
+                    json!({"deploymentId": deployment_id, "instanceTypeFilter": filter}),
+                )
+                .await;
+            let Some(expected) = refusal else {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?} filtering on {filter:?}: expected the filter to be answered, \
+                     got {status} {body:?}"
+                );
+                continue;
+            };
+            assert_eq!(
+                (
+                    status,
+                    error_code(&body).as_str(),
+                    body["message"].as_str().unwrap_or_default()
+                ),
+                (400, "InvalidDeploymentInstanceTypeException", *expected),
+                "case {case:?} filtering on {filter:?}: expected a 400 \
+                 InvalidDeploymentInstanceTypeException stating {expected:?}, got {status} \
+                 {body:?}"
+            );
+        }
     }
 }
 

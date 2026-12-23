@@ -17,18 +17,15 @@ use super::*;
 /// (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`):
 /// an EC2/on-premises instance id is a resource name, while an Amazon ECS target
 /// is "pairs of Amazon ECS clusters and services specified using the format
-/// `<clustername>:<servicename>`". A Lambda target is the function the
-/// deployment shifts traffic on, which is named by its function name and, where
-/// the id is QUALIFIED, by the alias the traffic moves on — the form
-/// `<functionName>:<alias>` the alias-qualified function ARN carries — so both
-/// the bare name and the qualified pair are ids a target of that platform is
-/// reported under. A value outside its platform's form names no target of ANY
-/// deployment on that platform, which is what
-/// `InvalidDeploymentTargetIdException` describes — so every operation taking a
-/// `targetId` gates the form here before it looks the target up, keeping "that
-/// is not a target id" and "no target of this deployment has that id" two
-/// different answers, exactly as [`deployment_id_is_well_formed`] does for a
-/// deployment id.
+/// `<clustername>:<servicename>`". A Lambda target is the alias traffic is
+/// shifted ON, which is named by the function and that alias
+/// ([`target_id_pair`]), so a Lambda target id is a pair too. A value
+/// outside its platform's form names no target of ANY deployment on that
+/// platform, which is what `InvalidDeploymentTargetIdException` describes — so
+/// every operation taking a `targetId` gates the form here before it looks the
+/// target up, keeping "that is not a target id" and "no target of this
+/// deployment has that id" two different answers, exactly as
+/// [`deployment_id_is_well_formed`] does for a deployment id.
 pub fn check_deployment_target_id(
     compute_platform: &str,
     target_id: &str,
@@ -36,35 +33,114 @@ pub fn check_deployment_target_id(
     if target_id.trim().is_empty() {
         return Err(NameRefusal::Missing);
     }
-    // The platforms whose targets are named by more than a single resource name:
-    // an Amazon ECS target by a pair, both halves of which name a resource, and
-    // a Lambda target by a function name a qualifier may follow. The remaining
-    // platforms name a single resource, so the resource-name form answers for
-    // them.
-    if compute_platform == "ECS" {
-        let mut parts = target_id.split(':');
-        let (Some(cluster), Some(service), None) = (parts.next(), parts.next(), parts.next())
-        else {
+    // The platforms whose targets are named by a PAIR of resource names
+    // ([`target_id_pair`]): an Amazon ECS target by its cluster and its service,
+    // a Lambda target by its function and the alias traffic moves on. The
+    // remaining platforms name a single resource, so the resource-name form
+    // answers for them.
+    if compute_platform == "ECS" || compute_platform == "Lambda" {
+        let Some((first, second)) = target_id_pair(target_id) else {
             return Err(NameRefusal::Malformed);
         };
-        return if is_resource_name(cluster) && is_resource_name(service) {
-            Ok(())
-        } else {
-            Err(NameRefusal::Malformed)
-        };
-    }
-    if compute_platform == "Lambda" {
-        let mut parts = target_id.split(':');
-        let (Some(function), qualifier, None) = (parts.next(), parts.next(), parts.next()) else {
-            return Err(NameRefusal::Malformed);
-        };
-        return if is_resource_name(function) && qualifier.is_none_or(is_resource_name) {
+        return if is_resource_name(first) && is_resource_name(second) {
             Ok(())
         } else {
             Err(NameRefusal::Malformed)
         };
     }
     check_instance_name(target_id)
+}
+
+/// The two halves a target id names, where the id is in the SHAPE a platform
+/// that identifies its targets by a PAIR reports them under.
+///
+/// Two platforms do: an Amazon ECS target is "pairs of Amazon ECS clusters and
+/// services specified using the format `<clustername>:<servicename>`", and a
+/// Lambda deployment moves traffic on ONE alias of one function, so what it
+/// deploys to is that alias — reported under the function AND the alias,
+/// `<function-name>:<alias-name>`, which is the id the listing hands out and the
+/// readers answer under ([`deployment_target_view`]) and the pair the
+/// alias-qualified function ARN carries. An id that carries only one of the two
+/// halves, or more than two, names no target of such a deployment at all,
+/// whatever that deployment holds. Whether each half is a resource NAME is
+/// decided separately ([`check_deployment_target_id`]), so "that is not an id of
+/// this shape" and "that half is not a name" stay two different answers.
+pub fn target_id_pair(target_id: &str) -> Option<(&str, &str)> {
+    let (first, second) = target_id.split_once(':')?;
+    if first.is_empty() || second.is_empty() || second.contains(':') {
+        return None;
+    }
+    Some((first, second))
+}
+
+/// The sentence `target_id` is refused with where a deployment on
+/// `compute_platform` names its targets by a SHAPE this one is outside, and
+/// `None` where the id has that shape or the platform words no refusal of its
+/// own.
+///
+/// The Lambda platform is the one that does: its target is named by the function
+/// and the alias traffic shifts on ([`target_id_pair`]), and CodeDeploy
+/// states that shape back rather than answering the one format sentence
+/// ([`malformed_target_id_message`]) — the refusal a reader that models
+/// `InvalidInstanceNameException` answers before it looks the target up, so a
+/// client branching on it tells "the id you passed is not of this shape" from
+/// "this target is not part of this deployment". A reader that does not model
+/// that error answers every departure from the form as the format refusal
+/// `check_deployment_target_id` decides.
+pub fn lambda_target_id_shape_refusal(compute_platform: &str, target_id: &str) -> Option<String> {
+    (compute_platform == "Lambda" && target_id_pair(target_id).is_none())
+        .then(|| lambda_target_id_shape_message(target_id))
+}
+
+/// `InvalidInstanceNameException` (HTTP 400): the sentence of
+/// [`lambda_target_id_shape_refusal`] — the id the caller sent, bounded by
+/// [`echoed`], and the shape a Lambda deployment's target id has to take, which
+/// is fixed text.
+pub fn lambda_target_id_shape_message(target_id: &str) -> String {
+    format!(
+        "Invalid id {} for Lambda deployment, valid Id should be in format \
+         <function-name>:<alias-name>",
+        echoed(target_id)
+    )
+}
+
+/// Why a request that selects a deployment's targets by the ENVIRONMENT they
+/// belong to is refused, or `None` where that deployment can be asked it at all.
+///
+/// The property selected on is the `TargetLabel` of Blue or Green — the
+/// `ServerInstanceLabel` filter of `ListDeploymentTargets`, the
+/// `instanceTypeFilter` of the instance-shaped `ListDeploymentInstances` — which
+/// is a property of a HOST in one of the two environments a blue/green
+/// deployment of hosts has. So there are two ways a deployment has no such
+/// property to select on, and CodeDeploy words them apart: a deployment whose
+/// targets are not hosts at all ([`deployment_targets_are_hosts`]) is refused
+/// for its COMPUTE PLATFORM ([`instance_type_filter_unsupported`]), the filter
+/// being one that platform's targets do not carry, while an in-place deployment
+/// of hosts — which has one environment rather than two — is refused for its
+/// STYLE ([`INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT`]). Both are
+/// `InvalidDeploymentInstanceTypeException`, and both are the answer rather than
+/// the empty page that would suggest the deployment simply holds no target of
+/// that environment. The ONE gate both listers go through, so they cannot word
+/// one request two ways.
+pub fn instance_type_filter_refusal(deployment: &Deployment) -> Option<String> {
+    if !deployment_targets_are_hosts(&deployment.compute_platform) {
+        return Some(instance_type_filter_unsupported(&deployment.compute_platform));
+    }
+    (!deployment.is_blue_green()).then(|| INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT.to_string())
+}
+
+/// `InvalidDeploymentInstanceTypeException` (HTTP 400): the sentence a filter on
+/// the environment a target belongs to is refused with where the deployment's
+/// targets are not hosts, naming the compute platform whose targets do not carry
+/// it — the one variable part, stated in upper case as CodeDeploy states a
+/// platform in this sentence. The platform comes from the deployment's own
+/// record, where it is a `ComputePlatform` member, so nothing of the request
+/// stands in the sentence. See [`instance_type_filter_refusal`].
+pub fn instance_type_filter_unsupported(compute_platform: &str) -> String {
+    format!(
+        "Instance type filter is not supported for {} deployment.",
+        compute_platform.to_uppercase()
+    )
 }
 
 /// Whether `value` has the form of a CodeDeploy resource name: at least one

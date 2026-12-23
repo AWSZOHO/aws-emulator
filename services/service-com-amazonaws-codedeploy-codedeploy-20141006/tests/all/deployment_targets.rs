@@ -727,9 +727,12 @@ async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
                 // The function's name lives in the revision's AppSpec, which
                 // CodeDeploy's state holds no content of, so no id reaches
                 // this deployment's one target — and the batch answers the
-                // targets it does hold, which here is none of them.
-                (&["handler"], None, 0),
-                (&["handler", "other"], None, 0),
+                // targets it does hold, which here is none of them. The ids are
+                // in the form a Lambda target is reported under, the function
+                // and the alias traffic shifts on, so what they name is all
+                // that is in question.
+                (&["handler:live"], None, 0),
+                (&["handler:live", "other:live"], None, 0),
             ],
         },
         Case {

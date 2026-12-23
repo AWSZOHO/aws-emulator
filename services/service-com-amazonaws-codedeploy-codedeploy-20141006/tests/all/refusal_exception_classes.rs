@@ -14,10 +14,11 @@
 //!   `InvalidRevisionException`;
 //! * `InvalidDeploymentTargetIdException` is only for a `targetId` outside the
 //!   FORM its deployment's compute platform reports targets under — for a
-//!   Lambda deployment, the function name, optionally qualified by the alias
-//!   traffic shifts on — so a well-formed id the deployment holds no target
+//!   Lambda deployment, the function and the alias traffic shifts on, each a
+//!   resource name — so a well-formed id the deployment holds no target
 //!   under is the lookup miss `DeploymentTargetDoesNotExistException`, which
-//!   names the target by its ARN;
+//!   names the target by its ARN, while an id outside the SHAPE that form takes
+//!   is `InvalidInstanceNameException` stating the shape;
 //! * `ListDeployments` refuses an `externalId` named beside BOTH halves of the
 //!   `applicationName` / `deploymentGroupName` pair as a fault of the input
 //!   (`InvalidInputException`), judged before any resource the request names is
@@ -228,8 +229,10 @@ async fn an_unstated_part_of_a_revision_is_the_required_refusal_and_a_bad_one_is
 /// RULE: a `targetId` inside the FORM its deployment's compute platform reports
 /// targets under is answered for what it NAMES — the deployment holds a target
 /// under it or it does not — and only a value outside that form is refused as
-/// malformed. A Lambda target is reported under its function name, optionally
-/// qualified by the alias traffic shifts on.
+/// malformed: outside the SHAPE the form takes it is the platform's own
+/// shape refusal, and inside the shape with a half that is no resource name it
+/// is the one format refusal. A Lambda target is reported under its function and
+/// the alias traffic shifts on.
 #[tokio::test]
 async fn a_well_formed_target_id_of_no_target_is_the_lookup_refusal_not_the_format_one() {
     let emulator = Emulator::new();
@@ -258,19 +261,16 @@ async fn a_well_formed_target_id_of_no_target_is_the_lookup_refusal_not_the_form
     // (`smithy_query(query="shape",shape="ApplicationName")`: `@length(max:
     // 100)`), and one character past it.
     let at_the_bound = format!("{}:{}", "f".repeat(100), "a".repeat(100));
+    let function_past_the_bound = format!("{too_long}:live");
 
     // Rows differ along the platform the id is read against (so along the form),
-    // along whether the id is qualified, and along HOW an id departs from the
-    // form: a part outside the resource-name character set, a part past the name
-    // bound, an empty part, and one qualifier too many.
+    // along whether the id has the SHAPE that form takes, and along HOW an id
+    // departs from the form: a part outside the resource-name character set, a
+    // part past the name bound, an empty part, and one qualifier too many.
     let cases: &[(&str, &str, &str, &str)] = &[
         (
-            "a Lambda function name no target of this deployment carries",
-            &lambda,
-            "orderProcessor",
-            "DeploymentTargetDoesNotExistException",
-        ),
-        (
+            // The id has the shape a Lambda target is named by, so it is
+            // answered for what it names.
             "a Lambda function name qualified by an alias",
             &lambda,
             "orderProcessor:live",
@@ -289,6 +289,40 @@ async fn a_well_formed_target_id_of_no_target_is_the_lookup_refusal_not_the_form
             "DeploymentTargetDoesNotExistException",
         ),
         (
+            // Outside the SHAPE: a Lambda target is the alias traffic moves on,
+            // which a bare function name does not name.
+            "a Lambda function name carrying no alias",
+            &lambda,
+            "orderProcessor",
+            "InvalidInstanceNameException",
+        ),
+        (
+            "a Lambda id qualified twice",
+            &lambda,
+            "orderProcessor:live:1",
+            "InvalidInstanceNameException",
+        ),
+        (
+            "a Lambda id naming no function",
+            &lambda,
+            ":live",
+            "InvalidInstanceNameException",
+        ),
+        (
+            "a Lambda id whose alias is empty",
+            &lambda,
+            "orderProcessor:",
+            "InvalidInstanceNameException",
+        ),
+        (
+            "a Lambda function name one character past the name bound, carrying no alias",
+            &lambda,
+            &too_long,
+            "InvalidInstanceNameException",
+        ),
+        (
+            // Inside the shape, with a half that is no resource name: the one
+            // format refusal, not the shape one.
             "a Lambda function name carrying a character no resource name has",
             &lambda,
             "order processor:live",
@@ -301,27 +335,9 @@ async fn a_well_formed_target_id_of_no_target_is_the_lookup_refusal_not_the_form
             "InvalidDeploymentTargetIdException",
         ),
         (
-            "a Lambda id qualified twice",
+            "a Lambda function one character past the name bound, qualified by an alias",
             &lambda,
-            "orderProcessor:live:1",
-            "InvalidDeploymentTargetIdException",
-        ),
-        (
-            "a Lambda id naming no function",
-            &lambda,
-            ":live",
-            "InvalidDeploymentTargetIdException",
-        ),
-        (
-            "a Lambda id whose qualifier is empty",
-            &lambda,
-            "orderProcessor:",
-            "InvalidDeploymentTargetIdException",
-        ),
-        (
-            "a Lambda function name one character past the name bound",
-            &lambda,
-            &too_long,
+            &function_past_the_bound,
             "InvalidDeploymentTargetIdException",
         ),
         (
@@ -370,17 +386,19 @@ async fn a_well_formed_target_id_of_no_target_is_the_lookup_refusal_not_the_form
 
         // The batch reader answers the targets the deployment holds under the ids
         // it was given: a value outside the platform's FORM names no target
-        // anywhere, so it is refused as malformed there too, while an id that is
-        // simply no target of this deployment is left out of the answer — except
+        // anywhere, so it is refused as malformed there too — with the one format
+        // refusal THAT reader models, `InvalidInstanceNameException` being an
+        // error only the single-target reader declares — while an id that is
+        // simply no target of this deployment is left out of the answer, except
         // where it names a HOST, which that reader resolves for itself.
         let batch = json!({"deploymentId": deployment, "targetIds": [target_id]});
-        if *expected_code == "InvalidDeploymentTargetIdException" {
+        if *expected_code != "DeploymentTargetDoesNotExistException" {
             let (code, message) =
                 refused(&emulator, case, "BatchGetDeploymentTargets", batch).await;
             assert_eq!(
-                code, *expected_code,
-                "case {case:?} on BatchGetDeploymentTargets: expected {expected_code}, got {code} \
-                 with {message:?}"
+                code, "InvalidDeploymentTargetIdException",
+                "case {case:?} on BatchGetDeploymentTargets: expected the format refusal that \
+                 reader models, got {code} with {message:?}"
             );
         } else if *deployment == server {
             // `host-z` is a host nothing registered, which is what the batch

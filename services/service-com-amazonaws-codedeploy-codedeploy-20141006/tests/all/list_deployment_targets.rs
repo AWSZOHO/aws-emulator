@@ -7,8 +7,9 @@
 //! — in resolution order, narrowed by the `targetFilters` the request names, one
 //! page of `state::PAGE_SIZE` at a time; a deployment that has not started is
 //! refused with `DeploymentNotStartedException`, a filter on the environment a
-//! target belongs to is refused on an in-place deployment with
-//! `InvalidDeploymentInstanceTypeException`, and a filter naming a property or a
+//! target belongs to is refused with `InvalidDeploymentInstanceTypeException` —
+//! for the compute platform of a deployment whose targets are not hosts, for the
+//! style of an in-place deployment of hosts — and a filter naming a property or a
 //! value no target has is refused with the error the model gives this operation
 //! for it.
 //!
@@ -870,21 +871,39 @@ async fn a_request_that_cannot_be_answered_is_refused_with_its_modelled_error() 
 
 /// RULE: the environment a target belongs to is a property of a HOST — the filter
 /// is `ServerInstanceLabel` over `TargetLabel`'s Blue and Green — so a deployment
-/// whose targets are not hosts has no such property to select on, and a filter on it
-/// is refused with the same modelled `InvalidDeploymentInstanceTypeException` an
-/// in-place deployment of hosts earns, rather than answered with an empty page.
+/// with no such property to select on is refused with the modelled
+/// `InvalidDeploymentInstanceTypeException` rather than answered with an empty
+/// page, and CodeDeploy words the two ways that happens apart: a deployment whose
+/// targets are not hosts at all is refused for its COMPUTE PLATFORM, an in-place
+/// deployment of hosts for its STYLE.
 ///
-/// Rows differ along the compute platform the deployment runs on — the two whose
-/// targets are not hosts (`smithy_query(query="shape",shape="ComputePlatform")`:
-/// Server | Lambda | ECS), both of which this emulator deploys by the blue/green
-/// style, so the refusal cannot be coming from the style alone — and along what the
-/// filter lists.
+/// Rows differ along the compute platform the deployment runs on
+/// (`smithy_query(query="shape",shape="ComputePlatform")`: Server | Lambda | ECS)
+/// and along its deployment style, so they span the whole partition: the two
+/// platforms whose targets are not hosts — both of which this emulator deploys by
+/// the blue/green style, so the refusal cannot be coming from the style alone —
+/// an in-place deployment of hosts, and the one combination the filter is SERVED
+/// for; and along what the filter lists.
 #[tokio::test]
 async fn an_environment_filter_on_a_deployment_without_hosts_is_refused() {
     let emulator = Emulator::new();
+    register(&emulator, "host-a", &[("Fleet", "deployable")]).await;
+    let fleet = json!({
+        "onPremisesInstanceTagFilters": [
+            {"Key": "Fleet", "Value": "deployable", "Type": "KEY_AND_VALUE"},
+        ]
+    });
+    let mut in_place = fleet.clone();
+    in_place["deploymentStyle"] =
+        json!({"deploymentType": "IN_PLACE", "deploymentOption": "WITHOUT_TRAFFIC_CONTROL"});
+    let mut blue_green = fleet.clone();
+    blue_green["deploymentStyle"] =
+        json!({"deploymentType": "BLUE_GREEN", "deploymentOption": "WITH_TRAFFIC_CONTROL"});
+
     // (case, the application, its compute platform, the members its group needs
-    // beyond the ones that platform always carries)
-    let platforms: &[(&str, &str, &str, Value)] = &[
+    // beyond the ones that platform always carries, the sentence the filter is
+    // refused with — `None` where the deployment can be asked it)
+    let platforms: &[(&str, &str, &str, Value, Option<&str>)] = &[
         (
             "a Lambda deployment",
             "label-lambda-app",
@@ -893,16 +912,35 @@ async fn an_environment_filter_on_a_deployment_without_hosts_is_refused() {
                 "deploymentType": "BLUE_GREEN",
                 "deploymentOption": "WITH_TRAFFIC_CONTROL",
             }}),
+            Some("Instance type filter is not supported for LAMBDA deployment."),
         ),
         (
             "an Amazon ECS deployment",
             "label-ecs-app",
             "ECS",
             json!({"ecsServices": [{"clusterName": "prod", "serviceName": "web"}]}),
+            Some("Instance type filter is not supported for ECS deployment."),
+        ),
+        (
+            "an in-place EC2/on-premises deployment",
+            "label-in-place-app",
+            "Server",
+            in_place,
+            Some(
+                "An instance type was specified for an in-place deployment. Instance types are \
+                 supported for blue/green deployments only",
+            ),
+        ),
+        (
+            "a blue/green EC2/on-premises deployment",
+            "label-blue-green-app",
+            "Server",
+            blue_green,
+            None,
         ),
     ];
 
-    for (case, application, platform, extras) in platforms {
+    for (case, application, platform, extras, refusal) in platforms {
         group_with(&emulator, application, platform, extras).await;
         let deployment_id = deploy(&emulator, application).await;
         // Started, which is when this operation has targets to report at all — a
@@ -917,18 +955,23 @@ async fn an_environment_filter_on_a_deployment_without_hosts_is_refused() {
         )
         .await;
 
-        // The deployment IS a blue/green one — that is the style both platforms
-        // deploy by — so what refuses the filter is the kind of target, not the
-        // style.
+        // The deployment's STYLE is reported back, so a refusal worded for the
+        // compute platform is not one the style could explain: the two
+        // platforms whose targets are not hosts deploy blue/green here.
         let style = emulator
             .ok("GetDeployment", json!({"deploymentId": deployment_id}))
             .await["deploymentInfo"]["deploymentStyle"]["deploymentType"]
             .as_str()
             .unwrap_or_default()
             .to_string();
+        let expected_style = if *platform == "Server" && refusal.is_some() {
+            "IN_PLACE"
+        } else {
+            "BLUE_GREEN"
+        };
         assert_eq!(
-            style, "BLUE_GREEN",
-            "case {case:?}: expected the deployment to be a blue/green one, got {style:?}"
+            style, expected_style,
+            "case {case:?}: expected the deployment to run as {expected_style}, got {style:?}"
         );
 
         for filter in [json!(["Blue"]), json!(["Green"]), json!([])] {
@@ -941,11 +984,24 @@ async fn an_environment_filter_on_a_deployment_without_hosts_is_refused() {
                     }),
                 )
                 .await;
+            let Some(expected) = refusal else {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?} filtering on {filter:?}: expected the filter to be answered, \
+                     got {status} {body:?}"
+                );
+                continue;
+            };
             assert_eq!(
-                (status, error_code(&body).as_str()),
-                (400, "InvalidDeploymentInstanceTypeException"),
+                (
+                    status,
+                    error_code(&body).as_str(),
+                    body["message"].as_str().unwrap_or_default()
+                ),
+                (400, "InvalidDeploymentInstanceTypeException", *expected),
                 "case {case:?} filtering on {filter:?}: expected a 400 \
-                 InvalidDeploymentInstanceTypeException, got {status} {body:?}"
+                 InvalidDeploymentInstanceTypeException stating {expected:?}, got {status} \
+                 {body:?}"
             );
         }
         // A filter on a property its targets DO have is answered as before.

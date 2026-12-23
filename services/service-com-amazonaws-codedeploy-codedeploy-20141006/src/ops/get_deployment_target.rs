@@ -17,7 +17,12 @@
 //! of its compute platform is reported under is
 //! `InvalidDeploymentTargetIdException` (see
 //! [`crate::state::check_deployment_target_id`]) — the refusal BOTH readers
-//! model, so the two cannot disagree about a value neither can look up.
+//! model, so the two cannot disagree about a value neither can look up. Where
+//! the platform words a refusal of its own for the SHAPE of the id — a Lambda
+//! deployment's target is the function and the alias traffic shifts on, so an id
+//! that is not that pair is `InvalidInstanceNameException` stating the shape
+//! ([`crate::state::lambda_target_id_shape_refusal`]) — that is answered first,
+//! this being the reader that models it.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -219,6 +224,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             };
+            // The SHAPE a target id takes is its compute platform's, and the
+            // platform CodeDeploy words a refusal of its own for is answered
+            // with THAT refusal first: a Lambda deployment's target is the
+            // function and the alias traffic shifts on, so an id that is not
+            // that pair is refused as a name in an invalid format
+            // (`InvalidInstanceNameException`, which this reader models), with
+            // the shape stated back. A client branching on it tells "the id you
+            // passed is not of this shape" from "this target is not part of this
+            // deployment", instead of being told its target is absent.
+            if let Some(message) = crate::state::lambda_target_id_shape_refusal(
+                &deployment.compute_platform,
+                &target_id,
+            ) {
+                return Err(GetDeploymentTargetErrorModeled::InvalidInstanceNameException(
+                    InvalidInstanceNameException {
+                        message: Some(message),
+                    },
+                ));
+            }
             if crate::state::check_deployment_target_id(&deployment.compute_platform, &target_id)
                 .is_err()
             {

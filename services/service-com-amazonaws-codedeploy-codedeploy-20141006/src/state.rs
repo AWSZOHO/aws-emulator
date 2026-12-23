@@ -701,11 +701,13 @@ pub fn invalid_instance_label(value: &str) -> String {
 /// ("Valid values include 'Blue' for an original environment and 'Green' for a
 /// replacement environment") — and only a blue/green deployment OF INSTANCES has
 /// two such environments to tell apart. So a request that selects targets by
-/// instance type against an in-place deployment, or against a deployment whose
-/// targets are not instances at all ([`deployment_targets_are_hosts`]), is refused
-/// with this rather than answered with the empty page that would suggest the
-/// deployment simply has no such target. One sentence for the whole class, as the
-/// shape states it.
+/// instance type against an in-place deployment of instances is refused with
+/// this rather than answered with the empty page that would suggest the
+/// deployment simply has no such target: one sentence for the whole class, as
+/// the shape states it. A deployment whose targets are not instances at all
+/// ([`deployment_targets_are_hosts`]) has no environments for another reason,
+/// which CodeDeploy words as its platform ([`instance_type_filter_unsupported`]);
+/// [`instance_type_filter_refusal`] is the gate that tells the two apart.
 pub const INSTANCE_TYPE_ON_IN_PLACE_DEPLOYMENT: &str =
     "An instance type was specified for an in-place deployment. Instance types are supported \
      for blue/green deployments only";

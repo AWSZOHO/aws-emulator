@@ -228,26 +228,28 @@ async fn a_target_refusal_identifies_the_target_by_its_arn() {
         Case {
             // A Lambda deployment's one target is named inside the revision,
             // which CodeDeploy holds no content of, so every id asked for is a
-            // target this deployment does not hold.
-            case: "a Lambda function name, which no id of this deployment reaches",
-            deployment: &lambda,
-            target_id: "orderProcessor",
-            expected: Identifier::Derived {
-                service: "lambda",
-                resource: "function:orderProcessor",
-            },
-            also_batched: false,
-        },
-        Case {
-            // The id form a Lambda target is reported under also QUALIFIES the
-            // function by the alias traffic shifts on, so the ARN that id
-            // resolves to is the alias-qualified function ARN.
+            // target this deployment does not hold. The id form such a target is
+            // reported under QUALIFIES the function by the alias traffic shifts
+            // on, so the ARN that id resolves to is the alias-qualified function
+            // ARN — and an id outside that form is refused for its shape rather
+            // than for the target it names, which is this suite's sibling
+            // `refusal_exception_classes`.
             case: "a Lambda function name qualified by an alias",
             deployment: &lambda,
             target_id: "orderProcessor:live",
             expected: Identifier::Derived {
                 service: "lambda",
                 resource: "function:orderProcessor:live",
+            },
+            also_batched: false,
+        },
+        Case {
+            case: "another Lambda function, qualified by another alias",
+            deployment: &lambda,
+            target_id: "paymentsWorker:blue",
+            expected: Identifier::Derived {
+                service: "lambda",
+                resource: "function:paymentsWorker:blue",
             },
             also_batched: false,
         },
