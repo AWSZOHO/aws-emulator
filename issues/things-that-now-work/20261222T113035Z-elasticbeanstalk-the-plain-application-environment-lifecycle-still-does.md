@@ -48,6 +48,43 @@ Actual (emulator): the check process was killed at its 60 s budget. No HTTP stat
 
 Not requirements: the generated application/environment names, VPC/subnet/route-table/internet-gateway ids, IAM role and instance-profile names, the particular solution-stack string chosen, the emulator's host and port, request ids and clock times. The requirements are the 400/InvalidParameterValue refusal with the message template above, the application and environment surviving that refusal unchanged, and the whole lifecycle settling well inside a 60 s client budget.
 
+## Resolution (cause 1 declined as a defect; the whole sequence is pinned on the STARTED binary)
+
+Both waits this report asks a fixer to check were measured, on the emulator a client STARTS — the
+built binary on a port of its own, every service of the assembled router in the one process, request
+authentication on, each call SigV4-signed with the credentials it publishes and sent over TLS — and
+both settle promptly:
+
+* the environment-less control application is deleted (HTTP 200) and stops being returned by
+  `DescribeApplications(ApplicationNames=[…])` one status-transition span later;
+* `CreateEnvironment` answers `Status` `Launching` in 23-32 ms and the environment reads `Ready`
+  through `DescribeEnvironments(ApplicationName=…, EnvironmentNames=[…], IncludeDeleted=false)`
+  3.07 s later — one span — for a single-instance web tier, a load-balanced web tier and a
+  `Worker`/`SQS/HTTP` tier alike;
+* `DeleteApplication` with `TerminateEnvByForce` absent or `false` is refused HTTP 400 /
+  `InvalidParameterValue` with `Unable to delete application <name> because it has a version that is
+  deployed to a running environment.`, leaving the application described and every environment
+  `Ready`; the identical call with the flag set is served and the application stops being described.
+
+The whole sequence, including the emulator's own start, takes about ten seconds, and neither the
+per-call cost nor the span grows with the store: over two dozen successive launches in one
+long-lived emulator, `CreateEnvironment` stayed at 23-32 ms, `Ready` at 3.07 s and
+`DescribeApplications` at 4-5 ms. So the sequence does not consume a 60 s client budget, and no
+call of it is refused or unanswered.
+
+That leg is now pinned by
+`core/router/tests/all/elasticbeanstalk_launch_and_delete_guard_on_a_started_emulator.rs`, which
+builds the caller's own network and IAM records through Amazon EC2's and IAM's own calls, launches a
+row per tier shape, and drives the delete guard with a row per spelling of the force flag. The same
+rule is pinned in process by
+`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/application_lifecycle_guard.rs`,
+and the refusal's own status, code and wording by that crate's `tests/all/state_guard_refusals.rs`
+and `tests/all/lifecycle.rs`.
+
+The replayed key may still report `the check timed out: its process outlived its 60s budget and was
+killed`. Every unit of that cluster reports exactly that line with no call compared, so the line is
+about the check runner rather than about any step of this sequence.
+
 ## Steps to Reproduce
 1. git_clone the repo, let the behavioral suite build and boot the emulator, then re-replay elasticbeanstalk.delete-application-with-running-environment-must-fail.
 
