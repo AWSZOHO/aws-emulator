@@ -852,8 +852,19 @@ async fn an_event_data_store_statement_outside_the_documented_rules_is_refused()
             "InvalidParameterException",
         ),
         (
+            // Not readable as an event data store identifier at all, so it is refused as
+            // the PARAMETER it came in rather than as an ARN naming no store.
             "an identifier that is neither an ARN nor an id",
             json!("arn:aws:s3:::not-a-store"),
+            json!(DESTINATION_ID),
+            enabling.clone(),
+            "InvalidParameterException",
+        ),
+        (
+            // A CloudTrail event data store ARN whose resource id is not one this
+            // service mints names no store and is not a valid ARN either.
+            "a store ARN whose resource id is not an id this service mints",
+            json!(event_data_store_arn(HOME_REGION, "not-a-store-id")),
             json!(DESTINATION_ID),
             enabling.clone(),
             "CloudTrailARNInvalidException",
@@ -962,4 +973,88 @@ async fn reading_insight_selectors_changes_nothing() {
         (before, stores_before),
         "case after every read: expected the registries to be untouched"
     );
+}
+
+/// RULE: an event data store identifier this operation cannot resolve is refused by the
+/// class it falls in, not by the modelled `@length` / `@pattern` of the member it came in:
+/// a value readable as neither an ARN nor the id suffix of one is the PARAMETER refusal
+/// ("The event data store ARN <value> format is not valid."), an ARN naming no store whose
+/// resource id this service could never have minted is an ARN that is not valid ("The ARN
+/// <value> is invalid.", `CloudTrailARNInvalidException`), and a readable identifier naming
+/// no store is reported absent ("The event data store <arn> was not found.").
+///
+/// And the SOURCE is resolved before the destination: the store the call configures is the
+/// subject of the request, so a call naming a source that does not exist is refused about
+/// that source whatever the destination says.
+///
+/// The rows differ in WHICH member carries the unresolvable identifier, in the identifier's
+/// form (a bare value, an ARN, an ARN of this service's stores), in its length (inside and
+/// below the modelled minimum) and in the characters it is written in.
+#[tokio::test]
+async fn a_store_identifier_that_resolves_to_no_store_is_refused_by_its_class() {
+    let absent_id = "33333333-3333-4333-8333-333333333333";
+    let absent_arn = event_data_store_arn(HOME_REGION, absent_id);
+    let unminted_arn = event_data_store_arn(HOME_REGION, "not-a-store-id");
+    let out_of_pattern_arn = format!("{}#", event_data_store_arn(HOME_REGION, absent_id));
+
+    // (case, EventDataStore, InsightsDestination, the error code, the message)
+    let rows: Vec<(&str, String, String, &str, String)> = vec![
+        (
+            "a destination below the modelled minimum length, with an absent source",
+            absent_arn.clone(),
+            "qq".to_string(),
+            "InvalidParameterException",
+            format!("The event data store {absent_arn} was not found."),
+        ),
+        (
+            "a destination below the modelled minimum length, with a source that exists",
+            SOURCE_ID.to_string(),
+            "qq".to_string(),
+            "InvalidParameterException",
+            "The event data store ARN qq format is not valid.".to_string(),
+        ),
+        (
+            "a destination naming no store",
+            SOURCE_ID.to_string(),
+            absent_id.to_string(),
+            "InvalidParameterException",
+            format!("The event data store {absent_arn} was not found."),
+        ),
+        (
+            "a source ARN whose resource id is not one this service mints",
+            unminted_arn.clone(),
+            DESTINATION_ID.to_string(),
+            "CloudTrailARNInvalidException",
+            format!("The ARN {unminted_arn} is invalid."),
+        ),
+        (
+            "a destination ARN carrying a character the modelled pattern does not admit",
+            SOURCE_ID.to_string(),
+            out_of_pattern_arn.clone(),
+            "CloudTrailARNInvalidException",
+            format!("The ARN {out_of_pattern_arn} is invalid."),
+        ),
+    ];
+
+    for (case, source, destination, code, message) in rows {
+        let emulator = Emulator::new();
+        seed_lake_pair(&emulator, HOME_REGION);
+        let reply = emulator
+            .call(
+                "PutInsightSelectors",
+                &json!({
+                    "EventDataStore": source,
+                    "InsightsDestination": destination,
+                    "InsightSelectors": statement(&[INSIGHT_TYPE_VALUES[0]], None),
+                }),
+            )
+            .await;
+        reply.expect_error(case, 400, code);
+        assert_eq!(
+            reply.message(),
+            message,
+            "case {case}: expected {message:?}, got {:?}",
+            reply.message()
+        );
+    }
 }

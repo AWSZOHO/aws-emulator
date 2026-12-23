@@ -725,12 +725,22 @@ fn locate_trail<'store>(
 /// Insights events it generates to the store `destination` names.
 ///
 /// Both stores are resolved the way every event data store operation resolves one: an
-/// ARN or the bare id suffix of one, reachable only from the Region it lives in. This
-/// operation's model declares neither `EventDataStoreARNInvalidException` nor
-/// `EventDataStoreNotFoundException`, so an unreadable identifier is the modelled
-/// `CloudTrailARNInvalidException` — whose doc gives the event data store ARN format —
-/// and a readable one naming no store is `InvalidParameterException` ("The request
-/// includes a parameter that is not valid"), named after the parameter that carried it.
+/// ARN or the bare id suffix of one, reachable only from the Region it lives in. Both ways
+/// of failing to name a store are this operation's own `InvalidParameterException` ("The
+/// request includes a parameter that is not valid"), the class its recorded refusals carry:
+/// an identifier the service cannot read is refused on its FORM, quoting the parameter as
+/// the request wrote it ([`crate::state::event_data_store_arn_format_message`]), and a
+/// readable one naming no store is reported absent
+/// ([`crate::state::event_data_store_not_found_message`]). An ARN carrying a resource id
+/// this service never minted is neither: it is an ARN that is not valid
+/// ([`crate::state::arn_not_valid_message`]), in the `CloudTrailARNInvalidException` this
+/// operation declares for one — the same reading `GetInsightSelectors` makes of the member
+/// the two share.
+///
+/// The SOURCE is resolved before the destination is even read: the store the call
+/// configures is the subject of the request, so a call naming a source that does not exist
+/// is refused about that source whatever the destination says — which is what the recorded
+/// answer to a request pairing an absent source with an unreadable destination carries.
 fn configure_event_data_store(
     store: &mut crate::state::ComAmazonawsCloudtrailCloudtrail20131101State,
     source: &str,
@@ -739,19 +749,29 @@ fn configure_event_data_store(
     selectors: Vec<InsightSelector>,
     now: ::std::time::SystemTime,
 ) -> Result<PutInsightSelectorsOutput, PutInsightSelectorsError> {
-    let source_id = read_store_identifier(source, region)?;
-    let destination_id = read_store_identifier(destination, region)?;
+    let source_id = read_store_identifier(source)?;
+    let source_arn = source_id.arn(region);
+    if store.addressed_event_data_store(&source_id, region).is_none() {
+        return Err(unreachable_store(&source_id, source, &source_arn));
+    }
 
-    let destination_record = store
-        .addressed_event_data_store(&destination_id, region)
-        .ok_or_else(|| unknown_store("InsightsDestination", &destination_id.arn(region)))?;
+    let destination_id = read_store_identifier(destination)?;
+    let destination_arn_addressed = destination_id.arn(region);
+    let Some(destination_record) = store.addressed_event_data_store(&destination_id, region)
+    else {
+        return Err(unreachable_store(
+            &destination_id,
+            destination,
+            &destination_arn_addressed,
+        ));
+    };
     let destination_arn = destination_record.arn();
     let destination_logs_insights =
         destination_record.logs_event_category(crate::state::INSIGHT_EVENT_CATEGORY);
 
     let source_record = store
         .addressed_event_data_store_mut(&source_id, region, now)
-        .ok_or_else(|| unknown_store("EventDataStore", &source_id.arn(region)))?;
+        .ok_or_else(|| unreachable_store(&source_id, source, &source_arn))?;
 
     // "To enable Insights on an event data store, the destination event data store
     // specified by the InsightsDestination parameter must log Insights events and the
@@ -795,28 +815,44 @@ fn configure_event_data_store(
 }
 
 /// Read an event data store identifier — an ARN or the bare id suffix of one — refusing
-/// one that is neither. See [`configure_event_data_store`] for why the refusal is
-/// `CloudTrailARNInvalidException`.
+/// one that is neither. See [`configure_event_data_store`] for the classes and the error
+/// each is stated in.
 fn read_store_identifier(
     identifier: &str,
-    region: &str,
 ) -> Result<crate::state::EventDataStoreIdentifier, PutInsightSelectorsError> {
-    crate::state::parse_event_data_store_identifier(identifier).map_err(|rejection| {
-        PutInsightSelectorsErrorModeled::CloudTrailARNInvalidException(
-            CloudTrailARNInvalidException {
-                message: Some(rejection.message(region)),
+    crate::state::parse_event_data_store_identifier(identifier).map_err(|_| {
+        PutInsightSelectorsError::from(PutInsightSelectorsErrorModeled::InvalidParameterException(
+            InvalidParameterException {
+                message: Some(crate::state::event_data_store_arn_format_message(identifier)),
             },
-        )
-        .into()
+        ))
     })
 }
 
-/// Refuse a readable event data store identifier that names no store in the Region it
-/// addresses, naming the parameter it came in and the ARN it addressed.
-fn unknown_store(parameter: &str, arn: &str) -> PutInsightSelectorsError {
+/// Refuse a readable event data store identifier the registry does not answer for.
+///
+/// An ARN that names no store AND carries a resource id this service could never have
+/// minted is an ARN that is not valid ([`crate::state::arn_not_valid_message`], in the
+/// `CloudTrailARNInvalidException` this operation declares for one); any other identifier
+/// names a store that is absent, which is reported of the ARN it addressed. The form is
+/// read only once the registry has answered, so an identifier naming a store that EXISTS is
+/// served whatever its id looks like.
+fn unreachable_store(
+    parsed: &crate::state::EventDataStoreIdentifier,
+    identifier: &str,
+    addressed_arn: &str,
+) -> PutInsightSelectorsError {
+    if !crate::state::is_event_data_store_id(&parsed.id) {
+        return PutInsightSelectorsErrorModeled::CloudTrailARNInvalidException(
+            CloudTrailARNInvalidException {
+                message: Some(crate::state::arn_not_valid_message(identifier)),
+            },
+        )
+        .into();
+    }
     PutInsightSelectorsErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(format!(
-            "{parameter} {arn} does not name an event data store."
+        message: Some(crate::state::event_data_store_not_found_message(
+            addressed_arn,
         )),
     })
     .into()

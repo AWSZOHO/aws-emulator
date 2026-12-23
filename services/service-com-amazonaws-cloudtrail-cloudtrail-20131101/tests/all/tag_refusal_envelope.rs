@@ -2,16 +2,18 @@
 
 //! The ENVELOPE a tag refusal leaves in, end to end over the wire.
 //!
-//! RULE: a tag key or value outside the `@length` its modelled type declares is
-//! refused — before the operation runs — as the modelled
-//! `InvalidTagParameterException` (HTTP 400), rendered from that SHAPE, so the prose
-//! arrives in the `Message` member every CloudTrail error shape carries and in no
-//! other key; the sentence names the part of the tag (`key` / `value`) and the bound
-//! it broke, and the refused request writes nothing.
+//! RULE: a tag outside what the model admits for it — a key or value outside the
+//! `@length` its modelled type declares, including the BLANK one its minimum excludes,
+//! and a list past the maximum `TagsList` declares — is refused, before the operation
+//! runs, as the modelled `InvalidTagParameterException` (HTTP 400), rendered from that
+//! SHAPE, so the prose arrives in the `Message` member every CloudTrail error shape
+//! carries and in no other key; the sentence states the class the tag broke — the part of
+//! the tag (`key` / `value`) and its bound, that part being blank, or the resource
+//! carrying more tags than it may — and the refused request writes nothing.
 //!
 //! The rule is the TAG's, not one operation's, so every row runs against every
 //! operation whose input carries a tag list, and the rows differ in which part of the
-//! tag breaks its bound, by how far, how many tags the request carries and which
+//! tag breaks which rule, by how far, how many tags the request carries and which
 //! position in the list the offending tag sits at.
 //!
 //! Why this is asserted on the body KEY and not only on the code: the framework's
@@ -217,6 +219,88 @@ async fn an_over_long_tag_is_refused_in_the_modelled_envelope() {
         "expected the refused calls to leave the seeded tag set, got {held:?}"
     );
 }
+
+/// RULE: a BLANK tag part and a tag LIST past the modelled `TagsList` maximum leave in the
+/// same modelled envelope as an over-long tag: `InvalidTagParameterException` (HTTP 400)
+/// rendered from that SHAPE, so the prose arrives in `Message` and in no other key.
+///
+/// The rows differ in WHICH class the request broke — a key that is blank, a value that is
+/// blank, and one tag too many — and each runs against every operation whose input carries
+/// a tag list.
+#[tokio::test]
+async fn a_blank_tag_and_a_list_past_its_maximum_leave_in_the_modelled_envelope() {
+    let emulator = Emulator::new();
+    let resource_id = emulator
+        .call(
+            "CreateTrail",
+            &json!({
+                "Name": "tag-class-trail",
+                "S3BucketName": "an-emulator-bucket",
+                "TagsList": [tag("seeded", "1")],
+            }),
+        )
+        .await
+        .expect_ok("the trail the rows tag")
+        .get("TrailARN")
+        .and_then(Value::as_str)
+        .expect("the create reports the trail ARN")
+        .to_string();
+
+    // One tag past the modelled maximum, which is the class refused of the RESOURCE.
+    let too_many: Vec<Value> = (0..=TAGS_LIST_MAX_LEN)
+        .map(|position| tag(&format!("k{position}"), "v"))
+        .collect();
+
+    // (case, the tag list the request carries, the refusal the service states)
+    let rows: Vec<(&str, Vec<Value>, String)> = vec![
+        (
+            "a blank key",
+            vec![tag("", "v")],
+            "Tag key cannot be blank.".to_string(),
+        ),
+        (
+            "a blank value",
+            vec![tag("k", "")],
+            "Tag value cannot be blank.".to_string(),
+        ),
+        (
+            "a blank key on the third tag of a longer list",
+            vec![tag("a", "1"), tag("b", "2"), tag("", "v")],
+            "Tag key cannot be blank.".to_string(),
+        ),
+        (
+            "one tag past the modelled list maximum",
+            too_many,
+            "You cannot have more tags on this resource.".to_string(),
+        ),
+    ];
+
+    for (index, (case, tags, message)) in rows.iter().enumerate() {
+        for (operation, member) in TAG_CARRYING_OPERATIONS {
+            let suffix = format!("class-{operation}-{index}");
+            let reply = emulator
+                .call_in(
+                    operation,
+                    HOME_REGION,
+                    &request(operation, member, &resource_id, &suffix, tags),
+                )
+                .await;
+            expect_modelled_tag_refusal(&reply, &format!("{operation}: {case}"), message);
+        }
+    }
+
+    // A refused request is not a partial one: the trail's tag set is the seeded one.
+    let held = tags_of(&emulator, "after every refused call", &resource_id).await;
+    assert_eq!(
+        held,
+        json!([tag("seeded", "1")]),
+        "expected the refused calls to leave the seeded tag set, got {held:?}"
+    );
+}
+
+/// `TagsList`'s modelled length maximum, from
+/// `smithy_query(query="shape", shape="TagsList")`: `len 0..200`.
+const TAGS_LIST_MAX_LEN: usize = 200;
 
 /// RULE (the other side of it): a tag INSIDE its modelled length is not a tag
 /// refusal — the layer that states the refusal hands the request on to the operation,

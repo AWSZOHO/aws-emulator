@@ -272,6 +272,24 @@ pub fn empty_selector_message(field: &str) -> String {
     format!("One or more of the selectors for the {field} field is empty.")
 }
 
+/// The length a condition value is held to, from
+/// `smithy_query(query="shape", shape="OperatorValue")`: `len 1..2048`, the shape every
+/// operator's values target.
+pub const CONDITION_VALUE_MAX_LEN: usize = 2048;
+
+/// How CloudTrail words a condition value outside the length its modelled type admits.
+///
+/// ONE sentence for the whole class — a value that is EMPTY and a value past the maximum
+/// alike — stating what a value must be rather than what this one was: it carries neither
+/// the value, nor the field it was stated on, nor the position it sat at. The bound comes
+/// from [`CONDITION_VALUE_MAX_LEN`], so the sentence cannot drift from the model.
+pub fn condition_value_length_message() -> String {
+    format!(
+        "A value is required. Values can be a maximum of {CONDITION_VALUE_MAX_LEN} \
+         characters in length."
+    )
+}
+
 /// How CloudTrail words a field the selector's event category does not admit — a field
 /// that is not a selector field at all, and a real field that category does not support
 /// alike.

@@ -70,6 +70,16 @@ fn empty_selector(field: &str) -> String {
     format!("One or more of the selectors for the {field} field is empty.")
 }
 
+/// The length a condition value is held to, from
+/// `smithy_query(query="shape", shape="OperatorValue")`: `len 1..2048`.
+const CONDITION_VALUE_MAX_LEN: usize = 2048;
+
+/// How CloudTrail words a condition value outside that length — empty or past the
+/// maximum: one sentence for the whole class, naming the requirement and nothing of the
+/// request.
+const CONDITION_VALUE_LENGTH: &str =
+    "A value is required. Values can be a maximum of 2048 characters in length.";
+
 /// A field selector on `field` under `Equals` of `values`.
 fn equals(field: &str, values: &[&str]) -> Value {
     json!({"Field": field, "Equals": values})
@@ -280,6 +290,64 @@ async fn an_advanced_selector_set_outside_the_documented_rules_is_refused() {
                 ],
             ),
             empty_selector("resources.ARN"),
+        ),
+        (
+            // An operator that IS stated and carries no value states no condition
+            // either, so it is the same refusal as the absent operator above — named
+            // after the field, which the member path of an empty list cannot say.
+            "a field selector whose Equals list is empty".to_string(),
+            selector(
+                "empty-equals",
+                vec![json!({"Field": CATEGORY_FIELD, "Equals": []})],
+            ),
+            empty_selector(CATEGORY_FIELD),
+        ),
+        (
+            "a later field selector whose Equals list is empty".to_string(),
+            selector(
+                "empty-equals-on-the-second-selector",
+                vec![
+                    equals(CATEGORY_FIELD, &[MANAGEMENT_EVENT_CATEGORY]),
+                    json!({"Field": "readOnly", "Equals": []}),
+                ],
+            ),
+            empty_selector("readOnly"),
+        ),
+        (
+            "a field selector whose NotEquals list is empty".to_string(),
+            selector(
+                "empty-not-equals",
+                vec![
+                    equals(CATEGORY_FIELD, &[MANAGEMENT_EVENT_CATEGORY]),
+                    json!({"Field": "eventSource", "NotEquals": []}),
+                ],
+            ),
+            empty_selector("eventSource"),
+        ),
+        (
+            // A condition VALUE outside the length its modelled type admits is the other
+            // half of that class, and carries ONE sentence: it names neither the value,
+            // nor the field, nor the position it sat at.
+            "a condition value that is empty".to_string(),
+            selector(
+                "blank-condition-value",
+                vec![
+                    equals(CATEGORY_FIELD, &[MANAGEMENT_EVENT_CATEGORY]),
+                    equals("eventSource", &[""]),
+                ],
+            ),
+            CONDITION_VALUE_LENGTH.to_string(),
+        ),
+        (
+            "a condition value one character past its maximum".to_string(),
+            selector(
+                "over-long-condition-value",
+                vec![
+                    equals(CATEGORY_FIELD, &[MANAGEMENT_EVENT_CATEGORY]),
+                    equals("eventSource", &[&"s".repeat(CONDITION_VALUE_MAX_LEN + 1)]),
+                ],
+            ),
+            CONDITION_VALUE_LENGTH.to_string(),
         ),
         (
             "two values under the category field".to_string(),

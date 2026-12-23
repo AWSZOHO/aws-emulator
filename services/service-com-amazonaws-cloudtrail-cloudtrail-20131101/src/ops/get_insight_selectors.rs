@@ -324,33 +324,58 @@ fn report_trail(
 /// Report the Insights selectors configured on the event data store `identifier` names.
 ///
 /// The identifier is an ARN or the bare id suffix of one, and a store is reachable only
-/// from the Region it lives in. This operation's model declares neither
-/// `EventDataStoreARNInvalidException` nor `EventDataStoreNotFoundException`, so an
-/// unreadable identifier is the modelled `CloudTrailARNInvalidException` — whose doc
-/// gives the event data store ARN format — and a readable one naming no store is
-/// `InvalidParameterException` ("The request includes a parameter that is not valid").
+/// from the Region it lives in. Both ways of failing to name a store are this operation's
+/// own `InvalidParameterException` ("The request includes a parameter that is not valid"),
+/// which is the class its recorded refusals carry: an identifier the service cannot read is
+/// refused on its FORM, quoting the parameter as the request wrote it
+/// ([`crate::state::event_data_store_arn_format_message`]) rather than an ARN the caller
+/// never sent, and a readable one naming no store is reported absent
+/// ([`crate::state::event_data_store_not_found_message`]). An ARN carrying a resource id
+/// this service never minted is neither: it is an ARN that is not valid
+/// ([`crate::state::arn_not_valid_message`]), in the `CloudTrailARNInvalidException` this
+/// operation declares for one. The FORM refusals are the handler's because the member
+/// carries `skip_validation` (see `super::types::get_insight_selectors_types`): CloudTrail
+/// answers an identifier outside the modelled `EventDataStoreArn` length or pattern with
+/// these refusals, not with the boundary's generic `ValidationException`.
 fn report_event_data_store(
     store: &crate::state::ComAmazonawsCloudtrailCloudtrail20131101State,
     identifier: &str,
     region: &str,
 ) -> Result<GetInsightSelectorsOutput, GetInsightSelectorsError> {
-    let parsed = crate::state::parse_event_data_store_identifier(identifier).map_err(|rejection| {
-        GetInsightSelectorsErrorModeled::CloudTrailARNInvalidException(
-            CloudTrailARNInvalidException {
-                message: Some(rejection.message(region)),
-            },
-        )
+    let parsed = crate::state::parse_event_data_store_identifier(identifier).map_err(|_| {
+        GetInsightSelectorsErrorModeled::InvalidParameterException(InvalidParameterException {
+            message: Some(crate::state::event_data_store_arn_format_message(identifier)),
+        })
     })?;
     let addressed_arn = parsed.arn(region);
-    let record = store
-        .addressed_event_data_store(&parsed, region)
-        .ok_or_else(|| {
+    let Some(record) = store.addressed_event_data_store(&parsed, region) else {
+        // An ARN that names no store AND carries a resource id this service could never
+        // have minted is an ARN that is not valid rather than an ARN naming an absent
+        // store: the recorded answer to an event data store ARN whose id is outside that
+        // form is `CloudTrailARNInvalidException` — the error this operation declares for
+        // "an ARN that is not valid" — with "The ARN <value> is invalid.", where an ARN
+        // carrying a well-formed id that names no store is reported absent. The form is
+        // read only once the registry has answered, so an ARN naming a store that EXISTS
+        // is reported whatever its id looks like.
+        if !crate::state::is_event_data_store_id(&parsed.id) {
+            return Err(
+                GetInsightSelectorsErrorModeled::CloudTrailARNInvalidException(
+                    CloudTrailARNInvalidException {
+                        message: Some(crate::state::arn_not_valid_message(identifier)),
+                    },
+                )
+                .into(),
+            );
+        }
+        return Err(
             GetInsightSelectorsErrorModeled::InvalidParameterException(InvalidParameterException {
-                message: Some(format!(
-                    "EventDataStore {addressed_arn} does not name an event data store."
+                message: Some(crate::state::event_data_store_not_found_message(
+                    &addressed_arn,
                 )),
             })
-        })?;
+            .into(),
+        );
+    };
 
     if record.insight_selectors.is_empty() {
         return Err(insight_not_enabled(

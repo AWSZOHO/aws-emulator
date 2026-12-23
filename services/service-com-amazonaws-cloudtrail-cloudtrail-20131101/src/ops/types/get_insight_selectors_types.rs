@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudtrail-cloudtrail-20131101.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudtrail#GetInsightSelectorsRequest")]
+// `skip_validation` names `EventDataStore`, whose modelled `@length` and `@pattern`
+// CloudTrail does not enforce at the boundary for this operation: the recorded answer to
+// an `EventDataStore` of two characters is `InvalidParameterException` "The event data
+// store ARN <value> format is not valid.", the operation's own parameter refusal, and not
+// the boundary's generic `ValidationException`. The handler reads the identifier and words
+// both refusals — one it cannot read at all, and one that names no store
+// (`crate::ops::get_insight_selectors`). Every other member of this input keeps its
+// constraint traits.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudtrail#GetInsightSelectorsRequest",
+    skip_validation = ["EventDataStore"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetInsightSelectorsInput {
     pub trail_name: Option<String>,

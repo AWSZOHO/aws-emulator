@@ -962,13 +962,8 @@ pub const UNTYPED_AUDITED_RESOURCE: &str = "";
 /// names no trail.
 fn parse_trail_arn(value: &str) -> Result<TrailIdentifier, IdentifierRejection> {
     // The refusal names the ARN the caller supplied, which is the one thing the
-    // caller has to change — the way the service words it: "The ARN <arn> is
-    // invalid."
-    let reject = || {
-        Err(IdentifierRejection::InvalidArn(format!(
-            "The ARN {value} is invalid."
-        )))
-    };
+    // caller has to change — the way the service words it ([`arn_not_valid_message`]).
+    let reject = || Err(IdentifierRejection::InvalidArn(arn_not_valid_message(value)));
 
     let Some((region, _account, resource)) = cloudtrail_arn_fields(value) else {
         return reject();
@@ -1018,7 +1013,7 @@ fn non_trail_resource_rejection(value: &str, kind: ResourceKind) -> IdentifierRe
         // Spelled out rather than `_`, so a resource kind added later is a compile
         // error here rather than silently taking the channel's wording.
         ResourceKind::Channel | ResourceKind::Trail => {
-            IdentifierRejection::InvalidArn(format!("The ARN {value} is invalid."))
+            IdentifierRejection::InvalidArn(arn_not_valid_message(value))
         }
     }
 }
@@ -2435,7 +2430,20 @@ pub fn event_data_store_arn_invalid_message(value: &str, request_region: &str) -
             .unwrap_or(value);
         event_data_store_arn(request_region, id)
     };
-    format!("The event data store ARN {addressed} format is not valid.")
+    event_data_store_arn_format_message(&addressed)
+}
+
+/// The sentence an event data store identifier the service cannot read is refused with,
+/// over the identifier `named`: "The event data store ARN <named> format is not valid."
+///
+/// The ONE wording of that class, read by both of its callers — the operations that name
+/// the ARN the request ADDRESSED ([`event_data_store_arn_invalid_message`], which completes
+/// a bare id into that ARN) and the operations whose recorded refusal names the identifier
+/// exactly as the request wrote it (the Insights pair, `crate::ops::get_insight_selectors`
+/// and `crate::ops::put_insight_selectors`), which judge the member as a PARAMETER of their
+/// own request and so quote the parameter rather than an ARN the caller never sent.
+pub fn event_data_store_arn_format_message(named: &str) -> String {
+    format!("The event data store ARN {named} format is not valid.")
 }
 
 // ---------------------------------------------------------------------------
@@ -3943,6 +3951,19 @@ impl PolicyResourceRejection {
     }
 }
 
+/// How CloudTrail states an ARN its ARN reader could not read at all: "The ARN <named> is
+/// invalid."
+///
+/// Fixed text around one slot — the value the request sent, which is what a caller fixes.
+/// The ONE statement of that sentence for this service, read by every surface that refuses
+/// an ARN it cannot read: the trail-identifier reader, the tagging surface, the
+/// resource-policy surface and the Insights pair. It is stated separately from the refusals
+/// a readable ARN naming the wrong thing carries ([`PolicyResourceRejection`]): what an ARN
+/// is written in is judged before anything it might name.
+pub fn arn_not_valid_message(named: &str) -> String {
+    format!("The ARN {named} is invalid.")
+}
+
 /// The refusal text for `ResourcePolicyNotFoundException`: a resource that exists
 /// and carries no resource-based policy.
 ///
@@ -4014,7 +4035,6 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
                 parsed.kind.resource_type()
             )));
         }
-
         let ready = match parsed.kind {
             // Through the dashboard registry's own reader, so the key shape and the
             // transition the clock owes are stated once. The ARN's own Region is the
@@ -4054,6 +4074,23 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
             ResourceKind::Trail => None,
         };
         let Some(ready) = ready else {
+            // A CHANNEL's id inside an ARN is not opaque: CloudTrail mints it, so an ARN
+            // that names no channel AND carries an id this service could never have
+            // minted is refused on the ARN's FORM rather than reported as an absent
+            // channel — the recorded answer to a policy call naming a channel ARN whose
+            // id is outside that form is `ResourceARNNotValidException` "The ARN <value>
+            // is invalid.", where an ARN carrying a well-formed id that names no channel
+            // is reported absent. The form is this service's one reading of it
+            // ([`channels::is_minted_channel_id`]), and it is read only once the registry
+            // has answered, so an ARN naming a channel that EXISTS is served whatever its
+            // id looks like.
+            if parsed.kind == ResourceKind::Channel
+                && !channels::is_minted_channel_id(&parsed.id)
+            {
+                return Err(PolicyResourceRejection::ArnNotValid(arn_not_valid_message(
+                    value,
+                )));
+            }
             return Err(PolicyResourceRejection::ResourceNotFound(
                 parsed.kind.not_found_message(value),
             ));
@@ -4368,7 +4405,7 @@ impl TaggableArnRejection {
             Self::EventDataStoreArn(resource_id) => {
                 format!("The event data store ARN {resource_id} is invalid.")
             }
-            Self::CloudTrailArn(resource_id) => format!("The ARN {resource_id} is invalid."),
+            Self::CloudTrailArn(resource_id) => arn_not_valid_message(resource_id),
             Self::UnsupportedResourceType { resource_id, kind } => format!(
                 "The resource type {kind} in the ARN {resource_id} is not supported by \
                  CloudTrail: tags are carried by a trail, an event data store, a dashboard \

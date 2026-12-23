@@ -603,8 +603,16 @@ async fn an_arn_that_names_no_stored_resource_is_refused_by_its_case() {
             "ResourceNotFoundException",
         ),
         (
-            "a channel that was never created",
+            // A channel's id is one CloudTrail MINTS, so an ARN naming no channel whose
+            // id is outside that form is not a valid ARN rather than an absent channel.
+            "a channel ARN whose id is not one this service mints",
             arn(HOME_REGION, "channel", "01234567890"),
+            400,
+            "ResourceARNNotValidException",
+        ),
+        (
+            "a channel that was never created",
+            arn(HOME_REGION, "channel", "0d7b0b5a-2e2a-4f57-9f7f-1f5a6f8f0c11"),
             400,
             "ResourceNotFoundException",
         ),
@@ -654,7 +662,11 @@ async fn an_arn_that_names_no_stored_resource_is_refused_by_its_case() {
                 })
             }
             // A value that is no CloudTrail resource ARN at all is named back, so a
-            // caller sees which value was refused.
+            // caller sees which value was refused; a CloudTrail ARN whose resource id is
+            // not one this service mints is named back in the ARN reader's own sentence.
+            "ResourceARNNotValidException" if case.starts_with("a channel ARN whose id") => {
+                Some(format!("The ARN {resource_arn} is invalid."))
+            }
             "ResourceARNNotValidException" => Some(format!(
                 "The format of the resource ARN {resource_arn} is not valid."
             )),
@@ -865,17 +877,18 @@ async fn a_write_to_a_dashboard_the_create_just_returned_is_served() {
     );
 }
 
-/// RULE: a `ResourceArn` outside the modelled constraints — `@length` 3..256 and
-/// `@pattern` `^[a-zA-Z0-9._/\-:]+$` on `ResourceArn`, per
-/// `smithy_query(query="operation", operation="GetResourcePolicy")` — is refused as a
-/// validation error, before any policy is read or written; and a clause about the
-/// pattern names the member and the pattern WITHOUT echoing the value that was
-/// rejected.
+/// RULE: a `ResourceArn` outside the modelled `@length` 3..256 is refused as a validation
+/// error, before any policy is read or written, with a clause that names the member and
+/// the bound and NOT the value; a `ResourceArn` whose CHARACTERS the modelled `@pattern`
+/// `^[a-zA-Z0-9._/\-:]+$` does not admit is read by the operation's own ARN reader
+/// instead, which refuses it as the modelled `ResourceARNNotValidException` ("The ARN
+/// <value> is invalid.") — except for WHITESPACE, the one class of character the recorded
+/// answers show refused as a pattern violation.
 ///
-/// The rows walk each published length bound and one value past it, plus characters
-/// the pattern does not admit, over both operations that take a `ResourceArn`.
+/// The rows walk each published length bound and one value past it, plus characters the
+/// pattern does not admit, over both operations that take a `ResourceArn`.
 #[tokio::test]
-async fn an_arn_outside_the_modelled_constraints_is_a_validation_error() {
+async fn an_arn_outside_the_modelled_constraints_is_refused_by_its_class() {
     let emulator = Emulator::new();
 
     /// The clause a violated `@pattern` on `ResourceArn` states.
@@ -885,10 +898,20 @@ async fn an_arn_outside_the_modelled_constraints_is_a_validation_error() {
             .to_string()
     }
 
-    // (case, ResourceArn, the message when this service words it itself)
-    let rows: Vec<(&str, String, Option<String>)> = vec![
-        ("one character below the minimum length", "ab".to_string(), None),
-        ("empty: both the minimum length and the pattern", String::new(), None),
+    // (case, ResourceArn, the error code, the message when this service words it itself)
+    let rows: Vec<(&str, String, &str, Option<String>)> = vec![
+        (
+            "one character below the minimum length",
+            "ab".to_string(),
+            "ValidationException",
+            None,
+        ),
+        (
+            "empty: both the minimum length and the pattern",
+            String::new(),
+            "ValidationException",
+            None,
+        ),
         (
             "one character past the maximum length",
             format!(
@@ -896,26 +919,42 @@ async fn an_arn_outside_the_modelled_constraints_is_a_validation_error() {
                 arn(HOME_REGION, "dashboard", ""),
                 "d".repeat(257 - arn(HOME_REGION, "dashboard", "").len())
             ),
+            "ValidationException",
             None,
         ),
         (
-            "a space, which the pattern does not admit",
+            "a space, which is refused as a pattern violation",
             arn(HOME_REGION, "dashboard", "bad name"),
+            "ValidationException",
+            Some(pattern_clause()),
+        ),
+        (
+            "a newline, which is refused as a pattern violation",
+            arn(HOME_REGION, "dashboard", "bad\nname"),
+            "ValidationException",
             Some(pattern_clause()),
         ),
         (
             "a character class the pattern does not admit",
             arn(HOME_REGION, "dashboard", "bad*name"),
-            Some(pattern_clause()),
+            "ResourceARNNotValidException",
+            Some(format!(
+                "The ARN {} is invalid.",
+                arn(HOME_REGION, "dashboard", "bad*name")
+            )),
         ),
         (
-            "a newline, which the pattern does not admit",
-            arn(HOME_REGION, "dashboard", "bad\nname"),
-            Some(pattern_clause()),
+            "an at sign, which the pattern does not admit",
+            arn(HOME_REGION, "channel", "0d7b0b5a-2e2a-4f57-9f7f-1f5a6f8f0c11@x"),
+            "ResourceARNNotValidException",
+            Some(format!(
+                "The ARN {} is invalid.",
+                arn(HOME_REGION, "channel", "0d7b0b5a-2e2a-4f57-9f7f-1f5a6f8f0c11@x")
+            )),
         ),
     ];
 
-    for (case, resource_arn, expected_message) in &rows {
+    for (case, resource_arn, code, expected_message) in &rows {
         assert!(
             resource_arn.chars().count() < 3
                 || resource_arn.chars().count() > 256
@@ -937,23 +976,27 @@ async fn an_arn_outside_the_modelled_constraints_is_a_validation_error() {
             let case = format!("{operation}: {case}");
             assert_eq!(
                 (got.status, got.error_code()),
-                (400, "ValidationException"),
-                "case {case:?}: expected HTTP 400 ValidationException, got {got:?}"
-            );
-            assert!(
-                got.message().contains("validation error"),
-                "case {case:?}: expected the AWS validation envelope, got {got:?}"
+                (400, *code),
+                "case {case:?}: expected HTTP 400 {code}, got {got:?}"
             );
             if let Some(expected) = expected_message {
                 assert_eq!(
                     got.message(),
                     expected,
-                    "case {case:?}: expected the value-free pattern clause, got {got:?}"
+                    "case {case:?}: expected {expected:?}, got {got:?}"
                 );
+                if *code == "ValidationException" {
+                    assert!(
+                        !got.message().contains(resource_arn.as_str()),
+                        "case {case:?}: a pattern clause names the member and the pattern, \
+                         never the value that was rejected, got {got:?}"
+                    );
+                }
+            }
+            if *code == "ValidationException" {
                 assert!(
-                    !got.message().contains(resource_arn.as_str()),
-                    "case {case:?}: a pattern clause names the member and the pattern, never \
-                     the value that was rejected, got {got:?}"
+                    got.message().contains("validation error"),
+                    "case {case:?}: expected the AWS validation envelope, got {got:?}"
                 );
             }
         }

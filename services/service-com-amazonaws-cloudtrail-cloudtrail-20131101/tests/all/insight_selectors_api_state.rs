@@ -499,38 +499,58 @@ async fn every_refusal_of_the_read_carries_the_wording_of_its_class() {
             json!({"EventDataStore": ABSENT_STORE_ID}),
             400,
             "InvalidParameterException",
-            format!("EventDataStore {absent_store_arn} does not name an event data store."),
+            format!("The event data store {absent_store_arn} was not found."),
         ),
         (
             "a store ARN naming no store",
             json!({"EventDataStore": absent_store_arn.clone()}),
             400,
             "InvalidParameterException",
-            format!("EventDataStore {absent_store_arn} does not name an event data store."),
+            format!("The event data store {absent_store_arn} was not found."),
         ),
         (
             "a store of another Region named by its bare id",
             json!({"EventDataStore": elsewhere_id.clone()}),
             400,
             "InvalidParameterException",
-            format!("EventDataStore {elsewhere_store_here} does not name an event data store."),
+            format!("The event data store {elsewhere_store_here} was not found."),
         ),
         (
-            // An ARN's resource suffix IS the store the ARN names, so for that form
-            // whether a store of that id exists is the next question and not a
-            // question about the ARN's form.
+            // An ARN naming no store whose resource suffix is no id this service could
+            // have minted is an ARN that is NOT VALID, not an ARN naming an absent store.
             "a store ARN whose resource suffix names no store",
             json!({"EventDataStore": bad_suffix_store_arn.clone()}),
             400,
-            "InvalidParameterException",
-            format!("EventDataStore {bad_suffix_store_arn} does not name an event data store."),
+            "CloudTrailARNInvalidException",
+            format!("The ARN {bad_suffix_store_arn} is invalid."),
         ),
         (
+            // Not readable as an identifier at all: neither an ARN of this service's
+            // event data stores nor the bare id suffix of one. It is refused as the
+            // PARAMETER it came in, naming the value exactly as the request wrote it.
             "a store identifier that is neither an ARN nor an id this service mints",
             json!({"EventDataStore": "not-a-store-id"}),
             400,
+            "InvalidParameterException",
+            "The event data store ARN not-a-store-id format is not valid.".to_string(),
+        ),
+        (
+            // Shorter than the modelled `@length` minimum, which this operation does not
+            // enforce at the boundary: it is the same parameter refusal.
+            "a store identifier below the modelled minimum length",
+            json!({"EventDataStore": "kk"}),
+            400,
+            "InvalidParameterException",
+            "The event data store ARN kk format is not valid.".to_string(),
+        ),
+        (
+            // Outside the modelled `@pattern`, which this operation does not enforce at
+            // the boundary either: the ARN reader judges it.
+            "a store ARN carrying a character the modelled pattern does not admit",
+            json!({"EventDataStore": format!("{absent_store_arn}#")}),
+            400,
             "CloudTrailARNInvalidException",
-            format!("The event data store ARN {bad_suffix_store_arn} format is not valid."),
+            format!("The ARN {absent_store_arn}# is invalid."),
         ),
     ];
 

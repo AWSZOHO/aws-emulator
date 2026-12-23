@@ -568,7 +568,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         delete_channel::DeleteChannel => mutates,
         delete_dashboard::DeleteDashboard => mutates,
         delete_event_data_store::DeleteEventDataStore => mutates,
-        delete_resource_policy::DeleteResourcePolicy => mutates,
         delete_trail::DeleteTrail => mutates,
         deregister_organization_delegated_admin::DeregisterOrganizationDelegatedAdmin => mutates,
         describe_query::DescribeQuery => reports,
@@ -584,7 +583,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         get_import::GetImport => reports,
         get_insight_selectors::GetInsightSelectors => reports,
         get_query_results::GetQueryResults => reports,
-        get_resource_policy::GetResourcePolicy => reports,
         get_trail::GetTrail => reports,
         get_trail_status::GetTrailStatus => reports,
         list_channels::ListChannels => reports,
@@ -597,9 +595,7 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         list_tags::ListTags => reports,
         list_trails::ListTrails => reports,
         put_event_configuration::PutEventConfiguration => mutates,
-        put_event_selectors::PutEventSelectors => mutates,
         put_insight_selectors::PutInsightSelectors => mutates,
-        put_resource_policy::PutResourcePolicy => mutates,
         register_organization_delegated_admin::RegisterOrganizationDelegatedAdmin => mutates,
         restore_event_data_store::RestoreEventDataStore => mutates,
         search_sample_queries::SearchSampleQueries => reports,
@@ -613,12 +609,11 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         stop_logging::StopLogging => mutates,
         update_channel::UpdateChannel => mutates,
         update_dashboard::UpdateDashboard => mutates,
-        update_event_data_store::UpdateEventDataStore => mutates,
         update_trail::UpdateTrail => mutates,
     );
-    // The operations whose input carries a tag list: a tag key or value outside its
-    // modelled length is refused in this service's own error shape ahead of the handler,
-    // which is what `super::InModelledEnvelope` is for.
+    // The operations whose input carries a tag list: a tag outside what the modelled
+    // `TagsList` / `TagKey` / `TagValue` admit is refused in this service's own error shape
+    // ahead of the handler, which is what `super::InModelledEnvelope` is for.
     audited_in_modelled_envelope!(
         table,
         engine,
@@ -626,9 +621,40 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         add_tags::AddTags => mutates,
         create_channel::CreateChannel => mutates,
         create_dashboard::CreateDashboard => mutates,
-        create_event_data_store::CreateEventDataStore => mutates,
         create_trail::CreateTrail => mutates,
         remove_tags::RemoveTags => mutates,
+    );
+    // The operations whose input carries ADVANCED event selectors, each of which declares
+    // `InvalidEventSelectorsException`: a condition the service cannot read — an operator
+    // carrying no value, or a value outside the length its type admits — is refused in that
+    // error, naming the field it was stated on where the sentence names one, which the
+    // constraint walk's own clause cannot.
+    // `CreateEventDataStore` carries a tag list as well, so it states both refusals.
+    audited_in_modelled_envelope!(
+        table,
+        engine,
+        &[super::ModelledRefusal::AdvancedFieldSelector],
+        put_event_selectors::PutEventSelectors => mutates,
+        update_event_data_store::UpdateEventDataStore => mutates,
+    );
+    audited_in_modelled_envelope!(
+        table,
+        engine,
+        &[
+            super::ModelledRefusal::TagParameter,
+            super::ModelledRefusal::AdvancedFieldSelector,
+        ],
+        create_event_data_store::CreateEventDataStore => mutates,
+    );
+    // The resource-policy operations, every one of which declares
+    // `ResourceARNNotValidException` for a `ResourceArn` its ARN reader cannot read.
+    audited_in_modelled_envelope!(
+        table,
+        engine,
+        &[super::ModelledRefusal::ResourceArn],
+        delete_resource_policy::DeleteResourcePolicy => mutates,
+        get_resource_policy::GetResourcePolicy => reports,
+        put_resource_policy::PutResourcePolicy => mutates,
     );
     // The paged operations whose model declares `InvalidMaxResultsException` for the
     // member it declares as its `@paginated` page size.

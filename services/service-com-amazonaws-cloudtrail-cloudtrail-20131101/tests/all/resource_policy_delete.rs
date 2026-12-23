@@ -265,8 +265,16 @@ async fn an_arn_naming_no_policy_carrying_resource_is_refused_by_its_case() {
             "ResourceNotFoundException",
         ),
         (
-            "a channel that was never created",
+            // A channel's id is one CloudTrail MINTS, so an ARN naming no channel whose
+            // id is outside that form is not a valid ARN rather than an absent channel.
+            "a channel ARN whose id is not one this service mints",
             arn(HOME_REGION, "channel", "01234567890"),
+            400,
+            "ResourceARNNotValidException",
+        ),
+        (
+            "a channel that was never created",
+            arn(HOME_REGION, "channel", "0d7b0b5a-2e2a-4f57-9f7f-1f5a6f8f0c11"),
             400,
             "ResourceNotFoundException",
         ),
@@ -292,6 +300,9 @@ async fn an_arn_naming_no_policy_carrying_resource_is_refused_by_its_case() {
         // the ARN carried, a dashboard that was not found names no identifier and
         // every other kind names the ARN the request supplied.
         let expected = match *code {
+            "ResourceARNNotValidException" if case.starts_with("a channel ARN whose id") => {
+                format!("The ARN {resource_arn} is invalid.")
+            }
             "ResourceARNNotValidException" => {
                 format!("The format of the resource ARN {resource_arn} is not valid.")
             }
@@ -382,14 +393,16 @@ async fn detaching_from_a_dashboard_the_create_just_returned_is_served() {
     );
 }
 
-/// RULE: a `ResourceArn` outside the modelled constraints is refused by the request
-/// walk, before the handler runs — `ResourceArn` is `@length(min: 3, max: 256)` with
-/// `@pattern("^[a-zA-Z0-9._/\\-:]+$")`.
+/// RULE: a `ResourceArn` outside the modelled `@length(min: 3, max: 256)` is refused by
+/// the request walk, before the handler runs, and so is one carrying WHITESPACE — the one
+/// class of character the recorded answers show refused as a `@pattern` violation. Any
+/// other character outside `@pattern("^[a-zA-Z0-9._/\\-:]+$")` reaches the operation's own
+/// ARN reader, which refuses it as the modelled `ResourceARNNotValidException`.
 ///
-/// The rows walk each published bound and one value past it, plus a character the
-/// pattern does not admit.
+/// The rows walk each published bound and one value past it, plus characters the pattern
+/// does not admit on either side of that split.
 #[tokio::test]
-async fn an_arn_outside_the_modelled_constraints_is_a_validation_error() {
+async fn an_arn_outside_the_modelled_constraints_is_refused_by_its_class() {
     let emulator = Emulator::new();
     let channel_arn = channel(&emulator, SHARED_ID, HOME_REGION);
 
@@ -399,13 +412,30 @@ async fn an_arn_outside_the_modelled_constraints_is_a_validation_error() {
             "one character past the maximum length",
             "c".repeat(257),
         ),
-        ("a space, outside the pattern", format!("{channel_arn} ")),
-        ("a star, outside the pattern", format!("{channel_arn}*")),
+        ("a space, refused as a pattern violation", format!("{channel_arn} ")),
+        ("a tab, refused as a pattern violation", format!("{channel_arn}\t")),
     ];
     for (case, resource_arn) in &refused {
         delete(&emulator, resource_arn)
             .await
             .expect_error(case, 400, "ValidationException");
+    }
+
+    // A character outside the pattern that is not whitespace is the ARN reader's: the
+    // value is named back in that reader's own sentence.
+    let not_an_arn = [
+        ("a star, outside the pattern", format!("{channel_arn}*")),
+        ("an at sign, outside the pattern", format!("{channel_arn}@x")),
+    ];
+    for (case, resource_arn) in &not_an_arn {
+        let answer = delete(&emulator, resource_arn).await;
+        answer.expect_error(case, 400, "ResourceARNNotValidException");
+        let expected = format!("The ARN {resource_arn} is invalid.");
+        assert_eq!(
+            answer.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {answer:?}"
+        );
     }
 
     // Each published bound itself is INSIDE the model, so it reaches the handler and

@@ -912,15 +912,15 @@ async fn a_removal_reaches_an_event_data_stores_tag_set() {
     );
 }
 
-/// RULE: a tag key or value outside the length the model declares for it is refused
-/// with `InvalidTagParameterException` — the shape the model declares for "the
-/// specified tag key or values are not valid" — worded from the bound it broke, not
-/// with the framework's generic `ValidationException`. The rule holds for every
-/// operation that carries a tag, and only for the length bounds: any other refusal
-/// keeps the framework's own wording.
+/// RULE: a tag outside what the model admits for it is refused with
+/// `InvalidTagParameterException` — the shape the model declares for "the specified tag
+/// key or values are not valid" — in this service's own sentence for the class it broke,
+/// not with the framework's generic `ValidationException`. The rule holds for every
+/// operation that carries a tag.
 ///
 /// The rows run each bound AT its maximum (accepted), one character past it and far
-/// past it, for both the key and the value.
+/// past it, and at the minimum its modelled type declares — a BLANK part — for both the
+/// key and the value.
 #[tokio::test]
 async fn a_tag_outside_its_modelled_length_is_an_invalid_tag_parameter() {
     let emulator = Emulator::new();
@@ -969,6 +969,18 @@ async fn a_tag_outside_its_modelled_length_is_an_invalid_tag_parameter() {
                 "Tag value length cannot be more than {TAG_VALUE_MAX_LEN} characters."
             )),
         ),
+        (
+            // `TagKey` is `len 1..`, so the only value below its minimum is the empty
+            // one, which the service states as a BLANK key.
+            "a blank key",
+            tag("", "v"),
+            Some("Tag key cannot be blank.".to_string()),
+        ),
+        (
+            "a blank value",
+            tag("k", ""),
+            Some("Tag value cannot be blank.".to_string()),
+        ),
     ];
 
     for (index, (case, carried, refusal)) in rows.into_iter().enumerate() {
@@ -1010,14 +1022,28 @@ async fn a_tag_outside_its_modelled_length_is_an_invalid_tag_parameter() {
         }
     }
 
-    // The rewording is the LENGTH bounds only: a tag key below its minimum keeps the
-    // framework's own refusal, which is what this service answers for every other
-    // modelled-constraint violation.
-    emulator
-        .remove_tags(&resource_id, &[json!({"Key": "", "Value": "v"})])
-        .await
-        .expect_error("a key below the minimum", 400, "ValidationException");
+    // A tag list longer than the modelled `TagsList` maximum is the same error class,
+    // stated of the RESOURCE: it carries neither the count the request sent nor the bound.
+    let too_many: Vec<Value> = (0..=TAGS_LIST_MAX_LEN)
+        .map(|position| tag(&format!("k{position}"), "v"))
+        .collect();
+    let refused = emulator.remove_tags(&resource_id, &too_many).await;
+    refused.expect_error(
+        "one tag past the modelled list maximum",
+        400,
+        "InvalidTagParameterException",
+    );
+    assert_eq!(
+        refused.message(),
+        "You cannot have more tags on this resource.",
+        "case one tag past the modelled list maximum: expected the fixed sentence, got \
+         {refused:?}"
+    );
 }
+
+/// `TagsList`'s modelled length maximum, from
+/// `smithy_query(query="shape", shape="TagsList")`: `len 0..200`.
+const TAGS_LIST_MAX_LEN: usize = 200;
 
 /// RULE: `AddTags` merges a request's tags into the resource its ARN names — an
 /// existing key takes the request's value, a new key is appended — and the merged set

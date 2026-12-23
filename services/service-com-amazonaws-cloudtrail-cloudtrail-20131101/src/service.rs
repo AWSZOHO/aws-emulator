@@ -308,35 +308,66 @@ fn tag_member(path: &str) -> Option<&'static str> {
     }
 }
 
-/// How CloudTrail states a tag key or value that broke its modelled `@length`
-/// maximum, or `None` for a violation that is not a tag's length.
+/// Whether `path` names a TAG LIST itself — the list member, not a tag inside it.
 ///
-/// CloudTrail does not answer a tag outside the modelled `TagKey` / `TagValue` length
-/// with the framework's generic `ValidationException`: a tag key or value outside its
-/// bound is `InvalidTagParameterException`, the shape the model declares for "the
-/// specified tag key or values are not valid", worded from the bound the value broke.
-/// The recorded corpus pins it — `AddTags` with an over-long tag value answers HTTP 400
-/// `InvalidTagParameterException` "Tag value length cannot be more than 256
-/// characters." — and the rule holds for every operation that takes a tag, not only the
-/// tagging pair.
+/// The two member names are every tag list this service's model declares (see
+/// [`tag_member`]); a violation reported at one of them is about how many tags the request
+/// carried rather than about any one of them.
+fn tag_list(path: &str) -> bool {
+    matches!(path, "tagsList" | "tags")
+}
+
+/// How CloudTrail states a tag the request cannot be served with, or `None` for a
+/// violation that is not about a tag at all.
+///
+/// CloudTrail does not answer a tag outside what its model admits with the framework's
+/// generic `ValidationException`: a tag problem is `InvalidTagParameterException`, the
+/// shape the model declares for "the specified tag key or values are not valid", worded in
+/// the service's own sentence for the class the tag broke. The recorded corpus pins each
+/// class — `AddTags` with an over-long tag value answers HTTP 400
+/// `InvalidTagParameterException` "Tag value length cannot be more than 256 characters.",
+/// a `CreateTrail` carrying a tag whose key is empty answers "Tag key cannot be blank.",
+/// and a tag list past its modelled maximum answers
+/// [`TAGS_PAST_THE_LIMIT_MESSAGE`] — and each rule holds for every operation that takes a
+/// tag, not only the tagging pair.
+///
+/// The three classes, read off the violation so no sentence can drift from the model:
+///
+/// * a tag list longer than the `@length` maximum `TagsList` declares — stated of the
+///   RESOURCE, carrying neither the count the request sent nor the bound;
+/// * a key or value past the `@length` maximum its modelled type declares, worded from
+///   that bound;
+/// * a key or value below that type's minimum, which for both of them is one character, so
+///   the only value that breaks it is the empty one — a BLANK part of a tag.
 ///
 /// This is the ONE wording of that refusal, read by both places it can leave from: the
 /// modelled envelope [`InModelledEnvelope`] serializes, and the framework's
 /// pre-dispatch envelope [`invalid_tag_parameter`] rewords for anything that wrapper
-/// could not read. The bound itself comes from the violation, so the sentence cannot
-/// drift from the model's `TagKey` / `TagValue` lengths.
-fn tag_length_refusal(violation: &Violation) -> Option<String> {
-    let ViolationKind::MaxLength(max) = violation.kind else {
-        return None;
-    };
+/// could not read.
+fn tag_parameter_refusal(violation: &Violation) -> Option<String> {
+    if tag_list(&violation.path) {
+        return matches!(violation.kind, ViolationKind::MaxLength(_))
+            .then(|| TAGS_PAST_THE_LIMIT_MESSAGE.to_string());
+    }
     let part = tag_member(&violation.path)?;
-    Some(format!(
-        "Tag {part} length cannot be more than {max} characters."
-    ))
+    match violation.kind {
+        ViolationKind::MaxLength(max) => Some(format!(
+            "Tag {part} length cannot be more than {max} characters."
+        )),
+        // `TagKey` and `TagValue` are both `len 1..`, so the only value below the minimum
+        // is the empty one — which is the class the service states as a BLANK part.
+        ViolationKind::MinLength(_) => Some(format!("Tag {part} cannot be blank.")),
+        _ => None,
+    }
 }
 
-/// The refusal a tag outside its modelled `@length` is answered with, if `violations`
-/// carries one — the [`Refusal`] seam's form of [`tag_length_refusal`].
+/// How CloudTrail states a tag list carrying more tags than the modelled `TagsList`
+/// `@length` maximum admits: a FIXED sentence about the resource, carrying neither the
+/// number of tags the request sent nor the bound it broke.
+const TAGS_PAST_THE_LIMIT_MESSAGE: &str = "You cannot have more tags on this resource.";
+
+/// The refusal a tag the request cannot be served with is answered with, if `violations`
+/// carries one — the [`Refusal`] seam's form of [`tag_parameter_refusal`].
 ///
 /// The seam carries a code and a message, not the error SHAPE the envelope is rendered
 /// from, so a refusal leaving through here still carries its prose in the framework's
@@ -349,7 +380,7 @@ fn invalid_tag_parameter(violations: &[Violation]) -> Option<Refused> {
     violations.iter().find_map(|violation| {
         Some(Refused {
             code: INVALID_TAG_PARAMETER_EXCEPTION.to_string(),
-            message: tag_length_refusal(violation)?,
+            message: tag_parameter_refusal(violation)?,
         })
     })
 }
@@ -444,10 +475,164 @@ fn invalid_event_selectors(violations: &[Violation]) -> Option<Refused> {
             _ => clause(violation),
         };
         Some(Refused {
-            code: "InvalidEventSelectorsException".to_string(),
+            code: INVALID_EVENT_SELECTORS_EXCEPTION.to_string(),
             message,
         })
     })
+}
+
+/// The wire error code of the modelled `InvalidEventSelectorsException`, the error every
+/// operation carrying `EventSelectors` / `AdvancedEventSelectors` declares for a selector
+/// set it cannot apply.
+const INVALID_EVENT_SELECTORS_EXCEPTION: &str = "InvalidEventSelectorsException";
+
+/// The HTTP status that shape's `@httpError` declares.
+const INVALID_EVENT_SELECTORS_EXCEPTION_STATUS: u16 = 400;
+
+/// The wire error code of the modelled `ResourceARNNotValidException`: "thrown when the
+/// provided resource does not exist, or the ARN format of the resource is not valid"
+/// (`smithy_query(query="shape", shape="ResourceARNNotValidException")`).
+const RESOURCE_ARN_NOT_VALID_EXCEPTION: &str = "ResourceARNNotValidException";
+
+/// The HTTP status that shape's `@httpError` declares.
+const RESOURCE_ARN_NOT_VALID_EXCEPTION_STATUS: u16 = 400;
+
+/// The member a resource-policy operation names the resource at, as the validating walk
+/// spells a member path (lowerCamel, at the top level of the input). It is the one member
+/// each of those operations takes.
+const RESOURCE_ARN_MEMBER: &str = "resourceArn";
+
+/// How CloudTrail states a `ResourceArn` its ARN reader cannot read, or `None` for a
+/// violation that is not that.
+///
+/// A resource-policy operation reads its `ResourceArn` as an ARN, and the ARN reader is
+/// what judges what is written in it: the recorded answer to a resource ARN carrying a
+/// character the published `@pattern` does not admit is `ResourceARNNotValidException` —
+/// the shape every one of those operations declares for "the ARN format of the resource is
+/// not valid" — with "The ARN <value> is invalid.", naming the value the request sent. A
+/// client catching that modelled error to tell a malformed ARN from a malformed POLICY
+/// never sees the framework's generic `ValidationException`, which is not an error those
+/// operations declare at all.
+///
+/// Two classes of refusal stay at the BOUNDARY, in the `ValidationException` envelope the
+/// recorded answers to them carry:
+///
+/// * a value outside the modelled 3..256 `@length` — which is also why the value quoted
+///   here is never longer than the maximum the model admits;
+/// * a value carrying WHITESPACE, the one class of character the recorded answers show
+///   refused as a pattern violation rather than handed to the ARN reader.
+fn resource_arn_refusal(violations: &[Violation]) -> Option<String> {
+    let broke_its_length = violations.iter().any(|violation| {
+        violation.path == RESOURCE_ARN_MEMBER
+            && matches!(
+                violation.kind,
+                ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+            )
+    });
+    if broke_its_length {
+        return None;
+    }
+    violations.iter().find_map(|violation| {
+        if violation.path != RESOURCE_ARN_MEMBER
+            || !matches!(violation.kind, ViolationKind::Pattern(_))
+        {
+            return None;
+        }
+        let value = violation.value.as_deref()?;
+        if value.chars().any(char::is_whitespace) {
+            return None;
+        }
+        Some(crate::state::arn_not_valid_message(value))
+    })
+}
+
+/// The member an advanced field selector names its field at, as the validating walk spells
+/// the last step of a member path (lowerCamel).
+const SELECTOR_FIELD_MEMBER: &str = "field";
+
+/// How CloudTrail states a condition inside an advanced field selector that it cannot read,
+/// or `None` when no violation in the set is one.
+///
+/// Two classes, both `InvalidEventSelectorsException` — the error every operation carrying
+/// `AdvancedEventSelectors` declares — and neither one the framework's generic
+/// `ValidationException`, which those operations do not declare at all:
+///
+/// * an operator carrying an EMPTY list of condition values states no condition on its
+///   field, which the service refuses as the selector being empty, naming the `Field` the
+///   selector declared ([`crate::state::advanced_event_selectors::empty_selector_message`]).
+///   It is the same sentence the handler words for a selector carrying no operator member
+///   at all, so a caller is told which selector field is empty whether the emptiness is an
+///   absent member or an empty list;
+/// * a condition VALUE outside the length its modelled type admits — empty, or past the
+///   maximum — is the one sentence that class carries
+///   ([`crate::state::advanced_event_selectors::condition_value_length_message`]).
+///
+/// The field NAME the first sentence states is a SIBLING of the empty operator, which no
+/// violation carries, so it is read off the request the violations were found in
+/// (`submitted`, the leaves that walk's own deserializer read) at the position beside the
+/// one the violation names. A request whose field name the reading's bounds declined to
+/// collect keeps the framework's own clause, which is the fail-safe direction.
+fn advanced_field_selector_refusal(
+    violations: &[Violation],
+    submitted: &[(String, String)],
+) -> Option<String> {
+    violations.iter().find_map(|violation| {
+        if !matches!(
+            violation.kind,
+            ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+        ) {
+            return None;
+        }
+        if condition_value_position(&violation.path) {
+            return Some(crate::state::advanced_event_selectors::condition_value_length_message());
+        }
+        if !matches!(violation.kind, ViolationKind::MinLength(_)) {
+            return None;
+        }
+        let selector = empty_operator_selector(&violation.path)?;
+        let field_path = format!("{selector}.{SELECTOR_FIELD_MEMBER}");
+        let (_, field) = submitted.iter().find(|(path, _)| *path == field_path)?;
+        Some(crate::state::advanced_event_selectors::empty_selector_message(field))
+    })
+}
+
+/// Whether `path` names one CONDITION VALUE of an advanced field selector's operator —
+/// `advancedEventSelectors.<i>.member.fieldSelectors.<j>.member.<operator>.<k>.member`, the
+/// walk's spelling of the k-th element of that operator's list.
+fn condition_value_position(path: &str) -> bool {
+    let Some(element) = path.strip_suffix(&format!(".{COLLECTION_STEP}")) else {
+        return false;
+    };
+    let Some((operator_path, position)) = element.rsplit_once('.') else {
+        return false;
+    };
+    position.parse::<usize>().is_ok() && empty_operator_selector(operator_path).is_some()
+}
+
+/// The field selector a violation path walks into when that path names one of the OPERATOR
+/// members of an advanced field selector, as the path of that selector itself; `None` for a
+/// path that names anything else.
+///
+/// The validating walk spells a path in lowerCamel with a `<1-based-index>.member` step from
+/// a list into one of its elements, so an operator of the first field selector of the first
+/// advanced event selector is
+/// `advancedEventSelectors.1.member.fieldSelectors.1.member.<operator>`. The operators are
+/// the six condition members `AdvancedFieldSelector` declares
+/// (`smithy_query(query="shape", shape="AdvancedFieldSelector")`), each a list of condition
+/// values; `Field` is the only other member it has, and it is not one of them.
+fn empty_operator_selector(path: &str) -> Option<&str> {
+    let (selector, operator) = path.rsplit_once('.')?;
+    const OPERATORS: [&str; 6] = [
+        "equals",
+        "startsWith",
+        "endsWith",
+        "notEquals",
+        "notStartsWith",
+        "notEndsWith",
+    ];
+    (event_selector_member(path) == Some("AdvancedEventSelectors")
+        && OPERATORS.contains(&operator))
+    .then_some(selector)
 }
 
 /// How a refusal names the parameter a constraint-violation path points at, as CloudTrail
@@ -537,7 +722,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         //
         // * `LookupEvents`, for the two of ITS members the constraint walk can refuse
         //   ahead of its handler and whose model declares an error of its own:
-        //   `EventCategory` and the `LookupAttributes` list.
+        //   `EventCategory` and the `LookupAttributes` list;
+        // * the operations whose input carries `AdvancedEventSelectors`
+        //   (`PutEventSelectors`, `CreateEventDataStore`, `UpdateEventDataStore`), each of
+        //   which declares `InvalidEventSelectorsException`: a field selector whose
+        //   operator carries an empty list of condition values is the empty selector that
+        //   error speaks for, and the sentence names the FIELD it was stated on — which a
+        //   constraint clause, stated at a list position, cannot;
+        // * the resource-policy operations, each of which declares
+        //   `ResourceARNNotValidException` for a `ResourceArn` whose characters its ARN
+        //   reader does not admit.
         let audited = management_events::audited_table(&engine);
         // The account's trail registry, handed to every service whose calls a trail logs:
         // the delivery of a data event is decided against the selectors a trail carries WHEN
@@ -609,6 +803,13 @@ enum ModelledRefusal {
     /// `LookupAttributeKey` values, or a value outside its member's constraint — see
     /// [`lookup_attribute_refusal`].
     LookupAttributes,
+    /// A `ResourceArn` whose characters fall outside the ones the modelled `ResourceArn`
+    /// `@pattern` admits — see [`resource_arn_refusal`].
+    ResourceArn,
+    /// A condition inside an advanced field selector the service cannot read — an operator
+    /// carrying an empty list of values, or a value outside the length its modelled type
+    /// admits — see [`advanced_field_selector_refusal`].
+    AdvancedFieldSelector,
 }
 
 impl<O> InModelledEnvelope<O> {
@@ -674,21 +875,22 @@ fn refused_before_handling<O: Operation>(
     let violations = ::service_common::validation::refusing_violations::<O>(protocol, req);
     refusals
         .iter()
-        .find_map(|refusal| stated_in_modelled_shape(protocol, *refusal, &violations))
+        .find_map(|refusal| stated_in_modelled_shape::<O>(protocol, req, *refusal, &violations))
 }
 
 /// The response `refusal` states for `violations`, rendered FROM the modelled error
 /// shape — so the body carries the member name that shape's model spells (`Message`)
 /// rather than the lowercase `message` of the framework's generic envelope — or `None`
 /// when no violation falls in the class that refusal speaks for.
-fn stated_in_modelled_shape(
+fn stated_in_modelled_shape<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
     refusal: ModelledRefusal,
     violations: &[Violation],
 ) -> Option<RtResponse> {
     match refusal {
         ModelledRefusal::TagParameter => {
-            let message = violations.iter().find_map(tag_length_refusal)?;
+            let message = violations.iter().find_map(tag_parameter_refusal)?;
             protocol
                 .serialize_error(
                     &crate::ops::types::shared_types::InvalidTagParameterException {
@@ -736,6 +938,37 @@ fn stated_in_modelled_shape(
                     &crate::ops::types::lookup_events_types::SCHEMA_INVALID_LOOKUP_ATTRIBUTES_EXCEPTION,
                     INVALID_LOOKUP_ATTRIBUTES_CODE,
                     INVALID_LOOKUP_ATTRIBUTES_STATUS,
+                )
+                .ok()
+        }
+        ModelledRefusal::ResourceArn => {
+            let message = resource_arn_refusal(violations)?;
+            protocol
+                .serialize_error(
+                    &crate::ops::types::shared_types::ResourceARNNotValidException {
+                        message: Some(message),
+                    },
+                    &crate::ops::types::shared_types::SCHEMA_RESOURCE_ARN_NOT_VALID_EXCEPTION,
+                    RESOURCE_ARN_NOT_VALID_EXCEPTION,
+                    RESOURCE_ARN_NOT_VALID_EXCEPTION_STATUS,
+                )
+                .ok()
+        }
+        ModelledRefusal::AdvancedFieldSelector => {
+            // The field NAME one of these sentences states is a sibling of the empty
+            // operator, so the request the violations were found in is read for it — the
+            // same deserializer, so the leaves are the ones those violations were found in.
+            let submitted =
+                ::service_common::validation::submitted_request_leaves::<O>(protocol, req);
+            let message = advanced_field_selector_refusal(violations, &submitted)?;
+            protocol
+                .serialize_error(
+                    &crate::ops::types::shared_types::InvalidEventSelectorsException {
+                        message: Some(message),
+                    },
+                    &crate::ops::types::shared_types::SCHEMA_INVALID_EVENT_SELECTORS_EXCEPTION,
+                    INVALID_EVENT_SELECTORS_EXCEPTION,
+                    INVALID_EVENT_SELECTORS_EXCEPTION_STATUS,
                 )
                 .ok()
         }
