@@ -186,7 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.build_workflow_id,
             now,
         ) else {
-            return Err(not_found(crate::state::build_workflow_not_found_message()));
+            // This surface names BOTH halves of what it looked under, where an operation
+            // addressed BY the workflow itself answers a sentence with no variable part.
+            return Err(not_found(
+                &crate::state::build_workflow_execution_not_found_message(
+                    &input.policy_arn,
+                    &input.build_workflow_id,
+                ),
+            ));
         };
 
         // A SOURCE_DOCUMENT read says WHICH document it is after: `assetId` "is required when
@@ -302,7 +309,7 @@ fn published_asset(
 /// missing is "the resource was not found", as is a workflow that has published no asset of the
 /// type the request named. The wording is the service's own for each of them
 /// ([`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND`],
-/// [`crate::state::build_workflow_not_found_message`],
+/// [`crate::state::build_workflow_execution_not_found_message`],
 /// [`crate::state::AUTOMATED_REASONING_POLICY_NO_BUILD_ASSETS`]), so a request addressing one is
 /// refused with the same sentence wherever it came from.
 fn not_found(message: &str) -> GetAutomatedReasoningPolicyBuildWorkflowResultAssetsError {

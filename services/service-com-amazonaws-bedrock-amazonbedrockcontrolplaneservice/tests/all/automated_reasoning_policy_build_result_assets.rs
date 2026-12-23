@@ -76,9 +76,18 @@ const ASSET_ID_REQUIRED_MESSAGE: &str =
 /// this account holds none of is answered with.
 const POLICY_NOT_FOUND_MESSAGE: &str = "Policy does not exist";
 
-/// The `ResourceNotFoundException` message a request addressed BY a `buildWorkflowId` this policy
-/// holds no workflow under is answered with.
-const WORKFLOW_NOT_FOUND_MESSAGE: &str = "Build WorkflowExecution not found";
+/// The `ResourceNotFoundException` message THIS operation answers when the policy it
+/// addressed holds no workflow under the `buildWorkflowId` it carried: the read of a build's
+/// RESULT ASSETS names both halves of what it looked under — the policy addressed and the
+/// execution id requested — where an operation addressed BY the workflow itself (its read,
+/// its cancel, its delete) answers a sentence with no variable part at all
+/// (`tests/all/refusal_message_fidelity.rs`).
+fn workflow_not_found_message(policy_arn: &str, build_workflow_id: &str) -> String {
+    format!(
+        "Workflow execution not found for policy {policy_arn} and execution ID \
+         {build_workflow_id}"
+    )
+}
 
 /// A `buildWorkflowId` nothing has minted that is still one the member's pattern admits
 /// (`^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$`), so a request
@@ -805,24 +814,24 @@ async fn an_asset_is_addressed_by_the_policy_and_the_workflow() {
     let absent_arn =
         format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:automated-reasoning-policy/zzzzzzzzzzzz");
 
-    let rows: Vec<(&str, &str, &str, &str)> = vec![
+    let rows: Vec<(&str, &str, &str, String)> = vec![
         (
             "an ARN naming no policy",
             &absent_arn,
             &id,
-            POLICY_NOT_FOUND_MESSAGE,
+            POLICY_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "an id nothing started",
             &policy_arn,
             UNMINTED_WORKFLOW_ID,
-            WORKFLOW_NOT_FOUND_MESSAGE,
+            workflow_not_found_message(&policy_arn, UNMINTED_WORKFLOW_ID),
         ),
         (
             "another policy's workflow id",
             &other_arn,
             &id,
-            WORKFLOW_NOT_FOUND_MESSAGE,
+            workflow_not_found_message(&other_arn, &id),
         ),
     ];
     for (case, addressed_arn, build_workflow_id, message) in rows {
@@ -834,7 +843,7 @@ async fn an_asset_is_addressed_by_the_policy_and_the_workflow() {
             None,
         )
         .await;
-        assert_not_found(case, &read, message);
+        assert_not_found(case, &read, &message);
     }
 }
 
