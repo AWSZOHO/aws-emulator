@@ -6,6 +6,39 @@ Issue-Finder-Service: com.amazonaws.s3#AmazonS3
 Issue-Trace-Services: com.amazonaws.rds#AmazonRDSv19 com.amazonaws.s3#AmazonS3
 Issue-Commit: e51b631050e826e70e07c73082a13e91c3c3e60c
 
+## Fix record
+
+- Cause 1 of 1: DECLINED — the reported behaviour is not this emulator's, measured against the
+  ASSEMBLED emulator (`aws_emulator_router::build_router`, every service on one engine). A
+  `CreateStack` whose template declares an `AWS::S3::Bucket`, an `AWS::IAM::Role` trusted by
+  `export.rds.amazonaws.com`, an `AWS::KMS::Key` granting that role `kms:CreateGrant` /
+  `kms:DescribeKey` and an `AWS::RDS::DBInstance` reaches the terminal `CREATE_COMPLETE` and
+  publishes every declared output, and the whole chain the check then exercises — Amazon RDS
+  reporting the declared instance `available`, a manual snapshot leaving `creating` for
+  `available`, `StartExportTask` against a destination the object store holds nothing under
+  refused with `InvalidS3BucketFault` (HTTP 400) and recording no task, and the same export to the
+  bucket the stack created accepted — runs end to end in about two seconds of emulator work.
+- What this change adds is the one axis none of the existing suites covered, and the one a
+  deploying client takes: a template that NAMES none of its resources, so the bucket, the export
+  role and the DB instance each carry the physical name CloudFormation generated and the client
+  learns them only from the stack's `Outputs` — spanned over both document forms a template is
+  submitted in, JSON and YAML with the short-form tags. See
+  `core/router/tests/all/cloudformation_rds_export_estate_named_by_cloudformation.rs` (the suite)
+  and `core/router/tests/all/cloudformation_rds_export_estate_generated_names.rs` (its
+  declaration). The estate deployed with stated names is pinned by
+  `cloudformation_rds_s3_export_estate_chain.rs`, on a signing router by
+  `cloudformation_rds_export_estate_on_a_signing_router.rs`, and unread — including on the binary
+  a client starts as its own process — by `cloudformation_rds_stack_settles_without_being_read.rs`.
+- What exhausts the check's 60 s process budget is its own poll sleeps, as the fix records of
+  `20261125T121533Z-rds-s3-2-net-new-causes-startexporttask-refuses.md` and
+  `20261220T042132Z-rds-s3-a-cloudformation-stack-containing-an-aws.md` already measured: it waits
+  on statuses AWS itself reports non-terminal on a caller's first read — the stack's
+  `CREATE_IN_PROGRESS`, the manual snapshot's `creating` and the export task's `STARTING` — and
+  each costs the client one poll interval of its own (5 s for the deploy helper, 20–30 s for the
+  status polls). Reporting any of them terminal on the first read would announce an outcome before
+  the work it stands for was due, which both the recording and the suites pinning those
+  transitions rule out.
+
 # rds__s3: a CloudFormation stack carrying an RDS DB instance plus its export role, bucket and KMS key never settles, so the StartExportTask missing-bucket refusal is never reached
 
 > _Note: this issue was identified against the code base at commit `e51b631050e826e70e07c73082a13e91c3c3e60c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
