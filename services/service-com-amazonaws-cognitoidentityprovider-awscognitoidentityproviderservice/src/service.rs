@@ -2251,8 +2251,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // no state ([`cors_preflight`]). A preflight whose routing key DOES name a
             // service is claimed by the clause above when that service is this one,
             // and is left to that service when it is another.
+            //
+            // Except at an address this emulator PUBLISHED for another service's resource
+            // data plane: a preflight names no service, and nobody can read one off a
+            // `host:port`, so the register that service recorded the address in is what says
+            // whose request it is
+            // (`service_common::published_data_planes::answered_by_another_service`). The
+            // plane at such an address answers the preflight of its OWN resource — an HTTP
+            // api's own endpoint answers one from the api's `CorsConfiguration` — and a
+            // second claimant on it leaves the front door answering a routing failure in
+            // place of that answer.
             || (cors_preflight::asks_a_cors_question(parts)
-                && smithy_server_runtime::resolve_route_key(parts).is_none())
+                && smithy_server_runtime::resolve_route_key(parts).is_none()
+                && !::service_common::published_data_planes::answered_by_another_service(
+                    &*self.engine,
+                    parts,
+                    self.entry.identity().signing_name(),
+                ))
             // The OAuth2 endpoints of a pool's hosted authorization server — its token,
             // user-info and revocation endpoints — are called by whatever client holds a
             // token or a credential of an app client of that pool: anonymously as far as

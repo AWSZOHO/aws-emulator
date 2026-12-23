@@ -323,8 +323,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // resolves a route key: the host it addresses is what identifies it. Without this the
         // router answers `UnknownService` for the host a client discovers its own address at
         // before it authorises that address as a `/32` ingress source. See
-        // `service/public_address_host.rs` for how narrowly the claim is drawn.
-        public_address_host::claims(parts)
+        // `service/public_address_host.rs` for how narrowly the claim is drawn — including the
+        // one question an address of this emulator cannot answer for itself, whether another
+        // service published that very address for a data plane of its own.
+        public_address_host::claims(
+            &*self.envelope.engine,
+            self.entry.identity().signing_name(),
+            parts,
+        )
     }
 
     fn override_operation(
@@ -390,7 +396,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // public-address host is exactly that case by construction — that host serves one
         // address read and no API action — so this is where it is served
         // ([`public_address_host`]).
-        if let Some(response) = public_address_host::serve(req) {
+        if let Some(response) = public_address_host::serve(
+            &*self.envelope.engine,
+            self.entry.identity().signing_name(),
+            req,
+        ) {
             return Some(response);
         }
         // Everything else reached this service by naming it: a query service's default is the
