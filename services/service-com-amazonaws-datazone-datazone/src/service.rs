@@ -21,12 +21,15 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. This service DOES take it, for two: the data portal address a domain
+//!   correctly. This service DOES take it, for three: the data portal address a domain
 //!   reports, which no modelled operation names and which is served through this seam so the
-//!   router AUTHENTICATES its caller before the page is read (see [`data_portal`]), and the
+//!   router AUTHENTICATES its caller before the page is read (see [`data_portal`]), the
 //!   one constraint clause whose wording depends on the BINDING that carried the value it
-//!   refused, which the refusal seam below cannot see (see [`ranged_body_members`]); every
-//!   other request resolves through the generated routing table.
+//!   refused, which the refusal seam below cannot see (see [`ranged_body_members`]), and a
+//!   request whose method and path are a route of this model that the framework's own route
+//!   lookup withheld because a `@required` query-bound member is absent (see
+//!   [`required_query_route`]); every other request resolves through the generated routing
+//!   table.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service DOES take it, for the one part of a
 //!   constraint violation's sentence the shared renderer cannot derive: the form a
@@ -85,6 +88,10 @@ pub mod data_portal;
 /// The one constraint clause whose wording depends on where the request carried the value it
 /// refused: a `@range` broken by a member the BODY carried.
 mod ranged_body_members;
+
+/// The operation a request addressed when the framework's route lookup named none, only
+/// because a `@required` query-bound member of that route is absent.
+pub mod required_query_route;
 
 /// The `com-amazonaws-datazone-datazone` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -200,7 +207,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
         //
-        // TAKEN for two requests. The data portal a domain reports (`portalUrl`) addresses a
+        // TAKEN for three requests. The data portal a domain reports (`portalUrl`) addresses a
         // path this service minted and no modelled operation names, so it is served by the
         // route in [`data_portal`] — through this seam rather than the routing-error one,
         // because the router authenticates the operation it resolved here before running it,
@@ -216,7 +223,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the violations and no request — cannot tell from a query parameter's refusal.
         // Every other request, and every request that front finds nothing to state, resolves
         // through the generated routing table unchanged.
-        let routing_key = self.routing_key(req)?;
+        let Some(routing_key) = self.routing_key(req) else {
+            // The routing table named NOTHING for this request. When its method and path are
+            // a route this model binds, the request is that operation's — the lookup
+            // withheld the route only because a `@required` query-bound member is absent —
+            // so it is served by the operation it addressed, which refuses the absent member
+            // itself (see [`required_query_route`]). Every other unrouted request keeps the
+            // routing answer it already had.
+            return required_query_route::addressed_route(&self.entry, req);
+        };
         self.ranged_body_front
             .get(routing_key)
             .map(::std::convert::AsRef::as_ref)

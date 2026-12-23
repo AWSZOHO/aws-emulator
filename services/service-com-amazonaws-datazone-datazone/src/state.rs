@@ -4414,7 +4414,6 @@ pub enum ResourceKind {
     MetadataGenerationRun,
     LineageEvent,
     LineageNode,
-    DataSourceRun,
     Notebook,
     EnvironmentBlueprint,
     ProjectProfile,
@@ -4445,7 +4444,6 @@ impl ResourceKind {
             Self::MetadataGenerationRun => "Metadata generation run",
             Self::LineageEvent => "Lineage event",
             Self::LineageNode => "Lineage node",
-            Self::DataSourceRun => "Data source run",
             Self::Notebook => "Notebook",
             // An environment blueprint, named by its own API type name the way every kind
             // reported with the generic sentence is.
