@@ -725,6 +725,38 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         conflicts
     }
 
+    /// Whether this account has shown CONTROL of the alias `alias` through the standard
+    /// distribution `distribution_id` — what a listing of conflicting aliases is served for.
+    ///
+    /// "To list conflicting aliases, specify the alias to search and the ID of a standard
+    /// distribution in your account that has an attached TLS certificate that includes the
+    /// provided alias": the conflicts of an alias name the resources of OTHER accounts that hold
+    /// it, so CloudFront reports them only to a caller that has shown the alias is its own to
+    /// ask about. Two things in this store show it, and nothing else does:
+    ///
+    /// * the named distribution's own alternate domain names cover the alias
+    ///   ([`certificate_covers`]) — a distribution may carry an alternate domain name only under
+    ///   a certificate that covers it, so the names it holds are the ones this service can READ
+    ///   as covered by the certificate attached to it; the certificate itself is a resource of
+    ///   another service, whose remaining names this service holds no record of, so an attached
+    ///   one is never taken to cover a name the distribution does not hold;
+    /// * this account already holds a domain association that overlaps the alias
+    ///   ([`Self::domain_conflicts`]) — an alias associated with a resource of this account is
+    ///   one the account has already been admitted to.
+    ///
+    /// The first reading is SUBSUMED by the second — the named distribution is one of the
+    /// distributions the conflicts are read over, and overlapping ([`domains_conflict`]) is
+    /// weaker than covering — so it decides no answer of its own; it stands because it is the
+    /// half of the rule the operation's own documentation states, and because the second half
+    /// holds only while every resource this emulator serves belongs to one account.
+    ///
+    /// Reading either writes nothing.
+    pub fn alias_control_is_shown(&self, distribution_id: &str, alias: &str) -> bool {
+        self.distribution(distribution_id).is_some_and(|distribution| {
+            certificate_covers(distribution.aliases().iter().map(String::as_str), alias)
+        }) || !self.domain_conflicts(alias).is_empty()
+    }
+
     /// The CloudFront endpoint the DNS name `name` resolves to, or `None` when this
     /// service holds no record that resolves it.
     ///
