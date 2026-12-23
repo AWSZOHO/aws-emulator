@@ -3816,6 +3816,10 @@ pub const PARAMETER_STORE_REFERENCE_PREFIX: &str = "ssm:";
 /// Automation runbook" is what the start supplies; a declared parameter the start left out
 /// runs at the default the runbook declares for it, which is what makes that parameter
 /// optional in the first place.
+///
+/// The one resolution of a document's declared defaults this crate has, so a runbook's
+/// execution and a State Manager association's runtime configuration
+/// ([`super::association_create`]) resolve a default alike.
 pub fn resolved_parameters(
     declared: &[crate::ops::types::DocumentParameter],
     supplied: &BTreeMap<String, Vec<String>>,
@@ -3828,9 +3832,50 @@ pub fn resolved_parameters(
         };
         resolved
             .entry(name.to_string())
-            .or_insert_with(|| vec![default.clone()]);
+            .or_insert_with(|| default_values(parameter.r#type.as_deref(), default));
     }
     resolved
+}
+
+/// The VALUES a declared default states for a parameter of `declared_type`.
+///
+/// A parameter's values are a `ParameterValueList`, however many values its type takes: a
+/// parameter of a type that takes ONE value (`String`, `Integer`, `Boolean`, `StringMap`) is
+/// stated by the one value its default is, and a parameter of a LIST type
+/// (`super::documents::LIST_PARAMETER_TYPES`: `StringList`, `MapList`) by each element of the
+/// list its default is — the default of such a parameter is that list, so the values it states
+/// are its elements and not the rendering of the whole list as one value.
+///
+/// The default reaches this as the single string `DocumentParameter$DefaultValue` reports it
+/// ([`super::documents::default_value_string`]), which for a list or a mapping is its JSON
+/// rendering; a list default is therefore read back from that rendering, and each element
+/// stated as the value it is — a string as itself, anything else as its own JSON. A default
+/// that is not the list its type declares states the one value it is, so nothing is invented
+/// for a document whose default disagrees with its own type.
+///
+/// A parameter that declares NO type states the one value its default is, which is the other
+/// reading of an undeclared type from the one the VALUES a call supplies are held to
+/// (`super::documents::DeclaredParameterConstraints::takes_several_values` admits however many
+/// a call sent): what a caller may send is unrestricted where the document restricted nothing,
+/// while the default the DOCUMENT wrote is one value unless the document wrote a list type for
+/// it — so nothing splits a default the document never said was a list.
+fn default_values(declared_type: Option<&str>, default: &str) -> Vec<String> {
+    let takes_several = declared_type
+        .is_some_and(|declared| super::documents::LIST_PARAMETER_TYPES.contains(&declared));
+    if !takes_several {
+        return vec![default.to_string()];
+    }
+    let Ok(elements) = ::serde_json::from_str::<Vec<Value>>(default) else {
+        return vec![default.to_string()];
+    };
+    elements
+        .iter()
+        .map(|element| {
+            element
+                .as_str()
+                .map_or_else(|| element.to_string(), ToString::to_string)
+        })
+        .collect()
 }
 
 /// The refusal an execution-scoped Automation operation answers for an execution id this

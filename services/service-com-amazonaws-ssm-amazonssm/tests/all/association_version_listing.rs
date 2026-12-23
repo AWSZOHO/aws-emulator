@@ -95,6 +95,24 @@ struct ExpectedVersion {
     unset: Vec<&'static str>,
 }
 
+/// The parameters a version applying [`AGENT`] reports: that document declares both of its
+/// parameters with a DEFAULT, and an association's parameters are the document's own resolved
+/// (`all/association_parameter_defaults.rs`), so a version applying it carries them whether or
+/// not the write that appended it named any.
+fn agent_parameters() -> Value {
+    json!({ "version": [""], "allowDowngrade": ["false"] })
+}
+
+/// The parameters a version applying [`SHELL`] with `commands` reports: the commands the write
+/// supplied beside that document's own two defaults.
+fn shell_parameters(commands: Value) -> Value {
+    json!({
+        "commands": commands,
+        "workingDirectory": [""],
+        "executionTimeout": ["3600"],
+    })
+}
+
 /// One association's whole history: the create that minted its first version, the updates
 /// that appended the rest, and what each version must then report.
 struct HistoryRow {
@@ -188,14 +206,15 @@ fn history_rows() -> Vec<HistoryRow> {
                         ("Name", json!(AGENT)),
                         ("Targets", json!([{"Key": "InstanceIds", "Values": [NODE]}])),
                         ("ApplyOnlyAtCronInterval", json!(false)),
+                        ("Parameters", agent_parameters()),
                     ],
-                    unset: vec!["Parameters", "ScheduleExpression"],
+                    unset: vec!["ScheduleExpression"],
                 },
                 ExpectedVersion {
                     reported: vec![
                         ("AssociationVersion", json!("2")),
                         ("Name", json!(SHELL)),
-                        ("Parameters", json!({"commands": ["echo second"]})),
+                        ("Parameters", shell_parameters(json!(["echo second"]))),
                         ("ComplianceSeverity", json!("LOW")),
                         ("MaxErrors", json!("2")),
                         ("MaxConcurrency", json!("50%")),
@@ -216,10 +235,12 @@ fn history_rows() -> Vec<HistoryRow> {
                         ("MaxErrors", json!("2")),
                         ("ComplianceSeverity", json!("LOW")),
                         ("Targets", json!([{"Key": "InstanceIds", "Values": [NODE]}])),
+                        // The parameters are the document's own, so moving the association
+                        // onto another document carries none of them over: what this version
+                        // applies is the new document's own declared defaults.
+                        ("Parameters", agent_parameters()),
                     ],
-                    // The parameters are the document's own, so moving the association onto
-                    // another document carries none of them over.
-                    unset: vec!["Parameters"],
+                    unset: vec![],
                 },
                 ExpectedVersion {
                     reported: vec![
@@ -230,8 +251,9 @@ fn history_rows() -> Vec<HistoryRow> {
                         ("ApplyOnlyAtCronInterval", json!(false)),
                         ("ScheduleExpression", json!("cron(0 2 ? * SUN *)")),
                         ("ScheduleOffset", json!(3)),
+                        ("Parameters", agent_parameters()),
                     ],
-                    unset: vec!["Parameters"],
+                    unset: vec![],
                 },
             ],
         },

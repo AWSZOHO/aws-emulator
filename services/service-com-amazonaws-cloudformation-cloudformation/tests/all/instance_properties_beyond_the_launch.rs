@@ -120,7 +120,11 @@ fn rows() -> Vec<Row> {
             extra_resources: json!({}),
             expected: Expected::Association {
                 document: AGENT_DOCUMENT,
-                parameters: json!({}),
+                // An association's `Parameters` is the document's own declared parameters
+                // RESOLVED, so one made with none reports the default that document declares
+                // for each of them (the owning service's
+                // `all/association_parameter_defaults.rs` pins the rule).
+                parameters: json!({ "version": [""], "allowDowngrade": ["false"] }),
             },
         },
         Row {

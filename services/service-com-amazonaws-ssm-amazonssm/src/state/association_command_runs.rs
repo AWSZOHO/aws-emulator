@@ -304,12 +304,8 @@ fn owed_association_commands(
         if document.document_type != COMMAND_DOCUMENT_TYPE {
             continue;
         }
-        let selector = version
-            .document_version
-            .as_deref()
-            .filter(|selector| !selector.is_empty())
-            .unwrap_or(super::DOCUMENT_VERSION_DEFAULT);
-        let Some(content) = document.select(selector) else {
+        let selector = version.pinned_document_version();
+        let Some(content) = document.select(&selector) else {
             continue;
         };
         let mut nodes: Vec<(String, Option<String>, ShellStep)> = Vec::new();

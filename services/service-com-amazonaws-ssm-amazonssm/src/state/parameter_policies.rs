@@ -313,25 +313,51 @@ pub fn announced_at(states: SystemTime, last_modified: SystemTime) -> SystemTime
         .map_or(states, |within| within.min(states))
 }
 
-/// The policies `document` carries, as `(type, attributes, the policy's own JSON text)`.
+/// Each policy `document` carries, as `(the policy's own JSON text, the value it parses to)`.
 ///
-/// A document that is not a JSON array of policy objects carries none: the put that stored one
-/// refused anything else, so the arms that give up here are backstops.
-fn parsed_policies(
-    document: Option<&str>,
-) -> Vec<(String, ::serde_json::Map<String, Value>, String)> {
+/// "The JSON text of the policy" (`ParameterInlinePolicy$PolicyText`) is the text the put
+/// STORED, so each entry's own bytes are carried out of the document rather than rendered
+/// again from the value they parse to: a policy document is an opaque round-trip value — the
+/// caller wrote it, the store keeps it and every read of it answers with it — so nothing about
+/// the spelling it arrived in (the spacing between its members, the order they stand in, the
+/// digits of an instant inside it) is a serializer's to choose.
+///
+/// A document that is not a JSON array carries no policy: the put that stored one refused
+/// anything else, so the arms that give up here are backstops.
+///
+/// The ONE reading of a stored policy document this crate has, so what the clock acts on
+/// ([`parsed_policies`]) and what a read reports ([`super::inline_policies`]) can never
+/// disagree about which text names which policy.
+#[must_use]
+pub fn policy_entries(document: Option<&str>) -> Vec<(String, Value)> {
     let Some(document) = document.filter(|document| !document.trim().is_empty()) else {
         return Vec::new();
     };
-    let Ok(parsed) = ::serde_json::from_str::<Value>(document) else {
-        return Vec::new();
-    };
-    let Some(entries) = parsed.as_array() else {
+    let Ok(entries) =
+        ::serde_json::from_str::<Vec<&::serde_json::value::RawValue>>(document)
+    else {
         return Vec::new();
     };
     entries
-        .iter()
+        .into_iter()
         .filter_map(|entry| {
+            let parsed = ::serde_json::from_str::<Value>(entry.get()).ok()?;
+            Some((entry.get().to_string(), parsed))
+        })
+        .collect()
+}
+
+/// The policies `document` carries, as `(type, attributes, the policy's own JSON text)`.
+///
+/// Read through [`policy_entries`], so a policy the clock acts on is named by the same text a
+/// read of the parameter reports for it. A policy stating no type is no policy of this
+/// document.
+fn parsed_policies(
+    document: Option<&str>,
+) -> Vec<(String, ::serde_json::Map<String, Value>, String)> {
+    policy_entries(document)
+        .into_iter()
+        .filter_map(|(text, entry)| {
             let policy = entry.as_object()?;
             let policy_type = policy.get("Type").and_then(Value::as_str)?;
             let attributes = policy
@@ -339,7 +365,7 @@ fn parsed_policies(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            Some((policy_type.to_string(), attributes, entry.to_string()))
+            Some((policy_type.to_string(), attributes, text))
         })
         .collect()
 }

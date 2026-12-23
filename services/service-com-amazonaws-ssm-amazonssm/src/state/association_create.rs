@@ -474,6 +474,20 @@ impl ComAmazonawsSsmAmazonssmState {
         ) {
             return Err(AssociationCreateRejection::InvalidParameters { why });
         }
+        // "The parameters for the runtime configuration of the document" (`Parameters`): what
+        // the association is configured to RUN the document with is that document's declared
+        // parameters RESOLVED — a declared parameter the write named no value for is applied at
+        // the default the document declares for it, which is what makes such a parameter
+        // optional at all — so the configuration a read of the association reports is the one it
+        // would run with rather than only the members the write spelled out. The same resolution
+        // an Automation start's own parameters go through
+        // ([`super::automation::resolved_parameters`]), applied once here, where a version is
+        // written, so the create of an association and the create of a batch of them resolve
+        // alike; the update applies it to the version it appends.
+        version.parameters = super::automation::resolved_parameters(
+            &document_version.parsed.parameters,
+            &version.parameters,
+        );
         // "A cron expression when the association will be applied to the targets"
         // (`ScheduleExpression`): a value in neither of the two forms such an expression is
         // written in names no schedule at all.
@@ -542,12 +556,6 @@ impl ComAmazonawsSsmAmazonssmState {
             return Err(rejection);
         }
 
-        // The association is pinned to the document version this call RESOLVED, which is the
-        // default version where the request named none: "Can be a specific version or the
-        // default version" (`DocumentVersion`), so what the association holds is the selector
-        // it tracks rather than the absence of one, and every read of it reports which version
-        // it was pinned to.
-        version.document_version = Some(requested_version);
         // An association whose resources are named through a target map or a target location
         // rather than through criteria is registered against the no-op automation target, and
         // one created FOR a node against the criteria that name that node

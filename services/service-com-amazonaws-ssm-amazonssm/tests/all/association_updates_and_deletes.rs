@@ -66,6 +66,18 @@ struct UpdateRow {
 }
 
 fn update_rows() -> Vec<UpdateRow> {
+    // An association's `Parameters` is the document's own declared parameters RESOLVED — the
+    // values the write supplied beside the default of every other parameter that document
+    // declares (`all/association_parameter_defaults.rs`) — so a row states the parameters of
+    // the document the version it is about applies.
+    let shell = |commands: Value| {
+        json!({
+            "commands": commands,
+            "workingDirectory": [""],
+            "executionTimeout": ["3600"],
+        })
+    };
+    let agent = json!({ "version": [""], "allowDowngrade": ["false"] });
     vec![
         UpdateRow {
             case: "a restated schedule, with the parameters the document requires restated \
@@ -80,7 +92,7 @@ fn update_rows() -> Vec<UpdateRow> {
             }),
             reported: vec![
                 ("ScheduleExpression", json!("rate(2 hours)")),
-                ("Parameters", json!({"commands": ["echo second"]})),
+                ("Parameters", shell(json!(["echo second"]))),
                 ("AssociationVersion", json!("2")),
             ],
             unset: vec!["AssociationName"],
@@ -96,7 +108,7 @@ fn update_rows() -> Vec<UpdateRow> {
             }),
             update_with: json!({"Parameters": {"commands": ["echo first"]}}),
             reported: vec![
-                ("Parameters", json!({"commands": ["echo first"]})),
+                ("Parameters", shell(json!(["echo first"]))),
                 ("AssociationVersion", json!("2")),
                 ("AssociationName", json!("the-name")),
                 ("ComplianceSeverity", json!("HIGH")),
@@ -137,8 +149,11 @@ fn update_rows() -> Vec<UpdateRow> {
                 ("Name", json!(AGENT)),
                 ("MaxErrors", json!("2")),
                 ("AssociationVersion", json!("2")),
+                // The parameters of the document the association applied are cleared; what
+                // this version applies is the new document's own declared defaults.
+                ("Parameters", agent.clone()),
             ],
-            unset: vec!["Parameters"],
+            unset: vec![],
         },
         UpdateRow {
             case: "another document, which the association applies from then on",
@@ -148,8 +163,9 @@ fn update_rows() -> Vec<UpdateRow> {
                 ("Name", json!(AGENT)),
                 ("DocumentVersion", json!("$DEFAULT")),
                 ("AssociationVersion", json!("2")),
+                ("Parameters", agent),
             ],
-            unset: vec!["Parameters"],
+            unset: vec![],
         },
     ]
 }

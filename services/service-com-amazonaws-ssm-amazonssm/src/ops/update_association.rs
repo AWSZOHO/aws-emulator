@@ -618,12 +618,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it — and a call that named none applies the document the association already
         // applied.
         applied.document_name = document.name.clone();
-        // The version the association is pinned to is the one this call RESOLVED against that
-        // document — the default version where the request named none, the way a create
-        // resolves it — so a read reports which version the association tracks rather than
-        // the absence of a selector.
-        applied.document_version = Some(requested_version.to_string());
-        applied.parameters = parameters;
+        // The version the association is pinned to is the one this call SUPPLIED — a call that
+        // named none applies the document's default version, which every read resolves
+        // ([`crate::state::associations::AssociationVersionRecord::pinned_document_version`]),
+        // while the version record keeps what the call stated so its own history reports what
+        // was stated.
+        applied.document_version = non_empty(input.document_version.as_deref()).map(str::to_string);
+        // "The parameters for the runtime configuration of the document": the configuration the
+        // appended version RUNS the document with is that document's declared parameters
+        // resolved, the way the create resolves them
+        // ([`crate::state::association_create`]) — a declared parameter nothing named a value
+        // for is applied at the default the document declares for it.
+        applied.parameters = crate::state::automation::resolved_parameters(
+            &version.parsed.parameters,
+            &parameters,
+        );
         applied.targets = targets;
         applied.target_maps = target_maps;
         applied.schedule_expression = non_empty(input.schedule_expression.as_deref())

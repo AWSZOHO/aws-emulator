@@ -573,7 +573,19 @@ fn creation_rows() -> Vec<Row> {
                 ("AssociationVersion", json!("1")),
                 ("Targets", json!([{"Key": "tag:Env", "Values": ["prod"]}])),
                 ("ScheduleExpression", json!("rate(12 hours)")),
-                ("Parameters", json!({"commands": ["echo one", "echo two"]})),
+                // "The parameters for the runtime configuration of the document": the values
+                // the create supplied, beside the DEFAULT of every other parameter the
+                // document declares — the configuration the association runs the document
+                // with (`all/association_parameter_defaults.rs` pins the rule over the forms
+                // a default takes).
+                (
+                    "Parameters",
+                    json!({
+                        "commands": ["echo one", "echo two"],
+                        "workingDirectory": [""],
+                        "executionTimeout": ["3600"],
+                    }),
+                ),
                 ("CalendarNames", json!(["AWS-Calendar"])),
                 ("Duration", json!(3)),
             ],
@@ -609,7 +621,16 @@ fn creation_rows() -> Vec<Row> {
             echoed: vec![
                 ("AssociationVersion", json!("1")),
                 ("DocumentVersion", json!("1")),
-                ("Parameters", json!({"BucketName": ["logs-bucket"]})),
+                // The runbook's own declared defaults stand beside the value the create
+                // supplied (`all/association_parameter_defaults.rs`).
+                (
+                    "Parameters",
+                    json!({
+                        "BucketName": ["logs-bucket"],
+                        "AutomationAssumeRole": [""],
+                        "SSEAlgorithm": ["AES256"],
+                    }),
+                ),
                 ("TargetMaps", json!([{"BucketName": ["logs-bucket"]}])),
                 ("ScheduleOffset", json!(3)),
                 ("AutomationTargetParameterName", json!("BucketName")),

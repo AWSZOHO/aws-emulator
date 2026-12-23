@@ -130,7 +130,15 @@ fn rows() -> Vec<Row> {
                 "AssociationName": "nightly-shell",
                 "InstanceId": NODE,
                 "ScheduleExpression": "rate(30 minutes)",
-                "Parameters": {"commands": ["echo deployed"]}
+                // An association's `Parameters` is the document's own declared parameters
+                // RESOLVED, so the commands the declaration states stand beside the defaults
+                // `AWS-RunShellScript` declares (the owning service's
+                // `all/association_parameter_defaults.rs` pins the rule).
+                "Parameters": {
+                    "commands": ["echo deployed"],
+                    "workingDirectory": [""],
+                    "executionTimeout": ["3600"],
+                }
             }),
         },
         Row {
@@ -371,7 +379,11 @@ async fn a_changed_declaration_updates_the_association_in_place() {
         });
     assert_eq!(
         association.get("Parameters"),
-        Some(&json!({"commands": ["echo second"]})),
+        Some(&json!({
+            "commands": ["echo second"],
+            "workingDirectory": [""],
+            "executionTimeout": ["3600"],
+        })),
         "case {case:?}: expected the restated parameters to reach the association, got \
          {association}"
     );

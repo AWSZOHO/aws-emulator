@@ -1103,28 +1103,26 @@ pub fn inline_policies(
     last_modified: SystemTime,
     now: SystemTime,
 ) -> Vec<ParameterInlinePolicy> {
-    let Some(document) = policies.filter(|policies| !policies.trim().is_empty()) else {
+    // Each policy's own JSON text, carried out of the stored document byte for byte
+    // ([`parameter_policies::policy_entries`]): "the JSON text of the policy" is what the put
+    // stored, so a read answers with the text the caller wrote rather than with a rendering of
+    // the value it parses to.
+    let entries = parameter_policies::policy_entries(policies);
+    if entries.is_empty() {
         return Vec::new();
-    };
-    let Ok(parsed) = ::serde_json::from_str::<::serde_json::Value>(document) else {
-        return Vec::new();
-    };
-    let Some(entries) = parsed.as_array() else {
-        return Vec::new();
-    };
+    }
     // What the clock owes this document, read once for the whole of it: a policy is named
     // among them by its own text, which is what distinguishes the several a parameter may
     // carry.
-    let due = parameter_policies::due_actions(Some(document), last_modified);
+    let due = parameter_policies::due_actions(policies, last_modified);
     entries
-        .iter()
+        .into_iter()
         // An EMPTY policy object states no policy: it is one of the two ways a `Policies`
         // document asks for the parameter to carry none ("All existing policies are
         // preserved until you send new policies or an empty policy"), so it is not reported
         // as a policy with no type.
-        .filter(|entry| entry.as_object().is_none_or(|policy| !policy.is_empty()))
-        .map(|entry| {
-            let text = entry.to_string();
+        .filter(|(_, entry)| entry.as_object().is_none_or(|policy| !policy.is_empty()))
+        .map(|(text, entry)| {
             let enforced = due
                 .iter()
                 .any(|held| held.policy_content == text && held.performed_at <= now);

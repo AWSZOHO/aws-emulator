@@ -130,7 +130,16 @@ fn snapshot_rows() -> Vec<SnapshotRow> {
                 ("AssociationVersion", json!("2")),
                 ("MaxErrors", json!("2")),
                 ("Name", json!(SHELL)),
-                ("Parameters", json!({"commands": ["echo one"]})),
+                // The commands the create supplied beside that document's own two defaults
+                // (`all/association_parameter_defaults.rs`).
+                (
+                    "Parameters",
+                    json!({
+                        "commands": ["echo one"],
+                        "workingDirectory": [""],
+                        "executionTimeout": ["3600"],
+                    }),
+                ),
                 ("AssociationName", json!("the-name")),
                 ("Targets", targets.clone()),
             ],

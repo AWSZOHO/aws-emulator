@@ -708,6 +708,25 @@ impl AssociationVersionRecord {
         self.targets = vec![no_op_automation_target()];
     }
 
+    /// The document version this version is PINNED to: the selector the write supplied, or
+    /// the default selector for a write that named none.
+    ///
+    /// "The document version you want to associate with the targets. Can be a specific
+    /// version or the default version" (`CreateAssociationRequest$DocumentVersion`), so a
+    /// write naming none associates the document's DEFAULT version and every read that
+    /// reports WHICH version the association applies reports that selector rather than the
+    /// absence of one. What the record itself holds stays what the write supplied, because a
+    /// version's own history is what that write stated:
+    /// `AssociationVersionInfo$DocumentVersion` is "the version of an SSM document used when
+    /// the association version was created" ([`super::association_version_listing`]), so a
+    /// version created without one carries none.
+    #[must_use]
+    pub fn pinned_document_version(&self) -> String {
+        crate::state::non_empty(self.document_version.as_deref())
+            .unwrap_or(crate::state::DOCUMENT_VERSION_DEFAULT)
+            .to_string()
+    }
+
     /// This version as the STARTING POINT of the next one: the whole configuration in force,
     /// numbered `version` and dated `created_at`, for the call appending it to overwrite the
     /// members it supplies.
@@ -1223,7 +1242,10 @@ impl AssociationRecord {
             // ([`AssociationRecord::status`]).
             status: self.status(version, now),
             overview: Some(self.overview(now)),
-            document_version: version.document_version.clone(),
+            // Which version of that document the association applies: the selector the write
+            // supplied, or the default one where it named none
+            // ([`AssociationVersionRecord::pinned_document_version`]).
+            document_version: Some(version.pinned_document_version()),
             automation_target_parameter_name: version.automation_target_parameter_name.clone(),
             parameters: (!version.parameters.is_empty()).then(|| {
                 version
@@ -1279,7 +1301,7 @@ impl AssociationRecord {
             instance_id: self.instance_id.clone(),
             association_id: Some(self.association_id.clone()),
             association_version: Some(self.latest_version().to_string()),
-            document_version: version.and_then(|version| version.document_version.clone()),
+            document_version: version.map(AssociationVersionRecord::pinned_document_version),
             targets: version
                 .map(|version| version.targets.clone())
                 .filter(|targets| !targets.is_empty()),
@@ -1420,7 +1442,7 @@ impl AssociationRecord {
         InstanceAssociationStatusInfo {
             association_id: Some(self.association_id.clone()),
             name: Some(self.name.clone()),
-            document_version: version.and_then(|version| version.document_version.clone()),
+            document_version: version.map(AssociationVersionRecord::pinned_document_version),
             association_version: Some(self.latest_version().to_string()),
             instance_id: Some(instance_id.to_string()),
             execution_date: run.map(|run| crate::state::wire_instant(run.started_at)),
@@ -1750,12 +1772,8 @@ impl ComAmazonawsSsmAmazonssmState {
         // "The document version you want to associate with the targets … By default, the
         // system uses the DEFAULT version of the document" (`CreateAssociationRequest$DocumentVersion`),
         // so a version this association names none for applies the document's default one.
-        let selector = version
-            .document_version
-            .as_deref()
-            .filter(|selector| !selector.is_empty())
-            .unwrap_or(super::DOCUMENT_VERSION_DEFAULT);
-        let held = document.select(selector)?;
+        let selector = version.pinned_document_version();
+        let held = document.select(&selector)?;
         let (content, _) = super::document_format::rendered_content(
             &held.content,
             &held.document_format,
