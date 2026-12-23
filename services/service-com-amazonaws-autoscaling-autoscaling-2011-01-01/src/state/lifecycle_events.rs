@@ -262,9 +262,14 @@ const MAX_PUBLISHED_PER_DRAIN: usize = 50;
 ///
 /// A due instant already in the past is retired on the NEXT wake-up, not on this one's
 /// instant, so the pump always hands the runtime back and a wake-up that retires nothing
-/// cannot turn the loop into a spin. It is far below [`super::LIFECYCLE_TRANSITION`], so it
-/// never delays a publication noticeably.
-const MIN_CLOCK_WAIT: Duration = Duration::from_millis(5);
+/// cannot turn the loop into a spin.
+///
+/// It is also what keeps the pump from settling a move the request that follows would have
+/// settled itself: the pump exists for a caller that makes NO further call ("with no further
+/// call from anybody", [`drive_lifecycle_clock`]), so it stands back for about one client
+/// round trip before it retires an instant that is already due. That is far below the span
+/// any client polls a group at, so nothing a client waits for is noticeably later.
+const MIN_CLOCK_WAIT: Duration = Duration::from_millis(250);
 
 /// The longest wait one wake-up makes before it looks at the store again.
 ///

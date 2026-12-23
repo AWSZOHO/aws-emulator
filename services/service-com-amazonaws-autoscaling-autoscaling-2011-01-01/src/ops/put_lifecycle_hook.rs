@@ -299,8 +299,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A hook belongs to a group, so a name no group answers to is refused in the
         // detail form this operation serves: the detail states that no such group
         // exists, naming the one the request asked for.
-        let (proved_target, standing_role, service_linked_role_arn, group_arn, test_message) = {
+        let (proved_target, standing_role, service_linked_role_arn, group_arn, test_message, in_flight) = {
             let mut state = state.lock();
+            // The launches this request found STILL IN FLIGHT, read before anything the clock
+            // owes is settled: admitting a launch to service is work this very request would
+            // otherwise do ([`crate::state::AutoScalingState::materialize_due`]), and a hook
+            // stored by the call that follows a capacity change is in front of the launches
+            // that change made ([`crate::state::AutoScalingState::launches_in_flight`]).
+            let in_flight = state.launches_in_flight(&group_name);
             state.materialize_due(&*self.engine, now);
             let Some(group) = state.groups.get(&group_name) else {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
@@ -332,6 +338,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 group.service_linked_role_arn.clone(),
                 group.arn.clone(),
                 test_message,
+                in_flight,
             )
         };
 
@@ -450,9 +457,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // instance the group still reports `Pending` has not passed the launching
             // transition, so a hook stored while that launch is in flight takes it into the
             // wait state exactly as a hook stored before the launch does
-            // ([`crate::state::AutoScalingState::hold_launches_in_flight`], which states why
-            // the other transition has no such point to catch). The transition is read off
-            // the STORED hook, because an update need not carry one.
+            // ([`crate::state::AutoScalingState::launches_in_flight`], which states why the
+            // other transition has no such point to catch). The transition is read off the
+            // STORED hook, because an update need not carry one.
             let holds_launches = state
                 .groups
                 .get(&group_name)
@@ -460,8 +467,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .is_some_and(|hook| {
                     hook.lifecycle_transition == crate::state::TRANSITION_LAUNCHING
                 });
-            let held =
-                holds_launches && state.hold_launches_in_flight(&*self.engine, &group_name, now);
+            let held = holds_launches
+                && !state
+                    .hold_caught_launches(&*self.engine, &group_name, &in_flight, now)
+                    .is_empty();
             // The test message the proved target is still owed, delivered once the store's lock
             // is released: a target PUBLISHED to has already received it — the publish is what
             // proved it above — so what is left here is the one kind of target this service

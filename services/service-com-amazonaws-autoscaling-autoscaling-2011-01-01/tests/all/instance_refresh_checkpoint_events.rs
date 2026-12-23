@@ -354,17 +354,87 @@ fn checkpoints(buffer: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// Poll the queue — and ONLY the queue — until `wanted` checkpoint envelopes have been
-/// delivered, buffering everything else that arrives.
+/// Release every hold the group's lifecycle hooks have taken, under the hook holding it.
 ///
-/// Nothing in this loop calls Auto Scaling, which is the point: a client that waits for a
-/// checkpoint makes no further call to the service that publishes it.
+/// A client that configures lifecycle hooks is by definition one that CALLS BACK: "if you
+/// finish before the timeout period ends, send a callback by using the
+/// CompleteLifecycleAction API call"
+/// (`smithy_query(query="operation",operation="CompleteLifecycleAction")`), and a refresh
+/// waits at each hold until it is released. So the rows that carry hooks release each hold as
+/// it appears, which is what lets the refresh they are in front of carry on; the rows that
+/// carry none never reach this.
+async fn release_holds(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+    hooks: &[(&str, &str)],
+) {
+    if hooks.is_empty() {
+        return;
+    }
+    let (status, body) = query(
+        router,
+        "DescribeAutoScalingGroups",
+        &[("AutoScalingGroupNames.member.1", group)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeAutoScalingGroups expected 200, got {status}: {body}"
+    );
+    let held: Vec<(String, String)> = crate::support::list_members(&body, "Instances")
+        .into_iter()
+        .map(|member| {
+            (
+                tag_value(member, "InstanceId"),
+                tag_value(member, "LifecycleState"),
+            )
+        })
+        .collect();
+    for (instance_id, state) in held {
+        // The wait state an instance is held in says WHICH transition is holding it, and so
+        // which of the group's hooks the callback is addressed to.
+        let transition = match state.as_str() {
+            "Pending:Wait" => "autoscaling:EC2_INSTANCE_LAUNCHING",
+            "Terminating:Wait" => "autoscaling:EC2_INSTANCE_TERMINATING",
+            _ => continue,
+        };
+        for (hook, _) in hooks.iter().filter(|(_, held_at)| *held_at == transition) {
+            let (status, body) = query(
+                router,
+                "CompleteLifecycleAction",
+                &[
+                    ("AutoScalingGroupName", group),
+                    ("LifecycleHookName", hook),
+                    ("InstanceId", instance_id.as_str()),
+                    ("LifecycleActionResult", "CONTINUE"),
+                ],
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the hold {hook:?} took on {instance_id} must be the client's to \
+                 complete, got {status}: {body}"
+            );
+        }
+    }
+}
+
+/// Poll the queue until `wanted` checkpoint envelopes have been delivered, buffering
+/// everything else that arrives.
+///
+/// Nothing in this loop calls Auto Scaling for a group carrying NO hook, which is the point: a
+/// client that waits for a checkpoint makes no further call to the service that publishes it.
+/// A group whose hooks hold each move is the exception the hooks themselves make: such a
+/// client is one that calls back ([`release_holds`]).
 async fn await_checkpoints(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,
     wanted: usize,
     buffer: &mut Vec<Value>,
+    group: &str,
+    hooks: &[(&str, &str)],
 ) -> Vec<Value> {
     let deadline = Instant::now() + PATIENCE;
     loop {
@@ -373,6 +443,7 @@ async fn await_checkpoints(
         if found.len() >= wanted {
             return found;
         }
+        release_holds(router, case, group, hooks).await;
         assert!(
             Instant::now() < deadline,
             "case {case:?}: expected {wanted} {CHECKPOINT_REACHED} envelopes, got {buffer:?}"
@@ -469,8 +540,16 @@ async fn assert_row(row: &Row, index: usize) {
         let refresh_id = start_refresh(&router, case, &group, row.thresholds, row.extra).await;
 
         let mut buffer: Vec<Value> = Vec::new();
-        let delivered =
-            await_checkpoints(&router, case, &url, row.announced.len(), &mut buffer).await;
+        let delivered = await_checkpoints(
+            &router,
+            case,
+            &url,
+            row.announced.len(),
+            &mut buffer,
+            &group,
+            row.hooks,
+        )
+        .await;
         let reported: Vec<String> = delivered
             .iter()
             .map(|event| detail_text(case, event, "CheckpointPercentage"))
@@ -503,6 +582,7 @@ async fn assert_row(row: &Row, index: usize) {
             if status == SUCCESSFUL {
                 break;
             }
+            release_holds(&router, case, &group, row.hooks).await;
             assert!(
                 Instant::now() < deadline,
                 "case {case:?}: expected the refresh to reach {SUCCESSFUL}, got {status:?}"

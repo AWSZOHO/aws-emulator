@@ -377,7 +377,13 @@ impl AutoScalingState {
             if let Some(group) = self.groups.get_mut(&group_name) {
                 if desired.launch_template.is_some() {
                     group.launch_template = desired.launch_template.clone();
+                    // A group launches from ONE source: a launch configuration, a top-level
+                    // launch template or a mixed instances policy, never two of them
+                    // (`AutoScalingGroup` carries the three as alternatives), so the source
+                    // this refresh applied replaces whichever one the group was launching
+                    // from — exactly as the create and the update of a group replace it.
                     group.launch_configuration_name = None;
+                    group.mixed_instances_policy = None;
                 }
                 if desired.mixed_instances_policy.is_some() {
                     // The group spreads its capacity under the distribution the
@@ -387,6 +393,7 @@ impl AutoScalingState {
                         desired.mixed_instances_policy.clone(),
                     );
                     group.launch_configuration_name = None;
+                    group.launch_template = None;
                 }
                 // Every launch-template specification a GROUP carries names its template both
                 // ways: "conditional: you must specify either a `LaunchTemplateId` or a

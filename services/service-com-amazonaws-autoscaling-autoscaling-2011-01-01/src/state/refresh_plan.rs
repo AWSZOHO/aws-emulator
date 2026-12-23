@@ -31,13 +31,15 @@
 //! so the window decides the ORDER of the two moves and nothing here replaces more at once
 //! than the narrowest range would allow.
 //!
-//! That one instance is taken out even where the floor leaves no room for it: a refresh
-//! stating 100 percent and no ceiling to surge into is a refresh that could replace nothing
-//! at all if the floor were read as a veto, and the recorded behaviour of such a refresh is
-//! that it replaces the group's instances with the group DIPPING below its desired capacity
-//! while each replacement is in flight. So the floor bounds how many may be out at once,
-//! which is one, and the ceiling is what says whether that one goes out before its
-//! replacement arrives or after.
+//! That one instance is taken out first only while the instances left behind still MEET the
+//! floor: the member "specifies the minimum percentage of the group to keep in service,
+//! healthy, and ready to use to support your workload to allow the operation to continue",
+//! expressed as a percentage of the group's desired capacity, with "90 percent" its
+//! documented default. A refresh whose floor leaves no room to dip into therefore replaces
+//! the other way round — it launches the replacement first and takes the instance it replaces
+//! out once that replacement is in service — which is what a group serving a single instance
+//! under the default floor does, since taking that instance out would leave the group serving
+//! nothing at all ([`StoredInstanceRefresh::replacement_window`]).
 //!
 //! # One replacement, two moves and the span between them
 //!
@@ -160,6 +162,21 @@ impl StoredInstanceRefresh {
     /// not the instances a refresh holds side by side while it replaces one. The one ceiling
     /// on the instances themselves is this store's own
     /// ([`StoredGroup::launch_headroom`]).
+    ///
+    /// A refresh under no such room surges all the same when the FLOOR leaves it none to dip
+    /// into: `MinHealthyPercentage` "specifies the minimum percentage of the group to keep in
+    /// service, healthy, and ready to use to support your workload to allow the operation to
+    /// continue. The value is expressed as a percentage of the desired capacity of the Auto
+    /// Scaling group" (that member's own documentation, whose default is "90 percent, or the
+    /// percentage set in the instance maintenance policy for the Auto Scaling group, if
+    /// defined" — resolved onto the refresh when it is recorded,
+    /// [`super::refresh_preferences::effective`]). An instance cannot serve a fraction of
+    /// itself, so the count that has to keep serving is that percentage of the capacity
+    /// rounded UP, and a refresh may take an instance out BEFORE its replacement is in service
+    /// only while the instances left behind still meet it. One in-service instance under the
+    /// default floor is the case this decides: taking it out would leave the group serving
+    /// nothing, so the replacement is launched first and the instance it replaces stays in
+    /// service until that replacement is in service too.
     #[must_use]
     pub fn replacement_window(&self, group: Option<&StoredGroup>) -> ReplacementWindow {
         let stated = self
@@ -183,11 +200,36 @@ impl StoredInstanceRefresh {
                     / 100
             })
             .unwrap_or_default();
-        if admitted > i64::from(desired_capacity) {
+        if admitted > i64::from(desired_capacity) || self.dips_below_its_floor(desired_capacity) {
             ReplacementWindow::Surge
         } else {
             ReplacementWindow::InPlace
         }
+    }
+
+    /// Whether taking ONE instance of a group holding `desired_capacity` out of service would
+    /// leave fewer serving than this refresh's floor keeps.
+    ///
+    /// The floor is the refresh's own `MinHealthyPercentage`, which every recorded refresh
+    /// carries ([`super::refresh_preferences::effective`] resolves the request's, the group's
+    /// instance maintenance policy's and the member's documented default in that order), read
+    /// against the group's desired capacity exactly as the ceiling above is. The count that
+    /// has to keep serving is that percentage of the capacity rounded UP, because a fraction
+    /// of an instance serves nothing.
+    fn dips_below_its_floor(&self, desired_capacity: i32) -> bool {
+        let Some(floor) = self
+            .preferences
+            .as_ref()
+            .and_then(|preferences| preferences.min_healthy_percentage)
+        else {
+            return false;
+        };
+        let capacity = i64::from(desired_capacity);
+        // The instances left serving while one is out, against the count the floor keeps:
+        // fewer than that count is a dip. Both sides are multiplied by 100 so the percentage
+        // is weighed without a division — which is also what rounds the count the floor keeps
+        // UP, since any remainder leaves the left side short.
+        (capacity - 1).saturating_mul(100) < capacity.saturating_mul(i64::from(floor.clamp(0, 100)))
     }
 }
 
@@ -290,6 +332,19 @@ impl AutoScalingState {
             // replacement's second move: the launch comes into service, the termination
             // leaves the group.
             Some(replacement) if replacement.phase == ReplacementPhase::Moved => {
+                // Unless a lifecycle hook of the group is HOLDING it there: a launch waiting
+                // at an `autoscaling:EC2_INSTANCE_LAUNCHING` hook has not come into service
+                // and a termination waiting at an `autoscaling:EC2_INSTANCE_TERMINATING` hook
+                // has not left, so the refresh waits for that hold to resolve — the instance
+                // its second move is for stays exactly where it is, which is what keeps the
+                // member a surge is replacing in service until its replacement serves
+                // ([`AutoScalingState::replacement_move_is_held`]).
+                if self.replacement_move_is_held(&group_name, &replacement) {
+                    if let Some(refresh) = self.instance_refreshes.get_mut(index) {
+                        refresh.next_step_due = Some(due + INSTANCE_REFRESH_REPLACEMENT);
+                    }
+                    return true;
+                }
                 if let Some(refresh) = self.instance_refreshes.get_mut(index) {
                     refresh.in_flight = Some(RefreshReplacement {
                         phase: ReplacementPhase::Settled,
@@ -355,8 +410,7 @@ impl AutoScalingState {
     }
 
     /// Make the SECOND of a replacement's two moves and record the replacement it
-    /// completed, answering whether the move could be made.
-    ///
+    /// completed, answering whether the move could be made.    ///
     /// `false` says Amazon EC2 could not place the replacement this move had to launch,
     /// which is a launch failure the caller ends the refresh on ([`Self::fail_refresh`]).
     /// The move itself is the other half of the window's pair: a surge takes the instance
@@ -606,6 +660,33 @@ impl AutoScalingState {
         );
     }
 
+    /// Whether a lifecycle hook of `group_name` is still HOLDING the instance the first move
+    /// of `replacement` moved.
+    ///
+    /// The move a replacement starts is not over while a hook of the group is in front of it:
+    /// an instance held at a launching hook's wait state has not come into service and one
+    /// held at a terminating hook's has not left the group, and both are what the hold is for
+    /// — "a user data script that runs while an instance is in a wait state due to a lifecycle
+    /// hook … If you finish before the timeout period ends, send a callback by using the
+    /// CompleteLifecycleAction API call"
+    /// (`smithy_query(query="operation",operation="CompleteLifecycleAction")`). WHICH instance
+    /// that move moved follows from the window the replacement is made inside: a surge
+    /// launched one, and an in-place replacement took one out
+    /// ([`RefreshReplacement::launched_instance_id`]).
+    fn replacement_move_is_held(&self, group_name: &str, replacement: &RefreshReplacement) -> bool {
+        let Some(group) = self.groups.get(group_name) else {
+            return false;
+        };
+        let moved = replacement
+            .launched_instance_id
+            .as_ref()
+            .unwrap_or(&replacement.replaced_instance_id);
+        group
+            .instances
+            .iter()
+            .any(|instance| instance.instance_id == *moved && instance.is_held_by_lifecycle_hook())
+    }
+
     /// Finish the replacement a refresh was part way through when it was STOPPED — rolled
     /// back or cancelled — so what stopped it leaves the group holding exactly the capacity
     /// it is configured for rather than the gap, or the surge, that replacement had opened.
@@ -692,6 +773,19 @@ impl AutoScalingState {
                 .is_some_and(|group| group.launches_needed(group.desired_capacity) > 0);
             if short {
                 self.launch_refresh_replacement(engine, &group_name, None, &cause, now);
+            }
+            return;
+        }
+        // A replacement whose own move a lifecycle hook is still HOLDING is not one a
+        // cancellation can finish: the instance the refresh launched has not come into service,
+        // so taking the instance it stands in for out of service would leave the group serving
+        // neither of the two. The stop leaves both exactly where they are — the hold resolves
+        // on its hook's own terms, and the capacity the group then holds twice is what its own
+        // convergence settles — and the instance the refresh set out to replace stays pending,
+        // unreplaced.
+        if self.replacement_move_is_held(&group_name, &replacement) {
+            if let Some(refresh) = self.instance_refreshes.get_mut(index) {
+                refresh.in_flight = None;
             }
             return;
         }

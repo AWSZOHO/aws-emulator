@@ -331,12 +331,22 @@ async fn owed_capacity_row(index: usize, row: Row) {
         let mut expected = after.clone();
         expected.sort();
         for arn in attached.iter().filter(|arn| !gone.contains(arn)) {
-            let registered = registered_ids(&router, case, arn).await;
-            assert_eq!(
-                registered, expected,
-                "case {case:?}: the target group {arn:?} must hold every instance of the group, \
-                 got {registered:?}"
-            );
+            // The registration of an instance the group has brought into service is work the
+            // group owes for it, so this looks again until the target group holds the whole
+            // membership rather than reading once.
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let registered = registered_ids(&router, case, arn).await;
+                if registered == expected {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "case {case:?}: the target group {arn:?} must hold every instance of the \
+                     group ({expected:?}), last saw {registered:?}"
+                );
+                tokio::time::sleep(POLL).await;
+            }
         }
 
         // The launch the group made for ITSELF is on the activity log a client reads, as a

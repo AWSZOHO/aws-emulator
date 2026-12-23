@@ -13,15 +13,16 @@
 //! The rules under test, each asserted over a SET of inputs rather than one recorded case:
 //!
 //! 1. A hook stored for the launching transition is in front of every launch of its group that
-//!    the real service would still be PROVISIONING — the launches the group made inside
-//!    `LAUNCH_HOOK_CATCH`, whether it still reports them `Pending` or has already admitted them
-//!    to service, this emulator having done that provisioning work inside the call. So a hook
-//!    stored by the call after a capacity change holds every instance that change launched,
-//!    whichever call made the change, however many instances it placed, and however many calls
-//!    the client made in between; one stored after that window holds nothing and leaves the
-//!    group's members in service. Nothing in the first rows drives the clock: the hold has to
-//!    be reachable at the pace a client actually runs.
-//! 2. A hold ends at its own deadline with the hook's `DefaultResult` ("The action the Auto
+//!    has not COMPLETED — the launches the group still reports `Pending`, which is what it
+//!    reports for a launch whose admission to service nothing has settled yet. So a hook stored
+//!    by the call that follows a capacity change holds every instance that change launched,
+//!    whichever call made the change and however many instances it placed. Nothing in the first
+//!    rows drives the clock: the hold has to be reachable at the pace a client actually runs.
+//! 2. A launch the group has already ADMITTED to service is one a hook stored afterwards is in
+//!    front of no longer: a client that read those launches in service read the end of the
+//!    group's own provisioning work, so the hook it then stores holds nothing and leaves the
+//!    group's members serving. However the launches were settled, and however long ago.
+//! 3. A hold ends at its own deadline with the hook's `DefaultResult` ("The action the Auto
 //!    Scaling group takes when the lifecycle hook timeout elapses … Valid values: CONTINUE |
 //!    ABANDON", `PutLifecycleHookType$DefaultResult`) — an abandoned launch gives the instance
 //!    back and the group is short of the capacity again, a continued one comes into service —
@@ -29,13 +30,13 @@
 //!    record the lifecycle action heartbeat to keep the instance in a wait state"), so the
 //!    instance it names is still `Pending:Wait` past the ORIGINAL deadline, addressed by its
 //!    token or by its instance id alike.
-//! 3. A `CompleteLifecycleAction` carrying `CONTINUE` then admits THAT SAME instance id to
+//! 4. A `CompleteLifecycleAction` carrying `CONTINUE` then admits THAT SAME instance id to
 //!    `InService`.
 //!
 //! The hold harness itself — the group, hook and callback writers and the readers the holds are
 //! asserted through — belongs to `lifecycle_hook_execution.rs`, which owns it for this crate;
 //! this suite drives those helpers rather than keeping a second copy, and adds only what is its
-//! own: the capacity paths a hook can arrive after, and the clock drivers rules 1 and 2 need.
+//! own: the capacity paths a hook can arrive after, and the clock drivers rules 1 and 3 need.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -171,9 +172,9 @@ fn age_every_hold(engine: &std::sync::Arc<engine::InMemoryEngine>, group: &str, 
 /// launched at `by` further into the past, which is what the passage of that much time does to
 /// it.
 ///
-/// What a row about the far end of the catch window drives: the window
-/// (`crate::lifecycle_hook_execution` has no business in it, so it is spelled out in the row
-/// table below) outlives any wait a test may make, so the launch is aged instead of waited out.
+/// What a row about the AGE of a launch drives: the age of a launch the group has already
+/// admitted to service decides nothing about the hook stored after it (rule 2), and that is
+/// what such a row asserts, so the age is driven rather than waited out.
 fn age_every_launch(engine: &std::sync::Arc<engine::InMemoryEngine>, group: &str, by: Duration) {
     let state = autoscaling::state::service_state(&**engine)
         .expect("the Auto Scaling store is mounted on this engine");
@@ -198,24 +199,20 @@ enum CapacityAskedBy {
     UpdateTheGroup,
 }
 
-/// One row of rule 1: how the capacity was asked for, how many instances it placed, and how many
-/// further calls the client made before it stored the hook.
+/// One row of rule 1: how the capacity was asked for and how many instances it placed.
 struct CatchRow {
     case: &'static str,
     asked_by: CapacityAskedBy,
     instances: i32,
-    /// Calls the client makes between the capacity change and the hook — a client doing its own
-    /// work before it gets round to the hook, which must not close the window.
-    calls_in_between: usize,
 }
 
 /// RULE 1: a launching hook stored by the call that follows a capacity change holds every
 /// instance that change launched.
 ///
-/// The rows differ along what the rule generalises over: WHICH call asked for the capacity, HOW
-/// MANY instances it placed, and HOW MANY calls the client made before storing the hook. No row
-/// touches the clock: the hold has to be reachable at the pace a client actually runs, which is
-/// what the window exists for.
+/// The rows differ along what the rule generalises over: WHICH call asked for the capacity and
+/// HOW MANY instances it placed. No row touches the clock: the hold has to be reachable at the
+/// pace a client actually runs, which is what the hook arriving while the launch is still in
+/// flight means.
 #[tokio::test]
 async fn a_hook_stored_by_the_next_call_holds_the_launch_it_follows() {
     let rows: &[CatchRow] = &[
@@ -223,37 +220,26 @@ async fn a_hook_stored_by_the_next_call_holds_the_launch_it_follows() {
             case: "one instance, the create asked for the capacity",
             asked_by: CapacityAskedBy::TheCreate,
             instances: 1,
-            calls_in_between: 0,
         },
         CatchRow {
             case: "two instances, the create asked for the capacity",
             asked_by: CapacityAskedBy::TheCreate,
             instances: 2,
-            calls_in_between: 0,
         },
         CatchRow {
-            case: "three instances, one read before the hook",
+            case: "three instances, the create asked for the capacity",
             asked_by: CapacityAskedBy::TheCreate,
             instances: 3,
-            calls_in_between: 1,
         },
         CatchRow {
             case: "two instances, SetDesiredCapacity asked for the capacity",
             asked_by: CapacityAskedBy::SetDesiredCapacity,
             instances: 2,
-            calls_in_between: 0,
         },
         CatchRow {
             case: "one instance, UpdateAutoScalingGroup asked for the capacity",
             asked_by: CapacityAskedBy::UpdateTheGroup,
             instances: 1,
-            calls_in_between: 3,
-        },
-        CatchRow {
-            case: "two instances, a client that makes twenty calls of its own first",
-            asked_by: CapacityAskedBy::SetDesiredCapacity,
-            instances: 2,
-            calls_in_between: 20,
         },
     ];
 
@@ -274,11 +260,6 @@ async fn a_hook_stored_by_the_next_call_holds_the_launch_it_follows() {
                 create_group(&router, case, &group, &subnet, 0, &[]).await;
                 update_capacity(&router, case, &group, row.instances).await;
             }
-        }
-        // The client's own calls before it gets round to the hook: reads, which change nothing
-        // but the time that has passed.
-        for _ in 0..row.calls_in_between {
-            reported_states(&router, case, &group).await;
         }
         put_launching_hook(&router, case, &group, hook, CONTINUE, SHORTEST_HEARTBEAT).await;
 
@@ -326,51 +307,78 @@ async fn a_hook_stored_by_the_next_call_holds_the_launch_it_follows() {
     }
 }
 
-/// How long after a launch a hook stored for the launching transition is still in front of it,
-/// written out here and NOT taken from the crate, so a wrong window in the implementation cannot
-/// make a row pass. It is the shortest `HeartbeatTimeout` the service accepts ("The range is from
-/// 30 to 7200 seconds",
-/// `smithy_query(query="operation",operation="PutLifecycleHook")`). The rows below span it:
-/// inside it, at it, and past it.
-const CATCH_WINDOW: Duration = Duration::from_secs(30);
+/// WHAT settled the launches of a group before its hook was stored, which is what makes them
+/// launches the group has already admitted to service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettledBy {
+    /// Nothing: the hook is the very next call, so the launches are still in flight.
+    Nothing,
+    /// One `DescribeAutoScalingGroups`, the read a client polls the group with.
+    TheGroupRead,
+    /// One `DescribeAutoScalingInstances`, the account-wide read of the same members.
+    TheInstanceRead,
+    /// A client that waited until the group REPORTED every member in service, which is the
+    /// order this issue's clients work in: scale out, wait for the capacity, then store the
+    /// hook for the group's next scale-out.
+    AWaitForService,
+}
 
-/// One row of the far end of rule 1: how old the launch is when the hook arrives, and whether a
-/// hook stored then is still in front of it.
+/// One row of rule 2: what settled the launches, and how much older than now the launch is
+/// made before the hook arrives.
 struct WindowRow {
     case: &'static str,
+    settled_by: SettledBy,
     /// How much older than NOW the launch is made before the hook is stored.
     launched: Duration,
-    /// Whether the hook is still in front of a launch that old.
+    /// Whether the hook is still in front of those launches.
     holds: bool,
 }
 
-/// RULE 1, far end: the window a launching hook is still in front of a launch in is the one the
-/// real service would still be provisioning in — a hook stored inside it holds the launch, and
-/// one stored after it holds nothing and leaves the group's members in service.
+/// RULE 2: a launching hook is in front of the launches of its group that have not COMPLETED,
+/// and of no others — a member the group has already admitted to service is never taken back
+/// out of service by a hook stored afterwards.
 ///
-/// The rows differ along the one thing the window generalises over: HOW OLD the launch is. They
-/// span it inside — just launched, half way through, five seconds short of the end — and past it
-/// — at the window exactly, five seconds beyond, and an age no provisioning would still be
-/// running at. The age is driven by moving the launch into the past rather than by waiting for
-/// the window to pass.
+/// The rows differ along what the rule generalises over: WHAT settled the launches before the
+/// hook arrived (nothing, either of the two reads that report those members, and a client that
+/// waited for the capacity it asked for) and how OLD the launch is by then, which decides
+/// nothing by itself. The age is driven by moving the launch into the past rather than by
+/// waiting for time to pass.
 #[tokio::test]
 async fn a_hook_is_in_front_of_the_launches_still_being_provisioned() {
     let rows: &[WindowRow] = &[
-        WindowRow { case: "the launch the call before it made", launched: Duration::ZERO, holds: true },
-        WindowRow { case: "half way through the window", launched: CATCH_WINDOW / 2, holds: true },
         WindowRow {
-            case: "five seconds inside the window",
-            launched: CATCH_WINDOW - Duration::from_secs(5),
+            case: "the launch the call before it made",
+            settled_by: SettledBy::Nothing,
+            launched: Duration::ZERO,
             holds: true,
         },
-        WindowRow { case: "at the window exactly", launched: CATCH_WINDOW, holds: false },
         WindowRow {
-            case: "five seconds past the window",
-            launched: CATCH_WINDOW + Duration::from_secs(5),
+            case: "a launch nothing has read, made an hour ago",
+            settled_by: SettledBy::Nothing,
+            launched: Duration::from_secs(3600),
+            holds: true,
+        },
+        WindowRow {
+            case: "the launches a client has read off the group",
+            settled_by: SettledBy::TheGroupRead,
+            launched: Duration::ZERO,
             holds: false,
         },
         WindowRow {
-            case: "a member that has been serving for an hour",
+            case: "the launches a client has read off the account's instances",
+            settled_by: SettledBy::TheInstanceRead,
+            launched: Duration::ZERO,
+            holds: false,
+        },
+        WindowRow {
+            case: "a client that waited for the capacity before storing the hook",
+            settled_by: SettledBy::AWaitForService,
+            launched: Duration::ZERO,
+            holds: false,
+        },
+        WindowRow {
+            case: "members that have been serving for an hour",
+            settled_by: SettledBy::AWaitForService,
             launched: Duration::from_secs(3600),
             holds: false,
         },
@@ -386,6 +394,30 @@ async fn a_hook_is_in_front_of_the_launches_still_being_provisioned() {
         if row.launched > Duration::ZERO {
             age_every_launch(&engine, &group, row.launched);
         }
+        match row.settled_by {
+            SettledBy::Nothing => {}
+            SettledBy::TheGroupRead => {
+                reported_states(&router, case, &group).await;
+            }
+            SettledBy::TheInstanceRead => {
+                let (status, body) =
+                    query(&router, "DescribeAutoScalingInstances", &[]).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the account's instances must be readable, got {status} with \
+                     {body:?}"
+                );
+            }
+            SettledBy::AWaitForService => {
+                let serving = poll_states(&router, case, &group, IN_SERVICE, 2).await;
+                assert_eq!(
+                    serving.len(),
+                    2,
+                    "case {case:?}: the capacity the create asked for must come into service, got \
+                     {serving:?}"
+                );
+            }
+        }
         put_launching_hook(&router, case, &group, hook, CONTINUE, SHORTEST_HEARTBEAT).await;
 
         if row.holds {
@@ -393,7 +425,8 @@ async fn a_hook_is_in_front_of_the_launches_still_being_provisioned() {
             assert_eq!(
                 held.len(),
                 2,
-                "case {case:?}: a hook stored inside the window holds the launch, got {held:?}"
+                "case {case:?}: a hook stored while the launch is in flight holds it, got \
+                 {held:?}"
             );
         } else {
             // Nothing held, and nothing moved: the members the group had brought into service
@@ -402,13 +435,14 @@ async fn a_hook_is_in_front_of_the_launches_still_being_provisioned() {
             assert_eq!(
                 states,
                 vec![IN_SERVICE.to_string(), IN_SERVICE.to_string()],
-                "case {case:?}: a hook stored past the window leaves the group's members in \
-                 service, got {states:?}"
+                "case {case:?}: a hook stored once the launches are in service leaves the \
+                 group's members serving, got {states:?}"
             );
             let actions = held_actions(&engine, &group);
             assert!(
                 actions.is_empty(),
-                "case {case:?}: a hook stored past the window holds no action, got {actions:?}"
+                "case {case:?}: a hook stored once the launches are in service holds no action, \
+                 got {actions:?}"
             );
         }
     }
@@ -425,7 +459,7 @@ enum AddressedBy {
     Instance,
 }
 
-/// One row of rules 2 and 3: the window the hook states, what it defaults to when nobody calls
+/// One row of rules 3 and 4: the window the hook states, what it defaults to when nobody calls
 /// back, and how the heartbeat addresses the action it extends.
 struct HeartbeatRow {
     case: &'static str,
@@ -434,7 +468,7 @@ struct HeartbeatRow {
     addressed_by: AddressedBy,
 }
 
-/// RULES 2 and 3: a heartbeat restarts the hold's window, so the instance it names is still
+/// RULES 3 and 4: a heartbeat restarts the hold's window, so the instance it names is still
 /// `Pending:Wait` past the ORIGINAL deadline, while the sibling nobody heartbeated resolves at
 /// that deadline to the hook's own `DefaultResult`; a `CONTINUE` callback then admits the
 /// heartbeated instance.
@@ -565,7 +599,7 @@ async fn a_heartbeat_restarts_the_window_the_hook_states() {
              original deadline, got {past_the_deadline:?}"
         );
 
-        // RULE 3: the callback admits THAT instance, under the id it was held by.
+        // RULE 4: the callback admits THAT instance, under the id it was held by.
         complete(
             &router,
             case,

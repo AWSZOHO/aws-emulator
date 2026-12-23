@@ -333,12 +333,22 @@ async fn blocked_scale_out_states_the_refusal(index: usize, row: Row) {
         .cloned()
         .collect();
     for arn in &live {
-        assert_eq!(
-            registered_ids(&router, case, arn).await,
-            sorted(&after),
-            "case {case:?}: the target group {arn:?} must hold every instance of the group \
-             ({after:?})"
-        );
+        // The registration of an instance the group has brought into service is work the group
+        // owes for it, so this looks again until the target group holds the whole membership
+        // rather than reading once.
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let registered = registered_ids(&router, case, arn).await;
+            if registered == sorted(&after) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the target group {arn:?} must hold every instance of the group \
+                 ({after:?}), last saw {registered:?}"
+            );
+            tokio::time::sleep(POLL).await;
+        }
     }
 }
 

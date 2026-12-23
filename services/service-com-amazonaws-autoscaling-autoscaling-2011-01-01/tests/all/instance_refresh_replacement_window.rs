@@ -13,16 +13,23 @@
 //! replacement before taking out the instance it replaces — the group, and the account's
 //! own Amazon EC2 instances, SURGE above that capacity while the two exist side by side —
 //! while a refresh with no such room takes the instance out first and launches its
-//! replacement after, so the group DIPS below its desired capacity instead. Either way the
-//! refresh ends `Successful` with the group serving its capacity from the replacements
-//! alone.
+//! replacement after, so the group DIPS below its desired capacity instead. A refresh takes
+//! an instance out first only while the instances left behind still meet the FLOOR it runs
+//! under — `MinHealthyPercentage` "specifies the minimum percentage of the group to keep in
+//! service, healthy, and ready to use to support your workload to allow the operation to
+//! continue", also "expressed as a percentage of the desired capacity", and "the default is 90
+//! percent, or the percentage set in the instance maintenance policy for the Auto Scaling
+//! group, if defined" — so a refresh whose floor leaves no room to dip into surges even with no
+//! ceiling stated at all. Either way the refresh ends `Successful` with the group serving its
+//! capacity from the replacements alone.
 //!
 //! The rows span what that rule generalises over: how many instances the group holds (one,
 //! two, three), where the ceiling comes from (the refresh's own preferences, or the
 //! instance maintenance policy of the GROUP, which states the same pair of thresholds), the
 //! ceiling's value (the 200 percent top of the published range, 150 in the middle, the 100
 //! percent bottom that opens no room at all, and none stated) and the floor the refresh
-//! runs under.
+//! runs under (one that admits the dip, one that leaves no room for it, and none stated,
+//! which is the member's own documented default).
 //!
 //! Both services are mounted on ONE engine and driven over their own wire protocols —
 //! awsQuery for Auto Scaling, ec2Query for Amazon EC2 — so what these assertions count is
@@ -113,16 +120,16 @@ const ROWS: &[Row] = &[
         window: Window::Surge,
     },
     Row {
-        case: "two instances with no ceiling stated at all",
+        case: "two instances under a floor that admits the dip and no ceiling",
         capacity: 2,
-        floor: Some(100),
+        floor: Some(50),
         ceiling: Ceiling::Unstated,
         window: Window::InPlace,
     },
     Row {
-        case: "three instances under a 75 percent floor and no ceiling",
+        case: "three instances under a 66 percent floor and no ceiling",
         capacity: 3,
-        floor: Some(75),
+        floor: Some(66),
         ceiling: Ceiling::Unstated,
         window: Window::InPlace,
     },
@@ -143,9 +150,23 @@ const ROWS: &[Row] = &[
     Row {
         case: "two instances under the 100 percent bottom of the range, which opens no room",
         capacity: 2,
-        floor: Some(100),
+        floor: Some(50),
         ceiling: Ceiling::Requested(100),
         window: Window::InPlace,
+    },
+    Row {
+        case: "two instances under a floor that leaves no room to dip into",
+        capacity: 2,
+        floor: Some(100),
+        ceiling: Ceiling::Unstated,
+        window: Window::Surge,
+    },
+    Row {
+        case: "one instance under the floor's own default, stated nowhere at all",
+        capacity: 1,
+        floor: None,
+        ceiling: Ceiling::Unstated,
+        window: Window::Surge,
     },
 ];
 
@@ -490,6 +511,16 @@ async fn the_bottom_of_the_ceiling_range_opens_no_room_and_replaces_in_place() {
     the_window_rule_holds_for(5, &ROWS[5]).await;
 }
 
+#[tokio::test]
+async fn a_floor_that_leaves_no_room_to_dip_into_surges_the_group() {
+    the_window_rule_holds_for(6, &ROWS[6]).await;
+}
+
+#[tokio::test]
+async fn the_floors_own_default_surges_a_group_serving_one_instance() {
+    the_window_rule_holds_for(7, &ROWS[7]).await;
+}
+
 /// What STOPPED the refresh while one of its replacements was in flight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
@@ -813,12 +844,14 @@ async fn cancelling_a_rollback_finishes_its_replacement_from_the_restored_launch
          {launched_type:?}"
     );
 
-    // A refresh moving the group to the second version. It states no ceiling, so it replaces
-    // IN PLACE: the instance goes out first and its replacement is launched after, which is
-    // the gap the stop below has to fill.
+    // A refresh moving the group to the second version. It states no ceiling and a floor that
+    // admits the dip — the only floor a group serving ONE instance can be taken out under, since
+    // any higher one keeps that instance serving — so it replaces IN PLACE: the instance goes
+    // out first and its replacement is launched after, which is the gap the stop below has to
+    // fill.
     let refresh = [
         p("AutoScalingGroupName", name),
-        p("Preferences.MinHealthyPercentage", "100"),
+        p("Preferences.MinHealthyPercentage", "0"),
         p(
             "DesiredConfiguration.LaunchTemplate.LaunchTemplateName",
             template.to_string(),

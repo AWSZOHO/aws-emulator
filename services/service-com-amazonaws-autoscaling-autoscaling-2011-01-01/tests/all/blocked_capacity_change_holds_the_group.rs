@@ -294,12 +294,22 @@ async fn blocked_change_holds_the_group(index: usize, row: Row) {
         .filter(|arn| !gone.contains(arn))
         .chain(std::iter::once(&fresh));
     for arn in live {
-        let registered = registered_ids(&router, case, arn).await;
-        assert_eq!(
-            registered, expected,
-            "case {case:?}: the target group {arn:?} must hold every instance of the group, got \
-             {registered:?}"
-        );
+        // The registration of an instance the group has brought into service is work the
+        // group owes for it, so the row looks again until the target group holds the whole
+        // membership rather than reading once.
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let registered = registered_ids(&router, case, arn).await;
+            if registered == expected {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: the target group {arn:?} must hold every instance of the group \
+                 ({expected:?}), last saw {registered:?}"
+            );
+            tokio::time::sleep(POLL).await;
+        }
     }
 }
 
