@@ -2797,9 +2797,37 @@ fn rendered(statement: &Statement) -> (String, Vec<String>) {
 /// keeps the name it wrote and the engine refuses it as the undefined thing it is on this
 /// cluster's engine.
 ///
+/// Walk every expression of `statement` and hand each to `read`, which decides whether the
+/// walk goes on.
+///
+/// The ONE immutable expression walk of this module. `sqlparser`'s own `visit_expressions` is
+/// generic over the closure it is handed, so every place that called it with a closure of its
+/// own compiled another copy of the walk over every node type a statement tree holds. Handing
+/// the closure over as a trait object leaves one copy of that walk for all of them, and what
+/// each caller decides per expression is unchanged — same expressions, same order, same
+/// short-circuit.
+///
+/// DEPTH: the walk descends the statement tree, which [`cast_values`] states is bounded
+/// before a tree exists at all.
+fn for_each_expression(
+    statement: &Statement,
+    read: &mut dyn FnMut(&Expr) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    visit_expressions(statement, |expr| read(expr))
+}
+
+/// [`for_each_expression`] for a walk that REWRITES what it reaches, kept to one copy for the
+/// same reason.
+fn for_each_expression_mut(
+    statement: &mut Statement,
+    rewrite: &mut dyn FnMut(&mut Expr) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    visit_expressions_mut(statement, |expr| rewrite(expr))
+}
+
 /// DEPTH: bounded before the tree exists, exactly as [`cast_values`] states.
 fn plan_session_values(statement: &mut Statement, catalog: &Catalog<'_>) {
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         let substituted = match &*expr {
             // The keyword forms, which the parse reads as a bare identifier.
             Expr::Identifier(name) if name.quote_style.is_none() => {
@@ -2912,7 +2940,7 @@ const MYSQL_ANY_HOST: &str = "%";
 ///
 /// DEPTH: bounded before the tree exists, exactly as [`cast_values`] states.
 fn plan_type_of_and_json_reads(statement: &mut Statement, catalog: &Catalog<'_>) {
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         if let Some(named) = type_of_argument(expr) {
             if let Some(pg) = operand_type(&named, catalog) {
                 if let Some(built) = parse_expression(&format!("'{}'", pg.worded_name())) {
@@ -2996,7 +3024,7 @@ fn normalise(statement: &mut Statement) {
     if let Statement::Query(query) = statement {
         query.locks.clear();
     }
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         match expr {
             Expr::Cast {
                 kind,
@@ -3215,7 +3243,7 @@ pub enum Wait {
 fn plan_waits(statement: &mut Statement, engine: super::EngineFamily) -> Vec<Wait> {
     let waiting = waiting_builtin(engine);
     let mut waits = Vec::new();
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         if let Expr::Function(function) = expr {
             let called = function
                 .name
@@ -3285,7 +3313,7 @@ fn sole_wait_argument(args: &FunctionArguments) -> Option<(Wait, String)> {
 /// ([`operand_type`]), so this runs where the catalog is at hand and before [`normalise`]
 /// rewrites the cast itself.
 fn plan_array_output(statement: &mut Statement, catalog: &Catalog<'_>) {
-    let _ = visit_expressions_mut(statement, |expr| {
+    let _ = for_each_expression_mut(statement, &mut |expr| {
         if let Expr::Cast {
             expr: value,
             data_type,
@@ -3752,7 +3780,7 @@ fn is_arithmetic(op: &BinaryOperator) -> bool {
 /// this module, carries a depth a request chose.
 fn cast_values(statement: &Statement) -> Vec<(String, PgType)> {
     let mut cast = Vec::new();
-    let _ = visit_expressions(statement, |expr| {
+    let _ = for_each_expression(statement, &mut |expr| {
         if let Expr::Cast {
             expr: value,
             data_type,
@@ -3780,7 +3808,7 @@ fn cast_values(statement: &Statement) -> Vec<(String, PgType)> {
 /// DEPTH: bounded before the tree exists, exactly as [`cast_values`] above states.
 fn require_valid_literals(statement: &Statement) -> Result<(), SqlError> {
     let mut refusal = None;
-    let _ = visit_expressions(statement, |expr| {
+    let _ = for_each_expression(statement, &mut |expr| {
         if let Some(message) = invalid_literal(expr) {
             refusal = Some(message);
             return ControlFlow::Break(());
