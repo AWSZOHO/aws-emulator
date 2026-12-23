@@ -56,6 +56,16 @@ use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 /// /etc/ecs/ecs.config", the documented way to launch an instance into a cluster).
 pub const AGENT_CLUSTER_VARIABLE: &str = "ECS_CLUSTER";
 
+/// The agent variable the same configuration file names the memory the agent KEEPS BACK with:
+/// `ECS_RESERVED_MEMORY`, "the amount of memory, in MiB, to remove from the pool that is
+/// allocated to your tasks" (the container agent's configuration, Amazon ECS Developer Guide).
+///
+/// What the agent removes from that pool it never registers: `registeredResources` is "the
+/// amount of each resource that was AVAILABLE on the container instance when the container
+/// agent registered it", so the memory a host registers is the machine's less what its agent
+/// withholds ([`reserved_memory_mib`]).
+pub const AGENT_RESERVED_MEMORY_VARIABLE: &str = "ECS_RESERVED_MEMORY";
+
 /// How long after the machine under a container instance stops running the agent's
 /// CONNECTION to Amazon ECS times out, which is when the registration stops reporting the
 /// agent connected.
@@ -248,7 +258,7 @@ fn read_launched_capacity(
                         .then(|| instance.private_ip.clone()),
                     region,
                     registered_at,
-                    resources: reported_resources(instance),
+                    resources: reported_resources(store, instance),
                     attributes: reported_attributes(instance),
                 });
             }
@@ -379,15 +389,51 @@ fn joined_cluster(
     instance: &::service_com_amazonaws_ec2_amazonec2::state::InstanceRecord,
     region: &str,
 ) -> Option<String> {
-    let reference = store
-        .read_in_instance_guest(&instance.instance_id, AGENT_CONFIG_PATH)
-        .as_deref()
-        .and_then(assigned_cluster_in)
-        .or_else(|| launched_cluster(instance.user_data.as_deref()))?;
+    let reference = agent_setting(store, instance, AGENT_CLUSTER_VARIABLE)?;
     if names_another_region(&reference, region) || names_another_account(&reference) {
         return None;
     }
     Some(cluster_name_from_reference(Some(&reference)))
+}
+
+/// The value the agent on `instance` is configured with for `variable`, or `None` when nothing
+/// on the instance configures it.
+///
+/// ONE reading for every setting the agent's configuration carries — the cluster it joins
+/// ([`AGENT_CLUSTER_VARIABLE`]) and the memory it withholds
+/// ([`AGENT_RESERVED_MEMORY_VARIABLE`]) — so a launch configures either of them the same ways:
+/// the agent's own configuration file on the machine's storage first ([`AGENT_CONFIG_PATH`],
+/// which is what the guest's user-data program wrote), and, for a setting that file does not
+/// carry, the document the LAUNCH carried ([`launched_value`]) — the only word on the agent's
+/// configuration before the guest has come up, and the word on a setting the guest's program
+/// never wrote into the file.
+fn agent_setting(
+    store: &::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State,
+    instance: &::service_com_amazonaws_ec2_amazonec2::state::InstanceRecord,
+    variable: &str,
+) -> Option<String> {
+    store
+        .read_in_instance_guest(&instance.instance_id, AGENT_CONFIG_PATH)
+        .as_deref()
+        .and_then(|configuration| assigned_value_in(configuration, variable))
+        .or_else(|| launched_value(instance.user_data.as_deref(), variable))
+}
+
+/// The MiB of memory the agent on `instance` KEEPS BACK from the pool it registers, which is
+/// zero for a machine whose configuration names none — the agent's own default — and for one
+/// naming a value that is not a number of MiB at all.
+///
+/// "The amount of memory, in MiB, to remove from the pool that is allocated to your tasks"
+/// ([`AGENT_RESERVED_MEMORY_VARIABLE`]): a negative value removes nothing, since the pool is
+/// what the machine HAS and no setting adds memory to a host.
+fn reserved_memory_mib(
+    store: &::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State,
+    instance: &::service_com_amazonaws_ec2_amazonec2::state::InstanceRecord,
+) -> i64 {
+    agent_setting(store, instance, AGENT_RESERVED_MEMORY_VARIABLE)
+        .and_then(|reserved| reserved.parse::<i64>().ok())
+        .unwrap_or_default()
+        .max(0)
 }
 
 /// The Auto Scaling group the machine belongs to, read off the instance's own Amazon EC2
@@ -407,35 +453,35 @@ fn auto_scaling_group_of(
         .cloned()
 }
 
-/// The cluster the user data a launch carried configures the agent with, or `None` when it
+/// The value the user data a launch carried configures `variable` with, or `None` when it
 /// configures none.
 ///
 /// Read through Amazon EC2's OWN reading of user data
 /// ([`::service_com_amazonaws_ec2_amazonec2::state::guest_program`]), which is what decides
 /// what the instance's guest does with the document: that reading decompresses user data that
 /// arrived compressed, unpacks an archive of documents and resolves a cloud-config module, so
-/// a launch that configures the agent through any of those forms names its cluster here as
+/// a launch that configures the agent through any of those forms names its setting here as
 /// plainly as one carrying a shell script does. What is read of the program is what WRITES
 /// the agent's configuration — the files it puts at [`AGENT_CONFIG_PATH`], then the commands
 /// it runs — and, for user data that gives the guest no program at all, the document's own
-/// text ([`configured_cluster`]), since a file of `NAME=value` lines configures the agent
+/// text ([`configured_value`]), since a file of `NAME=value` lines configures the agent
 /// without running anything.
-fn launched_cluster(user_data: Option<&str>) -> Option<String> {
+fn launched_value(user_data: Option<&str>, variable: &str) -> Option<String> {
     let program = ::service_com_amazonaws_ec2_amazonec2::state::guest_program(user_data);
     program
         .written_files
         .iter()
         .rev()
         .filter(|file| names_agent_config(&file.path))
-        .find_map(|file| assigned_cluster_in(&file.content))
+        .find_map(|file| assigned_value_in(&file.content, variable))
         .or_else(|| {
             program
                 .commands_for_boot(1)
                 .iter()
                 .rev()
-                .find_map(|command| assigned_cluster_in(command))
+                .find_map(|command| assigned_value_in(command, variable))
         })
-        .or_else(|| configured_cluster(user_data))
+        .or_else(|| configured_value(user_data, variable))
 }
 
 /// Whether `path` names the agent's configuration file ([`AGENT_CONFIG_PATH`]), resolved the
@@ -445,24 +491,26 @@ fn names_agent_config(path: &str) -> bool {
     ::service_common::posix_shell_volume::resolved_path(path).as_deref() == Some(AGENT_CONFIG_PATH)
 }
 
-/// The cluster `text` assigns, reading it as the agent reads its configuration: lines of
-/// `NAME=value`, of which the LAST assignment of [`AGENT_CLUSTER_VARIABLE`] is the one in
-/// force — a line appended after another is what the file ends up saying.
-fn assigned_cluster_in(text: &str) -> Option<String> {
-    text.lines().rev().find_map(assigned_cluster)
+/// The value `text` assigns `variable`, reading it as the agent reads its configuration: lines
+/// of `NAME=value`, of which the LAST assignment of that variable is the one in force — a line
+/// appended after another is what the file ends up saying.
+fn assigned_value_in(text: &str, variable: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .find_map(|line| assigned_value(line, variable))
 }
 
-/// The cluster the agent on an instance with this `user_data` is configured with, or `None`
-/// when the user data configures none — which is every instance that was not launched into
-/// a cluster.
+/// The value the agent on an instance with this `user_data` is configured with for `variable`,
+/// or `None` when the user data configures none — which is every instance whose launch
+/// configured nothing about the agent.
 ///
-/// The value is the one the LAST assignment of [`AGENT_CLUSTER_VARIABLE`] in the user data
-/// names: the configuration is a file of `NAME=value` lines the agent reads, and a line
-/// appended after another is the one in force.
-fn configured_cluster(user_data: Option<&str>) -> Option<String> {
+/// The value is the one the LAST assignment of that variable in the user data names: the
+/// configuration is a file of `NAME=value` lines the agent reads, and a line appended after
+/// another is the one in force.
+fn configured_value(user_data: Option<&str>, variable: &str) -> Option<String> {
     let raw = user_data?;
     let text = decoded_user_data(raw);
-    assigned_cluster_in(&text)
+    assigned_value_in(&text, variable)
 }
 
 /// The user data as the INSTANCE sees it: "user data must be base64-encoded"
@@ -479,16 +527,16 @@ fn decoded_user_data(raw: &str) -> String {
     }
 }
 
-/// The cluster ONE line of the agent's configuration assigns, or `None` when it assigns
-/// none.
+/// The value ONE line of the agent's configuration assigns `variable`, or `None` when it
+/// assigns it nothing.
 ///
 /// The variable has to stand on its own — a longer name that merely ENDS in it assigns
 /// something else — and the value ends where the line's next space does, so the shell line
 /// that appends the assignment to the configuration file ("echo ECS_CLUSTER=<cluster> >>
-/// /etc/ecs/ecs.config") names the same cluster as the bare assignment. Either quoting form
+/// /etc/ecs/ecs.config") names the same value as the bare assignment. Either quoting form
 /// is stripped: a quoted value is the value, not the quotes.
-fn assigned_cluster(line: &str) -> Option<String> {
-    let start = line.find(AGENT_CLUSTER_VARIABLE)?;
+fn assigned_value(line: &str, variable: &str) -> Option<String> {
+    let start = line.find(variable)?;
     if line[..start]
         .chars()
         .next_back()
@@ -496,7 +544,7 @@ fn assigned_cluster(line: &str) -> Option<String> {
     {
         return None;
     }
-    let assignment = line[start + AGENT_CLUSTER_VARIABLE.len()..].trim_start();
+    let assignment = line[start + variable.len()..].trim_start();
     let value = assignment.strip_prefix('=')?.trim_start();
     let value = value
         .split_whitespace()
@@ -511,11 +559,14 @@ fn assigned_cluster(line: &str) -> Option<String> {
 ///
 /// The CPU and the memory are the instance TYPE's, as Amazon EC2 publishes them for it
 /// (`::service_com_amazonaws_ec2_amazonec2::state::instance_type_record`), with the CPU
-/// expressed in the units Amazon ECS counts it in ([`CPU_UNITS_PER_VCPU`]); the ports are
+/// expressed in the units Amazon ECS counts it in ([`CPU_UNITS_PER_VCPU`]) and the memory LESS
+/// what the agent's own configuration withholds from the pool ([`reserved_memory_mib`]), since
+/// memory the agent removed from that pool was never available to a task; the ports are
 /// the ones the agent itself holds ([`AGENT_RESERVED_PORTS`]). An instance type Amazon EC2
 /// publishes no facts for contributes neither number: what it offers is not known, so none
 /// is reported.
 fn reported_resources(
+    store: &::service_com_amazonaws_ec2_amazonec2::ComAmazonawsEc2Amazonec2State,
     instance: &::service_com_amazonaws_ec2_amazonec2::state::InstanceRecord,
 ) -> Vec<Resource> {
     let mut resources = Vec::new();
@@ -526,10 +577,14 @@ fn reported_resources(
             integer_value: record.default_vcpus.saturating_mul(CPU_UNITS_PER_VCPU),
             ..Resource::default()
         });
+        let registered_memory_mib = record
+            .memory_mib
+            .saturating_sub(reserved_memory_mib(store, instance))
+            .max(0);
         resources.push(Resource {
             name: Some(RESOURCE_MEMORY.to_string()),
             r#type: Some(RESOURCE_TYPE_INTEGER.to_string()),
-            integer_value: i32::try_from(record.memory_mib).unwrap_or(i32::MAX),
+            integer_value: i32::try_from(registered_memory_mib).unwrap_or(i32::MAX),
             ..Resource::default()
         });
     }
@@ -802,7 +857,7 @@ mod tests {
             ),
         ];
         for (case, user_data, expected) in rows {
-            let read = configured_cluster(user_data);
+            let read = configured_value(user_data, AGENT_CLUSTER_VARIABLE);
             let expected = (!expected.is_empty()).then(|| expected.to_string());
             assert_eq!(
                 read, expected,

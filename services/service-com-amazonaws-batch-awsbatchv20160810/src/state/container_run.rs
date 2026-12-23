@@ -443,7 +443,11 @@ fn container_memory_bounds(
 /// no program at all names. `memory_limit_bytes` is the memory hard limit the container runs
 /// under ([`container_memory_limit_bytes`]): a program that goes past it is KILLED, exactly as
 /// the runtime kills a container that attempts to exceed it, and what it had written before
-/// the kill is what the run reports. `allowance_millis` is the time the job's `timeout` allows
+/// the kill is what the run reports. `machine_memory_mib` is the memory of the MACHINE the
+/// container runs on, which is what the host's kernel publishes to a program inside it
+/// ([`machine_meminfo`]) — a different figure from the limit above, because a limit is a
+/// ceiling the runtime enforces on the container and not a smaller machine. `allowance_millis`
+/// is the time the job's `timeout` allows
 /// this attempt ([`super::attempt_work`]): a program whose own account of its duration passes
 /// that deadline is STOPPED there — "Batch terminates your jobs if they aren't finished" — so
 /// the run reports the lines it had written by then and no status at all, never the output the
@@ -461,6 +465,7 @@ pub fn run_container_program(
     image: &str,
     environment: &[(String, String)],
     memory_limit_bytes: Option<u64>,
+    machine_memory_mib: Option<i64>,
     allowance_millis: Option<i64>,
 ) -> ContainerRun {
     if program.is_empty() {
@@ -499,6 +504,14 @@ pub fn run_container_program(
     let mut session =
         ::service_common::posix_shell_session::ShellSession::new(variables, config)
             .with_file_utilities();
+    // What the HOST's kernel publishes about its memory, which is what a program inside a
+    // container reads for the machine it is running on: the limit the container runs under is a
+    // ceiling the runtime enforces on it and not a smaller machine, so the figure is the one the
+    // machine itself has ([`machine_meminfo`]). Nothing is published for a container this
+    // service holds no machine for.
+    if let Some((path, contents)) = machine_meminfo(machine_memory_mib) {
+        session.put_file(&path, &contents);
+    }
     // The attempt's own allowance is a deadline on the work this container is doing, so it is
     // the time the environment the program runs in allows it: a program that passes it is
     // ENDED there ([`super::attempt_timeout`]).
@@ -545,6 +558,7 @@ pub async fn run_container_program_off_worker(
     image: &str,
     environment: &[(String, String)],
     memory_limit_bytes: Option<u64>,
+    machine_memory_mib: Option<i64>,
     allowance_millis: Option<i64>,
 ) -> Option<ContainerRun> {
     let program = program.to_vec();
@@ -556,11 +570,31 @@ pub async fn run_container_program_off_worker(
             &image,
             &environment,
             memory_limit_bytes,
+            machine_memory_mib,
             allowance_millis,
         )
     })
     .await
     .ok()
+}
+
+/// The memory file the kernel of a machine with `memory_mib` of memory publishes, as the path
+/// it is published at and its contents — and `None` for a container whose machine this service
+/// holds no memory figure for, which publishes no such file rather than a made-up one.
+///
+/// The machine is an Amazon EC2 instance, so the file is the one THAT service publishes for a
+/// machine of this size
+/// (`::service_com_amazonaws_ec2_amazonec2::state::guest_memory`): one reading of a
+/// machine's memory for the whole emulator, so a program reading the file inside a container and
+/// a program reading it on the instance itself cannot disagree about the host.
+fn machine_meminfo(memory_mib: Option<i64>) -> Option<(String, String)> {
+    use ::service_com_amazonaws_ec2_amazonec2::state::guest_memory;
+
+    let memory = guest_memory::guest_memory(memory_mib)?;
+    Some((
+        guest_memory::GUEST_MEMINFO_PATH.to_string(),
+        guest_memory::meminfo_contents(memory),
+    ))
 }
 
 /// What ONE job's container run needs: the job it belongs to, the program its container
@@ -581,6 +615,11 @@ pub struct JobContainerRun {
     /// ([`container_memory_limit_bytes`]) — `None` for a container whose definition states
     /// none.
     pub memory_limit_bytes: Option<u64>,
+    /// The memory of the MACHINE its container runs on, in MiB, which is what the host's kernel
+    /// publishes to a program inside the container
+    /// ([`ComAmazonawsBatchAwsbatchv20160810State::placement_machine_memory_mib`]) — `None` for
+    /// a job this service holds no machine for.
+    pub machine_memory_mib: Option<i64>,
     /// The time the job's `timeout` allows ONE attempt, in milliseconds
     /// (`State::attempt_allowance_millis`) — `None` for a job that states none, whose work is
     /// bounded by nothing it declared.
@@ -650,6 +689,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             image: container.image.clone().unwrap_or_default(),
             environment,
             memory_limit_bytes: container_memory_limit_bytes(&container),
+            machine_memory_mib: self.placement_machine_memory_mib(&job.job_id),
             allowance_millis: Self::attempt_allowance_millis(job),
         })
     }
@@ -828,6 +868,7 @@ pub async fn settle_job_container_runs<Eng: Send + Sync + 'static>(engine: &Eng)
             &job.image,
             &job.environment,
             job.memory_limit_bytes,
+            job.machine_memory_mib,
             job.allowance_millis,
         )
         .await
@@ -836,4 +877,105 @@ pub async fn settle_job_container_runs<Eng: Send + Sync + 'static>(engine: &Eng)
         }
     }
     state.lock().record_container_runs(outcomes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a container's program reads the memory of the MACHINE it runs on out of the file
+    /// the host's kernel publishes it in, whatever the hard limit the container itself runs
+    /// under — and a container this service holds no machine for reads no such file.
+    #[test]
+    fn a_container_reads_the_memory_of_the_machine_it_runs_on() {
+        /// One row: the machine the container runs on, the limit the container runs under, and
+        /// the `MemTotal` its program must read, in the kibibytes the file states it in.
+        struct Row {
+            case: &'static str,
+            machine_memory_mib: Option<i64>,
+            memory_limit_bytes: Option<u64>,
+            mem_total_kib: Option<i64>,
+        }
+        // The rows differ along the machine's own size, along whether the container runs under a
+        // limit at all, and along a limit that is a FRACTION of the machine — the case the rule
+        // is about, where the two figures must not be confused for each other.
+        const ROWS: &[Row] = &[
+            Row {
+                case: "a container this service holds no machine for",
+                machine_memory_mib: None,
+                memory_limit_bytes: None,
+                mem_total_kib: None,
+            },
+            Row {
+                case: "a machine of four gibibytes, with no limit on the container",
+                machine_memory_mib: Some(4_096),
+                memory_limit_bytes: None,
+                mem_total_kib: Some(4_194_304),
+            },
+            Row {
+                case: "a container limited to a fraction of its machine",
+                machine_memory_mib: Some(4_096),
+                memory_limit_bytes: Some(512 * BYTES_PER_MIB),
+                mem_total_kib: Some(4_194_304),
+            },
+            Row {
+                case: "a larger machine, with the same fraction of a limit",
+                machine_memory_mib: Some(16_384),
+                memory_limit_bytes: Some(512 * BYTES_PER_MIB),
+                mem_total_kib: Some(16_777_216),
+            },
+        ];
+        for row in ROWS {
+            // The reading a client takes of the machine behind its jobs: the figure the file
+            // carries for `MemTotal`, read the way a program reads a line of it — and the same
+            // figure in the MEBIBYTES a client sizes a job in, which is the shell's own
+            // arithmetic over it.
+            let program: Vec<String> = [
+                "/bin/sh",
+                "-c",
+                "kib=$(grep MemTotal /proc/meminfo | tr -s ' ' | cut -d' ' -f2); \
+                 field=$(awk '/MemTotal/ {print $2}' /proc/meminfo); \
+                 echo \"$kib $((kib / 1024)) $field\"",
+            ]
+            .iter()
+            .map(|word| (*word).to_string())
+            .collect();
+            let run = run_container_program(
+                &program,
+                "public.ecr.aws/amazonlinux/amazonlinux:2023",
+                &[],
+                row.memory_limit_bytes,
+                row.machine_memory_mib,
+                None,
+            );
+            let ContainerRun::Performed { status, output } = run else {
+                panic!("case {:?}: expected the program to be performed, got {run:?}", row.case);
+            };
+            match row.mem_total_kib {
+                Some(expected) => {
+                    assert_eq!(
+                        status, 0,
+                        "case {:?}: expected the reading to succeed, got status {status} with \
+                         {output:?}",
+                        row.case
+                    );
+                    let mib = row.machine_memory_mib.unwrap_or_default();
+                    assert_eq!(
+                        output,
+                        vec![format!("{expected} {mib} {expected}")],
+                        "case {:?}: expected a machine of {mib} MiB to publish {expected} kB of \
+                         MemTotal, got {output:?}",
+                        row.case
+                    );
+                }
+                None => assert_eq!(
+                    output,
+                    vec![" 0 ".to_string()],
+                    "case {:?}: expected no memory file for a container with no machine, got \
+                     {output:?}",
+                    row.case
+                ),
+            }
+        }
+    }
 }

@@ -469,6 +469,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ecs_settings: input.ecs_settings,
                 context: input.context,
                 tags: input.tags,
+                // Nothing has been launched for this environment yet: the machines behind the
+                // capacity it maintains are launched by the reconciliation below
+                // (`state::managed_instances`).
+                managed_instances: Vec::new(),
+                managed_instances_requested: 0,
+                refused_instance_launches: 0,
             };
             if environment.orchestrated_with_ecs() {
                 environment.ecs_cluster_name =
@@ -478,6 +484,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .compute_environments_by_arn
                 .insert(arn.clone(), name.clone());
             store.compute_environments.insert(name.clone(), environment);
+            // The machines behind the capacity this environment MAINTAINS are launched where
+            // Amazon EC2 holds them, so a client that reads the environment's cluster finds
+            // the container instances its agents registered (`state::managed_instances`).
+            store.reconcile_managed_instances();
             // The access entry AWS Batch manages on the cluster is reconciled across EVERY
             // environment that targets it, this one included, and whatever it now owes Amazon
             // EKS is queued for the delivery below (`state::eks_cluster`).

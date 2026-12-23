@@ -268,6 +268,10 @@ pub(super) async fn settle_backing_clusters(
             }
         }
     }
+    // The INSTANCES behind the capacity of the managed environments, launched where Amazon EC2
+    // holds them ([`super::managed_instances`]). Delivered after the clusters above, so the
+    // cluster a machine's agent is configured with already exists when the machine comes up.
+    settle_managed_instances(callback, state).await;
 }
 
 /// An Amazon ECS client over the in-process callback into this same emulator.

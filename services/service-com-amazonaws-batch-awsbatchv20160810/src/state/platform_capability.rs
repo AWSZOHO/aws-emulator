@@ -150,6 +150,9 @@ mod tests {
             ecs_settings: None,
             context: None,
             tags: None,
+            managed_instances: Vec::new(),
+            managed_instances_requested: 0,
+            refused_instance_launches: 0,
         }
     }
 

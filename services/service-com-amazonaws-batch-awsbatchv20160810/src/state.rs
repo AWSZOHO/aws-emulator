@@ -112,6 +112,7 @@ mod ecs_cluster;
 mod ecs_task;
 mod eks_cluster;
 mod kubernetes_versions;
+mod managed_instances;
 mod fargate;
 mod image_pull;
 mod input_rules;
@@ -146,6 +147,7 @@ pub use ecs_cluster::*;
 pub use ecs_task::*;
 pub use eks_cluster::*;
 pub use kubernetes_versions::*;
+pub use managed_instances::*;
 pub use fargate::*;
 pub use image_pull::*;
 pub use input_rules::*;
@@ -1379,6 +1381,20 @@ pub struct ComputeEnvironment {
     pub ecs_settings: Option<EcsSettings>,
     pub context: Option<String>,
     pub tags: Option<HashMap<String, String>>,
+    /// The Amazon EC2 instances this service has LAUNCHED for this environment's capacity, as
+    /// that service answered the launches with ([`managed_instances`]).
+    ///
+    /// Internal bookkeeping, not a modelled member: what the environment publishes is the
+    /// vCPUs behind it, and these are the machines holding them — the hosts whose agents
+    /// register as the container instances of the environment's cluster.
+    pub managed_instances: Vec<ManagedInstance>,
+    /// How many machines this environment has ASKED Amazon EC2 for, the ones already answered
+    /// for included, so a launch in flight is not asked for twice ([`managed_instances`]).
+    pub managed_instances_requested: i32,
+    /// How many launches Amazon EC2 has refused this environment since it last served one,
+    /// which is what stops an environment whose launch can never succeed from asking for ever
+    /// ([`managed_instances`]).
+    pub refused_instance_launches: u32,
 }
 
 /// A service environment, exactly as `CreateServiceEnvironment` stored it.
@@ -2586,6 +2602,13 @@ pub struct ComAmazonawsBatchAwsbatchv20160810State {
     /// once the lock is released (see
     /// [`Self::take_pending_ecs_clusters`] and [`ecs_cluster`]).
     pending_ecs_clusters: VecDeque<PendingClusterCall>,
+    /// The calls this store owes Amazon EC2 for the INSTANCES behind its managed compute
+    /// environments' capacity, oldest first.
+    ///
+    /// Queued where an environment's capacity changes — under this store's lock, with no
+    /// in-process request — and drained by the operation that caused it once the lock is
+    /// released (see [`Self::take_pending_instance_calls`] and [`managed_instances`]).
+    pending_instance_calls: VecDeque<PendingInstanceCall>,
     /// The calls this store owes Amazon EKS for the access entries AWS Batch manages on the
     /// clusters its compute environments are bound to, oldest first ([`eks_cluster`]).
     ///
@@ -3029,6 +3052,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 // and the call is made where every cross-service delivery of this store is
                 // made — by the caller, once this lock is released ([`ecs_cluster`]).
                 self.queue_backing_cluster_deletion(&removed);
+                // And the machines it was holding for its capacity are given back to the
+                // service that holds them, on the same drain ([`managed_instances`]).
+                self.queue_managed_instance_release(&removed);
                 // And the Amazon EKS access entry Batch manages for the cluster an environment
                 // was bound to is reconciled across the environments that are LEFT on it, so
                 // the entry of a cluster whose last environment just went is deleted too
@@ -3043,6 +3069,10 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         // demand that has since gone away is given back once the idle span the scale-in is
         // owed over has passed ([`ec2_capacity`]).
         self.release_idle_capacity(now);
+        // The machines behind the capacity every environment is now holding, brought into line
+        // with what the scaling above left: a scale-out has instances to launch and a scale-in
+        // has them to give back ([`managed_instances`]).
+        self.reconcile_managed_instances();
         // A queue leaves its transient status (`CREATING` after a create, `UPDATING`
         // after an update) for `VALID` once the span the clock owes has elapsed, and
         // stops existing when the deletion a `DeleteJobQueue` started falls due.
@@ -3773,6 +3803,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         if !self.pending_events.is_empty()
             || self.has_pending_log_streams()
             || self.has_pending_ecs_clusters()
+            || self.has_pending_instance_calls()
             || self.has_pending_image_fetches()
             || self.has_pending_job_tasks()
             || self.has_pending_container_runs()

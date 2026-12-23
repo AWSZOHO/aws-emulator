@@ -53,6 +53,16 @@ aws-sdk-cloudwatchlogs = { version = "1", default-features = false }
 # with the environment — through Amazon ECS's own API (`state::ecs_cluster`) rather than
 # being a name only this crate believes in.
 aws-sdk-ecs = { version = "1", default-features = false }
+# The AWS SDK for Amazon EC2, driven over the same in-process callback: the capacity of a
+# MANAGED Amazon EC2 compute environment is instances of this account, so they are launched
+# — and terminated with the environment's scale-in — through Amazon EC2's own API
+# (`state::managed_instances`), which is what lets the agent on each machine register it as a
+# container instance of the environment's cluster.
+aws-sdk-ec2 = { version = "1", default-features = false }
+# Base64 for the user data a launch carries: "user data must be base64-encoded"
+# (`RunInstancesRequest$UserData`), so the agent configuration those instances come up with is
+# encoded the way a launch carries one.
+base64 = "0.22"
 # The AWS SDK for Amazon EKS, driven over the same in-process callback: the cluster a compute
 # environment's `eksConfiguration` names is THAT service's resource, so the create resolves it
 # through its own `DescribeCluster` before storing anything, and the access entry Batch manages
@@ -78,6 +88,12 @@ service-com-amazonaws-ecrpublic-spencerfrontendservice = { workspace = true }
 # next request to this service. No cycle: neither crate depends on this one.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# Amazon EC2, for the INSTANCE TYPE CATALOG its own API publishes: which sizes a family offers
+# and the vCPUs and architecture each of them runs with is what decides the type a compute
+# environment's `instanceTypes` is launched as (`state::managed_instances`), so that catalog is
+# read out of the service that owns it rather than copied here. No cycle: that crate does not
+# depend on this one.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -86,6 +102,10 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`, so a suite needs
 # no declaration of its own.
 automod = { workspace = true }
+# `percent-encoding`: RFC 3986 percent-encoding for the `application/x-www-form-urlencoded`
+# body an `ec2Query` call carries, so a suite can hand it the base64 user data a launch template
+# is created with rather than escaping bytes by hand.
+percent-encoding = "2.3"
 # EventBridge and SQS are mounted beside Batch on one engine in the integration tests,
 # because Batch publishes a `Batch Job State Change` event onto the default event bus on
 # every job transition and a rule on that bus delivers it to an SQS queue: without them
@@ -107,11 +127,6 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # service (`state::ecs_cluster`) and the suite reads it back through its own
 # `DescribeClusters`.
 service-com-amazonaws-ecs-amazonec2containerservicev20141113 = { workspace = true }
-# Amazon EC2 goes with it, because the elastic network interface the Amazon ECS task of a
-# placed Fargate job is given is created in a subnet of THAT service: a placement naming a
-# subnet Amazon VPC holds none of is refused, so the suite that drives a job all the way to
-# the task it runs as builds its network through Amazon EC2's own API.
-service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true
