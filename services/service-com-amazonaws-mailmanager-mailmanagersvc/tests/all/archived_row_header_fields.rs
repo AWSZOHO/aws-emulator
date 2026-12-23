@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mailmanager_mailmanagersvc::state::archived_message::ArchivedMessageDelivery;
 use service_com_amazonaws_mailmanager_mailmanagersvc::state::received_message::{
     DeliveredMessage, ReadMessage,
 };
@@ -277,6 +278,8 @@ async fn a_search_over_reply_to_and_references_reads_every_entry_of_the_field() 
                 metadata: ReadMessage::read(raw.as_bytes())
                     .row(&delivery(&raw), "arn:of:the:rule:set"),
                 content: None,
+                document: raw.as_bytes().to_vec(),
+                delivery: ArchivedMessageDelivery::default(),
             },
         );
     }

@@ -53,6 +53,25 @@ pub const MAX_DECODED_BYTES: usize = 1024 * 1024;
 /// bounds how many of them one archive holds.
 pub const MAX_ARCHIVED_BODY_BYTES: usize = 64 * 1024;
 
+/// The most bytes of the DOCUMENT itself an archived message retains.
+///
+/// `GetArchiveMessage` publishes "a pre-signed URL to temporarily download the full message
+/// content", so an archived copy keeps the bytes that download serves
+/// ([`super::archived_message_download`]) and they live in this process's heap for as long as
+/// the archived message does. CHOSEN on the same reasoning as [`MAX_ARCHIVED_BODY_BYTES`], and
+/// wider than the two textual bodies together so an ordinary message is retained whole; a longer
+/// document is retained up to this bound, exactly as a longer body is.
+pub const MAX_ARCHIVED_DOCUMENT_BYTES: usize = 256 * 1024;
+
+/// `document` as an archived copy retains it: the bytes it carries, cut at
+/// [`MAX_ARCHIVED_DOCUMENT_BYTES`].
+pub fn retained_document(document: &[u8]) -> Vec<u8> {
+    document
+        .get(..MAX_ARCHIVED_DOCUMENT_BYTES)
+        .unwrap_or(document)
+        .to_vec()
+}
+
 /// The most MIME containers a delivered message may DECLARE before this reader parses it.
 ///
 /// Parsing a MIME tree descends once per nesting level and the nesting is the sender's to

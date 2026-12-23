@@ -77,7 +77,16 @@ pub fn deliver_message(
     // is written back into it, and a rule set changed underneath this delivery cannot make one
     // message be evaluated against two different rule sets.
     let rules = rule_set.rules.clone();
-    let source_arn = rule_set.rule_set_arn.clone();
+    // What the rule set and the endpoint contribute to every copy this delivery archives, read
+    // here with the rules: a copy records what processed it rather than what is attached later.
+    let archived_by = ArchivedBy {
+        source_arn: rule_set.rule_set_arn.clone(),
+        processed_by: super::archived_message::ArchivedMessageDelivery {
+            rule_set_id: Some(endpoint.rule_set_id.clone()),
+            traffic_policy_id: Some(endpoint.traffic_policy_id.clone()),
+            ..super::archived_message::ArchivedMessageDelivery::default()
+        },
+    };
     let read = ReadMessage::read(&delivery.raw);
     // Which archives this message has already been written into: an `ArchiveAction` reached
     // again, for another recipient or from another rule, delivers the same message to the same
@@ -101,7 +110,7 @@ pub fn deliver_message(
                             archive,
                             delivery,
                             &read,
-                            &source_arn,
+                            &archived_by,
                             now_millis,
                             &mut archived_into,
                         );
@@ -171,12 +180,23 @@ pub const ACTION_FAILURE_POLICY_DROP: &str = "DROP";
 /// as an archive ARN and as an `ArchiveName`, in that order — every handle this service hands
 /// out for an archive. An archive that is not [`ARCHIVE_STATE_ACTIVE`] takes no mail: it is
 /// "marked for deletion … No further modifications can be made in this state".
+/// What the rule set that archives a message, and the endpoint it arrived at, contribute to the
+/// copy: the ARN the copy reports as the source it was archived from — `Row$SourceArn`, "either a
+/// Rule Set's ARN with an Archive action, or a Configuration Set's Archive ARN" — and the ids of
+/// what received and processed it, as `Metadata$RuleSetId` ("the ID of the rule set that processed
+/// the email") and `Metadata$TrafficPolicyId` ("the ID of the traffic policy that was in effect
+/// when the email was received") report them.
+struct ArchivedBy {
+    source_arn: String,
+    processed_by: super::archived_message::ArchivedMessageDelivery,
+}
+
 fn archive_message(
     store: &mut ComAmazonawsMailmanagerMailmanagersvcState,
     action: &ArchiveAction,
     delivery: &DeliveredMessage,
     read: &ReadMessage,
-    source_arn: &str,
+    archived_by: &ArchivedBy,
     now_millis: i64,
     archived_into: &mut BTreeSet<String>,
 ) -> ArchiveActionOutcome {
@@ -192,9 +212,13 @@ fn archive_message(
     let archived_message_id = super::configuration_set_archiving::deposit(
         store,
         &archive_id,
-        read.row(delivery, source_arn),
-        read.content(),
-        now_millis,
+        &super::configuration_set_archiving::ArchivedCopy {
+            metadata: read.row(delivery, &archived_by.source_arn),
+            content: read.content(),
+            delivery: archived_by.processed_by.clone(),
+            document: &delivery.raw,
+            now_millis,
+        },
     );
     ArchiveActionOutcome::Archived(Some(archived_message_id))
 }

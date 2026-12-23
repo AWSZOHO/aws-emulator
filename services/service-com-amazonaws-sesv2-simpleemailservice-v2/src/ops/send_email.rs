@@ -694,6 +694,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .and_then(|set_name| store.configuration_sets.get(set_name))
             .and_then(|set| set.archive_arn.clone());
+        // What an archived copy of this message reports of the SEND that made it, read under
+        // the same lock: the set that archives it, the dedicated IP pool that set sends through
+        // (`DeliveryOptions$SendingPoolName`), and the identity this send was authorised under
+        // — the one answer to that last question this surface gives
+        // ([`crate::state::sending_identity_name`]).
+        let configuration_set = published.configuration_set_name.clone();
+        // The ARN of that set, which an archived copy of this message reports as its source.
+        let configuration_set_arn = configuration_set
+            .as_deref()
+            .map(|set_name| crate::state::configuration_set_arn(&region, set_name));
+        let sending_pool = configuration_set
+            .as_deref()
+            .and_then(|set_name| store.configuration_sets.get(set_name))
+            .and_then(|set| set.delivery_options.as_ref())
+            .and_then(|options| options.sending_pool_name.clone());
+        let source_identity = crate::state::sending_identity_name(
+            &store,
+            &region,
+            &sender,
+            input.from_email_address_identity_arn.as_deref(),
+        );
         let publication = event_publication::notification::PublishedSend {
             account_id: crate::state::CallerScope::of(ctx.parts())
                 .account_id
@@ -749,6 +770,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         recipients: &addressed,
                         message: delivered,
                         accepted_at: now,
+                        sending_method: SENDING_METHOD,
+                        configuration_set: configuration_set.as_deref(),
+                        source_arn: configuration_set_arn.as_deref(),
+                        source_identity: source_identity.as_deref(),
+                        sending_pool: sending_pool.as_deref(),
                     },
                 );
             }
@@ -759,6 +785,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The name an archived copy of a message this operation sent reports as its
+/// `Metadata$SendingMethod`: "the name of the API call used when sent through a configuration
+/// set with archiving enabled", which for this path is this operation's own name.
+const SENDING_METHOD: &str = "SendEmail";
 
 /// Refuse the request with this service's input error.
 fn bad_request(message: impl Into<String>) -> SendEmailError {

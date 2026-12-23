@@ -50,11 +50,12 @@
 //! plumbing (`service_common::restated_refusal`) carries them to the rendered response, which
 //! [`Service::override_operation`] serves every routable request through.
 //!
-//! ## What admits a write to an import job's upload locator
+//! ## What admits a request to a locator this service published
 //!
-//! The locator is served from [`Service::override_routing_error`], which the router reaches
-//! without asking an authenticator, so this surface asks for the credential itself before it
-//! writes: see [`upload_credential`].
+//! Both locators this service hands out — an import job's upload target and an archived
+//! message's download target — are served from [`Service::override_routing_error`], which the
+//! router reaches without asking an authenticator, so those surfaces ask for the credential
+//! themselves before they serve: see [`upload_credential`].
 
 mod identifier_refusal;
 mod job_identifier;
@@ -150,17 +151,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return true;
         }
         // The input file of an address-list import job
-        // (`CreateAddressListImportJobResponse$PreSignedUrl`) is written by whatever client
-        // holds the locator this service handed out, with no credential scope and no
-        // `X-Amz-Target` to name this service by — exactly as a pre-signed S3 URL is
-        // written — so the path this service publishes uploads at is the only thing left to
+        // (`CreateAddressListImportJobResponse$PreSignedUrl`) is written, and the document of an
+        // archived message (`GetArchiveMessageResponse$MessageDownloadLink`) is fetched, by
+        // whatever client holds the locator this service handed out, with no credential scope
+        // and no `X-Amz-Target` to name this service by — exactly as a pre-signed S3 URL is
+        // used — so the path this service publishes each plane at is the only thing left to
         // identify it, and without this the router answers `UnknownService` for a URL this
         // service announced. Every method is claimed, not only the one that is served, so a
-        // GET of a path this service publishes is this service's to refuse as a method. The
-        // path sits under the reserved data-plane namespace
+        // `GET` of a path this service publishes for a write is this service's to refuse as a
+        // method. The paths sit under the reserved data-plane namespace
         // (`service_common::data_plane_addressing`), whose segment no modelled route of any
         // service carries, so this claim takes nothing from the peers above.
         crate::state::parse_import_job_upload_path(parts.uri.path()).is_some()
+            || crate::state::archived_message_download::parse_download_path(parts.uri.path())
+                .is_some()
     }
 
     fn override_operation(
@@ -197,13 +201,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
         //
-        // A request to an import job's upload URL is exactly that case by construction —
-        // its path is in neither of this service's protocol path spaces — so this is where
-        // such a URL is served. Anything else keeps the framework's default.
-        let upload_token =
-            crate::state::parse_import_job_upload_path(service_common::request_path(req.uri()))?
-                .to_string();
-        self.serve_import_upload(req, &upload_token)
+        // A request to one of the locators this service published is exactly that case by
+        // construction — their paths are in neither of this service's protocol path spaces — so
+        // this is where such a URL is served. Anything else keeps the framework's default.
+        let path = service_common::request_path(req.uri());
+        if let Some(upload_token) = crate::state::parse_import_job_upload_path(path) {
+            let upload_token = upload_token.to_string();
+            return self.serve_import_upload(req, &upload_token);
+        }
+        let download_token = crate::state::archived_message_download::parse_download_path(path)?
+            .to_string();
+        self.serve_archived_message_download(req, &download_token)
     }
 
     fn override_framework_error(
@@ -238,13 +246,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// leaves the framework's own refusal to answer instead.
     fn serve_import_upload(&self, req: &RtRequest, upload_token: &str) -> Option<RtResponse> {
         if !upload_credential::admits(req, self.entry.identity().signing_name()) {
-            return upload_error(403, "AccessDenied", UPLOAD_UNAUTHENTICATED.to_string());
+            return plane_error(403, "AccessDenied", UPLOAD_UNAUTHENTICATED.to_string());
         }
         if req.method() != UPLOAD_METHOD {
-            return method_not_allowed();
+            return method_not_allowed(UPLOAD_PLANE, UPLOAD_METHOD);
         }
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return upload_error(
+            return plane_error(
                 429,
                 "ThrottlingException",
                 crate::state::STORE_UNAVAILABLE.to_string(),
@@ -252,7 +260,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         };
         let body = req.body().bytes().unwrap_or_default();
         if body.len() > crate::state::MAX_IMPORT_FILE_BYTES {
-            return upload_error(
+            return plane_error(
                 413,
                 "RequestEntityTooLarge",
                 format!(
@@ -272,7 +280,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 &store.import_job_upload_key,
                 upload_token,
             ) else {
-                return upload_error(
+                return plane_error(
                     404,
                     "ResourceNotFoundException",
                     UPLOAD_TARGET_NOT_FOUND.to_string(),
@@ -284,7 +292,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             let Some(job) = store.import_jobs.get_mut(&job_id) else {
                 // A token this key minted for a job that is no longer held: authenticated,
                 // but no longer a target.
-                return upload_error(
+                return plane_error(
                     404,
                     "ResourceNotFoundException",
                     UPLOAD_TARGET_NOT_FOUND.to_string(),
@@ -294,7 +302,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             // imports into is gone: `DeleteAddressList` leaves the job ORPHANED, and a file
             // uploaded against one could never be imported into anything.
             if !store.address_lists.contains_key(&job.address_list_id) {
-                return upload_error(
+                return plane_error(
                     404,
                     "ResourceNotFoundException",
                     crate::state::address_list_not_found_message(&job.address_list_id),
@@ -311,12 +319,107 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         response.headers_mut().insert("content-length", "0");
         Some(response)
     }
+
+    /// Serve one request to the download URL an archived message's locator addresses.
+    ///
+    /// A download is a READ — "a pre-signed URL to temporarily download the full message
+    /// content" — so it answers the document the archive retained for that message and writes
+    /// nothing but the removal the clock already owes (an archive past its pending-deletion
+    /// window, whose mail goes with it). Judged in the same order the upload plane judges a
+    /// write ([`Self::serve_import_upload`]): the CREDENTIAL, because the router does not
+    /// authenticate this surface; the method, so a path this service publishes states which
+    /// methods it serves rather than appearing absent; and then the store, because the token in
+    /// the path is what says WHICH message is addressed — one this store minted for no message
+    /// is no target, and neither is one whose message, or whose message's archive, is gone.
+    fn serve_archived_message_download(
+        &self,
+        req: &RtRequest,
+        download_token: &str,
+    ) -> Option<RtResponse> {
+        if !upload_credential::admits(req, self.entry.identity().signing_name()) {
+            return plane_error(403, "AccessDenied", DOWNLOAD_UNAUTHENTICATED.to_string());
+        }
+        if req.method() != DOWNLOAD_METHOD {
+            return method_not_allowed(DOWNLOAD_PLANE, DOWNLOAD_METHOD);
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return plane_error(
+                429,
+                "ThrottlingException",
+                crate::state::STORE_UNAVAILABLE.to_string(),
+            );
+        };
+        let document = {
+            let mut store = state.lock();
+            store.purge_permanently_deleted(crate::state::now_millis());
+            // The token the request presented is resolved FIRST: only one this store's download
+            // key minted names a message at all, and the refusal repeats neither the token nor
+            // what it failed to name.
+            let addressed = crate::state::archived_message_download::archived_message_of_download_token(
+                &store.archived_message_download_key,
+                download_token,
+            );
+            let held = addressed
+                .as_deref()
+                .and_then(|archived_message_id| store.archived_messages.get(archived_message_id))
+                .map(|message| message.document.clone());
+            match held.filter(|document| !document.is_empty()) {
+                Some(document) => document,
+                // Authenticated, but no longer a target: a message this store no longer holds,
+                // or one it retained no document for.
+                None => {
+                    return plane_error(
+                        404,
+                        "ResourceNotFoundException",
+                        DOWNLOAD_TARGET_NOT_FOUND.to_string(),
+                    )
+                }
+            }
+        };
+        // The answer a pre-signed S3 `GET` gives: 200 and the stored object, typed as what it
+        // is — an RFC 5322 message (RFC 2046 section 5.2.1).
+        let length = document.len().to_string();
+        let mut response = RtResponse::new(StatusCode::try_from(200).ok()?, SdkBody::from(document));
+        response
+            .headers_mut()
+            .insert("content-type", DOWNLOAD_CONTENT_TYPE);
+        response.headers_mut().insert("content-length", length);
+        Some(response)
+    }
 }
 
 /// The one method an import job's upload URL serves: a pre-signed upload target takes the
 /// bytes by `PUT`, which is how a client writes a file to the URL
 /// `CreateAddressListImportJob` hands it.
 const UPLOAD_METHOD: &str = "PUT";
+
+/// The one method an archived message's download URL serves: a pre-signed download target
+/// hands the bytes back by `GET`, which is how a client fetches the document from the URL
+/// `GetArchiveMessage` hands it.
+const DOWNLOAD_METHOD: &str = "GET";
+
+/// What the document of an archived message is typed as: "message/rfc822" is the media type of
+/// an RFC 5322 message (RFC 2046 section 5.2.1).
+const DOWNLOAD_CONTENT_TYPE: &str = "message/rfc822";
+
+/// How the download plane names itself in the refusal of a method it does not serve.
+const DOWNLOAD_PLANE: &str = "An archived message's download URL";
+
+/// How the upload plane names itself in the same refusal.
+const UPLOAD_PLANE: &str = "An import job's upload URL";
+
+/// How the download plane refuses a request that presents no credential it admits a read for,
+/// or one whose signature does not verify; worded as [`UPLOAD_UNAUTHENTICATED`] is and for the
+/// same reason.
+const DOWNLOAD_UNAUTHENTICATED: &str =
+    "The download target is served to the pre-signed credential it was published with.";
+
+/// How the download plane refuses a locator it holds no archived message for.
+///
+/// It states neither the token the request presented nor whether such a token was ever minted,
+/// for the same reason [`UPLOAD_TARGET_NOT_FOUND`] does not.
+const DOWNLOAD_TARGET_NOT_FOUND: &str =
+    "The download target does not address an archived message of this emulator.";
 
 /// How the upload plane refuses a request that presents no credential it admits a write for,
 /// or one whose signature does not verify.
@@ -333,28 +436,28 @@ const UPLOAD_UNAUTHENTICATED: &str =
 const UPLOAD_TARGET_NOT_FOUND: &str =
     "The upload target does not address an import job of this emulator.";
 
-/// The refusal the upload plane answers a method it does not serve with. RFC 9110 requires
-/// a `405` to state which methods the target supports, so the refusal names it in the
-/// `Allow` header as well as in its message.
-fn method_not_allowed() -> Option<RtResponse> {
-    let mut response = upload_error(
+/// The refusal a published plane answers a method it does not serve with, naming itself in
+/// `plane`. RFC 9110 requires a `405` to state which methods the target supports, so the refusal
+/// names it in the `Allow` header as well as in its message.
+fn method_not_allowed(plane: &str, method: &str) -> Option<RtResponse> {
+    let mut response = plane_error(
         405,
         "MethodNotAllowed",
-        format!("An import job's upload URL is served by {UPLOAD_METHOD}."),
+        format!("{plane} is served by {method}."),
     )?;
-    response.headers_mut().insert("allow", UPLOAD_METHOD);
+    response.headers_mut().insert("allow", method.to_string());
     Some(response)
 }
 
-/// One upload-plane refusal: the status, the code in `x-amzn-errortype`, and a JSON body
-/// carrying the reason.
+/// One refusal of a plane this service publishes a locator for: the status, the code in
+/// `x-amzn-errortype`, and a JSON body carrying the reason.
 ///
-/// The upload plane is plain HTTPS rather than a modelled operation, so it answers in the
+/// Such a plane is plain HTTPS rather than a modelled operation, so it answers in the
 /// envelope the client of a pre-signed URL reads — the status and the error code — rather
 /// than in this service's RPC envelope.
 /// The message is rendered by a JSON serializer, so a value taken from the request cannot
 /// break out of the envelope it is placed in.
-fn upload_error(http_status: u16, code: &'static str, message: String) -> Option<RtResponse> {
+fn plane_error(http_status: u16, code: &'static str, message: String) -> Option<RtResponse> {
     let body = ::serde_json::json!({ "__type": code, "message": message }).to_string();
     let mut response = RtResponse::new(StatusCode::try_from(http_status).ok()?, SdkBody::from(body));
     response

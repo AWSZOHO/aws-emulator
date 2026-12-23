@@ -164,6 +164,33 @@ pub fn resolved_sending_identity(
     Some(resolved.name.clone())
 }
 
+/// The identity the send of `sender` is made UNDER, as the name the identity is held under:
+/// the one the request NOMINATES when it names a `…IdentityArn` that authorises the sender
+/// ([`super::nominated_identity_in`]), and otherwise the identity the sender resolves to
+/// ([`resolved_sending_identity`]).
+///
+/// `None` where the send names no identity of this account at all. The ONE answer to "which
+/// identity authorised this send", so the resource a tenant has to hold
+/// ([`send_referenced_resources`]) and the identity an archived copy of the message reports
+/// (`Metadata$SourceIdentity`, "the identity name used to authorize the sending action when sent
+/// through a configuration set with archiving enabled") cannot differ.
+///
+/// Reporting only: the identity table is read and nothing is written.
+pub fn sending_identity_name(
+    store: &ComAmazonawsSesv2SimpleemailserviceV2State,
+    region: &str,
+    sender: &str,
+    sender_identity_arn: Option<&str>,
+) -> Option<String> {
+    match sender_identity_arn {
+        // The identity the request NOMINATES is the one the send is made under — and a value
+        // naming no identity that authorises the sender names no resource of the account at all.
+        Some(identity_arn) => super::nominated_identity_in(store, region, sender, identity_arn)
+            .map(|record| record.name.clone()),
+        None => resolved_sending_identity(store, region, sender),
+    }
+}
+
 /// Every resource of this account a send REFERENCES, as the ARN each is addressed by, in the
 /// order SES names them: the configuration set it is sent through, the identity it is sent
 /// from, and the stored template its messages are rendered from.
@@ -194,14 +221,7 @@ pub fn send_referenced_resources(
     {
         referenced.push(super::configuration_set_arn(region, name));
     }
-    let sending_identity = match sender_identity_arn {
-        // The identity the request NOMINATES is the one the send is made under, so it is the
-        // one the tenant has to hold — and a value naming no identity that authorises the
-        // sender names no resource of the account at all.
-        Some(identity_arn) => super::nominated_identity_in(store, region, sender, identity_arn)
-            .map(|record| record.name.clone()),
-        None => resolved_sending_identity(store, region, sender),
-    };
+    let sending_identity = sending_identity_name(store, region, sender, sender_identity_arn);
     if let Some(identity) = sending_identity {
         referenced.push(super::identity_arn(region, &identity));
     }

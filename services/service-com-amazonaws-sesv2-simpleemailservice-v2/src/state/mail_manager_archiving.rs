@@ -120,10 +120,15 @@ pub fn archive_sent_message<Eng: Send + Sync + 'static>(
             &mut held,
             &configuration_set_archiving::SentThroughConfigurationSet {
                 archive_arn,
+                source_arn: sent.source_arn,
                 sender: sent.sender,
                 recipients: sent.recipients,
                 message: sent.message,
                 sent_at_millis: millis_since_epoch(sent.accepted_at),
+                sending_method: sent.sending_method,
+                configuration_set: sent.configuration_set,
+                source_identity: sent.source_identity,
+                sending_pool: sent.sending_pool,
             },
         )
     };
@@ -150,6 +155,24 @@ pub struct ArchivedSend<'a> {
     pub message: &'a [u8],
     /// The instant the message was accepted.
     pub accepted_at: SystemTime,
+    /// The name of the API call that accepted it — what the archived copy reports as
+    /// `Metadata$SendingMethod`, "the name of the API call used when sent through a
+    /// configuration set with archiving enabled". Each send path states its OWN operation name,
+    /// so a copy reports the call that made it.
+    pub sending_method: &'a str,
+    /// The configuration set the message was sent through, which archives it: what the copy
+    /// reports as `Metadata$ConfigurationSet`.
+    pub configuration_set: Option<&'a str>,
+    /// The ARN of that same configuration set, which is what the archived copy reports as its
+    /// SOURCE (`Row$SourceArn`, `Metadata$SourceArn`) — the set whose archiving options
+    /// deposited it.
+    pub source_arn: Option<&'a str>,
+    /// The identity the send was authorized under, as this surface resolves it
+    /// ([`super::sending_identity_name`]): what the copy reports as `Metadata$SourceIdentity`.
+    pub source_identity: Option<&'a str>,
+    /// The dedicated IP pool the set sends through (`DeliveryOptions$SendingPoolName`): what
+    /// the copy reports as `Metadata$SendingPool`.
+    pub sending_pool: Option<&'a str>,
 }
 
 /// `instant` as the epoch MILLISECONDS the holder's store keeps an archived message's receipt

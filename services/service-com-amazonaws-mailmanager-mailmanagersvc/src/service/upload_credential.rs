@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The credential a request to an import job's upload locator presents, and whether it
+//! The credential a request to a LOCATOR THIS SERVICE PUBLISHED presents, and whether it
 //! VERIFIED.
+//!
+//! One question for every such locator: the pre-signed upload target of an address-list import
+//! job (`CreateAddressListImportJobResponse$PreSignedUrl`) and the pre-signed download target of
+//! an archived message (`GetArchiveMessageResponse$MessageDownloadLink`) are both followed by
+//! whatever client holds the URL, so both are admitted on the same terms.
 //!
 //! The emulator's front door verifies a signed request before any service serves it: the
 //! router asks its own authenticator, and a request whose signature does not check out never
 //! reaches a handler. It does that for a request that resolves to an OPERATION — and a
-//! request to the upload locator resolves to none by construction, because its path is in
+//! request to such a locator resolves to none by construction, because its path is in
 //! neither of this service's protocol path spaces (see [`crate::service`]), so the router
 //! hands it to the service's routing-error seam instead and no authenticator is asked. This
-//! surface therefore has to ask the SAME question itself, before it writes anything: it is
-//! write-capable, and without the question it would be served to anyone who can reach the
-//! endpoint.
+//! surface therefore has to ask the SAME question itself, before it serves anything: the
+//! planes behind these locators write the store and hand back archived mail, and without the
+//! question they would be served to anyone who can reach the endpoint.
 //!
 //! What it asks is what the locator was published with: the SigV4 PRE-SIGNED credential the
-//! URL carries in its own query ([`crate::state::import_job_upload_url`] signs it through the
-//! framework's signer, for the `PUT` and the path it was minted for), or the `Authorization`
+//! URL carries in its own query ([`crate::state::import_job_upload_url`] and
+//! [`crate::state::archived_message_download::download_url`] sign it through the
+//! framework's signer, for the method and the path it was minted for), or the `Authorization`
 //! header a signing client writes instead. A request presenting neither is refused, and so is
 //! one whose signature does not verify.
 //!
 //! A client follows a pre-signed URL by sending the URL and its body and nothing else — that
-//! is the whole of what `PreSignedUrl` can tell it to do, and AWS's own pre-signed upload
+//! is the whole of what such a URL can tell it to do, and AWS's own pre-signed upload
 //! takes no extra header — so the one header the framework's signer binds into a pre-signed
 //! request to a service outside the S3 family is restored here rather than demanded of the
 //! caller: see [`signed_parts`].
@@ -45,13 +51,15 @@
 //!
 //! The capability the locator carries in its PATH is a separate question, asked after this one
 //! and answered by the store: WHICH job a verified request may write (see
-//! [`crate::state::import_job_of_upload_token`]).
+//! [`crate::state::import_job_of_upload_token`]), and WHICH archived message a verified request
+//! may read (see
+//! [`crate::state::archived_message_download::archived_message_of_download_token`]).
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::emulator_server::request_authentication::presigned_payload_header;
 use ::emulator_server::{RequestAuthenticator, SigV4Authenticator};
 
-/// Whether `req` presents a credential this surface may serve a write for.
+/// Whether `req` presents a credential this surface may serve a locator's plane for.
 ///
 /// `signing_name` is the scope a client signs a request to this endpoint with, which is the
 /// one the locator was signed under: this service's own.

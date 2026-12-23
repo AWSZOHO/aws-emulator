@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetArchiveMessage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetArchiveMessage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetArchiveMessage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: reports what this service holds about the archived message `ArchivedMessageId`
+//! names — the SMTP envelope the delivery stated, the `Metadata` of how the copy reached the
+//! archive, the conversation it belongs to, and a pre-signed locator the full document is
+//! downloaded from. Everything is read off the stored copy
+//! (`crate::state::archived_message`); an `ArchivedMessageId` this store holds no archived
+//! message under is refused with the modelled `ValidationException`, in this service's one
+//! wording for an identifier it has no resource for.
 //!
 //! ## Shape of an operation
 //!
@@ -63,6 +61,8 @@
 //! * `MessageDownloadLink` (S3PresignedURL) — A pre-signed URL to temporarily download the
 //!   full message content.
 //! * `Metadata` (Metadata) — The metadata about the email.
+//! * `Thread` (ArchiveMessageThread) — The archived messages that belong to one conversation in
+//!   one archive, along with status information about completeness.
 //!
 //! ## Errors
 //!
@@ -146,18 +146,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetArchiveMessage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetArchiveMessageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetArchiveMessage"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather than a
+            // 501, which would claim the operation is unwritten.
+            return Err(GetArchiveMessageErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                    reason: None,
+                },
+            )
+            .into());
+        };
+
+        // This handler only reports what is stored. The one write it makes is the removal the
+        // clock already owes — an archive whose pending-deletion window has elapsed is gone at
+        // this instant whether or not anybody called, and the mail it held goes with it.
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+        store.purge_permanently_deleted(now);
+
+        // An id this store holds no archived message under is refused as the MEMBER it was
+        // handed, which is this service's one wording for an identifier it has no resource for
+        // (`crate::state::invalid_identifier_message`): this operation models no
+        // `ResourceNotFoundException`, so the refusal is the modelled `ValidationException`.
+        let Some(message) = store.archived_messages.get(&input.archived_message_id) else {
+            return Err(GetArchiveMessageErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::invalid_identifier_message(
+                        ARCHIVED_MESSAGE_ID_MEMBER,
+                    )),
+                    reason: None,
+                },
+            )
+            .into());
+        };
+
+        // "A pre-signed URL to temporarily download the full message content": the locator of
+        // THIS message's document, pre-signed for the `GET` that fetches it from this emulator
+        // and carrying the capability that admits that fetch
+        // (`crate::state::archived_message_download`). A copy that retained no document has
+        // nothing to download, so it is reported with no link rather than with one leading
+        // nowhere.
+        let message_download_link = (!message.document.is_empty())
+            .then(|| {
+                let token = crate::state::archived_message_download::download_token(
+                    &store.archived_message_download_key,
+                    &message.archived_message_id,
+                );
+                crate::state::archived_message_download::download_url(
+                    &ctx.url_signer(),
+                    ctx.identity().signing_name(),
+                    &token,
+                )
+            })
+            .flatten();
+
+        Ok(GetArchiveMessageOutput {
+            message_download_link,
+            // "The metadata about the email", and "the SMTP envelope information of the email":
+            // both as the path that archived this copy recorded them, so a reader of the
+            // message and a reader of the same message's search `Row` cannot disagree.
+            metadata: Some(crate::state::archived_message::metadata(message)),
+            envelope: message.metadata.envelope.clone(),
+            // The conversation this message belongs to, read off the archive that holds it at
+            // this instant: the documents themselves state it.
+            thread: Some(crate::state::archived_message::thread(&store, message)),
+        })
     }
 }
+
+/// The input member an unresolvable identifier is refused by name through; see
+/// [`crate::state::invalid_identifier_message`].
+const ARCHIVED_MESSAGE_ID_MEMBER: &str = "ArchivedMessageId";

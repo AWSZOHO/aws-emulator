@@ -12,6 +12,14 @@
 /// encrypt an archive's mail under — the question KMS, which owns keys, answers.
 pub mod archive_encryption_key;
 
+/// What a read of ONE archived message reports of it: the `Metadata` of how it reached the
+/// archive, and the `Thread` of the conversation it belongs to.
+pub mod archived_message;
+
+/// Where the document of one archived message is downloaded from, and what the locator a read
+/// publishes for it carries.
+pub mod archived_message_download;
+
 /// Mail an Amazon SES surface SENT through a configuration set that archives into one of this
 /// account's archives, and the one writer every archived copy is stored through.
 pub mod configuration_set_archiving;
@@ -652,6 +660,17 @@ pub struct ArchivedMessageRecord {
     /// `None` for a message archived with no body kept, which is a read that reports no body
     /// rather than an empty one.
     pub content: Option<received_message::ArchivedMessageContent>,
+    /// The RFC 5322 document itself, as it reached the archive and bounded there
+    /// ([`received_message::MAX_ARCHIVED_DOCUMENT_BYTES`]) — the bytes the locator
+    /// `GetArchiveMessage` publishes serves
+    /// ([`archived_message_download`]).
+    ///
+    /// Empty for a message archived with no document kept, which is a read that publishes no
+    /// download link rather than a link to nothing.
+    pub document: Vec<u8>,
+    /// How this copy REACHED the archive, as the `Metadata` of a read of it reports; see
+    /// [`archived_message::ArchivedMessageDelivery`].
+    pub delivery: archived_message::ArchivedMessageDelivery,
 }
 
 impl ArchivedMessageRecord {
@@ -1426,6 +1445,13 @@ pub struct ComAmazonawsMailmanagerMailmanagersvcState {
     /// Its own key, separate from [`Self::page_token_key`], so a value minted for one
     /// purpose is never read as the other.
     pub import_job_upload_key: PageTokenKey,
+    /// The secret the download token of an archived message's published locator is
+    /// authenticated under; see
+    /// [`archived_message_download::download_token`].
+    ///
+    /// Its own key, for the same reason [`Self::import_job_upload_key`] is its own: a value
+    /// minted to address one plane is never read as a value addressing another.
+    pub archived_message_download_key: PageTokenKey,
     /// Archive search jobs by `SearchId`, across every archive.
     ///
     /// A `BTreeMap`, so `ListArchiveSearches` walks one archive's jobs in one stable order
@@ -2283,12 +2309,22 @@ pub fn import_job_of_upload_token(key: &PageTokenKey, upload_token: &str) -> Opt
     decode_page_token(key, upload_token)
 }
 
-/// The path the input file behind the locator `upload_token` is uploaded at:
-/// `/_aws/{plane}/{resource}`, the reserved shape for a data plane this emulator serves on
-/// its one endpoint.
+/// The path the input file behind the locator `upload_token` is uploaded at; see
+/// [`data_plane_path`].
 pub fn import_job_upload_path(upload_token: &str) -> String {
+    data_plane_path(IMPORT_JOB_UPLOAD_PLANE, upload_token)
+}
+
+/// The path the resource `token` of `plane` is addressed at: `/_aws/{plane}/{resource}`, the
+/// reserved shape for a data plane this emulator serves on its one endpoint.
+///
+/// The ONE builder of such a path in this service, so every plane it serves
+/// ([`IMPORT_JOB_UPLOAD_PLANE`],
+/// [`archived_message_download::ARCHIVED_MESSAGE_DOWNLOAD_PLANE`]) addresses its resources the
+/// same way, and so a published locator and [`parse_data_plane_path`] cannot drift.
+pub fn data_plane_path(plane: &str, token: &str) -> String {
     format!(
-        "/{}/{IMPORT_JOB_UPLOAD_PLANE}/{upload_token}",
+        "/{}/{plane}/{token}",
         ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
     )
 }
@@ -2301,28 +2337,41 @@ pub fn import_job_upload_path(upload_token: &str) -> String {
 /// this service published. WHICH job the token addresses is a question only the store's key
 /// answers ([`import_job_of_upload_token`]).
 pub fn parse_import_job_upload_path(path: &str) -> Option<&str> {
+    parse_data_plane_path(path, IMPORT_JOB_UPLOAD_PLANE)
+}
+
+/// The resource token `path` presents to `plane`, or `None` for every other path.
+///
+/// The ONE reader of a data-plane path of this service, the inverse of [`data_plane_path`]: it
+/// reads the same namespace and plane segments the locator was built from, and admits only a
+/// token of the FORM this store mints ([`is_authenticated_token_shaped`]) — so neither a path of
+/// the same shape addressed to another mounted service nor one built from a resource's own
+/// identifier is mistaken for a locator this service published.
+pub fn parse_data_plane_path<'path>(path: &'path str, plane: &str) -> Option<&'path str> {
     use ::service_common::data_plane_addressing::{first_segment, EMULATOR_PATH_NAMESPACE};
 
     let (namespace, rest) = first_segment(path)?;
     if namespace != EMULATOR_PATH_NAMESPACE {
         return None;
     }
-    let (plane, rest) = first_segment(rest)?;
-    if plane != IMPORT_JOB_UPLOAD_PLANE {
+    let (named, rest) = first_segment(rest)?;
+    if named != plane {
         return None;
     }
-    let upload_token = rest.strip_prefix('/')?;
-    is_upload_token_shaped(upload_token).then_some(upload_token)
+    let token = rest.strip_prefix('/')?;
+    is_authenticated_token_shaped(token).then_some(token)
 }
 
-/// Whether `candidate` has the FORM of an upload token this store mints: the hexadecimal of
+/// Whether `candidate` has the FORM of a locator token this store mints: the hexadecimal of
 /// at least an authenticator and a one-character cursor, and no longer than a token over the
-/// longest `JobId` the model admits (length 1..255).
+/// longest identifier the model admits in one (`JobId`, length 1..255).
 ///
-/// A shape test only, so the plane answers a well-formed locator rather than appearing
-/// absent; whether the token is one this store minted is
-/// [`import_job_of_upload_token`]'s answer, and only it admits a write.
-fn is_upload_token_shaped(candidate: &str) -> bool {
+/// A shape test only, so a plane answers a well-formed locator rather than appearing
+/// absent; whether the token is one this store minted is the store key's answer
+/// ([`import_job_of_upload_token`],
+/// [`archived_message_download::archived_message_of_download_token`]), and only that admits the
+/// request.
+fn is_authenticated_token_shaped(candidate: &str) -> bool {
     let authenticated = 2 * ::service_common::page_tokens::AUTHENTICATOR_BYTES;
     (authenticated + 2..=authenticated + 2 * 255).contains(&candidate.len())
         && candidate.len().is_multiple_of(2)

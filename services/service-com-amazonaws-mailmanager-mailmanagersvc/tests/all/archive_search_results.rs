@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_mailmanager_mailmanagersvc::ops::types::{
     Envelope, Row, ARCHIVE_STRING_EMAIL_ATTRIBUTE_VALUES,
 };
+use service_com_amazonaws_mailmanager_mailmanagersvc::state::archived_message::ArchivedMessageDelivery;
 use service_com_amazonaws_mailmanager_mailmanagersvc::state::{self, ArchivedMessageRecord};
 use service_com_amazonaws_mailmanager_mailmanagersvc::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -310,8 +311,11 @@ fn archive_mail(harness: &Harness, archive_id: &str, mail: &[Message]) {
                     ..Row::default()
                 },
                 // This suite places messages in the store directly to pin what a SEARCH
-                // reports, and reports nothing about their bodies.
+                // reports, and reports nothing about their bodies, their documents or how
+                // they reached the archive.
                 content: None,
+                document: Vec::new(),
+                delivery: ArchivedMessageDelivery::default(),
             },
         );
     }

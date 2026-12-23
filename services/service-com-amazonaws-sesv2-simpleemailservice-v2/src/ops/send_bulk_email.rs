@@ -756,6 +756,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .and_then(|set_name| store.configuration_sets.get(set_name))
             .and_then(|set| set.archive_arn.clone());
+        // What an archived copy of each message reports of the SEND that made it, read under
+        // the same lock and once per call, since every entry goes through the one configuration
+        // set and the one sending identity; see [`crate::state::sending_identity_name`].
+        let sending_pool = input
+            .configuration_set_name
+            .as_deref()
+            .and_then(|set_name| store.configuration_sets.get(set_name))
+            .and_then(|set| set.delivery_options.as_ref())
+            .and_then(|options| options.sending_pool_name.clone());
+        let source_identity = crate::state::sending_identity_name(
+            &store,
+            &region,
+            &from,
+            input.from_email_address_identity_arn.as_deref(),
+        );
+        // The ARN of the set this call named, which an archived copy of each message reports as
+        // its source.
+        let configuration_set_arn = input
+            .configuration_set_name
+            .as_deref()
+            .map(|set_name| crate::state::configuration_set_arn(&region, set_name));
         // RELEASE the lock before the events are published: each publication reaches the
         // service that owns the destination through this same emulator, and every message
         // it reports is already recorded.
@@ -793,6 +814,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         recipients,
                         message,
                         accepted_at: now,
+                        sending_method: SENDING_METHOD,
+                        configuration_set: input.configuration_set_name.as_deref(),
+                        source_arn: configuration_set_arn.as_deref(),
+                        source_identity: source_identity.as_deref(),
+                        sending_pool: sending_pool.as_deref(),
                     },
                 );
             }
@@ -803,6 +829,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The name an archived copy of a message this operation sent reports as its
+/// `Metadata$SendingMethod`: "the name of the API call used when sent through a configuration
+/// set with archiving enabled", which for this path is this operation's own name.
+const SENDING_METHOD: &str = "SendBulkEmail";
 
 /// Destinations one call may address.
 ///
