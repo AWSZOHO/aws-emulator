@@ -1509,6 +1509,33 @@ impl QueueLimitAssociation {
         }
     }
 
+    /// The key a listing pages this association under.
+    ///
+    /// The model mints an association no id of its own, so its identity is the pair of ids,
+    /// joined the way the association's own path nests them
+    /// (`/queue-limit-associations/{queueId}/{limitId}`). A pagination token names one place
+    /// in the list, so it has to name one association and no other.
+    pub fn page_key(&self) -> String {
+        format!("{}/{}", self.queue_id, self.limit_id)
+    }
+
+    /// This association as the modelled `QueueLimitAssociationSummary` a listing reports.
+    ///
+    /// Every member comes from the stored record, exactly as the read of the association's
+    /// own path builds its answer, so a listing and a read of one association cannot drift
+    /// apart.
+    pub fn summary(&self) -> crate::ops::types::QueueLimitAssociationSummary {
+        crate::ops::types::QueueLimitAssociationSummary {
+            queue_id: self.queue_id.clone(),
+            limit_id: self.limit_id.clone(),
+            status: self.status.clone(),
+            created_at: timestamp(self.created_at),
+            created_by: self.created_by.clone(),
+            updated_at: self.updated_at.map(timestamp),
+            updated_by: self.updated_by.clone(),
+        }
+    }
+
     /// Ask this association for `status`, as `UpdateQueueLimitAssociation` names it.
     ///
     /// `ACTIVE` subjects the queue's work to the limit again at once, so nothing is owed by
@@ -2387,6 +2414,58 @@ impl ComAmazonawsDeadlineDeadlineState {
             .filter(|queue| queue.limit_associations.contains_key(limit_id))
             .map(|queue| queue.queue_id.as_str())
             .min()
+    }
+}
+
+impl ComAmazonawsDeadlineDeadlineState {
+    /// Materialise every clock-owed `STOP_LIMIT_USAGE_AND_* -> STOPPED` move of the
+    /// queue-limit associations of `farm_id`.
+    ///
+    /// A listing calls this before answering, exactly as a read of one association does
+    /// ([`QueueLimitAssociation::settle_status`]): each stop was owed at this instant whether
+    /// or not anybody called, so applying it on read is reporting and not mutating.
+    pub fn settle_queue_limit_associations(&mut self, farm_id: &str) {
+        let Some(farm) = self.farms.get_mut(farm_id) else {
+            return;
+        };
+        for queue in farm.queues.values_mut() {
+            for association in queue.limit_associations.values_mut() {
+                association.settle_status();
+            }
+        }
+    }
+
+    /// Every queue-limit association of `farm_id` in the one order every read of them
+    /// reports: oldest first, with the queue id and then the limit id breaking a tie, so a
+    /// pagination token names one place in the list however often it is walked.
+    ///
+    /// An association hangs off its queue, so a farm's associations are gathered across the
+    /// farm's queues. `queue_id` and `limit_id` narrow that gathering to the associations a
+    /// caller asked about, and `None` asks about all of them.
+    pub fn ordered_queue_limit_associations(
+        &self,
+        farm_id: &str,
+        queue_id: Option<&str>,
+        limit_id: Option<&str>,
+    ) -> Vec<&QueueLimitAssociation> {
+        let Some(farm) = self.farms.get(farm_id) else {
+            return Vec::new();
+        };
+        let mut ordered: Vec<&QueueLimitAssociation> = farm
+            .queues
+            .values()
+            .filter(|queue| queue_id.is_none_or(|wanted| queue.queue_id == wanted))
+            .flat_map(|queue| queue.limit_associations.values())
+            .filter(|association| limit_id.is_none_or(|wanted| association.limit_id == wanted))
+            .collect();
+        ordered.sort_by(|left, right| {
+            (left.created_at, &left.queue_id, &left.limit_id).cmp(&(
+                right.created_at,
+                &right.queue_id,
+                &right.limit_id,
+            ))
+        });
+        ordered
     }
 }
 

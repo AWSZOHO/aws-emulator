@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListQueueLimitAssociations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListQueueLimitAssociations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListQueueLimitAssociations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the associations between the queues and the limits of ONE farm, gathered from
+//! where `CreateQueueLimitAssociation` stored them — under each queue of that farm — so a
+//! summary carries what a read of the association's own path reports and nothing a request
+//! carried. `queueId` and `limitId` narrow the listing to the associations a caller asked
+//! about; neither is a second addressing of a resource, so a filter matching nothing is an
+//! empty list rather than a 404.
 //!
 //! ## Shape of an operation
 //!
@@ -84,6 +82,9 @@
 //!   right now. Try again later.
 //! * `ResourceNotFoundException` (HTTP 404) — The requested resource can't be found.
 //! * `ThrottlingException` (HTTP 429) — Your request exceeded a request rate quota.
+//! * `ValidationException` (HTTP 400) — widened in through `extra_errors` (see below): the
+//!   refusal of a `nextToken` that isn't valid, which `nextToken`'s own documentation above
+//!   states this operation answers while its `errors` list omits the shape.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -99,13 +100,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-deadline-deadline.json"
 // here — hence the `ListQueueLimitAssociationsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.deadline#ListQueueLimitAssociations")]
+//
+// `ValidationException` is widened in through `extra_errors`: a `nextToken` that is not one
+// of this operation's own is a malformed request (400), which this SERVICE models — and the
+// sibling listings declare — while this operation's `errors` list omits it. The member's
+// documentation states the refusal: "If you provide a token that isn't valid, then you
+// receive an HTTP 400 ValidationException error."
+#[smithy_macros::operation_error(
+    "com.amazonaws.deadline#ListQueueLimitAssociations",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum ListQueueLimitAssociationsErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerErrorException(InternalServerErrorException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -159,18 +170,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListQueueLimitAssociations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListQueueLimitAssociationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListQueueLimitAssociations"))
+        // A read: the only thing it writes is the `STOP_LIMIT_USAGE_AND_* -> STOPPED` move
+        // the clock already made due, which was owed at this instant whether or not anybody
+        // called, so a later caller sees exactly what it would have seen anyway.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListQueueLimitAssociationsErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // An association hangs off a queue and a queue off its farm, so there is no list to
+        // report until the farm in the path is held.
+        if store.farm(&input.farm_id).is_none() {
+            return Err(
+                ListQueueLimitAssociationsErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+                )
+                .into(),
+            );
+        }
+
+        // Each association's clock-owed stop is materialised first, so a listing reports the
+        // same status the read of that association's own path does.
+        store.settle_queue_limit_associations(&input.farm_id);
+        // `queueId` and `limitId` are query filters over the farm's associations rather than
+        // a second addressing of a queue or a limit: the members' own documentation says the
+        // specified limit is returned "if it exists", so a filter the farm holds no
+        // association for narrows the list to none instead of failing.
+        let ordered = store.ordered_queue_limit_associations(
+            &input.farm_id,
+            input.queue_id.as_deref(),
+            input.limit_id.as_deref(),
+        );
+        let keys: Vec<String> = ordered
+            .iter()
+            .map(|association| association.page_key())
+            .collect();
+
+        let (page, next_token) =
+            crate::state::page_keys(&keys, input.next_token.as_deref(), input.max_results).map_err(
+                |message| {
+                    ListQueueLimitAssociationsError::from(
+                        ListQueueLimitAssociationsErrorModeled::ValidationException(
+                            crate::state::field_validation_failed("nextToken", &message),
+                        ),
+                    )
+                },
+            )?;
+
+        // `page` is a contiguous run of the ordered associations, in the same order, so the
+        // summaries come from that run rather than from a lookup per row.
+        let start = page
+            .first()
+            .and_then(|first| keys.iter().position(|key| key == first))
+            .unwrap_or(0);
+        let queue_limit_associations = ordered
+            .iter()
+            .skip(start)
+            .take(page.len())
+            .map(|association| association.summary())
+            .collect();
+
+        Ok(ListQueueLimitAssociationsOutput {
+            queue_limit_associations,
+            next_token,
+        })
     }
 }
