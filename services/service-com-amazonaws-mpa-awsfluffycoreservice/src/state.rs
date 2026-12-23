@@ -1256,11 +1256,21 @@ impl TeamStatus {
 
 /// Status code of an approval team, in the tokens `ApprovalTeamStatusCode` declares.
 /// Only the codes this slice of the lifecycle can reach are modelled here.
+///
+/// `DeleteFailedValidation` is the one a team reports when the removal its approvers
+/// approved was prevented by services that still use the team, which is the only condition
+/// under which a read reports those services
+/// ([`ApprovalTeam::reported_deletion_failures`]). No operation of this model reports a
+/// service as using a team, so the one path that records the condition
+/// ([`ApprovalTeam::record_deletion_validation_failure`]) is reached by nothing today; it
+/// is carried here because the member the token gates is read off the record rather than
+/// decided per request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TeamStatusCode {
     PendingActivation,
     DeletePendingApproval,
     DeleteFailedApproval,
+    DeleteFailedValidation,
     UpdatePendingApproval,
     UpdatePendingActivation,
     UpdateFailedApproval,
@@ -1274,6 +1284,7 @@ impl TeamStatusCode {
             Self::PendingActivation => "PENDING_ACTIVATION",
             Self::DeletePendingApproval => "DELETE_PENDING_APPROVAL",
             Self::DeleteFailedApproval => "DELETE_FAILED_APPROVAL",
+            Self::DeleteFailedValidation => "DELETE_FAILED_VALIDATION",
             Self::UpdatePendingApproval => "UPDATE_PENDING_APPROVAL",
             Self::UpdatePendingActivation => "UPDATE_PENDING_ACTIVATION",
             Self::UpdateFailedApproval => "UPDATE_FAILED_APPROVAL",
@@ -1678,6 +1689,11 @@ pub struct ApprovalTeam {
     /// `StartActiveApprovalTeamDeletion` writes, and the only thing that can make the
     /// clock remove this team.
     pub pending_deletion: Option<PendingTeamDeletion>,
+    /// The services that prevented this team's removal, one per
+    /// `DeletionFailureDetail$ServiceName` a read reports, in the order the failure
+    /// recorded them ([`ApprovalTeam::record_deletion_validation_failure`]). Empty on a
+    /// team whose deletion nothing has prevented.
+    pub deletion_blocking_services: Vec<String>,
     /// The change the team's approvers were last asked to approve, if any. It is the
     /// requested version `GetApprovalTeam` reports in `PendingUpdate`, and it is cleared
     /// once that version becomes the team's live one.
@@ -1916,6 +1932,27 @@ impl ApprovalTeam {
         }
         self.status = TeamStatus::Active;
         self.status_code = Some(TeamStatusCode::DeleteFailedApproval);
+    }
+
+    /// Record that the approved deletion was prevented by services that still use the
+    /// team: the team is not deleted and is active again, reporting the failed validation
+    /// and the services that caused it. The two are recorded together, so the only status
+    /// code a read reports those services under is the one this records.
+    pub fn record_deletion_validation_failure(&mut self, services: Vec<String>) {
+        self.pending_deletion = None;
+        self.status = TeamStatus::Active;
+        self.status_code = Some(TeamStatusCode::DeleteFailedValidation);
+        self.deletion_blocking_services = services;
+    }
+
+    /// The services that prevented this team's removal as a read reports them, or `None`
+    /// where a read reports none at all: those services belong to a team whose status code
+    /// says its deletion failed validation and to no other, so a team reporting any other
+    /// code — or none — reports no detail, whatever the record carries.
+    #[must_use]
+    pub fn reported_deletion_failures(&self) -> Option<&[String]> {
+        (self.status_code == Some(TeamStatusCode::DeleteFailedValidation))
+            .then_some(self.deletion_blocking_services.as_slice())
     }
 }
 
