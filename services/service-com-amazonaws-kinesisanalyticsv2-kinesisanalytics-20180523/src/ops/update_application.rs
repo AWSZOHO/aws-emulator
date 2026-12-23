@@ -214,6 +214,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             version_id,
             stored_token,
             stored_catalog_arn,
+            stored_code_location,
             runtime_environment,
             snapshot_mode,
         ) = {
@@ -232,6 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 application.version_id,
                 application.conditional_token.clone(),
                 application.catalog_database_arn().map(str::to_string),
+                application.s3_code_location().cloned(),
                 application.runtime_environment.clone(),
                 crate::state::application_snapshot_mode(application),
             )
@@ -289,6 +291,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // A sub-configuration update that asks for the service's own values cannot carry the
+        // caller's as well: "You must set this property to CUSTOM in order to set the LogLevel
+        // or MetricsLevel parameters"
+        // (`MonitoringConfigurationUpdate$ConfigurationTypeUpdate`), the rule
+        // `crate::state::monitoring_update_refusal` states. Judged before anything is written,
+        // so a refused update leaves the monitoring configuration and the version as they
+        // were.
+        if let Some(message) = input
+            .application_configuration_update
+            .as_ref()
+            .and_then(|update| update.flink_application_configuration_update.as_ref())
+            .and_then(|flink| flink.monitoring_configuration_update.as_ref())
+            .and_then(crate::state::monitoring_update_refusal)
+        {
+            return Err(invalid_argument(message));
         }
 
         // The runtime this update MOVES the application onto has to be a generation the
@@ -464,6 +483,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The Amazon S3 object the application will READ ITS CODE FROM once this update lands:
+        // the location the update names, merged onto the one the application already reads
+        // from (`crate::state::updated_code_location`), resolved where Amazon S3 holds it
+        // before anything is written (`crate::state::missing_code_object_refusal`) — otherwise
+        // the application is left pointing at code that cannot be fetched and the client is
+        // told nothing at the call that introduced the bad reference. Resolved with no store
+        // guard held, over the emulator's own in-process transport. Only an update that NAMES
+        // an S3 location is judged: one that names none leaves the application on the code it
+        // already reads.
+        if let Some(location) = input
+            .application_configuration_update
+            .as_ref()
+            .and_then(|update| {
+                crate::state::updated_code_location(update, stored_code_location.as_ref())
+            })
+        {
+            if let Some(message) =
+                crate::state::missing_code_object_refusal(ctx, &region, &location).await
+            {
+                return Err(invalid_argument(message));
+            }
+        }
+
         let mut store = state.lock();
         // The preconditions are re-checked under THIS guard, the one the write happens
         // under: the catalog resolution above released the first one, so between them
@@ -520,6 +562,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(update) = input.run_configuration_update.as_ref() {
             updated.apply_run_configuration_update(update);
+        }
+        // The configuration the application RUNS under once this update lands cannot take
+        // snapshots with checkpointing turned off
+        // (`crate::state::snapshots_without_checkpoints_refusal`): a snapshot is taken from a
+        // checkpoint, so the two cannot disagree. Judged on the MERGED description — the copy
+        // every update above was applied to — rather than on the members this one request
+        // carried, so the rule holds however the two values were written, and judged before
+        // the copy is stored, so a refused update leaves the version and the checkpoint
+        // configuration exactly as they were.
+        if let Some(message) = updated.configuration.as_ref().and_then(|configuration| {
+            crate::state::snapshots_without_checkpoints_refusal(
+                &updated.runtime_environment,
+                configuration,
+            )
+        }) {
+            return Err(invalid_argument(message));
         }
         store.applications.insert(name.clone(), updated);
         // "Managed Service for Apache Flink updates the ApplicationVersionId each time you

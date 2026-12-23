@@ -199,7 +199,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The detail is the stored record of the operation the id names, so what a caller
-        // reads back is what the writer that performed it recorded.
+        // reads back is what the writer that performed it recorded. An operation is read
+        // WITHIN the application it was performed on, so an id that application holds no
+        // record of names no operation, whatever another application's log holds.
         let Some(application_operation_info_details) =
             application.operation_details(&input.operation_id)
         else {

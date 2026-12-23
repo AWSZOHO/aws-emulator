@@ -8,7 +8,8 @@
 //! request" (`ExportDestinationConfiguration$DestinationS3PrefixLocation` and
 //! `ImportSourceConfiguration$SourceS3PrefixLocation`). So an accepted export reports a prefix
 //! under a bucket a client can really address, and no snapshot is stored as imported from a
-//! location that does not exist.
+//! location that does not exist. An import resolves the savepoint inside that bucket as well,
+//! so the served row stages the savepoint's own metadata object under the prefix it reads from.
 //!
 //! Three crates have to agree for that to hold, so the suite lives here rather than in the
 //! owning crate: IAM holds the service execution role the application runs as, Amazon S3
@@ -158,6 +159,34 @@ async fn given_a_bucket(router: &MultiServiceRouter, case: &str) {
         status,
         200,
         "case {case:?}: CreateBucket({HELD_BUCKET:?}) must succeed, got {status} with {}",
+        String::from_utf8_lossy(response.body())
+    );
+}
+
+/// `PUT /<bucket>/<key_prefix>/_metadata` — the savepoint metadata object Apache Flink writes
+/// inside a savepoint directory, so the prefix this suite imports FROM is one that really holds
+/// a savepoint and not merely a bucket the object store answers for.
+///
+/// The object carries no bytes: what the import resolves is whether the address names the
+/// savepoint's metadata, never what that metadata holds.
+async fn given_a_savepoint(router: &MultiServiceRouter, case: &str, key_prefix: &str) {
+    let host = format!("s3.{REGION}.amazonaws.com");
+    let request = http::Request::builder()
+        .method("PUT")
+        .uri(format!(
+            "https://{host}/{HELD_BUCKET}/{key_prefix}/_metadata"
+        ))
+        .header("host", host)
+        .header("authorization", authorization("s3"))
+        .header("content-type", "application/octet-stream")
+        .body(Bytes::new())
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    assert_eq!(
+        status,
+        200,
+        "case {case:?}: PutObject({key_prefix:?}/_metadata) must succeed, got {status} with {}",
         String::from_utf8_lossy(response.body())
     );
 }
@@ -416,11 +445,15 @@ async fn a_snapshots_s3_location_is_resolved_in_the_object_store() {
         "case {case:?}: a completed export reports the full prefix it wrote under, got {export}"
     );
 
-    // The import the object store can answer for is served too.
+    // The import the object store can answer for is served too: the bucket is one it holds, and
+    // the prefix inside it holds the savepoint's own metadata, which is what makes that prefix a
+    // savepoint to import at all.
+    let source_prefix = "savepoints/one";
+    given_a_savepoint(&router, case, source_prefix).await;
     let (status, imported) = kda(
         &router,
         "ImportSnapshot",
-        &import_body("snapshot-location-imported", HELD_BUCKET, "savepoints/one"),
+        &import_body("snapshot-location-imported", HELD_BUCKET, source_prefix),
     )
     .await;
     assert_eq!(

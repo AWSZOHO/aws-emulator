@@ -76,6 +76,66 @@ pub const AWS_OWNED_KEY: &str = "AWS_OWNED_KEY";
 /// SYSTEMSNAPSHOT are reserved" (`CreateSnapshotRequest$SnapshotName`).
 pub const RESERVED_SNAPSHOT_NAME_PREFIX: &str = "SYSTEMSNAPSHOT";
 
+/// Whether `name` is in the name space this service reserves for its own snapshots.
+///
+/// What is reserved is the PREFIX, not one spelling of it: a name beginning with those
+/// letters in any case is in that space, so the comparison ignores case and only the first
+/// [`RESERVED_SNAPSHOT_NAME_PREFIX`] characters decide. One rule for every operation that
+/// mints a snapshot under a name the caller chose, so a create and an import cannot judge
+/// the same name differently.
+pub fn names_reserved_snapshot_prefix(name: &str) -> bool {
+    name.get(..RESERVED_SNAPSHOT_NAME_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(RESERVED_SNAPSHOT_NAME_PREFIX))
+}
+
+/// The object a savepoint's metadata is held in, inside the prefix that savepoint occupies.
+///
+/// Apache Flink writes a savepoint as a directory whose `_metadata` object holds the
+/// savepoint's own record of the state it points at, which is what makes a prefix a
+/// savepoint at all: an import reads it ([`savepoint_source_refusal`]) and an export writes
+/// it ([`exported_savepoint_metadata_key`]).
+pub const SAVEPOINT_METADATA_OBJECT: &str = "_metadata";
+
+/// The segment the exported snapshot DATA is written under, inside the prefix one export
+/// wrote ([`exported_savepoint_prefix`]).
+const EXPORTED_DATA_SEGMENT: &str = "data/";
+
+/// The full key prefix an export writes its snapshot data under: "This value includes the
+/// unique prefix that Managed Service for Apache Flink appends to `KeyPrefix`"
+/// (`SnapshotOperationS3PrefixLocation$ExportedPrefix`).
+///
+/// The unique part is the id of the operation that wrote the data, appended to the key
+/// prefix the request named exactly as given — nothing is inserted between them, so a prefix
+/// that already ends in a separator does not gain a second one — and the data itself sits in
+/// the [`EXPORTED_DATA_SEGMENT`] directory under it. One function composes it, so the prefix
+/// a reader is given and the key the export writes cannot disagree.
+pub fn exported_savepoint_prefix(key_prefix: &str, operation_id: &str) -> String {
+    format!("{key_prefix}{operation_id}/{EXPORTED_DATA_SEGMENT}")
+}
+
+/// The key of the savepoint metadata one export writes: the [`SAVEPOINT_METADATA_OBJECT`] of
+/// the prefix that export wrote under.
+pub fn exported_savepoint_metadata_key(key_prefix: &str, operation_id: &str) -> String {
+    format!(
+        "{}{SAVEPOINT_METADATA_OBJECT}",
+        exported_savepoint_prefix(key_prefix, operation_id)
+    )
+}
+
+/// The key the savepoint metadata of the prefix `key_prefix` names is held under.
+///
+/// The metadata object sits INSIDE the directory the prefix names, so a prefix that does not
+/// already end in the separator is read as naming that directory and the separator is
+/// supplied — which is how a client that names its savepoint directory with or without a
+/// trailing separator reaches the same object.
+pub fn savepoint_metadata_key(key_prefix: &str) -> String {
+    if key_prefix.is_empty() || key_prefix.ends_with('/') {
+        format!("{key_prefix}{SAVEPOINT_METADATA_OBJECT}")
+    } else {
+        format!("{key_prefix}/{SAVEPOINT_METADATA_OBJECT}")
+    }
+}
+
 /// The `RuntimeEnvironment` generation an application has to run to take enhanced snapshots:
 /// "To use `ENHANCED_SNAPSHOTS`, the application must use Apache Flink version 1.20 or
 /// later" (`ApplicationSnapshotConfiguration$SnapshotMode`).
@@ -189,19 +249,6 @@ pub fn snapshot_mode_not_reversible_message(application: &str) -> String {
     )
 }
 
-/// How this service words a sentence about one ENHANCED snapshot: the snapshot the request
-/// named, quoted, and what is true of it, over the account it was resolved in — the scope a
-/// snapshot that is not scoped to an application is unique within.
-///
-/// The ABSENCE of one is worded per surface and does not come through here
-/// ([`missing_enhanced_snapshot_message`], [`missing_snapshot_for_operation_message`]).
-fn enhanced_snapshot_message(snapshot: &str, fact: &str) -> String {
-    format!(
-        "Snapshot '{snapshot}' {fact} under account '{}'.",
-        ::engine::emulator_account_id()
-    )
-}
-
 /// An enhanced snapshot this account holds no record of, for the operations that read or act
 /// on the SNAPSHOT itself by name (`DescribeSnapshot`, `DeleteSnapshot`, `ExportSnapshot`).
 ///
@@ -235,8 +282,16 @@ pub fn missing_snapshot_for_operation_message(snapshot: &str) -> String {
 /// the operations that create or import one: "You can't reuse the name of an existing
 /// snapshot, including a snapshot in the FAILED status, until you delete that snapshot"
 /// (`CreateSnapshotRequest$SnapshotName`).
+/// The sentence states the name the request asked for and the account it is held under — the
+/// scope a snapshot that is not scoped to an application is unique within — and then what to
+/// do about the collision, which is the one thing that gets the caller past it. Neither value
+/// is quoted.
 pub fn existing_enhanced_snapshot_message(snapshot: &str) -> String {
-    enhanced_snapshot_message(snapshot, "already exists")
+    format!(
+        "Snapshot with name {snapshot} already exists under account {}. Delete the existing \
+         snapshot before reusing the name.",
+        ::engine::emulator_account_id()
+    )
 }
 
 /// How this service words a lookup miss on one OPERATION of an enhanced snapshot: the id the
@@ -368,6 +423,80 @@ pub async fn snapshot_bucket_refusal(
     ::service_common::s3_client::bucket_is_absent(ctx, region, bucket)
         .await
         .then(|| missing_bucket_message(bucket_arn))
+}
+
+/// How this service words an import whose source location holds no Apache Flink savepoint:
+/// entirely fixed text, naming neither the bucket nor the prefix the request carried.
+pub fn invalid_savepoint_source_message() -> String {
+    "The specified S3 path does not contain a valid flink savepoint. Please provide the S3 \
+     path to a valid flink savepoint directory"
+        .to_string()
+}
+
+/// The refusal an import's source location earns because the object store ANSWERED that it
+/// holds no savepoint under that prefix, or `None` when nothing establishes that.
+///
+/// "The Amazon S3 bucket and key prefix that contain the savepoint data to import"
+/// (`ImportSourceConfiguration$SourceS3PrefixLocation`): what makes a prefix a savepoint is
+/// the metadata object Apache Flink writes inside it ([`SAVEPOINT_METADATA_OBJECT`]), so the
+/// import READS that object before it accepts the operation — otherwise a caller is handed a
+/// snapshot for data that is not a savepoint and the restore fails far from the call that
+/// caused it. The read is the tree's shared one
+/// ([`::service_common::s3_object_read::read_object`]), made over the emulator's own
+/// in-process transport, so it opens no connection and resolves no host, and it refuses only
+/// what the object store ANSWERED is not there: an emulator assembled with no Amazon S3 to
+/// ask refuses nothing, and neither does an object the store answered something else about.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn savepoint_source_refusal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    location: &S3PrefixLocation,
+) -> Option<String> {
+    let bucket =
+        ::service_common::arn::resource(&location.bucket_arn).filter(|name| !name.is_empty())?;
+    let answered = super::object_store_answer(
+        ctx,
+        region,
+        bucket,
+        &savepoint_metadata_key(&location.key_prefix),
+        None,
+    )
+    .await;
+    matches!(
+        answered,
+        ::service_common::s3_object_read::ObjectRead::Absent
+    )
+    .then(invalid_savepoint_source_message)
+}
+
+/// The ceiling on how many exported-savepoint objects this store holds owed at once. A
+/// hand-over removes each one as the clock makes it due, so the list is only as long as the
+/// exports accepted since the last read of the destination store; the ceiling bounds the
+/// case where nothing ever reads it, and the oldest owed object is dropped first.
+pub const MAX_OWED_SAVEPOINT_OBJECTS: usize = 200;
+
+/// One object an accepted export owes the destination's object store, once the clock makes
+/// the export due.
+///
+/// An export "writes the data under a unique prefix that it appends to the key prefix that
+/// you specify" (`ExportDestinationConfiguration$DestinationS3PrefixLocation`), and that
+/// write lands when the export COMPLETES rather than when it is accepted — so what the export
+/// owes is recorded here with the instant it comes due, and
+/// [`super::owed_savepoint_objects`] hands it over at that instant.
+#[derive(Debug, Clone)]
+pub struct OwedSavepointObject {
+    /// The Region the destination bucket is addressed in: the one the export was asked for
+    /// in, so the hand-over reaches the same object store this service resolved the bucket
+    /// in.
+    pub region: String,
+    /// The destination bucket, as Amazon S3 names it.
+    pub bucket: String,
+    /// The key the savepoint metadata is written under
+    /// ([`exported_savepoint_metadata_key`]).
+    pub key: String,
+    /// When the export completes on the monotonic clock, which is when this object is owed.
+    pub due_at: Instant,
 }
 
 /// One operation performed on an enhanced snapshot.
@@ -515,9 +644,9 @@ impl EnhancedSnapshot {
                 // given names the export it came from and is stable across reads.
                 SNAPSHOT_OPERATION_EXPORT => {
                     if let Some(location) = self.operations[index].destination_location.as_mut() {
-                        let prefix = &location.s3_prefix_location.key_prefix;
+                        let prefix = location.s3_prefix_location.key_prefix.clone();
                         location.s3_prefix_location.exported_prefix =
-                            Some(format!("{prefix}/{operation_id}"));
+                            Some(exported_savepoint_prefix(&prefix, &operation_id));
                     }
                 }
                 _ => {}
@@ -829,14 +958,28 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     ///
     /// The snapshot's own status does not move: an export reads the snapshot's data, so the
     /// snapshot stays `READY` while the export runs and only the operation is outstanding.
+    ///
+    /// The export also OWES the destination bucket the savepoint it writes
+    /// ([`OwedSavepointObject`]), owed at the same instant the operation completes, so the
+    /// prefix this operation reports and the object the bucket holds are the same place.
     pub fn begin_snapshot_export(
         &mut self,
         name: &str,
+        region: &str,
         destination: &S3PrefixLocation,
         destination_encryption: EncryptionConfigurationDescription,
         now: DateTime,
     ) -> Option<String> {
         let operation_id = self.mint_id(SNAPSHOT_OPERATION_EXPORT);
+        let due_at = Instant::now() + TRANSITION_DELAY;
+        let owed = ::service_common::arn::resource(&destination.bucket_arn)
+            .filter(|bucket| !bucket.is_empty())
+            .map(|bucket| OwedSavepointObject {
+                region: region.to_string(),
+                bucket: bucket.to_string(),
+                key: exported_savepoint_metadata_key(&destination.key_prefix, &operation_id),
+                due_at,
+            });
         let snapshot = self.snapshots_v2.get_mut(name)?;
         snapshot.push_operation(SnapshotOperationRecord {
             operation_id: operation_id.clone(),
@@ -844,14 +987,34 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
             status: SNAPSHOT_OPERATION_IN_PROGRESS.to_string(),
             start_time: now,
             end_time: None,
-            due_at: Some(Instant::now() + TRANSITION_DELAY),
+            due_at: Some(due_at),
             due_wall: completion_stamp(now),
             source_encryption: None,
             destination_encryption: Some(destination_encryption),
             source_location: None,
             destination_location: Some(operation_location(destination)),
         });
+        if let Some(owed) = owed {
+            self.owed_savepoint_objects.push(owed);
+            if self.owed_savepoint_objects.len() > MAX_OWED_SAVEPOINT_OBJECTS {
+                let excess = self.owed_savepoint_objects.len() - MAX_OWED_SAVEPOINT_OBJECTS;
+                self.owed_savepoint_objects.drain(..excess);
+            }
+        }
         Some(operation_id)
+    }
+
+    /// Take every exported savepoint the clock has already made due, leaving the rest.
+    ///
+    /// Taken out in the one critical section that observes them due, so however many readers
+    /// ask at once no object is handed over twice.
+    pub fn take_due_savepoint_objects(&mut self, now: Instant) -> Vec<OwedSavepointObject> {
+        let (due, pending): (Vec<OwedSavepointObject>, Vec<OwedSavepointObject>) =
+            ::std::mem::take(&mut self.owed_savepoint_objects)
+                .into_iter()
+                .partition(|owed| now >= owed.due_at);
+        self.owed_savepoint_objects = pending;
+        due
     }
 
     /// Record a DELETE of a stored snapshot and answer the operation's id, or `None` when no
@@ -917,3 +1080,6 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
 fn completion_stamp(now: DateTime) -> DateTime {
     DateTime::from_secs(now.secs() + 1)
 }
+
+#[cfg(test)]
+mod tests;

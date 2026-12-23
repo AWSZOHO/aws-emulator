@@ -199,9 +199,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Names that begin with SYSTEMSNAPSHOT are reserved"
         // (`CreateSnapshotRequest$SnapshotName`): a name out of that space is not a valid
-        // argument whatever the store holds, so it is judged before anything is looked up.
-        // The refusal names the operation the request made, not the name it rejected.
-        if snapshot_name.starts_with(crate::state::RESERVED_SNAPSHOT_NAME_PREFIX) {
+        // argument whatever the store holds — nor whatever status the application is in — so
+        // it is judged before anything is looked up, in any letter case
+        // (`crate::state::names_reserved_snapshot_prefix`). The refusal names the operation
+        // the request made, not the name it rejected.
+        if crate::state::names_reserved_snapshot_prefix(&snapshot_name) {
             return Err(CreateSnapshotErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {
                     message: Some(crate::state::reserved_snapshot_name_message(Self::NAME)),

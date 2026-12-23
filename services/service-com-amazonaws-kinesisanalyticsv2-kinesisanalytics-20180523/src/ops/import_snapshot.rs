@@ -197,11 +197,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_timestamp();
         let region = crate::state::region_from_headers(&ctx.parts().headers);
 
-        // The same reserved name space a created snapshot is held to
-        // (`CreateSnapshotRequest$SnapshotName`): an imported snapshot is a snapshot of this
-        // account under the same names, so one rule governs both ways of making one. The
-        // refusal names the operation the request made, not the name it rejected.
-        if snapshot_name.starts_with(crate::state::RESERVED_SNAPSHOT_NAME_PREFIX) {
+        // The same reserved name space a created snapshot is held to, judged in any letter
+        // case (`crate::state::names_reserved_snapshot_prefix`): an imported snapshot is a
+        // snapshot of this account under the same names, so one rule governs both ways of
+        // making one. The refusal names the operation the request made, not the name it
+        // rejected.
+        if crate::state::names_reserved_snapshot_prefix(&snapshot_name) {
             return Err(ImportSnapshotErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {
                     message: Some(crate::state::reserved_snapshot_name_message(Self::NAME)),
@@ -232,6 +233,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &source.source_s3_prefix_location.bucket_arn,
         )
         .await
+        {
+            return Err(ImportSnapshotErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // What makes the source prefix a savepoint is the metadata object Apache Flink writes
+        // inside it, so the import READS that object before it accepts the operation
+        // (`crate::state::savepoint_source_refusal`) — otherwise a snapshot is stored as
+        // imported from data that is not a savepoint, and the restore fails far from the call
+        // that caused it. Read with no store guard held, over the emulator's own in-process
+        // transport.
+        if let Some(message) =
+            crate::state::savepoint_source_refusal(ctx, &region, &source.source_s3_prefix_location)
+                .await
         {
             return Err(ImportSnapshotErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {

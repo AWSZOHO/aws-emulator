@@ -248,11 +248,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Exporting is asynchronous: the operation is IN_PROGRESS when this call answers, and
         // the clock owes its completion — at which point the prefix the data was written
-        // under is reported on the operation. The snapshot's own status does not move: an
-        // export reads the snapshot, it does not change it.
+        // under is reported on the operation and the savepoint itself is in the destination
+        // bucket (`crate::state::owed_savepoint_objects`). The snapshot's own status does not
+        // move: an export reads the snapshot, it does not change it.
         let operation_id = store
             .begin_snapshot_export(
                 &snapshot_name,
+                &region,
                 &destination.destination_s3_prefix_location,
                 crate::state::described_encryption(
                     destination.destination_encryption_configuration.as_ref(),
@@ -268,9 +270,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&snapshot_name)
             .and_then(|snapshot| snapshot.operation(&operation_id))
             .expect("the export operation was just recorded on this snapshot");
-        Ok(ExportSnapshotOutput {
+        let answer = ExportSnapshotOutput {
             snapshot_operation_id: operation.operation_id.clone(),
             snapshot_operation_status: operation.status.clone(),
-        })
+        };
+        drop(store);
+
+        // The savepoint this export writes is owed to the DESTINATION's object store from the
+        // instant the export completes, and the client that consumes it calls Amazon S3 rather
+        // than this service — so this store records how to hand that write over, in the
+        // register the service serving that read consults
+        // (`crate::state::record_owed_savepoint_objects`).
+        crate::state::record_owed_savepoint_objects(&self.engine);
+        Ok(answer)
     }
 }

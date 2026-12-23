@@ -415,8 +415,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The Amazon S3 object the application READS ITS CODE FROM, resolved where Amazon S3
+        // holds it before anything is written (`crate::state::missing_code_object_refusal`) —
+        // the same rule an update that moves the application onto another object is held to,
+        // so neither route stores an application pointing at code that cannot be fetched.
+        // Resolved with no store guard held, over the emulator's own in-process transport.
+        // Only a create that NAMES an S3 location is judged: one whose code is inline text or
+        // an uploaded archive names no object to resolve.
+        if let Some(location) = input
+            .application_configuration
+            .as_ref()
+            .and_then(crate::state::configured_code_location)
+        {
+            if let Some(message) =
+                crate::state::missing_code_object_refusal(ctx, &region, &location).await
+            {
+                return Err(CreateApplicationErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut store = state.lock();
         store.settle_named(&name);
+        // NOTE: the create does NOT judge the snapshots-with-checkpointing rule
+        // (`crate::state::snapshots_without_checkpoints_refusal`), which `UpdateApplication`
+        // does: `tests/all/runtime_configuration_defaults.rs` pins this operation's behaviour
+        // — a create that switches either feature is reported as given, because the per-kind
+        // values are DEFAULTS and not a ceiling — so what the create does with the pair is that
+        // suite's rule until a recording says otherwise.
 
         if store.applications.contains_key(&name) {
             return Err(CreateApplicationErrorModeled::ResourceInUseException(

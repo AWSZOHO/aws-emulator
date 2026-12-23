@@ -48,6 +48,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod enhanced_snapshots;
 pub use enhanced_snapshots::*;
 
+mod configuration_rules;
+pub use configuration_rules::*;
+
+#[cfg(test)]
+mod test_wire;
+
+mod owed_savepoint_objects;
+pub use owed_savepoint_objects::*;
+
 mod service_execution_role;
 pub use service_execution_role::*;
 
@@ -511,6 +520,20 @@ impl Application {
             })
     }
 
+    /// The Amazon S3 location this application's stored configuration reads its code from, or
+    /// `None` for one whose code is not in Amazon S3 (inline text, an uploaded zip, or no code
+    /// at all).
+    ///
+    /// Read off the STORED description, so what a later request merges its own location onto
+    /// is the one the create or the last accepted update persisted.
+    pub fn s3_code_location(&self) -> Option<&S3ApplicationCodeLocationDescription> {
+        self.configuration
+            .as_ref()
+            .and_then(|cfg| cfg.application_code_configuration_description.as_ref())
+            .and_then(|code| code.code_content_description.as_ref())
+            .and_then(|content| content.s3_application_code_location_description.as_ref())
+    }
+
     /// Apply an `ApplicationConfigurationUpdate` to this application's stored
     /// configuration description.
     ///
@@ -566,9 +589,13 @@ impl Application {
                     if let Some(key) = s3.file_key_update.clone() {
                         location.file_key = key;
                     }
-                    if let Some(version) = s3.object_version_update.clone() {
-                        location.object_version = Some(version);
-                    }
+                    // The object VERSION is the pin on the object the application reads, so
+                    // the location carries the pin this update names and nothing more: an
+                    // update of the code location that names no version leaves the
+                    // application reading the object's CURRENT version rather than the
+                    // version it was pinned to before, which is the position a create naming
+                    // no version puts it in.
+                    location.object_version = s3.object_version_update.clone();
                 }
             }
         }
@@ -1034,6 +1061,46 @@ pub const MAX_LOGGING_OPTIONS_PER_APPLICATION: usize = 50;
 /// the service's own rule and every operation that assigns a tag holds to it.
 pub const MAX_USER_TAGS: usize = 50;
 
+/// What the object store ANSWERS about one Amazon S3 object this service was pointed at.
+///
+/// The question is put with `HeadObject`, the operation that answers whether an object is
+/// there without reading it — a code artifact or a savepoint is as large as its author made
+/// it, and nothing here reads either's bytes — and the answer is read by the tree's one
+/// classification of what an object store's refusal establishes about an address
+/// ([`::service_common::s3_object_read::answered_refusal`]), so this service and every other
+/// agree on what the store MEANT by it. The call travels over the emulator's own in-process
+/// transport ([`::service_common::s3_client`]), so it opens no connection, resolves no host
+/// and reaches nothing outside this process.
+///
+/// A served object answers `Served` with NO bytes: this read establishes that the address
+/// names an object, never what that object holds. An address that is not an address at all —
+/// a blank bucket or key — names no object anywhere, which is the same answer the shared read
+/// gives it.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn object_store_answer(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    bucket: &str,
+    key: &str,
+    version: Option<&str>,
+) -> ::service_common::s3_object_read::ObjectRead {
+    if bucket.trim().is_empty() || key.trim().is_empty() {
+        return ::service_common::s3_object_read::ObjectRead::Absent;
+    }
+    let answered = ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .head_object()
+        .bucket(bucket)
+        .key(key)
+        .set_version_id(version.map(str::to_string))
+        .send()
+        .await;
+    match answered {
+        Ok(_) => ::service_common::s3_object_read::ObjectRead::Served(Vec::new()),
+        Err(error) => ::service_common::s3_object_read::answered_refusal(&error),
+    }
+}
+
 /// Per-service state for com-amazonaws-kinesisanalyticsv2-kinesisanalytics-20180523. A handler reaches it through [`service_state`].
 ///
 /// `applications` is a `BTreeMap`, so `ListApplications` walks a stable, name-ordered
@@ -1047,6 +1114,10 @@ pub struct ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     /// rather than on one — and the name is unique across the account, which is why the map
     /// is keyed by it. Bounded by [`MAX_ENHANCED_SNAPSHOTS`].
     pub snapshots_v2: BTreeMap<String, EnhancedSnapshot>,
+    /// The exported savepoints this store owes a destination bucket, each from the instant
+    /// the export that wrote it completes ([`enhanced_snapshots::OwedSavepointObject`]).
+    /// Bounded by [`MAX_OWED_SAVEPOINT_OBJECTS`].
+    pub owed_savepoint_objects: Vec<OwedSavepointObject>,
     /// Bumped for every server-assigned id, so two ids minted in the same instant differ.
     id_sequence: u64,
 }
