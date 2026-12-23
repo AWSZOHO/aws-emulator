@@ -227,23 +227,26 @@ impl Session {
     /// of one reports until the session sets it.
     ///
     /// Each is a setting the engine's own server publishes and this endpoint
-    /// can answer truthfully: the version the resource publishes, the one
-    /// character set this engine serves (UTF-8), and the one time zone its
-    /// clock is read in (UTC — the instants this emulator keeps are epoch
-    /// instants).
+    /// can answer truthfully: the version the resource publishes, and the
+    /// parameters this emulator holds one value of for every PostgreSQL surface
+    /// it serves ([`crate::pg_session_parameters`]) — the one character set this
+    /// engine serves (UTF-8), and the one time zone its clock is read in (UTC —
+    /// the instants this emulator keeps are epoch instants).
     fn server_settings(&self) -> Vec<(String, String)> {
         let version = self.facts.server_version.clone();
         match self.wire {
-            EngineWire::Postgres | EngineWire::Redshift => vec![
-                ("server_version".to_string(), version),
-                ("server_encoding".to_string(), "UTF8".to_string()),
-                ("client_encoding".to_string(), "UTF8".to_string()),
-                ("DateStyle".to_string(), "ISO, MDY".to_string()),
-                ("TimeZone".to_string(), "UTC".to_string()),
-                ("standard_conforming_strings".to_string(), "on".to_string()),
-                ("integer_datetimes".to_string(), "on".to_string()),
-                ("is_superuser".to_string(), "off".to_string()),
-            ],
+            EngineWire::Postgres | EngineWire::Redshift => {
+                let mut settings = vec![(
+                    crate::pg_session_parameters::SERVER_VERSION_PARAMETER.to_string(),
+                    version,
+                )];
+                settings.extend(
+                    crate::pg_session_parameters::SESSION_PARAMETERS
+                        .iter()
+                        .map(|(name, value)| ((*name).to_string(), (*value).to_string())),
+                );
+                settings
+            }
             EngineWire::MySql => vec![
                 ("version".to_string(), version),
                 ("character_set_client".to_string(), "utf8mb4".to_string()),

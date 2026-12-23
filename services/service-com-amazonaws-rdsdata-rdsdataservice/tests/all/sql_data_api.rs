@@ -1322,9 +1322,13 @@ async fn the_functions_caller_sql_may_reach_are_allow_listed() {
         ),
         ("a math function", "SELECT round(2.4) AS v", json!(2.0)),
         (
+            // The MySQL family's own spelling of a read of a document, which answers the JSON
+            // VALUE at that path — a string with the quotes that make it one — and is served
+            // as the engine's own operator for that read
+            // (`src/state/postgres/json_operators.rs`).
             "a JSON function",
             "SELECT json_extract('{\"a\":\"b\"}', '$.a') AS v",
-            json!("b"),
+            json!("\"b\""),
         ),
         (
             "the schema introspection module the data plane itself uses",

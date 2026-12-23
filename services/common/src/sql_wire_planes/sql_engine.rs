@@ -1083,7 +1083,7 @@ fn register_server_functions(
                         Some(value) => Ok(Some(value.to_string())),
                         None if missing_ok => Ok(None),
                         None => Err(::rusqlite::Error::UserFunctionError(
-                            format!("unrecognized configuration parameter \"{asked}\"").into(),
+                            crate::pg_session_parameters::unrecognized_parameter(&asked).into(),
                         )),
                     }
                 },

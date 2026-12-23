@@ -11,13 +11,16 @@
 //! below is computed by the engine, from this process's clock or from the DATABASE the call
 //! addressed, and nothing from the statement's text.
 //!
-//! Two kinds live here:
+//! Three kinds live here:
 //!
 //! * the DATE AND TIME functions, which are the one table every surface of a cluster reads
 //!   ([`::service_common::sql_dialect_time`]) — the cluster's engine endpoints serve exactly
 //!   the same built-ins, so the two doors cannot disagree about which ones that cluster has;
 //! * the SYSTEM INFORMATION functions that answer "which database am I in", whose value is
-//!   the call's own `database` member and so belongs to this front end.
+//!   the call's own `database` member and so belongs to this front end;
+//! * `version()`, which answers which ENGINE the client is talking to — the version the
+//!   cluster publishes, worded as that engine's own server words it
+//!   ([`register_engine_version`]).
 //!
 //! This is also the ONE ENTRY POINT every other family's built-in is defined from, so a
 //! connection carries exactly one family's at a time whenever the engine it serves is
@@ -83,11 +86,193 @@ const INFORMATION_FUNCTIONS: &[(&str, SqlEngineFamily, Answer)] = &[
 #[must_use]
 pub(super) fn is_engine_builtin(function: &str) -> bool {
     dialect_time::is_time_function(function)
+        || function.eq_ignore_ascii_case(VERSION_FUNCTION)
+        || function.eq_ignore_ascii_case(AURORA_VERSION_FUNCTION)
+        || function.eq_ignore_ascii_case(SETTING_FUNCTION)
         || INFORMATION_FUNCTIONS
             .iter()
             .any(|(name, ..)| name.eq_ignore_ascii_case(function))
         || super::text_builtins::is_text_builtin(function)
         || super::sleep_builtin::is_sleep_builtin(function)
+}
+
+/// The function a client asks the server which ENGINE it is talking to with: `VERSION()` in
+/// the MySQL Reference Manual's "Information Functions" ("the version of the MySQL server")
+/// and `version()` in the PostgreSQL documentation's "System Information Functions" ("the
+/// PostgreSQL server version"). Both families publish it, so it belongs to neither alone.
+const VERSION_FUNCTION: &str = "version";
+
+/// And the one it asks which AURORA release that engine is: `AURORA_VERSION()`, which the
+/// Amazon Aurora User Guide documents as the function that "returns the Aurora version" of
+/// the DB cluster — the release the cluster's own `EngineVersion` names after the community
+/// version it is compatible with.
+const AURORA_VERSION_FUNCTION: &str = "aurora_version";
+
+/// Define `version()` and `aurora_version()` on `conn` for a cluster that publishes the
+/// engine version `version`, as the engine that cluster runs answers them — and
+/// `current_setting()`, the function that reads the same version as a configuration
+/// parameter.
+///
+/// A cluster publishing NO version (one no control plane answered about) leaves the functions
+/// undefined, because there is nothing for them to report: the statement is then refused as
+/// the engine refuses a function it does not have, which is what every other unanswered fact
+/// here leads to.
+///
+/// Called where a database's connection is opened and again when the control plane answers
+/// what the cluster publishes ([`super::Database::publishes_engine_version`]).
+pub(super) fn register_engine_version(
+    conn: &Connection,
+    engine: EngineFamily,
+    version: &str,
+) -> ::rusqlite::Result<()> {
+    if version.is_empty() {
+        return Ok(());
+    }
+    register_setting_function(conn, engine, version)?;
+    let answer = Value::Text(version_sentence(engine, version));
+    conn.create_scalar_function(
+        VERSION_FUNCTION,
+        0,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |_context| Ok(answer.clone()),
+    )?;
+    let answer = Value::Text(aurora_release(version).to_string());
+    conn.create_scalar_function(
+        AURORA_VERSION_FUNCTION,
+        0,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |_context| Ok(answer.clone()),
+    )
+}
+
+/// What `version()` answers on `engine`, for a cluster publishing the engine version
+/// `version`.
+///
+/// Each family answers what its own server answers, which is not the string the control plane
+/// publishes:
+///
+/// * a MySQL server answers the COMMUNITY version it IS, in that product's three-part form.
+///   An Aurora MySQL cluster publishes the community LINE it is compatible with, the marker,
+///   and its own Aurora release (`8.0.mysql_aurora.3.10.3`) — so the server is that line, at
+///   the patch level the published version names, which for an Aurora release is none; the
+///   release itself is what `AURORA_VERSION()` answers instead. A published version naming no
+///   Aurora release is a server version already, and is answered as published.
+/// * a PostgreSQL server answers a SENTENCE: the banner every PostgreSQL surface of this
+///   emulator answers with ([`::service_common::pg_session_parameters::version_banner`]), so
+///   the cluster's HTTP door and its engine endpoints name one product, one version and one
+///   build.
+#[must_use]
+pub(super) fn version_sentence(engine: EngineFamily, version: &str) -> String {
+    match engine {
+        EngineFamily::PostgreSql => {
+            ::service_common::pg_session_parameters::version_banner(version)
+        }
+        EngineFamily::MySql => match version.split_once(AURORA_RELEASE_MARKER) {
+            Some((line, _)) => format!("{line}{UNPUBLISHED_PATCH_LEVEL}"),
+            None => version.to_string(),
+        },
+    }
+}
+
+/// What a server version carries where the published version names its LINE and no patch
+/// level within it: the first release of that line.
+const UNPUBLISHED_PATCH_LEVEL: &str = ".0";
+
+/// The AURORA RELEASE a published engine version names.
+///
+/// An Aurora MySQL cluster publishes the community version it is compatible with, the marker
+/// below, and then the Aurora release itself (`8.0.mysql_aurora.3.10.3`), so the release is
+/// the part after that marker. A published version that names its release and nothing else
+/// (the Aurora PostgreSQL form) IS that release.
+#[must_use]
+fn aurora_release(version: &str) -> &str {
+    version
+        .split_once(AURORA_RELEASE_MARKER)
+        .map_or(version, |(_, release)| release)
+}
+
+/// What a published engine version writes between the community version and the Aurora
+/// release in it.
+const AURORA_RELEASE_MARKER: &str = ".mysql_aurora.";
+
+/// The function a client reads one of the server's own CONFIGURATION PARAMETERS with:
+/// `current_setting(<name>)` in the PostgreSQL documentation's "System Information
+/// Functions", "the current value of the setting" — the function a client reads
+/// `server_version` and the session's encoding, calendar style and time zone through. The
+/// MySQL family has no function of that name.
+const SETTING_FUNCTION: &str = "current_setting";
+
+/// How a configuration parameter the server does not have is reported by the function that
+/// was asked for it — the sentence every PostgreSQL surface of this emulator refuses one with
+/// ([`::service_common::pg_session_parameters::unrecognized_parameter`]) — which is what
+/// [`super::condition`] reads the condition off.
+pub(super) const UNRECOGNIZED_SETTING_PREFIX: &str =
+    ::service_common::pg_session_parameters::UNRECOGNIZED_PARAMETER_PREFIX;
+
+/// The parameter whose value is the engine version the cluster publishes, and the one that
+/// carries the same version as the NUMBER a client compares: both named where every
+/// PostgreSQL surface of this emulator names them
+/// ([`::service_common::pg_session_parameters`]).
+const SERVER_VERSION_SETTING: &str =
+    ::service_common::pg_session_parameters::SERVER_VERSION_PARAMETER;
+const SERVER_VERSION_NUMBER_SETTING: &str =
+    ::service_common::pg_session_parameters::SERVER_VERSION_NUMBER_PARAMETER;
+
+/// Define `current_setting()` on `conn` for a cluster publishing the engine version
+/// `version`.
+///
+/// Only the PostgreSQL family has the function, so a MySQL cluster leaves it undefined and
+/// refuses a call of it as the engine refuses a function it does not have. What it answers is
+/// the version the CLUSTER publishes and the parameters every PostgreSQL surface of this
+/// emulator holds one value of ([`::service_common::pg_session_parameters`], which the
+/// cluster's own engine endpoints answer from too); a parameter the server does not hold is
+/// refused as PostgreSQL refuses one, unless the call asked for the missing value to be
+/// answered as NULL — "if missing_ok is true … NULL is returned".
+fn register_setting_function(
+    conn: &Connection,
+    engine: EngineFamily,
+    version: &str,
+) -> ::rusqlite::Result<()> {
+    if engine != EngineFamily::PostgreSql {
+        return Ok(());
+    }
+    let server_version = version.to_string();
+    conn.create_scalar_function(
+        SETTING_FUNCTION,
+        // The parameter's name, and whether a parameter the server does not hold is answered
+        // as NULL rather than refused.
+        -1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |context| {
+            let named = match context.len() {
+                1 | 2 => context.get::<String>(0)?,
+                _ => {
+                    return Err(::rusqlite::Error::UserFunctionError(
+                        format!("{UNDEFINED_FUNCTION_PREFIX}{SETTING_FUNCTION}").into(),
+                    ))
+                }
+            };
+            let missing_is_null = context.len() == 2 && context.get::<bool>(1).unwrap_or(false);
+            if named.eq_ignore_ascii_case(SERVER_VERSION_SETTING) {
+                return Ok(Value::Text(server_version.clone()));
+            }
+            if named.eq_ignore_ascii_case(SERVER_VERSION_NUMBER_SETTING) {
+                if let Some(number) =
+                    ::service_common::pg_session_parameters::version_number(&server_version)
+                {
+                    return Ok(Value::Text(number.to_string()));
+                }
+            }
+            match ::service_common::pg_session_parameters::session_parameter(&named) {
+                Some(held) => Ok(Value::Text(held.to_string())),
+                None if missing_is_null => Ok(Value::Null),
+                None => Err(::rusqlite::Error::UserFunctionError(
+                    ::service_common::pg_session_parameters::unrecognized_parameter(&named)
+                        .into(),
+                )),
+            }
+        },
+    )
 }
 
 /// Define every built-in of the engine `engine` on `conn`, for a connection serving the
@@ -288,6 +473,186 @@ mod tests {
             Some(super::super::postgres::catalog_name("")),
             "case \"a PostgreSQL call that named no database\": expected the cluster's own \
              default database, got {answered:?}"
+        );
+    }
+
+    /// RULE: a statement may ask the server which ENGINE it is talking to, and the answer is
+    /// the version the CLUSTER publishes, worded as that engine's own server words it — a
+    /// MySQL server the community version it is, in that product's three-part form, and a
+    /// PostgreSQL server its banner, naming the product and the version before the platform
+    /// it was built for. A cluster that publishes no version has nothing to report, so the
+    /// function is not defined at all.
+    ///
+    /// The rows differ along the family, along the FORM the published version takes (an
+    /// Aurora MySQL release train, an Aurora PostgreSQL version, a bare community version)
+    /// and along the release within it.
+    #[test]
+    fn a_statement_asks_the_server_which_engine_it_is_talking_to() {
+        // (case, the engine the cluster runs, the version it publishes, what `version()`
+        //  answers, what `aurora_version()` answers)
+        let rows: &[(&str, EngineFamily, &str, &str, &str)] = &[
+            (
+                "an Aurora MySQL release train",
+                EngineFamily::MySql,
+                "8.0.mysql_aurora.3.10.3",
+                "8.0.0",
+                "3.10.3",
+            ),
+            (
+                "an older Aurora MySQL release train",
+                EngineFamily::MySql,
+                "5.7.mysql_aurora.2.11.6",
+                "5.7.0",
+                "2.11.6",
+            ),
+            (
+                "a version that names no Aurora release of its own",
+                EngineFamily::MySql,
+                "8.0.39",
+                "8.0.39",
+                "8.0.39",
+            ),
+            (
+                "an Aurora PostgreSQL version",
+                EngineFamily::PostgreSql,
+                "17.9",
+                "PostgreSQL 17.9 on ",
+                "17.9",
+            ),
+            (
+                "an earlier Aurora PostgreSQL line",
+                EngineFamily::PostgreSql,
+                "13.21",
+                "PostgreSQL 13.21 on ",
+                "13.21",
+            ),
+        ];
+        // ONE connection for every row: defining a function again replaces the previous
+        // definition, so the connection carries exactly the row's own built-ins.
+        let conn = Connection::open_in_memory().expect("the engine opens");
+        for (case, engine, published, reports, release) in rows {
+            register_engine_builtins(&conn, *engine, "appdb", &Default::default())
+                .expect("the built-ins define");
+            register_engine_version(&conn, *engine, published).expect("the version defines");
+            let answered: String = conn
+                .query_row("SELECT version()", [], |row| row.get(0))
+                .expect("the function answers");
+            assert!(
+                answered.starts_with(reports),
+                "case {case:?}: expected version() to report {reports:?}, got {answered:?}"
+            );
+            let answered: String = conn
+                .query_row("SELECT aurora_version()", [], |row| row.get(0))
+                .expect("the function answers");
+            assert_eq!(
+                answered, *release,
+                "case {case:?}: expected aurora_version() to report the Aurora release \
+                 {release:?}, got {answered:?}"
+            );
+        }
+
+        // A cluster no control plane answered about publishes no version, so there is
+        // nothing for either function to report and neither is defined.
+        let conn = Connection::open_in_memory().expect("the engine opens");
+        register_engine_builtins(&conn, EngineFamily::PostgreSql, "appdb", &Default::default())
+            .expect("the built-ins define");
+        register_engine_version(&conn, EngineFamily::PostgreSql, "")
+            .expect("nothing is defined");
+        for sql in ["SELECT version()", "SELECT aurora_version()"] {
+            let answered: ::rusqlite::Result<String> = conn.query_row(sql, [], |row| row.get(0));
+            assert!(
+                answered.is_err(),
+                "case \"a cluster that publishes no version\": expected {sql:?} to be refused, \
+                 got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: a PostgreSQL server also reports its version as a CONFIGURATION PARAMETER — the
+    /// text of it under `server_version` and the integer a client compares under
+    /// `server_version_num` — beside the parameters every session of it holds; a parameter
+    /// the server does not hold is refused, unless the call asked for a missing one to be
+    /// answered as NULL. The MySQL family has no such function.
+    ///
+    /// The rows differ along the parameter asked for, along whether the server holds it, and
+    /// along the family that defines the function at all.
+    #[test]
+    fn a_statement_reads_the_servers_own_configuration_parameters() {
+        let conn = Connection::open_in_memory().expect("the engine opens");
+        register_engine_builtins(&conn, EngineFamily::PostgreSql, "appdb", &Default::default())
+            .expect("the built-ins define");
+        register_engine_version(&conn, EngineFamily::PostgreSql, "17.9")
+            .expect("the version defines");
+
+        // (case, the parameter, the value the server holds for it)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            ("the version itself", "server_version", Some("17.9")),
+            (
+                "the same version as the number a client compares",
+                "server_version_num",
+                Some("170009"),
+            ),
+            ("the encoding the server serves", "server_encoding", Some("UTF8")),
+            ("the calendar style of its dates", "DateStyle", Some("ISO, MDY")),
+            ("the zone its clock reads in", "TimeZone", Some("UTC")),
+            (
+                "a parameter named in another case, which a parameter's name is read in",
+                "TIMEZONE",
+                Some("UTC"),
+            ),
+            ("a parameter the server does not hold", "nothing_like_this", None),
+        ];
+        for (case, named, held) in rows {
+            let answered: ::rusqlite::Result<String> =
+                conn.query_row("SELECT current_setting(?1)", [named], |row| row.get(0));
+            match held {
+                Some(value) => assert_eq!(
+                    answered.as_deref().ok(),
+                    Some(*value),
+                    "case {case:?}: expected current_setting({named:?}) to answer {value:?}, \
+                     got {answered:?}"
+                ),
+                None => {
+                    let error = answered
+                        .as_ref()
+                        .err()
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    assert!(
+                        error.contains(UNRECOGNIZED_SETTING_PREFIX),
+                        "case {case:?}: expected the server's own refusal of a parameter it \
+                         does not hold, got {answered:?}"
+                    );
+                    // ... and the form that asks for a missing parameter to be answered as
+                    // NULL is answered with one.
+                    let answered: Option<String> = conn
+                        .query_row("SELECT current_setting(?1, TRUE)", [named], |row| row.get(0))
+                        .expect("the function answers");
+                    assert_eq!(
+                        answered, None,
+                        "case {case:?}: expected a missing parameter to be answered as NULL, \
+                         got {answered:?}"
+                    );
+                }
+            }
+        }
+
+        // Only PostgreSQL has the function: a MySQL cluster's connection does not define it
+        // at all, so a statement calling it is refused as the engine refuses a function it
+        // does not have.
+        let conn = Connection::open_in_memory().expect("the engine opens");
+        register_engine_builtins(&conn, EngineFamily::MySql, "appdb", &Default::default())
+            .expect("the built-ins define");
+        register_engine_version(&conn, EngineFamily::MySql, "8.0.mysql_aurora.3.10.3")
+            .expect("the version defines");
+        let answered: ::rusqlite::Result<String> =
+            conn.query_row("SELECT current_setting('server_version')", [], |row| {
+                row.get(0)
+            });
+        assert!(
+            answered.is_err(),
+            "case \"the PostgreSQL setting function on a MySQL cluster\": expected it to be \
+             refused, got {answered:?}"
         );
     }
 }

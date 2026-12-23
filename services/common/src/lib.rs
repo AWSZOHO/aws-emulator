@@ -1323,6 +1323,10 @@ pub mod sql_row_locks;
 /// listener a client dials, the server half of the MySQL or PostgreSQL protocol, and the
 /// confined in-process SQL engine its statements run against.
 pub mod sql_wire_planes;
+/// The CONFIGURATION PARAMETERS a PostgreSQL session holds and the sentences a server of that
+/// product words them with, for every surface of this emulator that answers for a
+/// PostgreSQL-compatible resource — so the doors of one resource cannot disagree about them.
+pub mod pg_session_parameters;
 /// The ONE home for the two refusals the resource-tagging layer in front of a service
 /// answers with, and for the document that layer passes a request-validation report on in,
 /// for every service whose recordings show that layer's own error classes.

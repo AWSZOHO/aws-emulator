@@ -41,6 +41,9 @@ pub(super) enum Condition {
     /// one no dialect of it has, and one belonging to the OTHER engine family
     /// ([`::service_common::sql_dialect_time`]).
     UndefinedFunction { function: String },
+    /// A CONFIGURATION PARAMETER of the server the statement asked the value of and the
+    /// server does not hold ([`super::dialect_builtins`]).
+    UnrecognizedSetting { setting: String },
 }
 
 /// How the SQL engine behind this front end introduces each condition in its own
@@ -53,6 +56,9 @@ const ENGINE_UNDEFINED_COLUMN: &str = "no such column: ";
 /// other engine family's function is refused with
 /// ([`::service_common::sql_dialect_time::UNDEFINED_FUNCTION_PREFIX`]).
 const ENGINE_UNDEFINED_FUNCTION: &str = ::service_common::sql_dialect_time::UNDEFINED_FUNCTION_PREFIX;
+/// And how the function that reads a configuration parameter reports one the server does not
+/// hold ([`super::dialect_builtins::UNRECOGNIZED_SETTING_PREFIX`]).
+const ENGINE_UNRECOGNIZED_SETTING: &str = super::dialect_builtins::UNRECOGNIZED_SETTING_PREFIX;
 /// The engine's other spelling of an undefined column, which names the table too: "table
 /// <table> has no column named <column>".
 const ENGINE_UNDEFINED_COLUMN_OF: &str = "table ";
@@ -103,6 +109,11 @@ pub(super) fn condition_of(engine_message: &str) -> Option<Condition> {
     if let Some(function) = engine_message.strip_prefix(ENGINE_UNDEFINED_FUNCTION) {
         return Some(Condition::UndefinedFunction {
             function: named_in(function),
+        });
+    }
+    if let Some(setting) = engine_message.strip_prefix(ENGINE_UNRECOGNIZED_SETTING) {
+        return Some(Condition::UnrecognizedSetting {
+            setting: named_in(setting),
         });
     }
     if let Some((table, column)) = engine_message

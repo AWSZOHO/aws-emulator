@@ -34,8 +34,10 @@ const ER_DUP_KEY: u16 = 1022;
 const ER_BAD_NULL_ERROR: u16 = 1048;
 const ER_NO_SUCH_TABLE: u16 = 1146;
 const ER_BAD_FIELD_ERROR: u16 = 1054;
-/// ... the one a function the server does not have raises (`ER_SP_DOES_NOT_EXIST`) ...
+/// ... the one a function the server does not have raises (`ER_SP_DOES_NOT_EXIST`), and the
+/// one a server setting it does not hold raises (`ER_UNKNOWN_SYSTEM_VARIABLE`) ...
 const ER_SP_DOES_NOT_EXIST: u16 = 1305;
+const ER_UNKNOWN_SYSTEM_VARIABLE: u16 = 1193;
 /// ... and the two a row another transaction holds raises: the wait for it ran out, and
 /// waiting for it would have closed a cycle.
 const ER_LOCK_WAIT_TIMEOUT: u16 = 1205;
@@ -171,6 +173,13 @@ pub(super) fn mysql_diagnostic(engine_message: &str, about: &About<'_>) -> Optio
             ),
             ER_SP_DOES_NOT_EXIST,
             SQLSTATE_SYNTAX_OR_ACCESS_ERROR,
+        ),
+        // "Unknown system variable '<name>'": what MySQL calls a server setting a statement
+        // asked for and the server does not hold.
+        Condition::UnrecognizedSetting { setting } => mysql_error(
+            &format!("Unknown system variable '{setting}'"),
+            ER_UNKNOWN_SYSTEM_VARIABLE,
+            SQLSTATE_GENERAL_ERROR,
         ),
     })
 }

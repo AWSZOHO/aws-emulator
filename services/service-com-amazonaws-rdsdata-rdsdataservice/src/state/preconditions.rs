@@ -250,6 +250,12 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         engine: super::EngineFamily::of_engine(
             cluster.as_ref().and_then(|cluster| cluster.engine.as_deref()),
         ),
+        // And the VERSION of that engine the cluster publishes, which is what its own
+        // `version()` answers: `None` where no control plane answered, which publishes no
+        // version for this data plane to report.
+        engine_version: cluster
+            .as_ref()
+            .and_then(|cluster| cluster.engine_version.clone()),
         // WHERE the databases of this cluster live: the cluster's own volume, which every
         // surface of that cluster addresses. Named by the resource id the control plane
         // answered with, so the Data API and the cluster's engine endpoints resolve the
@@ -288,6 +294,10 @@ pub struct Admitted {
     /// raises reaches the caller in. A cluster no control plane answered about carries the
     /// default family, because nothing says otherwise.
     pub engine: super::EngineFamily,
+    /// The VERSION of that engine the cluster publishes (`DBCluster$EngineVersion`), which
+    /// is what the engine's own `version()` reports. `None` for a cluster no control plane
+    /// answered about, which publishes none.
+    pub engine_version: Option<String>,
     /// The VOLUME the cluster's databases live in — the one backing each of them is held
     /// in, which the cluster's engine endpoints open the same connections onto
     /// ([`::service_common::cluster_sql_volumes`]). `None` for a cluster no control plane
@@ -449,6 +459,10 @@ struct ClusterFacts {
     /// `Engine`: which database engine the cluster runs, so the databases that engine
     /// ships with are known to be there too.
     engine: Option<String>,
+    /// `EngineVersion`: the version of that engine the cluster RUNS, which is what the
+    /// engine's own `version()` reports to a client asking what it is talking to. `None` for
+    /// a cluster whose record names none, which publishes no version.
+    engine_version: Option<String>,
     /// `DbClusterResourceId`: the cluster's own immutable id, which is what its storage is
     /// named by — "Region-unique [and] immutable", so it follows the cluster through a
     /// rename. `None` for a cluster whose record names none.
@@ -471,6 +485,7 @@ impl ClusterFacts {
             master_username: None,
             database_name: None,
             engine: None,
+            engine_version: None,
             resource_id: None,
             backtrack_window: None,
         }
@@ -639,6 +654,7 @@ async fn describe_cluster(
         master_username: record.master_username().map(str::to_string),
         database_name: record.database_name().map(str::to_string),
         engine: record.engine().map(str::to_string),
+        engine_version: record.engine_version().map(str::to_string),
         resource_id: record.db_cluster_resource_id().map(str::to_string),
         backtrack_window: record.backtrack_window(),
     })
@@ -1153,6 +1169,7 @@ mod tests {
             master_username: Some("admin".to_string()),
             database_name: Some("demo".to_string()),
             engine: Some("aurora-postgresql".to_string()),
+            engine_version: None,
             resource_id: Some("cluster-DEMO".to_string()),
             backtrack_window: None,
         };
@@ -1232,6 +1249,7 @@ mod tests {
             master_username: Some("admin".to_string()),
             database_name: Some("demo".to_string()),
             engine: Some("aurora-postgresql".to_string()),
+            engine_version: None,
             resource_id: Some("cluster-DEMO".to_string()),
             backtrack_window: None,
         };
@@ -1284,6 +1302,7 @@ mod tests {
             master_username: Some("admin".to_string()),
             database_name: Some("demo".to_string()),
             engine: Some("aurora-postgresql".to_string()),
+            engine_version: None,
             resource_id: Some("cluster-DEMO".to_string()),
             backtrack_window: None,
         };
@@ -1364,6 +1383,7 @@ mod tests {
             master_username: Some("admin".to_string()),
             database_name: Some("created_with".to_string()),
             engine: Some("aurora-postgresql".to_string()),
+            engine_version: None,
             resource_id: Some("cluster-CREATED".to_string()),
             backtrack_window: None,
         };

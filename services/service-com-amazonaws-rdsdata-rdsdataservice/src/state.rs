@@ -414,187 +414,6 @@ const MAX_DECIMAL_SCALE: i32 = 38;
 /// into `columnMetadata` and into any arithmetic over it.
 pub(crate) const MAX_DECLARED_ARGUMENT: i32 = 65_535;
 
-/// The only pragmas caller SQL — and this module's own schema introspection — may
-/// run: `table_info`/`table_xinfo` report the columns a table declares, which is
-/// where `columnMetadata`'s types and nullability come from, and `data_version`
-/// reports only whether ANOTHER connection has committed to this database since
-/// this one last looked ([`Database::committed_elsewhere`]). They read this
-/// database's own schema and its own commit mark and nothing else; every other
-/// pragma (temp-file paths, journal and schema-writing switches) is refused. The
-/// first two names, prefixed `pragma_`, are the only virtual-table modules a
-/// statement reaches, so one rule governs both the statement form (`PRAGMA
-/// table_info(t)`) and the table-valued form (`pragma_table_info(t)`) this module
-/// itself queries.
-const SCHEMA_INTROSPECTION_PRAGMAS: &[&str] = &["table_info", "table_xinfo", "data_version"];
-
-/// Every SQL function caller SQL may call — an ALLOW-LIST, so a function a future
-/// SQLite or `rusqlite` build defines is refused until it is reviewed and named
-/// here, rather than allowed because no one added it to a list of refusals.
-///
-/// The names are SQLite's own documented library functions: the core scalar
-/// functions (<https://sqlite.org/lang_corefunc.html>), the date and time
-/// functions (<https://sqlite.org/lang_datefunc.html>) and the three date and
-/// time KEYWORDS the engine resolves as functions of the same names
-/// (<https://sqlite.org/lang_expr.html>), the aggregate functions
-/// (<https://sqlite.org/lang_aggfunc.html>), the built-in window functions
-/// (<https://sqlite.org/windowfunctions.html>), the math functions
-/// (<https://sqlite.org/lang_mathfunc.html>) and the JSON functions
-/// (<https://sqlite.org/json1.html>) — every one of which computes over the
-/// values in this database, or over the clock, and nothing else.
-///
-/// The ONE function beside them is this data plane's own reader of a binary value's
-/// input format (`postgres::binary_input_reader`), which [`Database::open`] defines
-/// and the authorizer admits by that same name.
-///
-/// `repeat` is the one function of the DATABASE's own library that the engine behind this
-/// data plane does not have: both of the engines this API serves document
-/// `repeat(string, count)` ("Repeats string the specified number of times"), so
-/// [`Database::open`] defines it and it is named here like any other function caller SQL
-/// may call. It computes over its arguments and nothing else.
-///
-/// The DATE AND TIME built-ins of the two engines are not named here either: they belong to
-/// the dialect of the engine the addressed cluster RUNS rather than to this list, so they are
-/// defined from the one table every surface of a cluster reads
-/// ([`::service_common::sql_dialect_time`]) and admitted by name from it
-/// ([`confine_to_data_plane`]) — as are the system-information built-ins beside them
-/// ([`dialect_builtins`]).
-///
-/// DELIBERATELY ABSENT, so they are denied by the default arm: `load_extension`
-/// (the engine's own code loader), the `sqlite3` shell's file functions
-/// (`readfile`, `writefile`, `edit`, `fsdir`), `sqlite_dbpage` and
-/// `fts3_tokenizer`, and the build-reporting functions (`sqlite_version`,
-/// `sqlite_source_id`, `sqlite_compileoption_get`, `sqlite_compileoption_used`,
-/// `sqlite_offset`) — none of which a Data API client needs.
-const PERMITTED_FUNCTIONS: &[&str] = &[
-    // Core scalar functions.
-    "abs",
-    "changes",
-    "char",
-    "coalesce",
-    "concat",
-    "concat_ws",
-    "format",
-    "glob",
-    "hex",
-    "iif",
-    "ifnull",
-    "instr",
-    "last_insert_rowid",
-    "length",
-    "like",
-    "likelihood",
-    "likely",
-    "lower",
-    "ltrim",
-    "max",
-    "min",
-    "nullif",
-    "octet_length",
-    "printf",
-    "quote",
-    "random",
-    "randomblob",
-    "replace",
-    // The one function of the database's own library the engine does not have, defined by
-    // this data plane (`string_repeated`).
-    "repeat",
-    "round",
-    "rtrim",
-    "sign",
-    "soundex",
-    "substr",
-    "substring",
-    "total_changes",
-    "trim",
-    "typeof",
-    "unhex",
-    "unicode",
-    "unlikely",
-    "upper",
-    "zeroblob",
-    // Date and time functions.
-    "current_date",
-    "current_time",
-    "current_timestamp",
-    "date",
-    "datetime",
-    "julianday",
-    "strftime",
-    "time",
-    "timediff",
-    "unixepoch",
-    // Aggregate functions (`max`/`min`/`count` double as scalars above).
-    "avg",
-    "count",
-    "group_concat",
-    "string_agg",
-    "sum",
-    "total",
-    // Built-in window functions.
-    "cume_dist",
-    "dense_rank",
-    "first_value",
-    "lag",
-    "last_value",
-    "lead",
-    "nth_value",
-    "ntile",
-    "percent_rank",
-    "rank",
-    "row_number",
-    // Math functions.
-    "acos",
-    "acosh",
-    "asin",
-    "asinh",
-    "atan",
-    "atan2",
-    "atanh",
-    "ceil",
-    "ceiling",
-    "cos",
-    "cosh",
-    "degrees",
-    "exp",
-    "floor",
-    "ln",
-    "log",
-    "log10",
-    "log2",
-    "mod",
-    "pi",
-    "pow",
-    "power",
-    "radians",
-    "sin",
-    "sinh",
-    "sqrt",
-    "tan",
-    "tanh",
-    "trunc",
-    // JSON functions, including the `->` and `->>` operators SQLite implements as
-    // functions of those names.
-    "->",
-    "->>",
-    "json",
-    "json_array",
-    "json_array_length",
-    "json_error_position",
-    "json_extract",
-    "json_group_array",
-    "json_group_object",
-    "json_insert",
-    "json_object",
-    "json_patch",
-    "json_pretty",
-    "json_quote",
-    "json_remove",
-    "json_replace",
-    "json_set",
-    "json_type",
-    "json_valid",
-];
-
 /// `BeginTransaction`'s model doc: "A transaction times out if no calls use its
 /// transaction ID in three minutes. If a transaction times out before it's
 /// committed, it's rolled back automatically."
@@ -864,6 +683,11 @@ pub struct Cluster {
     /// it ([`preconditions::Admitted`]): what decides the words, the vendor error code and
     /// the SQLSTATE an error the database raises reaches the caller in.
     engine: EngineFamily,
+    /// The VERSION of that engine the cluster publishes, as that control plane answered it
+    /// ([`preconditions::Admitted`]): what `version()` answers to a client asking which
+    /// engine it is talking to. Empty for a cluster no control plane answered about, which
+    /// publishes no version.
+    engine_version: String,
     /// WHERE this cluster's databases live: the cluster's own VOLUME, as the control plane
     /// that owns the cluster named it ([`preconditions::Admitted`]).
     ///
@@ -986,12 +810,34 @@ impl Cluster {
     /// service answers.
     pub fn resolved(&mut self, admitted: &preconditions::Admitted) {
         self.runs_engine(admitted.engine);
+        self.publishes_engine_version(admitted.engine_version.clone());
         self.serves_volume(
             admitted.volume.clone(),
             admitted.default_database.clone(),
         );
         self.serves_login(admitted.login.clone());
         self.keeps_backtrack_window(admitted.backtrack_window);
+    }
+
+    /// Record the VERSION of its engine this cluster publishes, as the call that was just
+    /// admitted resolved it from the control plane that owns the cluster.
+    ///
+    /// Every database of it answers the same `version()`, for the reason
+    /// [`Self::runs_engine`] gives, and it is kept only when the call RESOLVED one: a call
+    /// that reached no control plane says nothing about the version the cluster publishes.
+    pub fn publishes_engine_version(&mut self, version: Option<String>) {
+        let Some(version) = version else {
+            return;
+        };
+        self.engine_version = version.clone();
+        for database in self.databases.values_mut() {
+            database.publishes_engine_version(&version);
+        }
+        for transaction in self.transactions.values_mut() {
+            if let Some(pending) = transaction.pending.as_mut() {
+                pending.publishes_engine_version(&version);
+            }
+        }
     }
 
     /// Record the database USER the calls on this cluster authenticate as, which is the
@@ -1040,6 +886,9 @@ impl Cluster {
             if let Some(login) = self.login.as_deref() {
                 database.serves_login(login);
             }
+            // And they report the version of its engine the cluster publishes, which is what
+            // a client asking the server what it is talking to reads.
+            database.publishes_engine_version(&self.engine_version);
             self.databases.insert(name.to_string(), database);
         }
         Ok(self
@@ -2131,6 +1980,10 @@ pub struct Database {
     /// The ENGINE the cluster holding this database runs, which is what an error the
     /// database raises is worded as ([`Self::in_the_engines_words`]).
     engine: EngineFamily,
+    /// The VERSION of that engine the cluster publishes, which is what `version()` answers
+    /// on this connection ([`Self::publishes_engine_version`]). Empty until a call has
+    /// resolved one, which leaves the function undefined.
+    engine_version: String,
     /// The database USER the calls on this database authenticate as, as the secret they
     /// quote holds it: the identity the engine reports for the session a statement runs in
     /// ([`Self::serves_login`]). Empty until a call has resolved one.
@@ -2465,6 +2318,7 @@ impl Database {
             version: next_version(),
             declared: false,
             engine,
+            engine_version: String::new(),
             user: String::new(),
             backed: backing.is_some(),
             changed: Arc::new(Mutex::new(Vec::new())),
@@ -2500,6 +2354,10 @@ impl Database {
                 "the cluster's engine functions could not be re-defined on a database"
             );
         }
+        // `version()` answers in the words of the engine the cluster runs, so the family
+        // changing re-words it too.
+        let version = std::mem::take(&mut self.engine_version);
+        self.publishes_engine_version(&version);
     }
 
     /// Record the database USER the calls on this database authenticate as, which is the
@@ -2507,6 +2365,31 @@ impl Database {
     /// (`current_user` and the rest, [`postgres::Catalog`]).
     pub fn serves_login(&mut self, user: &str) {
         self.user = user.to_string();
+    }
+
+    /// Record the VERSION of its engine the cluster holding this database publishes, and
+    /// give its connection the `version()` that answers it.
+    ///
+    /// Resolved from the control plane that owns the cluster, which may answer after this
+    /// database was opened and may answer a new version after the cluster was upgraded
+    /// ([`Cluster::resolved`]) — so the function is re-defined with it, exactly as
+    /// [`Self::runs_engine`] re-defines the family's own built-ins.
+    pub fn publishes_engine_version(&mut self, version: &str) {
+        if self.engine_version == version {
+            return;
+        }
+        self.engine_version = version.to_string();
+        if let Err(error) =
+            dialect_builtins::register_engine_version(&self.conn, self.engine, version)
+        {
+            // Only reachable if the engine refuses to define a function at all, which leaves
+            // the previous definition in place; reported for the same reason
+            // [`Self::runs_engine`] reports its own.
+            ::tracing::warn!(
+                %error,
+                "the cluster's engine version could not be published on a database"
+            );
+        }
     }
 
     /// Have the engine report every row this database's statements CHANGE
@@ -2645,6 +2528,8 @@ impl Database {
         let mut copy = Self::open(&self.name, self.engine, None)?;
         // The copy answers for the same session the database it was taken from does.
         copy.serves_login(&self.user);
+        // And for the same engine version, which is what a client on the transaction reads.
+        copy.publishes_engine_version(&self.engine_version);
         // And the engine reports every row it writes into that copy, which is what the rows
         // the transaction HOLDS are taken from.
         copy.record_what_changes()?;
@@ -3071,6 +2956,12 @@ impl Database {
                 user: &self.user,
                 key_columns: &|table: &str| conflict_key_columns(&self.conn, table),
                 column_type: &|column: &str| declared_column_type(&self.conn, column),
+                parameter_type: &|name: &str| {
+                    parameters
+                        .iter()
+                        .find(|parameter| parameter.name.as_deref() == Some(name))
+                        .and_then(sent_type)
+                },
                 holds_schema: &|schema: &str| holds_schema(&self.conn, schema),
                 schema_objects: &|schema: &str| schema_objects(&self.conn, schema),
                 // What the server is doing, as this front door's own record of it says
@@ -3867,6 +3758,17 @@ impl ColumnInfo {
         self.pg.class == TypeClass::Decimal
     }
 
+    /// A column whose DECLARED type holds a value written as characters: a character type,
+    /// a document, a UUID, a date or a time of day.
+    ///
+    /// What it is for: the `Field` member a value comes back in is chosen by the column's
+    /// type, so a value of such a column is `stringValue` whatever storage class the engine
+    /// happens to hold it in — a document whose content is a number is still a document, and
+    /// a value read out of one AS TEXT is still text ([`postgres::json_operators`]).
+    pub fn holds_text(&self) -> bool {
+        matches!(self.pg.class, TypeClass::Text | TypeClass::Temporal)
+    }
+
     /// This column as modelled `ColumnMetadata`.
     ///
     /// Every member is this column's PostgreSQL type as the catalog holds it:
@@ -4238,101 +4140,6 @@ impl SqlError {
             ),
             Self::Unavailable(_) => "An internal error occurred".to_string(),
         }
-    }
-}
-
-/// What caller SQL may do inside this emulator's data plane — the authorizer every
-/// connection carries.
-///
-/// DEFAULT DENY: an action not named here is refused, so an engine capability this
-/// emulator has not considered cannot be reached from a request. What is allowed is
-/// reading and writing this database's own tables, the DDL that defines them,
-/// transactions, and pure functions over the values in them. What is refused, and
-/// why it matters: `ATTACH`/`DETACH` would make a host path visible to SQL (and
-/// `VACUUM INTO` is implemented by attaching its output file), `PRAGMA` reaches
-/// engine configuration including temp-file paths, and a virtual table other than
-/// the schema introspection this module runs is arbitrary registered code. The
-/// functions and the virtual-table modules are allow-listed by name
-/// ([`PERMITTED_FUNCTIONS`], [`SCHEMA_INTROSPECTION_PRAGMAS`]), so a capability
-/// this emulator has not reviewed is refused rather than allowed for want of an
-/// entry in a list of refusals.
-fn confine_to_data_plane(context: AuthContext<'_>) -> Authorization {
-    match context.action {
-        AuthAction::Select
-        | AuthAction::Read { .. }
-        | AuthAction::Insert { .. }
-        | AuthAction::Update { .. }
-        | AuthAction::Delete { .. }
-        | AuthAction::Transaction { .. }
-        | AuthAction::Savepoint { .. }
-        | AuthAction::Recursive
-        | AuthAction::CreateTable { .. }
-        | AuthAction::CreateTempTable { .. }
-        | AuthAction::CreateIndex { .. }
-        | AuthAction::CreateTempIndex { .. }
-        | AuthAction::CreateView { .. }
-        | AuthAction::CreateTempView { .. }
-        | AuthAction::CreateTrigger { .. }
-        | AuthAction::CreateTempTrigger { .. }
-        | AuthAction::DropTable { .. }
-        | AuthAction::DropTempTable { .. }
-        | AuthAction::DropIndex { .. }
-        | AuthAction::DropTempIndex { .. }
-        | AuthAction::DropView { .. }
-        | AuthAction::DropTempView { .. }
-        | AuthAction::DropTrigger { .. }
-        | AuthAction::DropTempTrigger { .. }
-        | AuthAction::AlterTable { .. }
-        | AuthAction::Reindex { .. }
-        | AuthAction::Analyze { .. } => Authorization::Allow,
-        // Pure computation over the values in those tables, as an ALLOW-LIST: a
-        // function this emulator has not reviewed — including one a future engine
-        // build defines — falls through to the deny arm below.
-        AuthAction::Function { function_name } => {
-            if PERMITTED_FUNCTIONS
-                .iter()
-                .any(|allowed| function_name.eq_ignore_ascii_case(allowed))
-                || function_name.eq_ignore_ascii_case(postgres::binary_input_reader())
-                || function_name.eq_ignore_ascii_case(postgres::float_input_reader())
-                || function_name.eq_ignore_ascii_case(postgres::array_output_writer())
-                // The BUILT-INS of the engine the addressed cluster runs, named by the one
-                // module that defines them ([`dialect_builtins`]): each computes over the
-                // clock or over the database the call addressed and nothing else, and the ones
-                // the cluster's own family does not define are refused by that definition
-                // rather than by this list.
-                || dialect_builtins::is_engine_builtin(function_name)
-            {
-                Authorization::Allow
-            } else {
-                Authorization::Deny
-            }
-        }
-        // The schema introspection THIS module runs for `columnMetadata`
-        // (`pragma_table_info`), by EXACT name, and nothing else: every other
-        // module — a registered extension, `sqlite_dbpage`, an FTS or RTREE table
-        // — is refused.
-        AuthAction::CreateVtable { module_name, .. } => {
-            let module = module_name.to_ascii_lowercase();
-            match module.strip_prefix("pragma_") {
-                Some(pragma) if SCHEMA_INTROSPECTION_PRAGMAS.contains(&pragma) => {
-                    Authorization::Allow
-                }
-                _ => Authorization::Deny,
-            }
-        }
-        AuthAction::Pragma { pragma_name, .. } => {
-            if SCHEMA_INTROSPECTION_PRAGMAS
-                .iter()
-                .any(|allowed| pragma_name.eq_ignore_ascii_case(allowed))
-            {
-                Authorization::Allow
-            } else {
-                Authorization::Deny
-            }
-        }
-        // Everything that could reach outside this emulator's own state, and
-        // everything this emulator has not considered.
-        _ => Authorization::Deny,
     }
 }
 
@@ -4940,4 +4747,8 @@ mod transactions;
 /// The VALUE a result set carries, in the member its column's type names — and in the JSON
 /// form of that same member where the request asked for the JSON form.
 mod result_values;
+/// WHAT CALLER SQL MAY DO inside this data plane: the default-deny authorizer every
+/// connection carries, and the allow-lists of functions and pragmas it admits by name.
+mod confinement;
+use confinement::*;
 pub use result_values::*;

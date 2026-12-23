@@ -84,6 +84,10 @@ use super::{MAX_DECLARED_ARGUMENT, SqlError};
 /// How a name the caller wrote is rendered for the engine.
 mod names;
 
+/// The JSON extraction operators, and what the engine serves each of them by.
+mod json_operators;
+pub use json_operators::JsonOperand;
+
 /// The SET-RETURNING FUNCTIONS a statement reads rows from, rendered as the query that answers
 /// them.
 mod set_returning;
@@ -137,7 +141,9 @@ const MAX_CHAINED_LEVELS: usize = 1_024;
 /// show: the queries it combines, and the tokens that could each deepen it.
 ///
 /// Counted on the TOKENS rather than on the tree, so the answer is reached
-/// without building the tree it is about.
+/// without building the tree it is about — and counted at the WORST CASE each token
+/// could cost, so a token this front end's own rewrites expand into a CHAIN of levels
+/// ([`levels_of`]) is charged for the whole chain before any tree exists.
 fn chained_levels(tokens: &[TokenWithSpan]) -> (usize, usize) {
     let mut set_operations = 0;
     let mut levels = 0;
@@ -150,11 +156,29 @@ fn chained_levels(tokens: &[TokenWithSpan]) -> (usize, usize) {
                 set_operations += 1;
             }
         }
-        if deepens_the_tree(token) {
-            levels += 1;
-        }
+        levels += levels_of(token);
     }
     (set_operations, levels)
+}
+
+/// How many levels ONE token could cost the tree: none for a token that cannot deepen it
+/// ([`deepens_the_tree`]), the whole chain this front end's rewrite expands it into for a
+/// token that is expanded, and one for every other.
+///
+/// A PATH READ of a document is the chain of single-key reads along that path
+/// ([`json_operators`]), so the statement that carries the operator is asking for as many
+/// levels as the path may have keys — which the caller writes inside a string literal, where
+/// no token of its own is counted. Charging the operator for them is what keeps one statement
+/// inside [`MAX_CHAINED_LEVELS`] AFTER the rewrite as well as before it, which is what the
+/// bound is for: the walks and the drop of that tree are recursive.
+fn levels_of(token: &Token) -> usize {
+    if !deepens_the_tree(token) {
+        return 0;
+    }
+    match json_operators::expands_into_a_chain(token) {
+        true => json_operators::MAX_PATH_KEYS,
+        false => 1,
+    }
 }
 
 /// Whether a token could make the tree one level deeper without the parse
@@ -412,6 +436,9 @@ const SQLSTATE_UNDEFINED_TABLE: &str = "42P01";
 const SQLSTATE_UNDEFINED_COLUMN: &str = "42703";
 /// And the one a function nothing defines is refused under (class 42, undefined function).
 const SQLSTATE_UNDEFINED_FUNCTION: &str = "42883";
+/// And the one an OBJECT the server does not have is refused under (class 42, undefined
+/// object), which is the class a configuration parameter nothing holds earns.
+const SQLSTATE_UNDEFINED_OBJECT: &str = "42704";
 /// And the two the DATABASE namespace has: a database that is already there, and a
 /// name no database of the cluster answers to.
 const SQLSTATE_DUPLICATE_DATABASE: &str = "42P04";
@@ -550,6 +577,14 @@ pub(super) fn postgresql_diagnostic(
             ),
             written.position_of(&function),
             SQLSTATE_UNDEFINED_FUNCTION,
+        ),
+        // "unrecognized configuration parameter "<name>"": PostgreSQL names the parameter
+        // the statement asked for, under the SQLSTATE of an object it does not have. About
+        // no place in the statement: the name is a VALUE the call passed, not a reference
+        // the parse resolved.
+        Condition::UnrecognizedSetting { setting } => postgresql_error(
+            &::service_common::pg_session_parameters::unrecognized_parameter(&setting),
+            SQLSTATE_UNDEFINED_OBJECT,
         ),
     })
 }
@@ -814,6 +849,11 @@ pub struct Plan {
     /// carries: `(placeholder, type)`, which is the type that value has to be a value
     /// OF.
     pub cast_values: Vec<(String, PgType)>,
+    /// Every JSON extraction operator the statement applies, with what it is applied TO
+    /// ([`json_operators`]): the operators are defined on a DOCUMENT, so one applied to a
+    /// value of another type is refused — and where that value is a PARAMETER's, only the
+    /// request settles its type, which is why the application is carried here.
+    pub json_operands: Vec<JsonOperand>,
     /// The unique rules this statement's own declarations DEFERRED the check of to the commit
     /// of the work they are part of ([`DeferredUnique`]), which the database remembers and
     /// every commit checks.
@@ -1080,6 +1120,12 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     // request's parameters hold.
     let assigned_cells = assigned_cells(&statement);
     let cast_values = cast_values(&statement);
+    // And every JSON extraction operator it applies, read from the parse as the caller wrote
+    // it and before the rewrite below re-spells a path read: the operators are defined on a
+    // document, so one applied to a value of a type the catalog names and that is not a
+    // document is refused here, in PostgreSQL's own words for an operator nothing defines.
+    let json_operands = json_operators::json_operands(&statement, sql, &tokens, catalog);
+    json_operators::require_document_operands(&json_operands)?;
     // A value of an ARRAY type written out AS TEXT is written in the array output format
     // the database documents, which only the statement's text and the schema can say is
     // what is happening — so it is rewritten here, while the catalog is at hand and
@@ -1088,6 +1134,10 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     // The SESSION VALUES the statement names, substituted for what this session carries: the
     // value of `current_user` comes from the call that was admitted, never from the statement.
     plan_session_values(&mut statement, catalog);
+    // And the TYPE it asks for, and the reads of a document it writes, in the engine's own
+    // spellings of them: both read off the parse as the caller wrote it, and before the
+    // rewrite below re-spells the array a path may be written as.
+    plan_type_of_and_json_reads(&mut statement, catalog);
     normalise(&mut statement);
     // An upsert the caller wrote in MySQL's spelling is the same upsert the engine
     // spells with the conflicting key named, which only the table's own declaration
@@ -1124,6 +1174,7 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
         assigned_values,
         assigned_cells,
         cast_values,
+        json_operands,
         sql,
         result_types,
         result_origins,
@@ -1793,35 +1844,128 @@ fn assigned_cell(value: &Expr) -> Option<AssignedCell> {
 /// by the name — so both are read, and the position is the prefix's, which is where the
 /// value starts.
 fn placeholder_positions(sql: &str, tokens: &[TokenWithSpan]) -> HashMap<String, usize> {
-    // One pass over the statement for the LINE offsets, then one pass over the tokens:
-    // the work is linear in the statement, however many placeholders it carries.
-    let line_starts = line_start_offsets(sql);
+    // One pass over the statement for the LINE offsets, then one pass over the tokens: the
+    // work is linear in the statement, however many placeholders it carries.
+    let places = Places::of(sql, tokens);
     let mut written_at = HashMap::new();
     for (index, token) in tokens.iter().enumerate() {
-        let name = match &token.token {
-            Token::Placeholder(placeholder) => {
-                placeholder.trim_start_matches([':', '@', '$']).to_string()
-            }
-            Token::Colon | Token::AtSign => match tokens.get(index + 1).map(|next| &next.token) {
-                Some(Token::Word(word)) => word.value.clone(),
-                _ => continue,
-            },
-            _ => continue,
-        };
-        if name.is_empty() {
+        let Some((name, _)) = named_placeholder(tokens, index) else {
             continue;
-        }
+        };
         // A name the statement writes more than once is written FIRST where the
         // database reports an error about its value.
-        written_at.entry(name).or_insert_with(|| {
-            character_position_in(
+        written_at
+            .entry(name)
+            .or_insert_with(|| places.of_token(token));
+    }
+    written_at
+}
+
+/// The named placeholder written at `tokens[index]`, as its NAME (without the prefix that
+/// introduces it) and the number of CHARACTERS the statement spells it with; `None` for
+/// every token that is not one.
+///
+/// A named placeholder reaches the tokens in either of two shapes — as one token, and as the
+/// prefix that introduces it followed by the name — so both are read, and the place the
+/// value starts at is the prefix's.
+fn named_placeholder(tokens: &[TokenWithSpan], index: usize) -> Option<(String, usize)> {
+    let token = tokens.get(index)?;
+    match &token.token {
+        Token::Placeholder(placeholder) => {
+            let name = placeholder.trim_start_matches([':', '@', '$']).to_string();
+            (!name.is_empty()).then(|| (name, placeholder.chars().count()))
+        }
+        Token::Colon | Token::AtSign => match tokens.get(index + 1).map(|next| &next.token) {
+            Some(Token::Word(word)) => {
+                let name = word.value.clone();
+                (!name.is_empty()).then(|| (name, 1 + word.to_string().chars().count()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What the PLACES in one statement are counted on: where each of its lines starts, and what
+/// the BINDING of its named parameters takes off every place after one of them.
+///
+/// A Data API statement names its parameters (`:name`) and what the engine is handed is a
+/// POSITIONAL parameter for each of them, in the order the statement first writes them
+/// (`$1`, `$2`, …) — so the statement the engine REPORTS a position in is shorter than the
+/// one the caller submitted by the difference between the two spellings, for every parameter
+/// written before that place. That is the `Position` a diagnostic carries, which is why
+/// every place read off the tokens here is read through this.
+struct Places {
+    /// The CHARACTER offset each line of the submitted statement starts at, so the position
+    /// of anything in it costs one pass over the statement and not one per place.
+    line_starts: Vec<usize>,
+    /// Each named parameter the statement writes, in the order it writes them: the 1-based
+    /// position it is written at, and the characters the BINDING of it and of every parameter
+    /// BEFORE it takes off the statement — a RUNNING TOTAL, so the saving at any place is one
+    /// search of this rather than a sum over every parameter.
+    bound_savings: Vec<(usize, usize)>,
+}
+
+impl Places {
+    /// Read both off the submitted statement and its tokens, in one pass each.
+    fn of(sql: &str, tokens: &[TokenWithSpan]) -> Self {
+        let line_starts = line_start_offsets(sql);
+        // The NUMBER each parameter is bound as, by name: resolved through a map, so reading
+        // a statement of many parameters costs one lookup per parameter and not a scan of the
+        // ones before it.
+        let mut numbered: HashMap<String, usize> = HashMap::new();
+        let mut bound_savings: Vec<(usize, usize)> = Vec::new();
+        let mut saved = 0_usize;
+        for (index, token) in tokens.iter().enumerate() {
+            let Some((name, spelled)) = named_placeholder(tokens, index) else {
+                continue;
+            };
+            // The number is the order the statement FIRST writes the name, so a name written
+            // twice is the one parameter it is.
+            let next = numbered.len() + 1;
+            let number = *numbered.entry(name).or_insert(next);
+            let positional = 1 + number.to_string().chars().count();
+            let position = character_position_in(
                 &line_starts,
                 token.span.start.line as usize,
                 token.span.start.column as usize,
-            )
-        });
+            );
+            saved = saved.saturating_add(spelled.saturating_sub(positional));
+            bound_savings.push((position, saved));
+        }
+        Self {
+            line_starts,
+            bound_savings,
+        }
     }
-    written_at
+
+    /// The 1-based position `token` is written at in the statement the ENGINE RECEIVES.
+    fn of_token(&self, token: &TokenWithSpan) -> usize {
+        let submitted = character_position_in(
+            &self.line_starts,
+            token.span.start.line as usize,
+            token.span.start.column as usize,
+        );
+        self.as_bound(submitted)
+    }
+
+    /// The same for a position already read off the submitted statement: the characters the
+    /// binding takes off it are those of every parameter written BEFORE it — a parameter is
+    /// not moved by its own binding, so its own place is the place it was submitted at.
+    ///
+    /// Found by SEARCHING the running totals, which the pass above wrote in the order the
+    /// statement writes its parameters and therefore in ascending order of position: reporting
+    /// one place costs a binary search of them, whatever the statement carries.
+    fn as_bound(&self, submitted: usize) -> usize {
+        let before = self
+            .bound_savings
+            .partition_point(|(at, _)| *at < submitted);
+        let saved = match before.checked_sub(1) {
+            Some(last) => self.bound_savings.get(last).map_or(0, |(_, saved)| *saved),
+            None => 0,
+        };
+        submitted.saturating_sub(saved).max(1)
+    }
 }
 
 /// Where the NAMES one statement refers to are written in it.
@@ -1885,7 +2029,7 @@ fn written_names(sql: &str, tokens: &[TokenWithSpan], statement: &Statement) -> 
     }
     // One pass over the statement for the LINE offsets, then one pass over the tokens: the
     // work is linear in the statement, however many names it writes.
-    let line_starts = line_start_offsets(sql);
+    let places = Places::of(sql, tokens);
     let named: Vec<&TokenWithSpan> = tokens
         .iter()
         .filter(|token| !matches!(token.token, Token::Whitespace(_)))
@@ -1905,11 +2049,7 @@ fn written_names(sql: &str, tokens: &[TokenWithSpan], statement: &Statement) -> 
             path.push(part.value.clone());
             after += 2;
         }
-        let position = character_position_in(
-            &line_starts,
-            named[index].span.start.line as usize,
-            named[index].span.start.column as usize,
-        );
+        let position = places.of_token(named[index]);
         let reference = path
             .join(&SCHEMA_SEPARATOR.to_string())
             .to_ascii_lowercase();
@@ -2097,6 +2237,15 @@ pub struct Catalog<'a> {
     /// which is what gives an aggregate over that column its own type
     /// ([`function_type`]).
     pub column_type: &'a dyn Fn(&str) -> Option<String>,
+    /// The type the REQUEST sends the value of the named parameter as, where it settles one
+    /// (`crate::state::sent_type`): the `Field` member the parameter carries names it, and a
+    /// `typeHint` names it for a `stringValue`.
+    ///
+    /// Supplied by the caller for the same reason the schema is: the statement's text does
+    /// not hold what its parameters carry, and the type a value reached the database AS is
+    /// what an expression over it is typed and judged by (`pg_typeof(:p)`, and whether an
+    /// operator is defined over it at all — [`json_operators`]).
+    pub parameter_type: &'a dyn Fn(&str) -> Option<PgType>,
     /// Whether the database holds a SCHEMA of this name — one a `CREATE SCHEMA` defined —
     /// which is what decides whether a statement about that schema, or about an object of
     /// it, is one the database can carry out ([`plan_schema`]).
@@ -2437,6 +2586,7 @@ fn definition_plan(sql: String, follow_on: Vec<String>, dropped_tables: Vec<Stri
         assigned_values: Vec::new(),
         assigned_cells: Vec::new(),
         cast_values: Vec::new(),
+        json_operands: Vec::new(),
         deferred_constraints: Vec::new(),
         waits: Vec::new(),
     }
@@ -2739,6 +2889,70 @@ fn session_value(catalog: &Catalog<'_>, named: &str, called: bool) -> Option<Str
 
 /// The host pattern of the account Amazon RDS grants the master user: `%`, "any host".
 const MYSQL_ANY_HOST: &str = "%";
+
+/// Substitute the TYPE a statement asks for with the type this front end's catalog holds,
+/// and re-spell every READ OF A DOCUMENT it writes that the engine has no form of — ONE walk
+/// over the statement's expressions, because both are read off the parse as the caller wrote
+/// it and neither is about what the other changes.
+///
+/// `pg_typeof(<expression>)` is PostgreSQL's "System Information Functions" entry for "the
+/// data type of the argument": the answer is the expression's TYPE and not its value, so it
+/// is settled where every other type of this statement is — off the parse and the schema
+/// ([`operand_type`]), which is the same reading `columnMetadata` reports a column's type
+/// from. Written out as the type's own SQL name (`regtype`'s display form, [`PgType::worded_name`]),
+/// as a string literal, so the engine returns it as the text the server would.
+///
+/// An expression whose type neither the statement nor the schema settles is left exactly as
+/// the caller wrote it, for the engine to refuse as the function it does not have: nothing
+/// here answers a type it could not resolve.
+///
+/// The reads are [`json_operators`]'s: a path read, which the engine has no operator for, and
+/// the single-key read written as a call, whose own function of that name answers an SQL
+/// value where a document is what the read answers.
+///
+/// DEPTH: bounded before the tree exists, exactly as [`cast_values`] states.
+fn plan_type_of_and_json_reads(statement: &mut Statement, catalog: &Catalog<'_>) {
+    let _ = visit_expressions_mut(statement, |expr| {
+        if let Some(named) = type_of_argument(expr) {
+            if let Some(pg) = operand_type(&named, catalog) {
+                if let Some(built) = parse_expression(&format!("'{}'", pg.worded_name())) {
+                    *expr = built;
+                }
+            }
+        }
+        if let Some(built) = json_operators::rewritten(expr) {
+            *expr = built;
+        }
+        ControlFlow::<()>::Continue(())
+    });
+}
+
+/// The expression whose TYPE a call of `pg_typeof` asks for, and `None` for every other
+/// expression — a call of another function, and one carrying anything but the single
+/// argument that function takes.
+fn type_of_argument(expr: &Expr) -> Option<Expr> {
+    let Expr::Function(function) = expr else {
+        return None;
+    };
+    if !function
+        .name
+        .to_string()
+        .trim_matches('"')
+        .eq_ignore_ascii_case(TYPE_OF_FUNCTION)
+    {
+        return None;
+    }
+    let FunctionArguments::List(list) = &function.args else {
+        return None;
+    };
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(argument))] = list.args.as_slice() else {
+        return None;
+    };
+    Some(argument.clone())
+}
+
+/// The function that asks for a value's type rather than for a value.
+const TYPE_OF_FUNCTION: &str = "pg_typeof";
 
 /// Whether `named` is the function the engine this cluster runs answers WHICH BACKEND is
 /// serving the session with.
@@ -3381,6 +3595,11 @@ fn expression_type(expr: &Expr, catalog: &Catalog<'_>) -> Option<PgType> {
             clock_reading_type(&function.name.to_string())
         }
         Expr::Function(function) => function_type(function, catalog),
+        // A JSON extraction operator answers in the type the OPERATOR names, whatever the
+        // document holds at the path it reads ([`json_operators`]).
+        Expr::BinaryOp { left, op, .. } if json_operators::extraction(op).is_some() => {
+            json_operators::result_type(op, operand_type(left, catalog).as_ref())
+        }
         // An arithmetic over values of two types answers in the type that holds the
         // result: PostgreSQL's own rule for its numeric types, where an INEXACT operand
         // makes the result inexact and an exact one keeps it exact — in an
@@ -3431,6 +3650,12 @@ fn function_type(function: &Function, catalog: &Catalog<'_>) -> Option<PgType> {
         .to_string()
         .trim_matches('"')
         .to_ascii_lowercase();
+    // A function whose definition answers a DOCUMENT answers one whatever the document holds
+    // at the place it read ([`json_operators::document_valued`]), exactly as the extraction
+    // operators do.
+    if let Some(document) = json_operators::document_valued(&name) {
+        return Some(document);
+    }
     match name.as_str() {
         "count" | "row_number" | "rank" | "dense_rank" | "ntile" => Some(pg_type("int8")),
         "sum" => Some(sum_type(first_argument_type(function, catalog)?)),
@@ -3476,12 +3701,15 @@ fn first_argument_type(function: &Function, catalog: &Catalog<'_>) -> Option<PgT
     operand_type(argument, catalog)
 }
 
-/// The type one operand of an expression has: the expression's own, or — for a bare
-/// column reference, whose type only the schema holds — the type the schema declares
-/// for that column.
+/// The type one operand of an expression has: the expression's own, the type the REQUEST
+/// sends a named parameter's value as, or — for a bare column reference, whose type only the
+/// schema holds — the type the schema declares for that column.
 fn operand_type(expr: &Expr, catalog: &Catalog<'_>) -> Option<PgType> {
     if let Some(known) = expression_type(expr, catalog) {
         return Some(known);
+    }
+    if let Some(placeholder) = placeholder_name(expr) {
+        return (catalog.parameter_type)(&placeholder);
     }
     let column = match expr {
         Expr::Identifier(name) => name.value.clone(),

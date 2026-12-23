@@ -18,9 +18,13 @@ use super::*;
 /// `decimalReturnType` (the model documents `STRING` as its default, and
 /// `DOUBLE_OR_LONG` as "a Long value if its scale is 0, or a Double value
 /// otherwise"), an integer follows `longReturnType` (`LONG` by default, `STRING`
-/// on request) and a float is `doubleValue`. For a type whose values the engine
-/// stores as they come (text, binary, a date or a time, a type the catalog does
-/// not name) the storage class the engine holds the value in decides: real to
+/// on request) and a float is `doubleValue`. A column that holds a value written
+/// as CHARACTERS — a character type, either spelling of a document, a UUID, a date
+/// or a time — is `stringValue`, carrying that value in the form the database
+/// displays it, whatever storage class the engine happens to hold it in
+/// ([`ColumnInfo::holds_text`]): a document whose content is a number is a document
+/// still. Only for a type this front end does not type that way — binary, an array,
+/// and a type the catalog does not name — does the storage class decide: real to
 /// `doubleValue`, text to `stringValue`, binary to `blobValue`.
 pub fn field_for(
     value: &SqlValue,
@@ -58,6 +62,12 @@ pub fn field_for(
             } else if column.pg.class == TypeClass::Float {
                 // A float column holding a whole number is still a float.
                 Field::doubleValue(*number as f64)
+            } else if column.holds_text() {
+                // And a column that holds a value written as CHARACTERS carries it as
+                // those characters, whatever class the engine held it in: the member is
+                // chosen by the column's own type, so a document whose content is a number
+                // and a value read out of one as text are both `stringValue`.
+                Field::stringValue(text_of_number(&number.to_string(), column))
             } else if returns.long_as_string {
                 Field::stringValue(number.to_string())
             } else {
@@ -79,6 +89,10 @@ pub fn field_for(
                 } else {
                     Field::stringValue(exact_text(*number, column))
                 }
+            } else if column.holds_text() {
+                // The same rule the integer arm above follows, for the other class the
+                // engine holds a number in.
+                Field::stringValue(text_of_number(&number.to_string(), column))
             } else {
                 Field::doubleValue(*number)
             }
@@ -546,6 +560,10 @@ pub(super) fn json_for(
                 } else {
                     serde_json::Value::String(exact_integer_text(*number, column))
                 }
+            } else if column.holds_text() {
+                // A column that holds a value written as CHARACTERS carries it as those
+                // characters here too, for the reason [`field_for`] gives.
+                serde_json::Value::String(text_of_number(&number.to_string(), column))
             } else if returns.long_as_string {
                 serde_json::Value::String(number.to_string())
             } else {
@@ -566,6 +584,9 @@ pub(super) fn json_for(
             } else {
                 serde_json::Value::String(exact_text(*number, column))
             }
+        }
+        SqlValue::Real(number) if column.holds_text() => {
+            serde_json::Value::String(text_of_number(&number.to_string(), column))
         }
         SqlValue::Real(number) => serde_json::Number::from_f64(*number)
             .map(serde_json::Value::Number)
@@ -658,6 +679,20 @@ pub(super) fn json_element(element: &serde_json::Value, element_type: &PgType) -
         }
         TypeClass::Binary | TypeClass::Array | TypeClass::Other => None,
     }
+}
+
+/// A NUMBER a column that holds CHARACTERS holds, as that column DISPLAYS it: rendered by the
+/// same reading a value the engine held as text is ([`document_text`], [`temporal_text`]), so
+/// one column displays one form of its values however the engine happened to store each of
+/// them.
+pub(super) fn text_of_number(digits: &str, column: &ColumnInfo) -> String {
+    if column.pg.document {
+        return document_text(digits);
+    }
+    if column.pg.class == TypeClass::Temporal {
+        return temporal_text(digits, &column.pg);
+    }
+    digits.to_string()
 }
 
 /// The document a document column holds, written out: the form [`json_document`]

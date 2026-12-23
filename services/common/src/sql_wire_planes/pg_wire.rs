@@ -234,17 +234,22 @@ async fn serve_session(
     .with_dialect(context.dialect())
     .with_optimistic(context.optimistic());
     send(&mut conn, b'R', &0i32.to_be_bytes()).await?;
-    for (name, value) in [
-        ("server_version", session.server_version().to_string()),
-        ("server_encoding", "UTF8".to_string()),
-        ("client_encoding", "UTF8".to_string()),
-        ("DateStyle", "ISO, MDY".to_string()),
-        ("TimeZone", "UTC".to_string()),
-        ("integer_datetimes", "on".to_string()),
-        ("standard_conforming_strings", "on".to_string()),
-        ("is_superuser", "off".to_string()),
-        ("session_authorization", session.user().to_string()),
-    ] {
+    // The parameters the session STARTS with: the version the resource publishes, the ones
+    // this emulator holds one value of for every PostgreSQL surface it serves
+    // (`crate::pg_session_parameters`, the same reading `current_setting` answers from), and
+    // the user this session was admitted as.
+    let parameters = [(
+        crate::pg_session_parameters::SERVER_VERSION_PARAMETER,
+        session.server_version().to_string(),
+    )]
+    .into_iter()
+    .chain(
+        crate::pg_session_parameters::SESSION_PARAMETERS
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_string())),
+    )
+    .chain([("session_authorization", session.user().to_string())]);
+    for (name, value) in parameters {
         let mut body = Vec::new();
         put_cstring(&mut body, name);
         put_cstring(&mut body, &value);
