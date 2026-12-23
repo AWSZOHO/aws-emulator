@@ -3323,8 +3323,32 @@ pub async fn reconcile(
         // creating the one that replaces it, which is the type's own rule
         // ([`super::template::replacement_deletes_first`]) and decides how the whole
         // replacement is reported ([`Reporting`]) as well as what it does.
-        let deletes_first =
+        let deletes_first_by_type =
             replacing && super::template::replacement_deletes_first(&resource.resource_type);
+        // A replacement created under the very identifier the resource it supersedes holds is
+        // in that same position, for a reason of its own: that identifier is the ONE handle
+        // CloudFormation addresses the resource it manages by, so once the create has run it
+        // names the resource the stack RECORDS — there is no second resource left for a
+        // clean-up delete to be addressed to. Such a replacement is therefore announced before
+        // the create, like every other delete-before-create one, and the physical resource the
+        // stack stops recording is RELEASED rather than deleted: it is left in the parent it
+        // was created in, orphaned outside the stack
+        // ([`replacement_cleanup::replacement_keeps_the_identifier`]).
+        //
+        // Asked only of a record that really STANDS FOR a physical resource
+        // ([`StoredResource::materialised`]: one whose create produced nothing has none to
+        // dispose of) and only for a type whose identity is not its owning service's to assign —
+        // such a replacement is answered a fresh identifier by the create, the one the record
+        // carries until then having been carried forward from the resource it replaces — and
+        // never of a type whose own rule already deletes first: there the delete is made before
+        // anything is created, so it is addressed to the resource the stack still has.
+        let released = !deletes_first_by_type
+            && superseded.as_ref().is_some_and(|replaced| {
+                replaced.materialised
+                    && !super::template::identity_is_service_assigned(&resource.resource_type)
+                    && replacement_cleanup::replacement_keeps_the_identifier(replaced, &resource)
+            });
+        let deletes_first = deletes_first_by_type || released;
         let reporting = Reporting::of(replacing, deletes_first, stack.express);
         // The deployment is CREATING this resource: the stack records it as one it created
         // once this is through, whether the create reaches an owning service or not, so the
@@ -3380,17 +3404,33 @@ pub async fn reconcile(
         // service refuses. CloudFormation deletes such a resource whatever its
         // `UpdateReplacePolicy` says, `Retain` included: there is no window in which both
         // exist, so the old physical resource cannot be kept while the new one is created
-        // ([`super::template::replacement_deletes_first`]).
+        // ([`super::template::replacement_deletes_first`]). A replacement created under the
+        // identifier the resource it supersedes holds is taken down here for the same reason —
+        // once the create has run that identifier names the resource the stack records, so
+        // there is no clean-up delete to address to the resource it superseded — and nothing is
+        // asked of the owning service for it: the physical resource is RELEASED, left in the
+        // parent it was created in ([`released`] above).
         //
         // Every other replacement is CREATE-before-delete, and the resource it replaced is
         // taken down in the update's cleanup phase instead, after the replacement is in force
         // ([`Policies::Replaced`]).
         let delete_first = superseded.filter(|_| deletes_first);
         if let Some(mut replaced) = delete_first {
-            match Box::pin(take_down_replaced_resource(
+            // The attribute that governs the old physical resource is the one the template being
+            // DEPLOYED declares for the logical resource
+            // ([`replacement_policies_as_declared`]), which is what the disposal of a RELEASED
+            // resource — one nothing is asked of the owning service about — is reported under.
+            if released {
+                replacement_policies_as_declared(
+                    ::std::slice::from_mut(&mut replaced),
+                    ::std::slice::from_ref(&resource),
+                );
+            }
+            match Box::pin(replacement_cleanup::take_down_replaced_resource(
                 ctx,
                 region,
                 &mut replaced,
+                released,
                 &mut outcome,
             ))
             .await
@@ -4710,79 +4750,6 @@ fn depends_on_a_failure(
     needed_by(dependencies, logical_id)
         .iter()
         .any(|needed| failed.iter().any(|(id, _)| id == needed))
-}
-
-/// Take down the physical resource a REPLACEMENT supersedes, BEFORE the replacement is
-/// created, and report that removal on the resource's own transitions.
-///
-/// For a type whose owning service cannot hold two of the resource at once — a subnet has
-/// exactly one route-table association — a replacement is delete-before-create
-/// ([`super::template::replacement_deletes_first`]): the old resource is deleted first, so the
-/// create that follows is one that service admits and there is never a moment in which both
-/// exist. The deletion is reported as the pair every other removal is reported with — the
-/// `DELETE_IN_PROGRESS` naming the identifier being removed, then `DELETE_COMPLETE` — each
-/// carrying the sentence CloudFormation words for THIS removal: why the resource is being
-/// deleted at all ([`super::RESOURCE_REPLACEMENT_DELETES_FIRST`]) and then which instance was
-/// deleted ([`super::resource_delete_complete`]). That is the order, and the account, a client
-/// reading the stack's events sees it in.
-///
-/// `Err` is the owning service's own refusal of the removal, worded as a handler's failure:
-/// nothing was taken down, so the replacement cannot be created and the caller fails the
-/// resource with it.
-async fn take_down_replaced_resource(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    replaced: &mut StoredResource,
-    outcome: &mut Materialised,
-) -> Result<(), String> {
-    outcome.transitions.push(
-        ResourceTransition::starting(replaced, super::resource_status::DELETE_IN_PROGRESS)
-            .because(super::RESOURCE_REPLACEMENT_DELETES_FIRST),
-    );
-    let owner = owner_for(&replaced.resource_type);
-    let taken_down = match owner {
-        // A record that stands for no resource in the owning service has nothing to take down
-        // ([`records_a_resource`], the one rule every teardown judges a record by): a
-        // replacement whose own create was REFUSED leaves exactly such a record behind, and the
-        // revert that replaces it in turn asks that service for nothing — the removal is
-        // already in the state the delete asks for.
-        Some(_) if !records_a_resource(replaced) => Ok(()),
-        // Boxed for the reason every other provider call of this walk is boxed.
-        Some(provisioner) => Box::pin(super::service_role::on_resource(
-            super::service_role::target_of(replaced),
-            provisioner.delete(ctx, region, replaced, None),
-        ))
-        .await,
-        // Nothing exists in any owning service for this type, so there is nothing to take
-        // down: the stack's own record IS the resource, and the record it is being replaced by
-        // is the one the stack now keeps.
-        None => Ok(()),
-    };
-    match taken_down {
-        Ok(()) => {
-            // The old physical resource is gone, so the record the stack held for it no longer
-            // stands for anything an owning service holds.
-            replaced.materialised = false;
-            outcome.transitions.push(ResourceTransition::finished(
-                replaced,
-                super::resource_status::DELETE_COMPLETE,
-                Some(super::resource_delete_complete(
-                    &replaced.physical_resource_id,
-                )),
-            ));
-            Ok(())
-        }
-        Err(refusal) => {
-            let reason =
-                handler_failure_reason(owner, &refusal, &replaced.physical_resource_id);
-            outcome.transitions.push(ResourceTransition::finished(
-                replaced,
-                super::resource_status::DELETE_FAILED,
-                Some(reason.clone()),
-            ));
-            Err(reason)
-        }
-    }
 }
 
 /// Whether a teardown reads each resource's own `DeletionPolicy`
