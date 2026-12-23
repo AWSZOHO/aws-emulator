@@ -536,6 +536,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         let (groups, role_claims) = overrides.group_claims(groups, role_claims);
 
         let issued_at = unix_seconds(now);
+        // A generation that joins no lineage ESTABLISHES a session; one that
+        // continues the lineage its refresh token names joins the session that
+        // sign-in already established, and establishes none.
+        let establishes_session = lineage.is_none();
         let origin_jti = lineage.unwrap_or_else(new_uuid);
 
         // Every expiry is derived from the app client's configured validity, which
@@ -688,6 +692,15 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         let access_token =
             signed_jws(&access_claims, signing_keys.for_use(SigningKeyUse::AccessToken))?;
         let id_token = signed_jws(&id_claims, signing_keys.for_use(SigningKeyUse::IdToken))?;
+
+        // The pool's cap on how many active token sessions one user may hold is
+        // applied where a session is ESTABLISHED, before the tokens that are it
+        // are stored: the user's least recently used sessions are evicted until
+        // this one leaves them within the cap
+        // ([`Self::evict_token_sessions_past_cap`]).
+        if establishes_session {
+            self.evict_token_sessions_past_cap(user_pool_id, &sub, now);
+        }
 
         let minted = 2 + usize::from(refresh_token.is_some());
         self.issued_tokens

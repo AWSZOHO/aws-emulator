@@ -147,31 +147,10 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// nothing a later caller sees.
     #[must_use]
     pub fn user_sessions(&self, pool: &UserPool, user: &User, now: SystemTime) -> Vec<UserSession> {
-        // One entry per sign-in lineage, folded from every token of it this
-        // service still holds: the earliest token of the lineage dates the
-        // sign-in and the latest dates the last activity on it.
-        let mut token_sessions: BTreeMap<String, UserSession> = BTreeMap::new();
-        for record in self.issued_tokens.values() {
-            let of_this_user = record.user_pool_id == pool.id
-                && record.sub == user.sub
-                && record.kind != TokenKind::ClientCredentials;
-            if !of_this_user || record.revoked || record.expires_at <= now {
-                continue;
-            }
-            let session = token_sessions
-                .entry(record.origin.clone())
-                .or_insert_with(|| UserSession {
-                    session_id: session_id(TOKEN_SESSION_ID_PREFIX, &record.origin),
-                    session_type: TOKEN_SESSION_TYPE.to_string(),
-                    client_id: Some(record.client_id.clone()),
-                    created_at: record.issued_at,
-                    last_active_at: record.issued_at,
-                });
-            session.created_at = session.created_at.min(record.issued_at);
-            session.last_active_at = session.last_active_at.max(record.issued_at);
-        }
-
-        let mut sessions: Vec<UserSession> = token_sessions.into_values().collect();
+        let mut sessions: Vec<UserSession> = self
+            .token_sessions_by_lineage(&pool.id, &user.sub, now)
+            .into_values()
+            .collect();
 
         // The browser sessions the pool's hosted pages established for this same
         // user, each identified by the stored user its own name resolves to.
@@ -194,6 +173,115 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
 
         sessions.sort_by_key(UserSession::listing_key);
         sessions
+    }
+
+    /// The ACTIVE token sessions of the user `sub` in the pool `user_pool_id` as
+    /// of `now`, keyed by the sign-in lineage each one IS
+    /// ([`TokenRecord::origin`]).
+    ///
+    /// One entry per lineage, folded from every token of it this service still
+    /// holds: the earliest token of the lineage dates the sign-in and the latest
+    /// dates the last activity on it, so a refresh moves the session's last
+    /// activity. A lineage with no token left — every one of them revoked by a
+    /// sign-out, a revocation or the session cap, or taken by the clock — is no
+    /// longer an active session, and one whose refresh token is still live is.
+    /// A machine-to-machine token is issued to an app client rather than to a
+    /// user, so it is no session of one.
+    ///
+    /// Both the listing of a user's sessions and the cap that bounds how many of
+    /// them a user may hold read the sessions from here, so neither can count a
+    /// session the other does not.
+    ///
+    /// A PURE read: nothing is swept, revoked or expired here.
+    #[must_use]
+    pub(super) fn token_sessions_by_lineage(
+        &self,
+        user_pool_id: &str,
+        sub: &str,
+        now: SystemTime,
+    ) -> BTreeMap<String, UserSession> {
+        let mut token_sessions: BTreeMap<String, UserSession> = BTreeMap::new();
+        for record in self.issued_tokens.values() {
+            let of_this_user = record.user_pool_id == user_pool_id
+                && record.sub == sub
+                && record.kind != TokenKind::ClientCredentials;
+            if !of_this_user || record.revoked || record.expires_at <= now {
+                continue;
+            }
+            let session = token_sessions
+                .entry(record.origin.clone())
+                .or_insert_with(|| UserSession {
+                    session_id: session_id(TOKEN_SESSION_ID_PREFIX, &record.origin),
+                    session_type: TOKEN_SESSION_TYPE.to_string(),
+                    client_id: Some(record.client_id.clone()),
+                    created_at: record.issued_at,
+                    last_active_at: record.issued_at,
+                });
+            session.created_at = session.created_at.min(record.issued_at);
+            session.last_active_at = session.last_active_at.max(record.issued_at);
+        }
+        token_sessions
+    }
+
+    /// Bring the user `sub` of the pool `user_pool_id` within that pool's cap on
+    /// active token sessions, leaving room for the session the authentication
+    /// running now is about to establish.
+    ///
+    /// "When a user reaches this limit, the next successful authentication
+    /// automatically evicts that user's least recently used token session before
+    /// it creates the new session. Lowering this value doesn't evict existing
+    /// sessions on its own; the user is brought back within the limit on their
+    /// next sign-in" (`UserPoolTokenSessionConfigType.MaxPerUser` in this
+    /// service's model): so this runs at each sign-in that establishes a session,
+    /// evicts as many of the least recently used sessions as it takes to leave
+    /// the user holding the cap once the new one joins them, and evicting a
+    /// session revokes the tokens that ARE it — the refresh token of that sign-in
+    /// included, so a refresh of an evicted session is refused like any other
+    /// revoked token.
+    ///
+    /// The sessions a pool tracks are what the cap bounds, so a pool whose
+    /// server-side session tracking is off evicts nothing: with tracking
+    /// `DISABLED` its session configuration is "retained but dormant"
+    /// (`SetUserPoolSessionConfiguration.UserSessionTracking`).
+    pub(super) fn evict_token_sessions_past_cap(
+        &mut self,
+        user_pool_id: &str,
+        sub: &str,
+        now: SystemTime,
+    ) {
+        let Some(pool) = self.pool(user_pool_id) else {
+            return;
+        };
+        if !pool.tracks_user_sessions() {
+            return;
+        }
+        let cap = usize::try_from(pool.session_configuration().max_sessions_per_user)
+            .unwrap_or_default();
+        // Room for the session this authentication establishes next: the user may
+        // hold the cap once it joins the ones kept here.
+        let keep = cap.saturating_sub(1);
+
+        let sessions = self.token_sessions_by_lineage(user_pool_id, sub, now);
+        if sessions.len() <= keep {
+            return;
+        }
+        // Least recently used first, the lineage breaking a tie: two sessions last
+        // active at the same instant still take a total order, so which one is
+        // evicted does not depend on the order the records happen to be stored in.
+        let mut least_recently_used: Vec<(SystemTime, String)> = sessions
+            .into_iter()
+            .map(|(origin, session)| (session.last_active_at, origin))
+            .collect();
+        least_recently_used.sort();
+        let evicted = least_recently_used.len().saturating_sub(keep);
+        let lineages: Vec<String> = least_recently_used
+            .into_iter()
+            .take(evicted)
+            .map(|(_last_active_at, origin)| origin)
+            .collect();
+        for origin in lineages {
+            self.revoke_token_lineage(user_pool_id, &origin);
+        }
     }
 
     /// The id of the session the access token `access_token` belongs to, or
