@@ -28,7 +28,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     CloudWatchLog, DocumentInfo, ErrorInformation, IntegratedRepository, ReportDestination,
-    SourceCodeRepository, ThreatModelJob,
+    SourceCodeRepository, ThreatModelJob, ThreatModelJobSummary,
 };
 
 use super::{
@@ -262,6 +262,28 @@ impl ThreatModelJobRecord {
             steps: Vec::new(),
             execution_context: Vec::new(),
             document_locations: Vec::new(),
+        }
+    }
+
+    /// This threat model job projected onto the [`ThreatModelJobSummary`] shape a listing of
+    /// a threat model's jobs carries: the seven members that shape declares
+    /// (`smithy_query(query="shape",shape="ThreatModelJobSummary")`), every one of them read
+    /// off the stored record.
+    ///
+    /// A summary is the SAME record [`Self::modelled`] projects, narrowed to the members the
+    /// summary shape declares, so a listing and a batch read of one job can never disagree
+    /// about its id, the threat model it runs, the space that holds it, its title, its status
+    /// or its timestamps.
+    pub fn summary(&self) -> ThreatModelJobSummary {
+        let modelled = self.modelled();
+        ThreatModelJobSummary {
+            threat_model_job_id: self.threat_model_job_id.clone(),
+            threat_model_id: self.threat_model_id.clone(),
+            agent_space_id: modelled.agent_space_id,
+            title: modelled.title,
+            status: modelled.status,
+            created_at: modelled.created_at,
+            updated_at: modelled.updated_at,
         }
     }
 }

@@ -726,6 +726,11 @@ const REQUIREMENT_PAGE_TOKEN_PREFIX: &str = "srq-v1:";
 /// carries its own prefix.
 const THREAT_MODEL_PAGE_TOKEN_PREFIX: &str = "tm-v1:";
 
+/// The same, for `ListThreatModelJobs`: its cursor names the `threatModelJobId` the next
+/// page resumes at, within the threat model of the agent space the request names, so it is
+/// its own key space and carries its own prefix.
+const THREAT_MODEL_JOB_PAGE_TOKEN_PREFIX: &str = "tj-v1:";
+
 /// What separates the parent a scoped cursor was minted for from the record it resumes at
 /// (see [`encode_scoped_cursor`]): the ASCII unit separator, which no identifier of this
 /// service carries.
@@ -2867,6 +2872,34 @@ impl ComAmazonawsSecurityagentSecurityagentState {
             .filter(|job| job.agent_space_id == agent_space_id)
     }
 
+    /// Every threat model job the threat model `threat_model_id` of the agent space
+    /// `agent_space_id` holds, in `threatModelJobId` order, starting at the one
+    /// `resume_from` names rather than at the threat model's first when a page resumes.
+    ///
+    /// A job is reachable only through the threat model it is an execution of, inside the
+    /// space that holds that model, so a job of another threat model — or of another space
+    /// — is not in this walk even though every job lives in the one store. The order is the
+    /// store's own key order, one stable order, which is what lets a cursor resume where the
+    /// previous page ended, exactly as [`Self::threat_models_from`] walks a space's threat
+    /// models; a resume point past every job of the threat model yields nothing.
+    pub fn threat_model_jobs_from<'a>(
+        &'a self,
+        agent_space_id: &'a str,
+        threat_model_id: &'a str,
+        resume_from: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a ThreatModelJobRecord> {
+        let start = match resume_from {
+            Some(threat_model_job_id) => ::std::ops::Bound::Included(threat_model_job_id),
+            None => ::std::ops::Bound::Unbounded,
+        };
+        self.threat_model_jobs
+            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
+            .map(|(_, job)| job)
+            .filter(move |job| {
+                job.agent_space_id == agent_space_id && job.threat_model_id == threat_model_id
+            })
+    }
+
     /// Mint the `threatId` of a new threat; see [`Self::mint_threat_model_id`] for why the
     /// draw and the form are these, and [`THREAT_ID_PREFIX`] for the class prefix that
     /// tells a threat's id from the id of the job that holds it.
@@ -3361,6 +3394,40 @@ pub fn encode_threat_model_page_token(agent_space_id: &str, threat_model_id: &st
 /// AGENT SPACE.
 pub fn decode_threat_model_page_token(token: &str, agent_space_id: &str) -> Option<String> {
     decode_scoped_cursor(THREAT_MODEL_PAGE_TOKEN_PREFIX, token, agent_space_id)
+}
+
+/// Encode the `threatModelJobId` a `ListThreatModelJobs` page resumes at as an opaque
+/// `nextToken`, scoped to BOTH the agent space and the threat model whose jobs that walk
+/// holds.
+///
+/// A listing of jobs is a listing of one threat model OF one agent space, so the pair is
+/// what the cursor is a resume point inside: the space is the scope
+/// [`encode_scoped_cursor`] carries, and the threat model is carried in front of the job id
+/// under the same separator, which splits only at its first occurrence.
+pub fn encode_threat_model_job_page_token(
+    agent_space_id: &str,
+    threat_model_id: &str,
+    threat_model_job_id: &str,
+) -> String {
+    encode_scoped_cursor(
+        THREAT_MODEL_JOB_PAGE_TOKEN_PREFIX,
+        agent_space_id,
+        &format!("{threat_model_id}{CURSOR_SCOPE_SEPARATOR}{threat_model_job_id}"),
+    )
+}
+
+/// The `threatModelJobId` a `ListThreatModelJobs` `nextToken` resumes at inside the threat
+/// model `threat_model_id` of `agent_space_id`, or `None` when the token is not one this
+/// listing minted FOR THAT PAIR.
+pub fn decode_threat_model_job_page_token(
+    token: &str,
+    agent_space_id: &str,
+    threat_model_id: &str,
+) -> Option<String> {
+    let body = decode_scoped_cursor(THREAT_MODEL_JOB_PAGE_TOKEN_PREFIX, token, agent_space_id)?;
+    let (minted_for, threat_model_job_id) = body.split_once(CURSOR_SCOPE_SEPARATOR)?;
+    (minted_for == threat_model_id && !threat_model_job_id.is_empty())
+        .then(|| threat_model_job_id.to_string())
 }
 
 /// The region this request was signed for, from its SigV4 credential scope;

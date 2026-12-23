@@ -20,14 +20,50 @@ pub struct ListThreatModelJobsInput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#ListThreatModelJobsOutput")]
+/// `ListThreatModelJobsOutput`, with its schema and serializer written out because its
+/// ELEMENT shape is: the derive's read path for the list member demands a
+/// `DeserializableStruct` on [`ThreatModelJobSummary`], which an output-only shape has no
+/// caller for (see `super::wire_shape`). The wire form of this shape is otherwise exactly
+/// the model's.
+///
+/// `threatModelJobSummaries` is a plain `Vec`, so a page ALWAYS carries the list, exactly as
+/// [`ListThreatModelsOutput`](super::ListThreatModelsOutput) does: a listing is a read of
+/// the store, and a threat model that holds no job is reported by an EMPTY array rather than
+/// by a missing member, so a caller iterates the page unconditionally. The final page
+/// carries no `nextToken`, which is what tells a paging client the walk is over.
 #[derive(Debug, Clone, Default)]
 pub struct ListThreatModelJobsOutput {
-    pub threat_model_job_summaries: Option<Vec<ThreatModelJobSummary>>,
+    pub threat_model_job_summaries: Vec<ThreatModelJobSummary>,
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#ThreatModelJobSummary")]
+sa_schema_and_codec!(
+    ListThreatModelJobsOutput,
+    LIST_THREAT_MODEL_JOBS_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#ListThreatModelJobsOutput",
+    "com.amazonaws.securityagent",
+    "ListThreatModelJobsOutput",
+    modelled: [
+        (
+            M_THREAT_MODEL_JOB_SUMMARIES,
+            threat_model_job_summaries,
+            "threatModelJobSummaries",
+            0,
+            req,
+            list_of_struct(ThreatModelJobSummary)
+        ),
+        (M_NEXT_TOKEN, next_token, "nextToken", 1, opt, string),
+    ],
+    recorded: [],
+);
+
+/// `ThreatModelJobSummary`, with its schema and serializer written out instead of derived:
+/// `createdAt` and `updatedAt` carry `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="ThreatModelJobSummary",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
+/// which the derive drops, so each one would go onto the wire as an epoch-second number
+/// where the model requires an RFC 3339 string. Same reason, same machinery as the other
+/// `date-time`-bearing shapes of this service — see `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct ThreatModelJobSummary {
     pub threat_model_job_id: String,
@@ -39,3 +75,27 @@ pub struct ThreatModelJobSummary {
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 
+sa_schema_and_codec!(
+    ThreatModelJobSummary,
+    THREAT_MODEL_JOB_SUMMARY_SCHEMA,
+    "com.amazonaws.securityagent#ThreatModelJobSummary",
+    "com.amazonaws.securityagent",
+    "ThreatModelJobSummary",
+    modelled: [
+        (
+            M_THREAT_MODEL_JOB_ID,
+            threat_model_job_id,
+            "threatModelJobId",
+            0,
+            req,
+            string
+        ),
+        (M_THREAT_MODEL_ID, threat_model_id, "threatModelId", 1, req, string),
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 2, opt, string),
+        (M_TITLE, title, "title", 3, opt, string),
+        (M_STATUS, status, "status", 4, opt, string),
+        (M_CREATED_AT, created_at, "createdAt", 5, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 6, opt, date_time),
+    ],
+    recorded: [],
+);
