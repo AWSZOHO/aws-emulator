@@ -283,17 +283,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // What the REQUEST has to carry to be read at all, before anything is resolved from
-        // it: `ProductCode` is `@required`, and the shape it targets admits the empty string
-        // (`@length` 0..255), so a request that named no product is refused as the constraint
-        // violation it is rather than treated as naming a product nobody published.
-        if let Some(clause) = crate::service::required_members::empty_required_member(
-            crate::service::required_members::PRODUCT_CODE_MEMBER,
-            &input.product_code,
-        ) {
-            return Err(MeterUsageError::validation(clause));
-        }
-
+        // Nothing about the request's own members is refused beyond what the model declares:
+        // `ProductCode` targets a shape whose `@length` floor is 0 and whose
+        // `^[-a-zA-Z0-9/=:_.@]*$` admits the empty string, so a request that named no product
+        // is read on through to the catalog, which answers for the code it named.
+        //
         // One quantity, in whichever of the two members spelled it. A request that
         // names both members cannot be read as one quantity at all, and the model
         // declares no error of this operation for a member combination that cannot

@@ -204,19 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // What the REQUEST has to carry to be read at all, before anything is resolved from
-        // it and before the caller is judged: `ProductCode` is `@required`, and the shape it
-        // targets admits the empty string (`@length` 0..255), so a request that named no
-        // product is refused as the constraint violation it is rather than treated as naming
-        // a product nobody published — the same refusal whatever credential signed it, as
-        // its sibling `MeterUsage` answers for the same member.
-        if let Some(clause) = crate::service::required_members::empty_required_member(
-            crate::service::required_members::PRODUCT_CODE_MEMBER,
-            &input.product_code,
-        ) {
-            return Err(RegisterUsageError::validation(clause));
-        }
-
+        // Nothing about the request's own members is refused here beyond what the model
+        // declares: `ProductCode` targets a shape whose `@length` floor is 0 and whose
+        // `^[-a-zA-Z0-9/=:_.@]*$` admits the empty string, so a request that named no product
+        // is carried into the judgements this operation documents — where the caller is
+        // metering from, and then what the seller's catalog holds for the code it named.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RegisterUsageErrorModeled::InternalServiceErrorException(
                 InternalServiceErrorException {

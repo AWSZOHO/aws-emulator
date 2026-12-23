@@ -33,11 +33,14 @@
 //!   (`imageIds.1.member.imageTag` is the `imageTag` of an identifier the request listed).
 //!
 //! One member carries a rule the model does not: an image TAG is admitted from the
-//! character set an ECR tag is composed of, and a tag outside it is refused as that
-//! expression rather than as the `@length` the model declares
+//! character set an ECR tag is composed of, and a tag the model's `@length` ADMITS that is
+//! built from any other character is refused as that expression
 //! ([`an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression`]), with the whole
 //! admitted set still stored and read back
-//! ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]).
+//! ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]). A tag the model's own
+//! `@length` refuses — the empty one — is not that rule's to state: it keeps the modelled
+//! clause, at the whole path the validating walk built to the member
+//! ([`an_empty_image_tag_is_stated_as_the_modelled_length_floor_at_the_walk_s_path`]).
 //!
 //! The `@pattern` half of that template carries a rule of its own, pinned over every
 //! pattern-constrained value class this model declares
@@ -104,6 +107,10 @@ const IMAGE_TAG_EXPRESSION: &str = "[a-zA-Z0-9-_.]+";
 /// The modelled ceiling on an image tag (`smithy_query(query="shape", shape="ImageTag")`),
 /// which is the rule a tag the grammar ADMITS can still break.
 const IMAGE_TAG_MAX: usize = 300;
+
+/// The modelled FLOOR on an image tag, from the same `@length(1..300)`: the one bound an
+/// empty tag breaks, and so the constraint such a tag is stated as.
+const IMAGE_TAG_MIN: usize = 1;
 
 /// A well-formed upload id, which `CompleteLayerUpload` needs before its `layerDigests` are
 /// read (`smithy_query(query="shape", shape="UploadId")`).
@@ -259,14 +266,15 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
         ),
         (
             // `ImageIdentifier$imageTag` is a member of a STRUCTURE inside a list. An empty
-            // tag is outside the character set the service admits a tag from, so the
-            // service's own validation refuses it — at the tag parameter, in its words.
+            // tag is under the `@length` floor the model declares for `ImageTag`, so that
+            // constraint states it, at the path the validating walk built for the member of
+            // the element it was carried in.
             "an empty image tag inside a list element",
             "BatchDeleteImage",
             json!({"repositoryName": "probe", "imageIds": [{"imageTag": ""}]}),
             clause(
-                "imageTag",
-                &format!("must satisfy regular expression '{IMAGE_TAG_EXPRESSION}'"),
+                "imageIds.1.member.imageTag",
+                &format!("Member must have length greater than or equal to {IMAGE_TAG_MIN}"),
             ),
         ),
         (
@@ -743,13 +751,13 @@ async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s
 
 #[tokio::test]
 async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
-    // The ways a tag falls outside the character set an ECR tag is composed of: a character
-    // no run admits (punctuation, a path separator, a reference separator), whitespace, a
-    // non-ASCII letter, and the empty tag the expression's `+` cannot match — each one
-    // carried by every operation of this API that is handed a tag, since the rule is the
-    // tag's and not the operation's.
+    // The ways a tag the model's `@length` admits falls outside the character set an ECR tag
+    // is composed of: a character no run admits (punctuation, a path separator, a reference
+    // separator), whitespace, and a non-ASCII letter — each one carried by every operation of
+    // this API that is handed a tag, since the rule is the tag's and not the operation's. The
+    // EMPTY tag is not among them: no character of it is outside the set, it is the modelled
+    // length floor it breaks, and the test below states it as that.
     let outside = [
-        ("the empty tag", String::new()),
         ("a space between words", "two words".to_string()),
         ("a reference separator", "repo:tag".to_string()),
         ("a path separator", "team/app".to_string()),
@@ -812,6 +820,72 @@ async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
                 "case {label:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn an_empty_image_tag_is_stated_as_the_modelled_length_floor_at_the_walk_s_path() {
+    // A tag with no characters at all breaks the `@length(1..300)` the model declares for
+    // `ImageTag` and no rule of the service's own, so the clause is the MODELLED one, at the
+    // whole path the validating walk built to the member — which differs per carrier, and is
+    // what the rows below differ along: a member of a single identifier, the same member
+    // inside the first and a later element of an identifier LIST, and the top-level member a
+    // push applies. The requirement is built from the floor the model declares, not copied
+    // from a recording.
+    let floor = format!("Member must have length greater than or equal to {IMAGE_TAG_MIN}");
+    // (case, the operation, the request, the path the clause must name)
+    let carriers: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "the identifier of a single-image write",
+            "SetImageStatus",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "PREMIUM",
+                "imageId": {"imageTag": ""},
+                "status": "ACTIVE",
+            }),
+            "imageId.imageTag",
+        ),
+        (
+            "an identifier list entry",
+            "DescribeImages",
+            json!({"repositoryName": "team/app", "imageIds": [{"imageTag": ""}]}),
+            "imageIds.1.member.imageTag",
+        ),
+        (
+            "the second identifier of a list",
+            "BatchDeleteImage",
+            json!({
+                "repositoryName": "team/app",
+                "imageIds": [{"imageTag": "well-formed"}, {"imageTag": ""}],
+            }),
+            "imageIds.2.member.imageTag",
+        ),
+        (
+            "the tag a push applies",
+            "PutImage",
+            json!({
+                "repositoryName": "team/app",
+                "imageManifest": image_manifest("empty-tag", 1, &[]),
+                "imageTag": "",
+            }),
+            "imageTag",
+        ),
+    ];
+
+    for (case, operation, body, path) in carriers {
+        let actual = refusal_message(operation, body, case).await;
+        let expected = clause(path, &floor);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        // The service's own tag grammar is what states a tag the model ADMITS, so it may not
+        // speak for one the model refuses.
+        assert!(
+            !actual.contains(IMAGE_TAG_EXPRESSION),
+            "case {case:?}: expected no tag-grammar expression, got {actual:?}"
+        );
     }
 }
 

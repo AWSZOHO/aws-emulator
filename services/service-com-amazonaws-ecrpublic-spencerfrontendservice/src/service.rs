@@ -201,8 +201,8 @@ fn own_clause(violation: &Violation) -> Option<String> {
 ///
 /// TWO validators answer a bad request, and each has its own vocabulary:
 ///
-/// * the service's OWN parameter validation ([`own_requirement`]) — the repository name,
-///   the registry id or alias, the image tag — which states the PARAMETER it validates
+/// * the service's OWN parameter validation ([`own_requirement`]) — the repository name, the
+///   registry id or alias — which states the PARAMETER it validates
 ///   (the singular name, even when the value arrived as an entry of a list) and its own
 ///   sentence, in which `must …` carries no leading `Member`. It is stated in preference
 ///   to the modelled constraint a value also broke, because it is the check that refused
@@ -378,10 +378,9 @@ fn published_path(path: &str) -> &str {
 /// that collection carries ([`ELEMENT_PARAMETERS`]).
 ///
 /// The service's own validation is of a VALUE, not of a position: a repository name is
-/// validated as a repository name whether the request carried one or a list of them, and an
-/// image tag whether it arrived on a push, on an identifier or on an identifier inside a
-/// list. So the parameter it states is the value's own, and the walk's path to it is not
-/// part of the sentence. (A path whose value the service validates ITSELF nowhere falls
+/// validated as a repository name whether the request carried one or a list of them. So the
+/// parameter it states is the value's own, and the walk's path to it is not part of the
+/// sentence. (A path whose value the service validates ITSELF nowhere falls
 /// through to the modelled clause, which keeps the walk's whole path.)
 fn validated_parameter(path: &str) -> &str {
     if let Some(collection) = ::service_common::validation::list_of_element(path) {
@@ -428,10 +427,13 @@ const REGISTRY_PARAMETER: &str = "registryId";
 /// Each sentence is that validator's, not the framework's: `must …` with no leading `Member`,
 /// and the article the validator itself writes. What each validator checks is its own too —
 /// the repository naming rules are the length FLOOR and the grammar (a name past the ceiling
-/// is refused by the modelled constraint, which states that one), the registry parameter's
-/// are both bounds of an id-or-alias and the shape of an account id, and an image tag's is
-/// the character set a tag is composed of (`crate::state::image_tag`, the one home of that
-/// rule and of the handlers that apply it).
+/// is refused by the modelled constraint, which states that one), and the registry parameter's
+/// are both bounds of an id-or-alias and the shape of an account id.
+///
+/// The image TAG is not one of them HERE: the character set a tag is composed of
+/// (`crate::state::image_tag`) is a rule about a tag the model ADMITS, checked where the tag is
+/// used, so a tag this walk refused broke a MODELLED constraint and keeps that constraint's
+/// clause, at the whole path the walk built to the member.
 fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
     match &violation.kind {
         ViolationKind::MinLength(min) if REPOSITORY_NAME_PARAMETERS.contains(&parameter) => {
@@ -448,9 +450,6 @@ fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
                 "must satisfy regular expression '{}'",
                 as_stated(pattern)
             ))
-        }
-        _ if parameter == crate::state::image_tag::IMAGE_TAG_PARAMETER => {
-            crate::state::image_tag::stated_grammar_requirement(violation.value.as_deref())
         }
         _ => None,
     }

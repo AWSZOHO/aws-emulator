@@ -70,8 +70,9 @@
 //!   two records in the ledger because the agreement is part of its de-duplication key.
 //!   A `ProductCode` submitted EMPTY names no product, so it is not a second identifier: such a
 //!   request is on the license style like one that left the member out.
-//! * A request that names neither identifies no product at all: it named nothing for the
-//!   member that names one, and is refused as that unnamed member.
+//! * A request that names neither identifies no product at all: it is on the code style with
+//!   the `""` the member defaults to, which no seller published, so the catalog refuses it
+//!   with `InvalidProductCodeException` like any other code it does not hold.
 //!
 //! A license is the agreement the usage is billed under, so it is part of the ledger's
 //! de-duplication key: one buyer holding two licenses for one product meters under each
@@ -331,15 +332,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let named_product = if license_named {
             None
         } else {
-            if let Some(clause) = crate::service::required_members::member_naming_nothing(
-                crate::service::required_members::PRODUCT_CODE_MEMBER,
-                input.product_code.as_deref(),
-            ) {
-                return Err(BatchMeterUsageError::validation(clause));
-            }
             // Whether the catalog holds the code, and the sentence a code it does not hold
             // is refused with, are the service's one decision
             // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`]).
+            // A batch that named NO code is on the code style with the `""` the member
+            // defaults to, which names no published product: the catalog answers it, because
+            // the member's modelled constraints (`@length` floor 0, `^[-a-zA-Z0-9/=:_.@]*$`)
+            // admit that value and nothing about it is a constraint violation.
             state
                 .published_product(&named_product_code)
                 .map_err(BatchMeterUsageErrorModeled::InvalidProductCodeException)?;
