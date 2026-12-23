@@ -1012,8 +1012,8 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // service's ([`provisioning::secretsmanager_secret`],
     // [`provisioning::secretsmanager_resource_policy`] and
     // [`provisioning::secretsmanager_rotation_schedule`]); the ROTATION SCHEDULE's own provider
-    // words the ATTEMPT-counting shape, which is recorded per provider
-    // ([`SDK_PROVIDER_SHAPES`]).
+    // and the SECRET's own provider each word the ATTEMPT-counting shape, which is recorded per
+    // provider ([`SDK_PROVIDER_SHAPES`]).
     (
         SECRETSMANAGER_SIGNING_NAME,
         "SecretsManager",
@@ -2610,9 +2610,9 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     // makes (`DescribeSecret`) is NOT here, although the same provider makes it: the SECRET's own
     // provider calls that operation too, and a row is keyed by the operation alone, so a row for
     // it would word this provider's shape for that one as well — it stays at its service's own
-    // shape until the two providers can be told apart. The SECRET's own provider and the resource
-    // policy's are not here either: the only recorded reason of each carries the bare envelope
-    // their service's entry words.
+    // shape until the two providers can be told apart. The RESOURCE POLICY's provider is not here:
+    // the only recorded reason of it carries the bare envelope, which is the reason that service's
+    // own entry was read from.
     (
         SECRETSMANAGER_SIGNING_NAME,
         "RotateSecret",
@@ -2621,6 +2621,55 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     (
         SECRETSMANAGER_SIGNING_NAME,
         "CancelRotateSecret",
+        SdkDiagnostic::Attempts,
+    ),
+    // The SECRET's own provider ([`provisioning::secretsmanager_secret`]) words the
+    // ATTEMPT-counting shape as well, where that service's entry above carries the bare envelope
+    // its resource-policy provider words. Read from the recorded `ResourceStatusReason` of a
+    // stack whose replacement `CreateSecret` asked for a name an active secret already held (in
+    // the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__secretsmanager.cfn-secretsmanager-secret-name-collision-on-replacement-\
+    // rejected-and-rolled-back`, whose reason reads `Resource handler returned message: "<the
+    // service's sentence> (Service: SecretsManager, Status Code: 400, Request ID: …) (SDK Attempt
+    // Count: …)" (RequestToken: …, HandlerErrorCode: AlreadyExists)`). The rows beside the create
+    // are the same provider's other calls — the in-place update, the delete, the de-replication
+    // that delete makes first, the password generation a declaration asking for a generated value
+    // needs, and the two tag writes an in-place update reconciles the tag set through — which
+    // word the shape that provider words; a recording of one of them is what would correct them.
+    // Its `DescribeSecret` is not among them, for the reason the rotation schedule's rows record.
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "CreateSecret",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "UpdateSecret",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "DeleteSecret",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "RemoveRegionsFromReplication",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "GetRandomPassword",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "TagResource",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "UntagResource",
         SdkDiagnostic::Attempts,
     ),
     // Amazon RDS has NO row here: its DB instance's and its two parameter-group types'
@@ -3285,7 +3334,23 @@ pub(super) const HANDLER_ERROR_CLASSES: &[(&str, &[&str])] = &[
     ),
     (
         HANDLER_ERROR_ALREADY_EXISTS,
-        &["AlreadyExists", "AlreadyOwnedBy", "Duplicate"],
+        &[
+            "AlreadyExists",
+            "AlreadyOwnedBy",
+            "Duplicate",
+            // A service that states the collision WITHOUT the word "Already": an identifier the
+            // account already holds is `ResourceExistsException` for AWS Secrets Manager, AWS
+            // Transfer Family and Amazon QuickSight alike
+            // (`smithy_query(query="shape",shape="ResourceExistsException")` on each of those
+            // models documents it "A resource with the ID you requested already exists."), and
+            // what a client branches on is the class rather than the spelling — so that code is
+            // the already-exists class however the service worded it. The fragment is the whole
+            // of `ResourceExists` rather than `Exists` alone, because a code saying a resource
+            // does NOT exist carries that word too (Amazon CloudFront's
+            // `NoSuchFunctionExists`, Amazon WorkDocs' `EntityNotExistsException`) and belongs
+            // to the not-found class below.
+            "ResourceExists",
+        ],
     ),
     ("NotFound", &["NotFound", "NoSuch", "DoesNotExist"]),
     (

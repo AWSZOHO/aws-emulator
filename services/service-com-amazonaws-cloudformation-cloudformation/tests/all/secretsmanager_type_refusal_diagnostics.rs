@@ -112,6 +112,10 @@ const NOT_FOUND: &str = "NotFound";
 /// The class a refusal of the REQUEST the declaration asked for falls in.
 const INVALID_REQUEST: &str = "InvalidRequest";
 
+/// The class a refusal saying the resource is ALREADY THERE falls in — the one a client reads
+/// as the rename/retry signal.
+const ALREADY_EXISTS: &str = "AlreadyExists";
+
 const ROWS: &[Row] = &[
     Row {
         // The secret ITSELF, declared under a name the service already holds: a refusal of
@@ -124,13 +128,13 @@ const ROWS: &[Row] = &[
         declared: Declared::Secret,
         expected_code: "ResourceExistsException",
         expected_status: 400,
-        // Which class this provider reports a name collision under is the provider's, and no
-        // recording this suite can read states it, so the row pins the DIAGNOSTIC and holds
-        // the class only to the model's own value set.
-        expected_class: None,
-        // No recorded reason of this provider carries an attempt count, so it is held to the
-        // bare envelope its service's own entry words.
-        expected_attempts: None,
+        // A name the owning service already holds is the ALREADY-EXISTS class however that
+        // service spells the code: `ResourceExistsException` says the resource is there, and
+        // what a client branches on is the class.
+        expected_class: Some(ALREADY_EXISTS),
+        // This provider's SDK counts its attempts, as the recorded reason of a stack whose
+        // replacement create collided with a secret the account already held carries.
+        expected_attempts: Some(SINGLE_ATTEMPT),
     },
     Row {
         // The ROTATION of a secret that service does not hold: a refusal of `RotateSecret`,

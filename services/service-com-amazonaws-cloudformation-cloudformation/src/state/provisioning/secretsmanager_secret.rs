@@ -53,7 +53,7 @@
 //! forms, or one half of that pair, describes no single value and is refused rather than
 //! deployed with whichever this module happened to prefer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -75,6 +75,27 @@ const DESCRIBE_SECRET: &str = "DescribeSecret";
 /// `DeleteSecret`'s member asking for the secret to be removed with no recovery window,
 /// which is what this type's removal states (see [`delete`]).
 const FORCE_DELETE_WITHOUT_RECOVERY: &str = "ForceDeleteWithoutRecovery";
+
+/// The two calls that write the TAG SET of a secret that already exists, and the member each
+/// takes beside the secret's id: `TagResource` MERGES the `Tags` list it is given onto the
+/// secret, and `UntagResource` takes the keys its `TagKeys` list names off
+/// (`smithy_query(query="operation",operation="TagResource,UntagResource")`). They are what
+/// reconciles the set, because no call that CHANGES a secret carries a tag at all
+/// ([`retag`]).
+const TAG_RESOURCE: &str = "TagResource";
+/// See [`TAG_RESOURCE`].
+const UNTAG_RESOURCE: &str = "UntagResource";
+/// See [`TAG_RESOURCE`].
+const TAG_KEYS: &str = "TagKeys";
+
+/// The property declaring the secret's tags, which is also the member `CreateSecret` and
+/// `TagResource` take a tag list under and the one `DescribeSecret` reports the set in.
+const TAGS: &str = "Tags";
+
+/// The member each call above addresses the secret by — the id `DescribeSecret`, `TagResource`
+/// and `UntagResource` alike take, which for a resource of this type is the ARN its create
+/// answered with.
+const SECRET_ID: &str = "SecretId";
 
 /// The code a refusal of this module's own carries for a declaration that describes no
 /// resource this emulator can create: the same one the catalogue's arms use.
@@ -150,7 +171,7 @@ const SECRET_PROPERTIES: &[&str] = &[
     NAME,
     REPLICA_REGIONS,
     SECRET_STRING,
-    "Tags",
+    TAGS,
 ];
 
 /// The properties that reach `CreateSecret` under their own names, each being that call's
@@ -215,7 +236,7 @@ pub(super) async fn create(
     // secret-to-stack reverse lookup a client holding only a secret id reads.
     let tags = storable_tags(&resource.properties, propagated);
     if !tags.is_empty() {
-        request.insert("Tags".to_string(), key_value_tag_list(&tags));
+        request.insert(TAGS.to_string(), key_value_tag_list(&tags));
     }
     let answered = call_secretsmanager(ctx, region, "CreateSecret", &Value::Object(request)).await?;
     let arn = answered
@@ -296,10 +317,16 @@ pub(super) async fn removal(
 /// version under consumers already holding the old one — rotating a value no declaration
 /// changed.
 ///
+/// The TAGS are not this call's: `UpdateSecret` carries no tag at all, and the set a secret
+/// that already exists is to end up with is reconciled through that service's own
+/// `TagResource`/`UntagResource` after this one ([`retag`]) — so a deployment that changes only
+/// the declared `Tags` asks nothing of this call and the secret keeps its ARN, its name, its
+/// current version and its value.
+///
 /// `Ok(None)` is a change that call cannot make, so the deployment reports it as not applied
-/// rather than as a success that dropped it: a changed `Tags` set, which `UpdateSecret` does
-/// not carry, and a changed `ReplicaRegions` list, which is `ReplicateSecretToRegions` and
-/// `RemoveRegionsFromReplication` rather than a member of the update.
+/// rather than as a success that dropped it: a changed `ReplicaRegions` list, which is
+/// `ReplicateSecretToRegions` and `RemoveRegionsFromReplication` rather than a member of the
+/// update.
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -310,9 +337,7 @@ pub(super) async fn update(
     // Refused whatever else changed: a declaration stating both value forms describes no
     // single value, so it is no more deployable as an update than as a create.
     let declared_form = value_form(declared)?;
-    if declared.get("Tags") != resource.properties.get("Tags")
-        || declared.get(REPLICA_REGIONS) != resource.properties.get(REPLICA_REGIONS)
-    {
+    if declared.get(REPLICA_REGIONS) != resource.properties.get(REPLICA_REGIONS) {
         return Ok(None);
     }
     let mut request = Map::new();
@@ -340,6 +365,65 @@ pub(super) async fn update(
     // The secret keeps its ARN across an update, so the handle the stack publishes — and
     // every attribute read off it — is unchanged.
     Ok(Some(Created::default()))
+}
+
+/// Bring the secret's tag set back into step with the one CloudFormation gives it, through
+/// that service's own `TagResource` and `UntagResource`.
+///
+/// `CreateSecret`'s own `Tags` list applies to the secret that call creates and to no secret
+/// that already exists — and a secret the stack ADOPTED was created by no call of this
+/// service's at all — while `UpdateSecret` carries no tag whatsoever, so this is where the set
+/// a secret is to end up carrying is reconciled. `Tags` is an updatable property of the type,
+/// and a deployment can also state the STACK's tags differently with no declaration changing at
+/// all, so the reconciliation runs whether or not the declaration moved.
+///
+/// What is reconciled is the set CLOUDFORMATION is the source of, from CloudFormation's own
+/// record of it: the keys the declaration and the stack state are PUT, and the keys
+/// CloudFormation gave the secret before this deployment and no longer states are taken off
+/// (`applied_before`, which [`super::tag_keys_applied_before`] computes). Every OTHER key on the
+/// secret was written through that service's own `TagResource` on its id, by whoever wrote it,
+/// and `TagResource` MERGES the list it is given — "adds tags to a secret", leaving the keys it
+/// does not name alone — so an in-place update leaves those exactly where they are.
+///
+/// The set the secret HOLDS is not read back first: the two calls already say what the secret is
+/// to end up carrying, so a read would add nothing to the reconciliation — and it would put an
+/// extra `DescribeSecret` on the secret's own resource policy for every deployment of every
+/// stack that owns one, which is a call such a policy may deny. Writing the stated set each time
+/// settles the secret on the same set a reconciliation that had read it would, because
+/// `TagResource` is a merge of exactly those keys and values.
+pub(super) async fn retag(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &BTreeSet<String>,
+) -> Result<(), Refusal> {
+    let secret_id = resource.physical_resource_id.clone();
+    let wanted = storable_tags(declared, propagated);
+    // A key CloudFormation gave the secret and no longer states is taken off first, so a
+    // declaration stating fewer tags than it did leaves exactly the stated ones; the reserved
+    // namespace travels on this path ([`storable_tags`]), so the three records CloudFormation
+    // keeps about the resource are reconciled with the rest rather than being left out of it.
+    let removed: Vec<Value> = applied_before
+        .iter()
+        .filter(|key| !wanted.iter().any(|(stated, _)| stated == *key))
+        .map(|key| Value::String(key.clone()))
+        .collect();
+    if !removed.is_empty() {
+        let request = serde_json::json!({
+            SECRET_ID: secret_id,
+            TAG_KEYS: Value::Array(removed),
+        });
+        call_secretsmanager(ctx, region, UNTAG_RESOURCE, &request).await?;
+    }
+    if !wanted.is_empty() {
+        let mut request = Map::new();
+        request.insert(SECRET_ID.to_string(), Value::String(secret_id));
+        request.insert(TAGS.to_string(), key_value_tag_list(&wanted));
+        call_secretsmanager(ctx, region, TAG_RESOURCE, &Value::Object(request)).await?;
+    }
+    Ok(())
 }
 
 /// Delete the secret a stack created, addressed by the ARN it is known by.

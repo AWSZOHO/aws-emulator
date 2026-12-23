@@ -1931,7 +1931,7 @@ impl Owner {
                 Box::pin(nested_stack::retag(ctx, region, resource, declared, propagated))
                     .await
             }
-            // The tags of a secret and of a state machine that already exist are reconciled by
+            // The tags of a state machine that already exists are reconciled by
             // no arm here yet ([`Provisioner::retag`]'s own default), so nothing is asked about
             // them.
             // A rotation schedule is not taggable at all, so nothing is asked about its tags.
@@ -1941,7 +1941,24 @@ impl Owner {
             Self::EcrPullThroughCacheRule => Ok(()),
             // A resource policy is not taggable either, so nothing is asked about its tags.
             Self::SecretsManagerResourcePolicy => Ok(()),
-            Self::SecretsManagerSecret | Self::StepFunctionsStateMachine => Ok(()),
+            // The tags of a SECRET that already exists ARE reconciled: `CreateSecret`'s own
+            // `Tags` list applies to the secret that call creates and to no secret that already
+            // exists, and `UpdateSecret` carries no tag at all — so the set a secret is to end up
+            // carrying is reconciled through that service's own `TagResource` and
+            // `UntagResource`, against the id it is addressed by
+            // ([`secretsmanager_secret::retag`]).
+            Self::SecretsManagerSecret => {
+                secretsmanager_secret::retag(
+                    ctx,
+                    region,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                )
+                .await
+            }
+            Self::StepFunctionsStateMachine => Ok(()),
             // An attachment is not taggable at all: no call that writes a secret's value carries
             // a tag, so nothing is asked about its tags.
             Self::SecretsManagerSecretTargetAttachment => Ok(()),

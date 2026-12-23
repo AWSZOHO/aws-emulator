@@ -521,7 +521,8 @@ fn the_holding_stack_is_reportable(resource_type: &str) -> bool {
 ///
 /// A row is read off the OWNING CREATE's modelled errors: the class a refusal falls in is
 /// decided by its error CODE ([`super::provisioning::handler_error_code`], whose already-exists
-/// class is the codes reading `AlreadyExists`, `AlreadyOwnedBy` or `Duplicate`), so a create
+/// class is the codes reading `AlreadyExists`, `AlreadyOwnedBy`, `Duplicate` or
+/// `ResourceExists`), so a create
 /// that models none of them can never answer that class however it words the collision.
 ///
 /// The four NAMED Amazon GameLift Servers game-hosting types are rows: none of
