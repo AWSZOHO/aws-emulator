@@ -3875,6 +3875,18 @@ pub const MAX_EXPORT_JOBS: usize = 1_000;
 pub struct ExportJob {
     /// The `JobId` this job was minted with ([`ExportJobStore::mint_job_id`]).
     pub job_id: String,
+    /// Where the job sits in this store's CREATION order: the ordinal the store assigns it
+    /// when it is recorded ([`ExportJobStore::insert`]), which never repeats and never
+    /// decreases, whatever is created, completed or dropped afterwards.
+    ///
+    /// It is the key the sequence `DescribeRecommendationExportJobs` reports is ordered by,
+    /// and therefore the boundary a page of that walk is resumed by: an ordinal places every
+    /// job of the sequence whether or not the store still holds the job the previous page
+    /// ended with, so a token that walk minted stays resumable once the reporting window has
+    /// closed on that job ([`ordered_boundary_page`]). A job's own id cannot do that — the
+    /// ids are opaque and unordered, so a dropped job's place could not be recovered from
+    /// one.
+    pub sequence: u64,
     /// The Region whose endpoint created it. Compute Optimizer is regional, so both the
     /// one-job-in-progress limit and what a reader reports are per Region.
     pub region: String,
@@ -3986,6 +3998,11 @@ pub struct ExportJobStore {
     jobs: Vec<ExportJob>,
     /// How many ids this store has minted, which is what makes the next one unique.
     minted: u64,
+    /// How many jobs this store has RECORDED, which is the ordinal it stamps the next one
+    /// with ([`ExportJob::sequence`]). Counted separately from the ids minted, so the
+    /// creation order a reader walks is the order jobs were stored in whatever else a
+    /// request did with an id it minted.
+    recorded: u64,
     /// A per-store seed, so two stores created in one process mint disjoint id sequences.
     seed: u128,
 }
@@ -3995,6 +4012,7 @@ impl Default for ExportJobStore {
         Self {
             jobs: Vec::new(),
             minted: 0,
+            recorded: 0,
             seed: ::std::time::SystemTime::now()
                 .duration_since(::std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_nanos()),
@@ -4019,9 +4037,20 @@ impl ExportJobStore {
         self.jobs.len() < MAX_EXPORT_JOBS
     }
 
-    /// Record a created job. Newest last, so [`Self::iter_in_order`] stays creation-ordered.
-    pub fn insert(&mut self, job: ExportJob) {
-        self.jobs.push(job);
+    /// Record a created job, stamped with the next creation ordinal, and answer the record as
+    /// stored. Newest last, so [`Self::iter_in_order`] stays creation-ordered and the ordinal
+    /// it carries orders the jobs exactly as that iteration does.
+    ///
+    /// The ordinal is assigned HERE because only the store can keep it unique and increasing:
+    /// whatever `sequence` the caller's record carried is replaced.
+    pub fn insert(&mut self, job: ExportJob) -> ExportJob {
+        self.recorded = self.recorded.saturating_add(1);
+        let stored = ExportJob {
+            sequence: self.recorded,
+            ..job
+        };
+        self.jobs.push(stored.clone());
+        stored
     }
 
     /// Every stored job, oldest first.

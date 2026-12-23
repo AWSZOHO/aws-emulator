@@ -228,22 +228,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let selected_jobs = crate::state::selected_identifiers(Some(&job_ids));
         let selection_fingerprint =
             crate::state::fingerprint(&(Self::NAME, &selected_jobs, &filters, &region));
-        // WHERE a resumed walk starts: the JOB the token names — the last job the previous page
-        // reported — and not a position in the selected sequence. What this request selects is
-        // RE-DERIVED on every call, from the clock as much as from the store: a job's `JobStatus`
-        // is owed by the clock rather than stored ([`crate::state::ExportJob::status_at`]), and
-        // the seven-day window a job is reported in closes by the clock too, so both the members
-        // of the selection and their positions in it move between two pages of one walk with no
-        // call in between. A position would then name a different job — skipping one the walk
-        // never reported, or reporting one twice — and a selection that has shrunk would refuse
-        // the caller's own token. Naming the job itself is how this service's other readers over
-        // a sequence re-derived per call resume theirs
-        // ([`crate::state::decode_resource_page_token`]).
-        let resume_at = match input.next_token.as_deref() {
+        // WHERE a resumed walk starts: the PLACE IN CREATION ORDER the token names — the place of
+        // the last job the previous page reported ([`crate::state::ExportJob::sequence`]) — and
+        // not a position in the selected sequence. What this request selects is RE-DERIVED on
+        // every call, from the clock as much as from the store: a job's `JobStatus` is owed by the
+        // clock rather than stored ([`crate::state::ExportJob::status_at`]), and the seven-day
+        // window a job is reported in closes by the clock too, so both the members of the
+        // selection and their positions in it move between two pages of one walk with no call in
+        // between. A position would then name a different job — skipping one the walk never
+        // reported, or reporting one twice — and a selection that has shrunk would refuse the
+        // caller's own token. A creation ordinal places every job of the sequence whether or not
+        // the store still holds the job the previous page ended with, which is what resuming a
+        // sequence re-derived per call by a boundary already reported needs
+        // ([`crate::state::ordered_boundary_page`]).
+        let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => {
-                match crate::state::decode_resource_page_token(&selection_fingerprint, token) {
-                    Some(job_id) => Some(job_id),
+                match crate::state::decode_resource_page_token(&selection_fingerprint, token)
+                    .as_deref()
+                    .and_then(creation_place)
+                {
+                    Some(place) => Some(place),
                     None => {
                         return Err(invalid_parameter(
                             crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
@@ -315,58 +320,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Where in that sequence a resumed walk picks up: the place the job a `nextToken` named
-        // holds in it. The sequence is this Region's jobs in CREATION order, which no later call
-        // reorders, so the job a page ended with still places the boundary once that job has left
-        // the SELECTION — its status moved on, or the filters no longer admit it — and everything
-        // up to and including it was reported already. A token naming a job this Region reports
-        // no longer at all, because the seven-day window has closed on it, names no boundary of
-        // THIS result set, so it is refused rather than answered with a page that steps over the
-        // jobs between.
-        let resume_after = match resume_at {
-            None => None,
-            Some(job_id) => {
-                let Some(place) = reportable.iter().position(|job| job.job_id == job_id) else {
-                    return Err(invalid_parameter(
-                        crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-                    ));
-                };
-                Some((place, job_id))
-            }
-        };
-
         // The jobs the request selects: those it named, that satisfy every filter. A member
         // the request omits selects nothing away. Each carries the BOUNDARY a page of this walk
-        // resumes by: where the job sits in the reportable sequence, which orders the walk, and
-        // the job's own id, which is what a token names.
-        let selected: Vec<((usize, String), RecommendationExportJob)> = reportable
+        // resumes by: the job's place in the creation order this service records its jobs in,
+        // which is also the order this sequence is reported in. Nothing has to be LOCATED for a
+        // resumed walk, which is what makes its token resumable: the ordinal the token carries
+        // places the boundary by itself.
+        let selected: Vec<(u64, RecommendationExportJob)> = reportable
             .iter()
-            .enumerate()
-            .filter(|(_, job)| {
+            .filter(|job| {
                 selected_jobs
                     .as_ref()
                     .is_none_or(|selected| selected.contains(&job.job_id))
             })
-            .filter(|(_, job)| crate::state::export_job_matches_filters(job, &filters, now))
-            .map(|(place, job)| ((place, job.job_id.clone()), job.to_wire(now)))
+            .filter(|job| crate::state::export_job_matches_filters(job, &filters, now))
+            .map(|job| (job.sequence, job.to_wire(now)))
             .collect();
         drop(guard);
 
-        // One page of the selected sequence, resuming strictly AFTER the job the token named —
+        // One page of the selected sequence, resuming strictly AFTER the place the token named —
         // the tail every reader of this service that resumes by a boundary it has already
         // reported shares ([`crate::state::ordered_boundary_page`]). A next token is handed out
-        // only when the sequence continues past this page and names the last job the page
-        // reported, so the page after it starts at the next job this request selects, whatever
-        // the clock has moved in between: no job is reported twice, none the walk had not reached
-        // is stepped over, and a selection whose remainder has emptied ends the walk rather than
-        // refusing the token it minted.
+        // only when the sequence continues past this page and names the place of the last job the
+        // page reported, so the page after it starts at the next job this request selects,
+        // whatever the clock has moved in between: no job is reported twice, none the walk had
+        // not reached is stepped over, and a selection whose remainder has emptied — or whose
+        // boundary job the reporting window has closed on — ends the walk with the jobs that
+        // follow that place rather than refusing the token this walk minted.
         let (page, next_token) = crate::state::ordered_boundary_page(
             selected,
             resume_after.as_ref(),
             page_size,
-            |(boundary, _)| boundary,
-            |(_, job_id)| {
-                crate::state::encode_resource_page_token(&selection_fingerprint, job_id)
+            |(place, _): &(u64, RecommendationExportJob)| place,
+            |place: &u64| {
+                crate::state::encode_resource_page_token(
+                    &selection_fingerprint,
+                    &creation_place_payload(*place),
+                )
             },
         );
 
@@ -388,4 +378,25 @@ fn invalid_parameter(message: String) -> DescribeRecommendationExportJobsError {
         },
     )
     .into()
+}
+
+/// A place in this service's export-job creation order as the payload a page token carries it
+/// as ([`crate::state::ExportJob::sequence`]): its decimal spelling, which is the one spelling
+/// this walk ever hands out.
+fn creation_place_payload(place: u64) -> String {
+    place.to_string()
+}
+
+/// The place in the creation order a token payload names, or `None` for a payload no walk of
+/// this reader minted.
+///
+/// A token this walk issued carries EXACTLY the payload [`creation_place_payload`] renders for
+/// the place it names, so a payload that merely parses as one — an ordinal written with a
+/// leading `+`, leading zeros or surrounding space — names no place of this walk, exactly as a
+/// re-encoded token names none ([`crate::state::canonical_token`]).
+fn creation_place(payload: &str) -> Option<u64> {
+    payload
+        .parse::<u64>()
+        .ok()
+        .filter(|place| creation_place_payload(*place) == payload)
 }

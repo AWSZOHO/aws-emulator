@@ -1158,6 +1158,10 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         let rows = self.export_rows(plan);
         let job = ExportJob {
             job_id: plan.job_id.clone(),
+            // Stamped by the store when the record is inserted below, which is the only place
+            // that can keep the creation order unique and increasing
+            // ([`super::ExportJobStore::insert`]).
+            sequence: 0,
             region: plan.region.clone(),
             resource_type: plan.resource_type.clone(),
             bucket: plan.bucket.clone(),
@@ -1170,8 +1174,7 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             }),
             failure_reason: None,
         };
-        self.export_jobs.insert(job.clone());
-        job
+        self.export_jobs.insert(job)
     }
 
     /// The recommendation rows one export file holds: those of the job's resource type that
