@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#ListExtensionVersionsInput")]
+// `skip_validation` names every member this request NAMES. `versionSelector`, `maxResults`
+// and `nextToken` are judged by the operation itself, for the reason given on
+// `CreateProfileInput`. `identifier` is judged by the CATALOG, for the reason given on
+// `GetExtensionInput`: the same label addresses the same published, immutable resource in
+// both, so the two catalog reads cannot answer one identifier two ways.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#ListExtensionVersionsInput",
+    skip_validation = ["identifier", "versionSelector", "maxResults", "nextToken"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListExtensionVersionsInput {
     pub identifier: String,

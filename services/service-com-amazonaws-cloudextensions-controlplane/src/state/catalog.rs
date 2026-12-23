@@ -78,6 +78,52 @@ impl Extension {
             .find(|release| release.version == version)
     }
 
+    /// The releases this extension published, NEWEST FIRST — the order a version listing
+    /// reports them in — limited to the ones `selector` admits when a request carried one,
+    /// and starting at the release `start` names (inclusive) when a page resumes there.
+    ///
+    /// Ordered by the version each release spells rather than by the order the records are
+    /// held in, so `1.10.1` is reported ahead of `1.2.0`; a release whose text the version
+    /// crate cannot read sorts below every readable one, so the order is total.
+    ///
+    /// A page resumes at the newest release no newer than `start`, which is the descending
+    /// counterpart of resuming an ascending walk at a key: a position whose release the
+    /// catalog no longer published would still resume at the next one rather than at the
+    /// top. Text that is no selector at all admits no release, the same reading
+    /// [`Self::highest_matching`] gives it.
+    pub fn releases_from(
+        &self,
+        selector: Option<&str>,
+        start: Option<&str>,
+    ) -> Vec<&ExtensionVersion> {
+        let prefix = match selector {
+            Some(selector) => match selector_prefix(selector) {
+                Some(prefix) => Some(prefix),
+                None => return Vec::new(),
+            },
+            None => None,
+        };
+        let resume_at = start.map(semantic_version);
+        let mut releases: Vec<&ExtensionVersion> = self
+            .versions
+            .iter()
+            .filter(|release| {
+                prefix.is_none_or(|prefix| {
+                    semantic_version(&release.version)
+                        .is_some_and(|version| prefix.admits(&version))
+                })
+            })
+            .filter(|release| match &resume_at {
+                None => true,
+                Some(at) => semantic_version(&release.version).as_ref() <= at.as_ref(),
+            })
+            .collect();
+        releases.sort_by_key(|release| {
+            ::std::cmp::Reverse(semantic_version(&release.version))
+        });
+        releases
+    }
+
     /// The highest release the selector `selector` admits, or `None` when no release
     /// matches it.
     ///

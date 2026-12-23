@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListExtensionVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListExtensionVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListExtensionVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages over the releases ONE extension of the SEEDED catalog published (the store builds
+//! it when it is created), newest release first, limited to the releases a version selector
+//! admits when the request carried one. Nothing about a page is independent of that store:
+//! every member of every item is read out of a catalog record, the page size is the server's
+//! own, and a `nextToken` names a position in the release sequence this store holds for this
+//! extension.
+//!
+//! "Newest first" is the order the VERSIONS spell, not the order the records are held in, so
+//! `1.10.1` is reported ahead of `1.2.0` ([`crate::state::Extension::releases_from`]).
+//!
+//! The one member not held in a record is an item's `documentationLink`: it is an address
+//! the caller FETCHES, so it is rooted at the endpoint this request reached
+//! ([`crate::state::announced_documentation_base`]) rather than at a host this emulator
+//! does not serve, and only the PATH beneath it is the release's own.
 //!
 //! ## Shape of an operation
 //!
@@ -93,11 +99,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `ListExtensionVersionsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#ListExtensionVersions")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#ListExtensionVersions",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListExtensionVersionsErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -151,18 +164,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListExtensionVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListExtensionVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // The catalog is one published set of releases for the whole partition (the
+        // `Extension` resource is annotated `noRegion`), so nothing here depends on the
+        // region this request is signed for.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListExtensionVersions"))
+        // The three members this request names beside the label are this service's own to
+        // judge: see `GetProfile` for why the refusal is the modelled `ValidationException`
+        // and not the centralized walk's. The `identifier` label is judged by the CATALOG
+        // below instead — it addresses a release out of a published, immutable set, so an
+        // identifier that set does not hold names no extension whatever its spelling, which
+        // is the reading `GetExtension` gives the same label.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::VERSION_SELECTOR_FILTER.violation_in(input.version_selector.as_deref()),
+            crate::state::MAX_RESULTS.violation_in(input.max_results),
+            crate::state::NEXT_TOKEN.violation_in(input.next_token.as_deref()),
+        ]) {
+            return Err(ListExtensionVersionsErrorModeled::ValidationException(refusal).into());
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListExtensionVersionsErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+        // The base an item's `documentationLink` is rooted at: read off the request before
+        // the store is locked, so no address is composed while the store is held.
+        let announced_base = crate::state::announced_documentation_base(ctx);
+
+        // The page size is the server's own decision, never the request's.
+        let page_size = crate::state::page_size(input.max_results);
+        let store = state.lock();
+        let key = store.page_token_key();
+        // The extension first: an identifier the catalog does not hold publishes no releases
+        // to list.
+        let Some(extension) = store.extension(&input.identifier) else {
+            return Err(ListExtensionVersionsErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::EXTENSION_RESOURCE_TYPE,
+                    &input.identifier,
+                ),
+            )
+            .into());
+        };
+        // A page token names a position in ONE sequence, and the releases of one extension
+        // under one selector are that sequence.
+        let scope = crate::state::extension_versions_scope(
+            &extension.id,
+            input.version_selector.as_deref(),
+        );
+
+        // Where a page resumes is server state, so a `nextToken` is resolved against the
+        // key this store issued it under and the sequence it was issued over: a token this
+        // store did not issue for THIS listing names no position in it and is refused
+        // rather than walked from.
+        let start = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::token_position(&key, &scope, token) {
+                Some(position) => Some(position),
+                None => {
+                    return Err(ListExtensionVersionsErrorModeled::ValidationException(
+                        crate::state::invalid_next_token(),
+                    )
+                    .into())
+                }
+            },
+        };
+
+        // The releases this page walks: newest first, only the ones the selector admits,
+        // resumed where the token says. Reserve no more than they can actually yield — the
+        // page size is already clamped by the server, so nothing here is sized by a number
+        // the request carried.
+        let releases =
+            extension.releases_from(input.version_selector.as_deref(), start.as_deref());
+        let mut items = Vec::with_capacity(page_size.min(releases.len()));
+        let mut next_token = None;
+        for release in releases {
+            // The first release that does not fit becomes the next page's start, and only
+            // then is a `nextToken` emitted — the last page carries none.
+            if items.len() == page_size {
+                next_token = Some(crate::state::next_token(&key, &scope, &release.version));
+                break;
+            }
+            // The same record `GetExtension` and `ListExtensions` report a release from, so
+            // no two readers of one release can disagree about it.
+            items.push(release.summary(extension, &announced_base));
+        }
+
+        Ok(ListExtensionVersionsOutput { items, next_token })
     }
 }

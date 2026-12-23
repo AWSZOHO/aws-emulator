@@ -348,6 +348,13 @@ pub const VERSION_SELECTOR: FieldRule = FieldRule::new(
 pub const EXTENSION_VERSION: FieldRule =
     FieldRule::new("extensionVersion", None, Some(SEMANTIC_VERSION_PATTERN));
 
+/// The `versionSelector` a version listing filters its releases with
+/// (`SemanticVersionSelector`, which declares no `@length`). The same production
+/// [`VERSION_SELECTOR`] holds an entry's policy to, stated at the member path THIS request
+/// names it at.
+pub const VERSION_SELECTOR_FILTER: FieldRule =
+    FieldRule::new("versionSelector", None, Some(VERSION_SELECTOR_PATTERN));
+
 /// The `nextToken` a listing resumes from (`NextToken`, len 1..1024), whose value a refusal
 /// withholds: a token is opaque, so echoing it tells the caller nothing it does not hold.
 pub const NEXT_TOKEN: FieldRule = FieldRule::new(

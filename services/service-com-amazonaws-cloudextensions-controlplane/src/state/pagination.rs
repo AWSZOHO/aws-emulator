@@ -32,6 +32,20 @@ pub fn extensions_scope() -> String {
     "extensions".to_string()
 }
 
+/// The sequence a `ListExtensionVersions` page walks: the releases of ONE extension, under
+/// the version selector the request carried (none of it for a request that carried no
+/// selector).
+///
+/// The extension's id as the CATALOG spells it, so a token issued for one extension's
+/// releases names no position in another's, and the selector as the request wrote it, so a
+/// token issued over a filtered listing names no position in an unfiltered one.
+pub fn extension_versions_scope(extension_id: &str, selector: Option<&str>) -> String {
+    format!(
+        "extension-versions{CURSOR_SEPARATOR}{extension_id}{CURSOR_SEPARATOR}{}",
+        selector.unwrap_or_default()
+    )
+}
+
 /// The sequence a `ListProfiles` page walks: the profiles of ONE region, under the `name`
 /// filter the request carried (none of it for a request that carried no filter).
 pub fn profiles_scope(region: &str, name_filter: Option<&str>) -> String {
