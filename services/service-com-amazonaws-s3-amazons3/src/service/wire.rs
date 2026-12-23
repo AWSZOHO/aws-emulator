@@ -2404,21 +2404,22 @@ fn binds_a_response_header_override(input_schema: &Schema) -> bool {
     })
 }
 
-/// The `encoding-type` text `parts` carried, or `None` for a listing that carried none and
-/// for one that carried it with no value, which asks for no encoding
-/// ([`crate::state::withholds_empty_listing_value`]).
+/// The `encoding-type` text `parts` carried, or `None` for a listing that carried none.
 ///
 /// What a listing ECHOES in its `<EncodingType>`: S3 reads the value as a MODE NAME, so it
 /// serves a listing that spells it in another case ([`MODE_QUERY_VALUES`] is the fold the
 /// codec is given) and reports it back as the REQUEST spelled it — recorded behavior. The
 /// bound member carries the model's spelling, which is what decides whether the key-name
 /// elements are encoded; this is the text that says what was asked for.
+///
+/// A parameter STATED with no value names no encoding method, so the whole listing is refused
+/// ([`crate::state::INVALID_ENCODING_METHOD_MESSAGE`]) and no answer of this is ever echoed:
+/// the value reaches the codec like any other, which is what makes that refusal the boundary's.
 pub(crate) fn encoding_type_as_sent(parts: &::http::request::Parts) -> Option<String> {
     super::sigv4::query_parameter(
         parts.uri.query().unwrap_or_default(),
         crate::state::ENCODING_TYPE_PARAMETER,
     )
-    .filter(|value| !value.is_empty())
 }
 
 /// The `response-expires` text `parts` carried, or `None` for a read that carried none and
@@ -2490,8 +2491,8 @@ type WithholdsValue = fn(&str) -> bool;
 /// `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and the value as sent,
 /// which only a handler can answer, where the codec can only report a parse failure in a
 /// sentence about Rust types; the PART NUMBER a read addresses a part by, refused in that same
-/// envelope and against the published range ([`rejected_part_number`]); a narrowing parameter
-/// stated with NO value, which states nothing at all
+/// envelope and against the published range ([`rejected_part_number`]); the `delimiter` a
+/// listing rolls its keys up at stated with NO value, which rolls nothing up
 /// ([`crate::state::withholds_empty_listing_value`]); and a response override
 /// S3 ECHOES as the text it arrived as, which the codec would refuse the whole read for.
 ///
@@ -2500,7 +2501,7 @@ type WithholdsValue = fn(&str) -> bool;
 /// query ([`rejected_max_buckets`], [`rejected_max_keys`], [`rejected_integer_argument`],
 /// [`response_expires_as_sent`]).
 /// Each rule is still enforced, in that one place.
-const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 10] = [
+const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 9] = [
     (
         crate::state::MAX_BUCKETS_ARGUMENT,
         crate::state::withholds_max_buckets,
@@ -2531,10 +2532,6 @@ const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 10] = [
     ),
     (
         crate::state::DELIMITER_PARAMETER,
-        crate::state::withholds_empty_listing_value,
-    ),
-    (
-        crate::state::ENCODING_TYPE_PARAMETER,
         crate::state::withholds_empty_listing_value,
     ),
     (

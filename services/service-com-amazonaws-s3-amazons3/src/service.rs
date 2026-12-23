@@ -73,6 +73,9 @@ pub mod authorization;
 // cross-origin call — from the bucket's own cors configuration; see
 // `service/cors_preflight.rs`.
 pub mod cors_preflight;
+// The refusal a request earns for naming MORE THAN ONE sub-resource of the resource it
+// addressed, which names no single operation — see `service/conflicting_subresources.rs`.
+pub mod conflicting_subresources;
 // The refusal a request earns for the REGION its SigV4 credential scope names, when that is
 // not the Region of the bucket it addressed — see `service/credential_scope_region.rs`.
 pub mod credential_scope_region;
@@ -2367,6 +2370,14 @@ fn front_door<Eng: Send + Sync + 'static>(
         invalid_bucket_name::REFUSE_INVALID_BUCKET_NAME,
         Box::new(invalid_bucket_name::RefuseInvalidBucketName::new()),
     );
+    // And the refusal a request earns for naming MORE THAN ONE sub-resource of the resource it
+    // addressed, held here for the same reason and under a key of the same kind
+    // ([`conflicting_subresources`]): it stands in front of every operation of this service that
+    // binds a sub-resource, which no routing key can name.
+    table.add_operation(
+        conflicting_subresources::REFUSE_CONFLICTING_SUBRESOURCES,
+        Box::new(conflicting_subresources::RefuseConflictingSubresources::new()),
+    );
     // And the refusal a call on one MULTIPART UPLOAD earns for stating no object key at all,
     // held here for the same reason and under a key of the same kind
     // ([`upload_without_a_key`]): it stands in front of every operation of the multipart
@@ -3705,6 +3716,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // caller's session is asked.
         if let Some(refusal) = self.refuses_the_bucket_name(req) {
             return Some(refusal);
+        }
+        // A request whose QUERY names more than one sub-resource of the resource it addressed
+        // asks for two resources at once and names no single operation, so it is refused for
+        // those parameters rather than served as whichever of them the routing table matches
+        // first. After the bucket NAME, which is part of the address too, and before anything
+        // that reads the store: the conflict is a statement about the request alone. See
+        // [`conflicting_subresources`].
+        if conflicting_subresources::conflicting_subresources(wire::request_query(req.uri()))
+            .is_some()
+        {
+            if let Some(refusal) = self
+                .door
+                .get(conflicting_subresources::REFUSE_CONFLICTING_SUBRESOURCES)
+            {
+                return Some(refusal);
+            }
         }
         // A request signed for another REGION than the one whose endpoint serves the bucket it
         // addressed is refused for its authorization header, whichever operation its address

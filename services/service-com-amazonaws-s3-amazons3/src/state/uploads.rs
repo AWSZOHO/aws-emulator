@@ -282,6 +282,51 @@ fn url_safe_token(bytes: &[u8]) -> String {
     ::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
+/// The query parameter a listing of a bucket's uploads resumes WITHIN one key's uploads from:
+/// `upload-id-marker` (`smithy_query(query="operation",operation="ListMultipartUploads")`
+/// reports `UploadIdMarker: {httpQuery: "upload-id-marker"}`) — the field name S3's refusal of a
+/// marker that is no upload id reports as the argument it rejected.
+pub const UPLOAD_ID_MARKER_PARAMETER: &str = "upload-id-marker";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a listing whose
+/// `upload-id-marker` is no upload id at all.
+///
+/// Fixed text, naming the parameter and nothing of the request; the marker as the request
+/// spelled it travels beside it as the envelope's `<ArgumentValue>`.
+pub const INVALID_UPLOAD_ID_MARKER_MESSAGE: &str = "Invalid uploadId marker";
+
+/// Whether `marker` is no upload id at all, so a listing stating it resumes after nothing and is
+/// refused ([`INVALID_UPLOAD_ID_MARKER_MESSAGE`]) rather than served.
+///
+/// "Together with key-marker, specifies the multipart upload after which listing should begin"
+/// (`ListMultipartUploadsRequest$UploadIdMarker`): the marker is an UPLOAD ID — the value a
+/// previous page reported as its `NextUploadIdMarker`, which is one this store minted — so S3
+/// reads it as one, and text that no minting could have produced names no upload and is refused
+/// rather than compared against the ids the bucket holds. Recorded behavior.
+///
+/// What an upload id looks like is the one rendering this store writes them in
+/// ([`mint_upload_id`]): the URL-safe Base64, unpadded, of a digest — so an id is
+/// [`UPLOAD_ID_WIDTH`] characters of that alphabet, and a marker of another width or carrying a
+/// character outside it is no id of this store's. A marker stated with NO value states no
+/// position at all, exactly as [`unanchored_version_id_marker`] reads the version listing's
+/// markers, so it is no fault: such a request is served exactly as one that left the parameter
+/// out.
+///
+/// Asked only of a marker the listing APPLIES — one stated beside the `key-marker` that anchors
+/// it — because a parameter S3 ignores is not one it reads a value out of at all.
+pub fn names_no_upload_id(marker: &str) -> bool {
+    !marker.is_empty()
+        && (marker.chars().count() != UPLOAD_ID_WIDTH
+            || !marker
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'))
+}
+
+/// How many characters an upload id this store minted is written in: the unpadded URL-safe
+/// Base64 of the 32-byte digest [`mint_upload_id`] derives one from, which is four characters
+/// per three bytes — pinned against a minted id by this module's own test.
+const UPLOAD_ID_WIDTH: usize = 43;
+
 /// `bytes` rendered as a token of the ASCII ALPHANUMERICS alone, one character per byte.
 ///
 /// The alphabet a token written this way is drawn from is a property of the RENDERING rather
@@ -2714,6 +2759,84 @@ const VERSION_ID_LEAD_CHARS: [char; 20] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a marker is an upload id exactly when it is written the way this store's own mint
+    /// writes one — the width and alphabet [`mint_upload_id`] renders — so an id the store
+    /// minted is always one and text of another width or alphabet never is.
+    ///
+    /// The rows differ along what the rule generalises over: ids minted for different buckets,
+    /// keys and sequences (every one of which must be a marker a listing resumes from), and
+    /// text that departs from that rendering in width (shorter, longer), in alphabet (standard
+    /// Base64's `+` and `/`, Base64 padding, punctuation, a non-ASCII character) and in being no
+    /// token at all.
+    #[test]
+    fn only_a_token_of_the_minted_width_and_alphabet_names_an_upload_id() {
+        for (bucket, key, sequence) in [
+            ("reports", "q1.csv", 1u64),
+            ("reports", "q1.csv", 2),
+            ("archive", "nested/path/clip.wmv", 7),
+            ("archive", "", u64::MAX),
+        ] {
+            let minted = mint_upload_id(bucket, key, sequence);
+            assert_eq!(
+                minted.chars().count(),
+                UPLOAD_ID_WIDTH,
+                "case {bucket:?}/{key:?}/{sequence}: a minted id is {UPLOAD_ID_WIDTH} \
+                 characters, got {minted:?}"
+            );
+            assert!(
+                !names_no_upload_id(&minted),
+                "case {bucket:?}/{key:?}/{sequence}: the id {minted:?} this store minted must \
+                 be a marker a listing resumes from"
+            );
+        }
+
+        let padded = "a".repeat(UPLOAD_ID_WIDTH);
+        // (case, the marker, whether it names NO upload id)
+        let rows: [(&str, String, bool); 10] = [
+            ("the empty marker, which states no position", String::new(), false),
+            ("a token of the minted width", padded.clone(), false),
+            (
+                "a token of the minted width carrying both extra characters",
+                format!("{}-_", &padded[..UPLOAD_ID_WIDTH - 2]),
+            false,
+            ),
+            ("a word that is no id", "not-an-upload-id".to_string(), true),
+            (
+                "one character short of the width",
+                padded[..UPLOAD_ID_WIDTH - 1].to_string(),
+                true,
+            ),
+            ("one character past the width", "a".repeat(UPLOAD_ID_WIDTH + 1), true),
+            (
+                "standard Base64's plus",
+                format!("{}+", &padded[..UPLOAD_ID_WIDTH - 1]),
+                true,
+            ),
+            (
+                "standard Base64's slash",
+                format!("{}/", &padded[..UPLOAD_ID_WIDTH - 1]),
+                true,
+            ),
+            (
+                "Base64 padding, which the unpadded rendering never writes",
+                format!("{}=", &padded[..UPLOAD_ID_WIDTH - 1]),
+                true,
+            ),
+            (
+                "a character outside ASCII",
+                format!("{}é", &padded[..UPLOAD_ID_WIDTH - 1]),
+                true,
+            ),
+        ];
+        for (case, marker, expected) in rows {
+            let actual = names_no_upload_id(&marker);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({marker:?}): expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 
     /// RULE: a FULL_OBJECT multipart checksum composed from the parts' digests is the digest
     /// of the object those parts assemble — the same value a pass over every one of its bytes
