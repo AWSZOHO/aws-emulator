@@ -37,6 +37,11 @@
 //! it again admits one — the trusted and the untrusted cell of one api, which is what the
 //! recorded steps do.
 //!
+//! The third case puts both cells in ONE api instead of one per row: two gated routes of one
+//! auto-deployed stage, fronted by authorizers that differ in nothing but
+//! `AuthorizerCredentialsArn`, so each route's answer shows that the decision is made by the
+//! authorizer THAT ROUTE names — which is the shape the recorded steps drive.
+//!
 //! What this suite does NOT own: the identity-source precondition in front of the invocation
 //! (`http_api_request_authorizer.rs`), the two decision formats and the cache
 //! (`http_api_backend_dispatch.rs`, `http_api_request_authorizer_cache_keying.rs`), and the
@@ -427,11 +432,12 @@ async fn given_authorizer(
     emulator: &MultiServiceRouter,
     case: &str,
     api_id: &str,
+    name: &str,
     function_arn: &str,
     credentials: Option<&str>,
 ) -> (String, Value) {
     let mut request = json!({
-        "name": "credentials-role-gate",
+        "name": name,
         "authorizerType": "REQUEST",
         "authorizerUri": authorizer_uri(function_arn),
         "authorizerPayloadFormatVersion": "2.0",
@@ -463,6 +469,18 @@ async fn given_authorizer(
     (authorizer_id, created)
 }
 
+/// One gated route of an api built by [`given_api_with_gates`]: the key it is created under,
+/// the path it is reached at on the deployed stage, and what that route's OWN `REQUEST`
+/// authorizer names for `AuthorizerCredentialsArn`.
+///
+/// Every gate of one api gets its own authorizer, identical but for that member — which is what
+/// makes each gated route's answer turn on the credentials role of ITS authorizer alone.
+struct Gate<'a> {
+    route_key: &'a str,
+    path: &'a str,
+    credentials: Option<&'a str>,
+}
+
 /// The api of one row: one `AWS_PROXY` integration over the function, the row's authorizer, the
 /// gated route and its ungated sibling, the resource-based grant that admits the gateway's
 /// invocation of the ROUTE's function, and the auto-deploying `$default` stage.
@@ -475,6 +493,36 @@ async fn given_api(
     function_arn: &str,
     credentials: Option<&str>,
 ) -> (String, String, Value) {
+    let (api_id, host, mut authorizers) = given_api_with_gates(
+        emulator,
+        case,
+        function,
+        function_arn,
+        &[Gate {
+            route_key: GATED_ROUTE.0,
+            path: GATED_ROUTE.1,
+            credentials,
+        }],
+    )
+    .await;
+    let (_id, authorizer) = authorizers.remove(0);
+    (api_id, host, authorizer)
+}
+
+/// The api of one case: one `AWS_PROXY` integration over the function, one `REQUEST` authorizer
+/// per gate, each gate's route bound to its own authorizer, the ungated sibling route, the
+/// resource-based grant that admits the gateway's invocation of the ROUTES' function, and the
+/// auto-deploying `$default` stage.
+///
+/// Answers the ApiId, the host the api's `ApiEndpoint` names, and one pair of AuthorizerId and
+/// the document its create answered per gate, in the order the gates were given.
+async fn given_api_with_gates(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    function: &str,
+    function_arn: &str,
+    gates: &[Gate<'_>],
+) -> (String, String, Vec<(String, Value)>) {
     let (status, api) = control(
         emulator,
         "POST",
@@ -515,15 +563,31 @@ async fn given_api(
         .unwrap_or_else(|| panic!("case {case:?}: CreateIntegration answered no id"))
         .to_string();
 
-    let (authorizer_id, authorizer) =
-        given_authorizer(emulator, case, &api_id, function_arn, credentials).await;
+    let mut authorizers: Vec<(String, Value)> = Vec::with_capacity(gates.len());
+    for (index, gate) in gates.iter().enumerate() {
+        authorizers.push(
+            given_authorizer(
+                emulator,
+                case,
+                &api_id,
+                &format!("credentials-role-gate-{index}"),
+                function_arn,
+                gate.credentials,
+            )
+            .await,
+        );
+    }
 
-    for (route_key, gated) in [(OPEN_ROUTE.0, false), (GATED_ROUTE.0, true)] {
+    let mut routes: Vec<(&str, Option<&str>)> = vec![(OPEN_ROUTE.0, None)];
+    for (gate, (authorizer_id, _document)) in gates.iter().zip(authorizers.iter()) {
+        routes.push((gate.route_key, Some(authorizer_id.as_str())));
+    }
+    for (route_key, authorizer_id) in routes {
         let mut request = json!({
             "routeKey": route_key,
             "target": format!("integrations/{integration_id}"),
         });
-        if gated {
+        if let Some(authorizer_id) = authorizer_id {
             // `CUSTOM` is the `AuthorizationType` "for using a Lambda authorizer"
             // (`Route$AuthorizationType`), bound to the authorizer by `AuthorizerId`.
             request["authorizationType"] = json!("CUSTOM");
@@ -567,7 +631,7 @@ async fn given_api(
         status, 201,
         "case {case:?}: CreateStage answered {status} {stage}"
     );
-    (api_id, host, authorizer)
+    (api_id, host, authorizers)
 }
 
 /// Start the function's runtime before any row's traffic, through AWS Lambda's own `Invoke`, so
@@ -821,4 +885,157 @@ async fn the_gated_route_follows_the_grant_its_credentials_role_holds_at_the_cal
             gated.summary()
         );
     }
+}
+
+/// The two gated routes the third case's ONE api serves beside its ungated sibling: one per
+/// credentials role, differing in nothing but which authorizer they name.
+const TRUSTED_ROUTE: (&str, &str) = ("GET /trusted", "/trusted");
+const UNTRUSTED_ROUTE: (&str, &str) = ("GET /untrusted", "/untrusted");
+
+/// A role this emulator's IAM HOLDS that may invoke the function but whose trust policy admits
+/// another service's principal instead of this gateway's: there is no session of it to invoke
+/// the authorizer under.
+const UNASSUMABLE: Credentials = Credentials::Held {
+    effect: "Allow",
+    action: ASSUME_ROLE_ACTION,
+    principal: "lambda.amazonaws.com",
+    allows: INVOKE_FUNCTION_ACTION,
+};
+
+/// RULE: a route's decision is made by the authorizer THAT ROUTE names, so the credentials role
+/// of that authorizer decides that route alone — two routes of one auto-deployed `$default`
+/// stage, fronted by authorizers that differ in nothing but `AuthorizerCredentialsArn`, answer
+/// the admitted leg and the refused leg of the same gate, and the ungated sibling of the same
+/// stage answers from the same integration before and after both.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_route_is_gated_by_the_credentials_role_of_its_own_authorizer() {
+    let case = "one api with a trusted and an untrusted credentials role over one function";
+    let (emulator, engine) = emulator();
+    given_execution_role(&emulator, case).await;
+    let function = "credentials-two-gates";
+    let function_arn =
+        given_ungranted_function(&emulator, &engine, case, function, GATE_AND_BACKEND).await;
+    started(&emulator, case, function).await;
+
+    let trusted = credentials_arn(
+        &emulator,
+        case,
+        ASSUMABLE,
+        "authorizer-credentials-trusted",
+        &function_arn,
+    )
+    .await
+    .expect("a role this IAM holds names a credentials ARN");
+    let untrusted = credentials_arn(
+        &emulator,
+        case,
+        UNASSUMABLE,
+        "authorizer-credentials-untrusted",
+        &function_arn,
+    )
+    .await
+    .expect("a role this IAM holds names a credentials ARN");
+
+    let gates = [
+        Gate {
+            route_key: TRUSTED_ROUTE.0,
+            path: TRUSTED_ROUTE.1,
+            credentials: Some(trusted.as_str()),
+        },
+        Gate {
+            route_key: UNTRUSTED_ROUTE.0,
+            path: UNTRUSTED_ROUTE.1,
+            credentials: Some(untrusted.as_str()),
+        },
+    ];
+    let (api_id, host, authorizers) =
+        given_api_with_gates(&emulator, case, function, &function_arn, &gates).await;
+
+    // Each authorizer reports back the role ARN ITS create was given, so the two records differ
+    // in that member and a reader of either sees its own.
+    for (gate, (authorizer_id, _created)) in gates.iter().zip(authorizers.iter()) {
+        let route_key = gate.route_key;
+        let (status, reported) = control(
+            &emulator,
+            "GET",
+            &format!("/v2/apis/{api_id}/authorizers/{authorizer_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetAuthorizer for {route_key:?} answered {status} {reported}"
+        );
+        assert_eq!(
+            reported
+                .get("authorizerCredentialsArn")
+                .and_then(Value::as_str),
+            gate.credentials,
+            "case {case:?}: expected GetAuthorizer for {route_key:?} to report the credentials \
+             role its create was given, got {reported}"
+        );
+    }
+
+    // The ungated sibling needs no decision at all, so it is served whatever either gate's
+    // authorizer could do.
+    let open = served(&emulator, &host, OPEN_ROUTE.1).await;
+    assert_eq!(
+        open.status,
+        SERVED,
+        "case {case:?}: expected the ungated route to be served {SERVED}, got {}",
+        open.summary()
+    );
+    assert_eq!(
+        open.text, SERVED_BODY,
+        "case {case:?}: expected the integration's own body on the ungated route, got {}",
+        open.summary()
+    );
+
+    // The admitted leg: the gateway may assume this route's authorizer's role, so the authorizer
+    // runs, authorizes, and the route's own integration answers.
+    let admitted = served(&emulator, &host, gates[0].path).await;
+    assert_eq!(
+        admitted.status,
+        SERVED,
+        "case {case:?}: expected {:?} to be admitted by its own authorizer and answered {SERVED} \
+         by the integration, got {}",
+        gates[0].route_key,
+        admitted.summary()
+    );
+    assert_eq!(
+        admitted.text, SERVED_BODY,
+        "case {case:?}: expected the integration's own body on {:?}, got {}",
+        gates[0].route_key,
+        admitted.summary()
+    );
+
+    // The refused leg of the SAME api and the SAME stage: no session of this route's authorizer's
+    // role exists, so no decision is reached and the request is never silently admitted.
+    let refused = invoke(&emulator, &host, gates[1].path).await;
+    assert_eq!(
+        refused.status,
+        NO_DECISION,
+        "case {case:?}: expected {NO_DECISION} on {:?}, whose authorizer names a role this \
+         gateway may not assume, got {}",
+        gates[1].route_key,
+        refused.summary()
+    );
+    assert_eq!(
+        message(&refused),
+        NO_DECISION_MESSAGE,
+        "case {case:?}: expected the gateway's own sentence on {:?}, got {}",
+        gates[1].route_key,
+        refused.summary()
+    );
+
+    // And the ungated sibling is still served after the refusal: one route reaching no decision
+    // takes nothing away from the stage.
+    let open_again = served(&emulator, &host, OPEN_ROUTE.1).await;
+    assert_eq!(
+        open_again.status,
+        SERVED,
+        "case {case:?}: expected the ungated route to keep being served {SERVED} after the \
+         refusal, got {}",
+        open_again.summary()
+    );
 }
