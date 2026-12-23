@@ -182,7 +182,12 @@ async fn polled_until(
 /// The sentence Amazon RDS refuses an export whose destination it cannot find with, built from
 /// the name the REQUEST carried: the two sentences are fixed and the bucket name is the only
 /// part that varies.
-fn invalid_bucket_sentence(bucket: &str) -> String {
+///
+/// `pub(crate)` because the fault's WORDING is a requirement, and a second copy of it in this
+/// target is a second place a wording fix has to reach: the sibling suites that assert the same
+/// refusal through another router — [`crate::cloudformation_rds_export_estate_on_a_signing_router`]
+/// and [`crate::cfn_rds_export_estate_on_a_started_emulator`] — build the sentence from here.
+pub(crate) fn invalid_bucket_sentence(bucket: &str) -> String {
     format!(
         "The S3 bucket {bucket} isn't valid. Either it isn't located in the current AWS Region \
          or it doesn't exist."

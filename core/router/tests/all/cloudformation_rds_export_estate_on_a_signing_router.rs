@@ -44,9 +44,12 @@ use aws_emulator_router::{build_router, InMemoryEngine};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-// The estate's own declaration and the password its DB instance is created with, written once by
-// the suite that deploys the same estate through a router that verifies nothing.
-use crate::cloudformation_rds_s3_export_estate_chain::{template, MASTER_PASSWORD};
+// The estate's own declaration, the sentence the missing-destination fault carries and the
+// password its DB instance is created with, written once by the suite that deploys the same
+// estate through a router that verifies nothing.
+use crate::cloudformation_rds_s3_export_estate_chain::{
+    invalid_bucket_sentence, template, MASTER_PASSWORD,
+};
 
 // The signed wire, the signer this process's keys produce, the poll on a condition and the
 // Amazon RDS call this crate already writes once for its signed RDS export suite, reused rather
@@ -124,16 +127,6 @@ const ROWS: &[Row] = &[
         held: true,
     },
 ];
-
-/// The sentence Amazon RDS refuses an export whose destination it cannot find with, built from
-/// the name the REQUEST carried: the two sentences are fixed and the bucket name is the only
-/// part that varies.
-fn invalid_bucket_sentence(bucket: &str) -> String {
-    format!(
-        "The S3 bucket {bucket} isn't valid. Either it isn't located in the current AWS Region \
-         or it doesn't exist."
-    )
-}
 
 /// One SIGNED awsQuery call to CloudFormation.
 async fn cloudformation(
