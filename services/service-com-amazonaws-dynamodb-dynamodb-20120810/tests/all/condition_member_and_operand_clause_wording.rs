@@ -364,7 +364,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
 }
 
 #[tokio::test]
-async fn a_transactional_action_list_past_its_cap_states_its_member_and_its_bound() {
+async fn a_transactional_action_list_past_its_cap_quotes_the_list_at_its_member_and_bound() {
     let router = seeded().await;
 
     // Both transaction operations declare the same `@length` maximum on the same member, and
@@ -387,11 +387,11 @@ async fn a_transactional_action_list_past_its_cap_states_its_member_and_its_boun
                 }
             })
             .collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let (status, body) = call(
             &router,
             operation,
-            json!({"TransactItems": Value::Array(actions)}),
+            json!({"TransactItems": Value::Array(actions.clone())}),
         )
         .await;
         let stated = message(&body);

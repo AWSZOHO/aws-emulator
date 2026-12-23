@@ -4,19 +4,17 @@
 //! `@length` maximum, side by side in one test.
 //!
 //! A list member past that maximum is refused 400 `ValidationException` over one clause that
-//! names the member and states the bound it broke — and WHICH of the two forms that clause
-//! takes follows the member:
+//! names the member and states the bound it broke — and WHAT ELSE that clause states follows
+//! the member:
 //!
-//! * the two TRANSACTIONAL action lists name the member as the API spells it and state the
-//!   bound alone, with nothing of the rejected list in the clause
-//!   (`crate::transact_items_cap_refusal` drives that form over the shapes those actions come
-//!   in);
-//! * the PartiQL transaction's statement list names the member by the path the request
-//!   validator builds and QUOTES THE REJECTED LIST in the object form this service renders a
-//!   refused structure value in (`crate::partiql_transaction_statement_cap` drives it over the
+//! * the two TRANSACTIONAL action lists and the PartiQL transaction's statement list QUOTE the
+//!   rejected list in the object form this service renders a refused structure value in, under
+//!   the path the request validator reports the member at
+//!   (`crate::transact_items_cap_refusal` drives the transactional form over the shapes those
+//!   actions come in, `crate::partiql_transaction_statement_cap` the statement one over the
 //!   members a statement states);
-//! * below the MINIMUM — the empty list — every one of them states the member by its wire
-//!   spelling and the bound alone, with nothing of the request echoed.
+//! * below the MINIMUM — the empty list — there is no element to quote, so every one of them
+//!   states the member by its wire spelling and the bound alone.
 //!
 //! This suite is the one place those lists stand in the SAME test, over the same defect — one
 //! element past a 100-element cap — beside the OTHER end of the same bound, where an empty
@@ -77,20 +75,20 @@ async fn every_capped_list_states_the_form_its_member_is_refused_in() {
     let router = emulator();
 
     // Each row: the case, the operation, the request one element past the cap, and the WHOLE
-    // message it earns — the member and the bound for the transactional lists, and the
-    // rejected list quoted at the validator's member path for the PartiQL one.
+    // message it earns — the rejected list quoted at the validator's member path, with the
+    // bound it broke.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a transactional read one past the cap",
             "TransactGetItems",
             json!({"TransactItems": gets(CAP + 1)}),
-            expected_cap_message(),
+            expected_cap_message(&gets(CAP + 1)),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": puts(CAP + 1)}),
-            expected_cap_message(),
+            expected_cap_message(&puts(CAP + 1)),
         ),
         (
             "a PartiQL transaction one past the same cap",

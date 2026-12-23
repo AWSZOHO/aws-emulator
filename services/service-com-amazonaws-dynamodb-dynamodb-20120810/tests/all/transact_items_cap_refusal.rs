@@ -3,25 +3,26 @@
 //! What a TRANSACTION whose `TransactItems` list is past the 100-action cap is refused
 //! with, driven end to end.
 //!
-//! RULE under test: a COLLECTION member past the `@length` maximum the model declares for it
-//! is refused 400 `ValidationException` whose message is the constraint envelope over ONE
-//! clause that names the member as the API spells it and states the bound that was broken,
-//! with NOTHING of the submitted collection in it — no rendering of the elements, no element
-//! count, no summary of the collection and no mention of the operation that refused it. A
-//! collection is reported by its member and its bound; it is the SCALAR members of a request
-//! whose refusals quote the value that was sent
-//! (`tests/all/length_clause_quotes_the_whole_submitted_value.rs` drives that side).
+//! RULE under test: a transactional action list past the `@length` maximum the model declares
+//! for it is refused 400 `ValidationException` whose message is the constraint envelope over
+//! ONE clause that QUOTES the rejected list — one frame per action the request sent, each over
+//! the members the model declares for that action and the ones it left out written as the
+//! unset fields they are — under the member path the request validator reports the list at,
+//! followed by the bound that was broken. Nothing the emulator COUNTED about the list reaches
+//! the clause: no element count, no summary of the collection, no byte total and no mention of
+//! the operation that refused it. BELOW the member's minimum there is no element to quote, so
+//! the empty list states the member and the bound alone
+//! (`tests/all/collection_cap_constraint_reports.rs` pins both ends).
 //!
 //! Both transaction operations declare that bound on the same member
 //! (`smithy_query(query="operation", operation="TransactGetItems,TransactWriteItems")`:
 //! `TransactItems` is `@required`, and `smithy_query(query="shape",
 //! shape="com.amazonaws.dynamodb#TransactGetItemList")` and `TransactWriteItemList` are both
-//! `@length{min:1,max:100}`), so both state the same member and the same bound whatever their
-//! elements carry. It is the form every other capped collection of this service is refused in
-//! — the batched read's per-table `Keys` list and the `RequestItems` map itself
-//! (`tests/all/validation_message_wording.rs`) — and the form BOTH ENDS of this bound take:
-//! the empty list states the same member with the minimum's requirement
-//! (`tests/all/collection_cap_constraint_reports.rs` pins both ends).
+//! `@length{min:1,max:100}`), so both state the same member path and the same bound whatever
+//! their elements carry. It is the form the PartiQL transaction's own statement list is refused
+//! in past the same cap (`tests/all/capped_list_refusal_forms.rs` stands the quoting members
+//! beside the ones whose clause quotes nothing — the batched read's per-table `Keys` list and
+//! the `RequestItems` map itself, in `tests/all/validation_message_wording.rs`).
 //!
 //! The rows differ along what the rule generalises over: the operation (the transactional
 //! read and the transactional write), the ACTION its elements state (`Get`, `Put`, `Delete`,
@@ -36,6 +37,7 @@
 
 use serde_json::{json, Value};
 
+use crate::coral_value_rendering::{quoted_list, transact_action};
 use crate::emulator::{call, emulator, error_code, message, ok};
 use crate::table_items::create_active_table;
 
@@ -51,19 +53,23 @@ const KEY: &str = "pk";
 /// The cap both transactional lists declare.
 const CAP: usize = 100;
 
-/// The member path the refusal names, as the API spells the member.
-const MEMBER_PATH: &str = "TransactItems";
+/// The member path the refusal names: the lowerCamel path the request validator reports a
+/// member under, which is the path the recorded refusals of this member carry.
+const MEMBER_PATH: &str = "transactItems";
 
 /// The WHOLE message a `TransactItems` list past the cap earns, on either transaction
-/// operation: the envelope over one clause naming the member and stating the bound, and
-/// nothing of the list that was sent.
+/// operation: the envelope over one clause quoting the list the request sent, under that
+/// member path, with the bound it broke.
 ///
-/// Shared with the sibling suites that drive the same refusal from their own tables, so the
-/// wording is stated once.
-pub fn expected_cap_message() -> String {
+/// Rendered from the actions the suite SENT (`crate::coral_value_rendering`), so no row
+/// carries a message transcribed from one recorded run. Shared with the sibling suites that
+/// drive the same refusal from their own tables, so the wording is stated once.
+pub fn expected_cap_message(elements: &[Value]) -> String {
+    let frames: Vec<String> = elements.iter().map(transact_action).collect();
     format!(
-        "1 validation error detected: Value at '{MEMBER_PATH}' failed to satisfy constraint: \
-         Member must have length less than or equal to {CAP}"
+        "1 validation error detected: Value '{}' at '{MEMBER_PATH}' failed to satisfy \
+         constraint: Member must have length less than or equal to {CAP}",
+        quoted_list(&frames)
     )
 }
 
@@ -199,7 +205,7 @@ async fn a_transaction_past_the_action_cap_states_its_member_and_the_bound_it_br
         let (status, answered) = call(
             &router,
             operation,
-            json!({"TransactItems": Value::Array(elements)}),
+            json!({"TransactItems": Value::Array(elements.clone())}),
         )
         .await;
         assert_eq!(
@@ -208,7 +214,7 @@ async fn a_transaction_past_the_action_cap_states_its_member_and_the_bound_it_br
             "case {case:?} ({operation}): expected 400 ValidationException, got {status} with \
              {answered}"
         );
-        let expected = expected_cap_message();
+        let expected = expected_cap_message(&elements);
         let stated = message(&answered);
         assert_eq!(
             stated, expected,
@@ -218,19 +224,19 @@ async fn a_transaction_past_the_action_cap_states_its_member_and_the_bound_it_br
 }
 
 #[tokio::test]
-async fn the_clause_states_nothing_of_the_collection_it_refused() {
+async fn the_clause_states_nothing_the_emulator_counted_about_the_collection() {
     let router = emulator();
     for table in [TABLE, OTHER] {
         create_active_table(&router, table, &[(KEY, "HASH", "S")]).await;
     }
 
-    // Neither what the REQUEST carried — the tables its actions named, the keys and
-    // attributes of its items, the shape a value came in — nor anything the emulator COUNTED
-    // about it reaches the clause: not the element count, not a summary of the collection,
-    // not the operation that refused it.
+    // What the REQUEST carried is quoted back (the rows above pin every byte of it); what the
+    // EMULATOR counted about it is not: not the element count, not a summary of the
+    // collection, not a byte total, and not the operation that refused it. The clause is also
+    // held to the published ceiling on a quoted collection, so one request cannot size the
+    // refusal it earns without bound.
     let withheld = [
-        TABLE, OTHER, KEY, "AttributeValue", "tally", "k0", " items", " entries", " bytes",
-        "emulator", "TransactGetItems", "TransactWriteItems",
+        " items", " entries", " bytes", "emulator", "TransactGetItems", "TransactWriteItems",
     ];
     for (case, action, count) in rows() {
         let operation = action.operation();
@@ -247,6 +253,14 @@ async fn the_clause_states_nothing_of_the_collection_it_refused() {
                 "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"
             );
         }
+        let ceiling =
+            service_com_amazonaws_dynamodb_dynamodb_20120810::state::MAX_RENDERED_VALUE_BYTES;
+        assert!(
+            stated.len() <= ceiling + 256,
+            "case {case:?} ({operation}): the quoted collection is held to the ceiling of \
+             {ceiling} bytes, got a message of {} bytes",
+            stated.len()
+        );
     }
 }
 

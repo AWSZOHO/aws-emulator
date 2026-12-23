@@ -339,19 +339,22 @@ pub fn conditional_operator_companion_entries(operation: &str, req: &RtRequest) 
 // The BOUND is read off the same generated input schema the walk reads it off, never off a
 // second transcription of the model.
 //
-// It is the statement list and NO OTHER member: the two TRANSACTIONAL item lists keep the
-// walk's own clause at both ends of their bound — `Value at 'TransactItems' failed to satisfy
-// constraint: Member must have length less than or equal to 100` past the maximum, the same
-// clause with the minimum's requirement below it — exactly as every other capped collection of
-// this service does (`RequestItems`, and the `Keys` list nested under one of its entries),
-// because the recorded refusals of those members name the member and state the bound with
-// nothing of the request echoed (`tests/all/transact_items_cap_refusal.rs`,
+// It is that list and the two TRANSACTIONAL item lists, which are quoted back the same way
+// past their own maximum — one `TransactGetItem(get=Get(…))` or `TransactWriteItem(…)` frame
+// per action the request listed, under the path the validator reports the list at. BELOW the
+// minimum there is no element to render, so the empty list keeps the walk's own clause, as
+// every other capped collection of this service does at both ends of its bound
+// (`RequestItems`, and the `Keys` list nested under one of its entries), those members being
+// named with nothing of the request echoed (`tests/all/transact_items_cap_refusal.rs`,
 // `tests/all/capped_list_refusal_forms.rs` stand the two forms side by side, and
 // `tests/all/collection_cap_constraint_reports.rs` pins both ends of the bound).
 // =============================================================================
 
 /// The PartiQL transaction, whose own statement list is quoted back that way.
 const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
+
+/// The transactional READ, whose action list is quoted back the same way.
+const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
@@ -398,6 +401,28 @@ pub fn capped_list_clause(
                 crate::state::TRANSACT_STATEMENTS_MEMBER_PATH,
                 requirement,
                 crate::state::rendered_parameterized_statements(&input.transact_statements),
+            )
+        }
+        TRANSACT_GET_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA;
+            let input: crate::ops::types::TransactGetItemsInput = decoded(protocol, req, schema)?;
+            let requirement =
+                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                requirement,
+                crate::state::rendered_transact_get_items(&input.transact_items),
+            )
+        }
+        TRANSACT_WRITE_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA;
+            let input: crate::ops::types::TransactWriteItemsInput = decoded(protocol, req, schema)?;
+            let requirement =
+                past_declared_maximum(schema, TRANSACT_ITEMS_MEMBER, input.transact_items.len())?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                requirement,
+                crate::state::rendered_transact_write_items(&input.transact_items),
             )
         }
         _ => return None,

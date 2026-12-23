@@ -259,7 +259,7 @@ struct CappedList {
 }
 
 #[tokio::test]
-async fn a_capped_action_list_is_reported_by_the_member_and_the_bound_alone() {
+async fn a_capped_action_list_quotes_the_rejected_list_at_its_member_and_bound() {
     let router = seeded().await;
 
     // The rows: both surfaces, the action their elements state, and how far past the cap the
@@ -299,12 +299,12 @@ async fn a_capped_action_list_is_reported_by_the_member_and_the_bound_alone() {
     } in rows
     {
         let actions: Vec<Value> = (0..count).map(element).collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let stated = refusal(
             &router,
             case,
             operation,
-            json!({"TransactItems": Value::Array(actions)}),
+            json!({"TransactItems": Value::Array(actions.clone())}),
         )
         .await;
         assert_eq!(

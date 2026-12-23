@@ -228,8 +228,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusal as the table-name member's own constraint — the ARN echoed over the
         // `tableName` path — rather than as the sentence alone
         // ([`crate::state::resolve_table_name_in_clause`] holds both forms).
-        let name =
-            crate::state::resolve_table_name_in_clause(&input.table_name, &region).map_err(lift)?;
+        //
+        // A bare NAME outside the form a table name takes is reported by the FIRST rule of
+        // that form it broke, in the order the form states its rules: this read reports one
+        // value against one bound, exactly as the two table walks do
+        // ([`crate::state::resolve_table_name_in_clause_by_first_rule`]), so a name both
+        // below the form's floor and outside its expression states the floor alone.
+        let name = crate::state::resolve_table_name_in_clause_by_first_rule(
+            &input.table_name,
+            &region,
+        )
+        .map_err(lift)?;
 
         // A request states its intent through the expression members or through the
         // legacy ones they replaced, never through both. The legacy member points at the

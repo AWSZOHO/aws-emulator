@@ -10,11 +10,10 @@
 //! 3..255 and `@pattern ^[a-zA-Z0-9_.-]+$`). One value can break two of those rules at once,
 //! and the operation being served decides how many of them the refusal states:
 //!
-//! * the two table WALKS (`Query`, `Scan`) report one value against ONE bound, so a name
-//!   outside the form earns the clause for the FIRST rule it broke, in the order the form
-//!   states its rules — the length bounds, then the characters;
-//! * every other operation that resolves a name states EVERY rule the value broke, the
-//!   expression's clause first.
+//! * the KEYED READ (`GetItem`) and the two table WALKS (`Query`, `Scan`) report one value
+//!   against ONE bound, so a name outside the form earns the clause for the FIRST rule it
+//!   broke, in the order the form states its rules — the length bounds, then the characters;
+//! * the single-item WRITES state EVERY rule the value broke, the expression's clause first.
 //!
 //! Each clause is the one the validating walk words for a member it refused — the lowerCamel
 //! `tableName` path, the submitted name quoted, and the requirement — and the envelope counts
@@ -23,7 +22,7 @@
 //! The rows span what the rule generalises over: how many of the form's rules the one value
 //! breaks (its floor alone, its expression alone, and both at once), WHICH character the
 //! expression excludes and where in the value it sits, and the operation that resolves the
-//! name (both walks, the three single-item writes and the keyed read). The control rows carry
+//! name (both walks, the keyed read and the three single-item writes). The control rows carry
 //! a name INSIDE the form, which breaks no rule of it and so earns no clause at all.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
@@ -71,8 +70,8 @@ struct Resolver {
     request: fn(&str) -> Value,
 }
 
-/// The operations this suite drives: the two table walks, which state one rule, and the
-/// keyed read and the three single-item writes, which state every rule.
+/// The operations this suite drives: the two table walks and the keyed read, which state one
+/// rule, and the three single-item writes, which state every rule.
 fn resolvers() -> Vec<Resolver> {
     vec![
         Resolver {
@@ -90,7 +89,7 @@ fn resolvers() -> Vec<Resolver> {
         },
         Resolver {
             operation: "GetItem",
-            stated: Stated::EveryRule,
+            stated: Stated::FirstRule,
             request: |name| json!({"TableName": name, "Key": {"pk": {"S": "one"}}}),
         },
         Resolver {

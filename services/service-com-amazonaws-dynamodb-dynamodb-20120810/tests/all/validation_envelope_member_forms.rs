@@ -349,7 +349,7 @@ async fn two_operations_state_the_same_members_in_their_own_orders() {
 /// path the request validator builds, and the EMPTY list at the other end of the same bound
 /// naming the member as the API spells it with nothing of the request quoted.
 #[tokio::test]
-async fn a_transactional_action_list_outside_its_cap_states_the_member_and_the_bound() {
+async fn a_transactional_action_list_outside_its_cap_quotes_the_list_at_its_member() {
     let router = seeded().await;
 
     // (case, operation, how many actions, the element the row builds). One row of the table
@@ -400,13 +400,13 @@ async fn a_transactional_action_list_outside_its_cap_states_the_member_and_the_b
             &router,
             case,
             operation,
-            json!({"TransactItems": Value::Array(actions)}),
+            json!({"TransactItems": Value::Array(actions.clone())}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         assert_eq!(
             stated, expected,
-            "case {case:?} ({operation}): expected the member and the bound, got {stated:?}"
+            "case {case:?} ({operation}): expected the quoted list at its member, got {stated:?}"
         );
         // What the emulator COUNTED about the request does not reach the clause: the walk's
         // own summary of the collection above all.
