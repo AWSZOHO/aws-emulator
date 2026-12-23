@@ -214,15 +214,25 @@ async fn a_token_for_a_resource_nobody_holds_is_answered_as_the_not_found_it_is(
 async fn an_unusable_pagination_token_is_refused_in_the_services_own_words() {
     let emulator = Emulator::new();
 
-    // Rows differ along the listing the token reached (two whose result set is a list of
+    // Rows differ along the listing the token reached (three whose result set is a list of
     // records, one of names) and along the way the token is unusable: one no listing ever
     // minted, one that is hex of a boundary no result set holds, and one that is empty of
     // everything but its encoding.
-    let rows: [(&str, &str, Value); 4] = [
+    let rows: [(&str, &str, Value); 6] = [
         (
             "a token no listing minted",
             "ListTransformJobs",
             json!({ "NextToken": "not-a-page-token" }),
+        ),
+        (
+            "a token no listing minted, on a listing of routers",
+            "ListInferenceRouters",
+            json!({ "NextToken": "not-a-page-token" }),
+        ),
+        (
+            "hex of a boundary the set does not hold, on a listing of routers",
+            "ListInferenceRouters",
+            json!({ "NextToken": encode_page_token("no-such-inference-router") }),
         ),
         (
             "hex of a boundary the set does not hold",
