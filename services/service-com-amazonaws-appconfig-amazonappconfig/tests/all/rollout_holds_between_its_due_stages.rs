@@ -235,8 +235,9 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
             }
         }
 
-        // The walk covered the whole window, so the rollout has reached every target and the
-        // deployment is no longer one the clock owes anything.
+        // The walk covered the whole window, so the rollout has reached every target — and
+        // the completion the schedule owes after that last step (one stage span on, this
+        // strategy declaring no bake) is what then takes the deployment out of flight.
         deployment.materialize(window_ends_at);
         let ended = reading(&deployment);
         assert_eq!(
@@ -248,11 +249,21 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
         );
         assert_eq!(
             ended.state,
+            state::DEPLOYMENT_DEPLOYING,
+            "case {case:?}: the completion follows the step that reached every target, so at \
+             the window's end the deployment is still {:?}, got {:?}",
+            state::DEPLOYMENT_DEPLOYING,
+            ended.state
+        );
+        deployment.materialize(window_ends_at + state::STAGE_DURATION);
+        let completed = reading(&deployment);
+        assert_eq!(
+            completed.state,
             state::DEPLOYMENT_COMPLETE,
             "case {case:?}: a rollout that reached every target and bakes for no time is \
-             {:?}, got {:?}",
+             {:?} once its completion falls due, got {:?}",
             state::DEPLOYMENT_COMPLETE,
-            ended.state
+            completed.state
         );
     }
 }

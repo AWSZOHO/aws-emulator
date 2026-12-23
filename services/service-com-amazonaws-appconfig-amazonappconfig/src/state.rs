@@ -3007,8 +3007,36 @@ impl Deployment {
     }
 
     /// The instant the deployment becomes `COMPLETE`.
+    ///
+    /// The rollout, then the final bake, and then the completion itself — which is owed
+    /// STRICTLY after the growth step that reached every target. AppConfig completes a
+    /// deployment BECAUSE the rollout reached every target and the bake it monitors
+    /// afterwards elapsed, so the completion is the last thing the deployment's schedule owes
+    /// and never falls at the instant one of the steps it followed did. A strategy declaring
+    /// no final bake time would otherwise leave the step that reaches 100% and the completion
+    /// owed at the very same instant ([`Self::rollout_schedule`]'s last step is the rollout's
+    /// end), and a client reconstructing the rollout by `DeploymentEvent$OccurredAt` could
+    /// then read the completion as no newer than that step — while the log AppConfig serves is
+    /// "the most recent events … displayed first" (`Deployment$EventLog`), newest being the
+    /// completion.
+    ///
+    /// The span is one owed transition's ([`STAGE_DURATION`]), the one every stage this
+    /// emulator paces itself takes. A deployment whose strategy paces NO stage is complete at
+    /// the instant it started — the whole deployment the recorded service performs inside the
+    /// `StartDeployment` call — and logs no growth step at all, so there is no step for its
+    /// completion to follow.
     fn completion_due(&self) -> SystemTime {
-        self.rollout_end() + self.bake_duration()
+        let rollout_end = self.rollout_end();
+        let bake = self.bake_duration();
+        if !bake.is_zero() {
+            return rollout_end + bake;
+        }
+        if !self.paces_a_stage() {
+            return rollout_end;
+        }
+        rollout_end
+            .checked_add(STAGE_DURATION)
+            .unwrap_or(rollout_end)
     }
 
     /// The instant this deployment stops being eligible for AppConfig's own automatic

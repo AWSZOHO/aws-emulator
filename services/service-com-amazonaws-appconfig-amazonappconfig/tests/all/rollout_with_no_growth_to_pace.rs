@@ -153,13 +153,25 @@ impl Paced {
         }
     }
 
-    /// The state the deployment is in once the rollout is over: the declared bake window
-    /// holds it, and a strategy that declares none has it complete there.
+    /// The state the deployment is in once the stage that follows the rollout has begun: the
+    /// declared bake window holds it, and a strategy that declares none has it complete.
     fn after_the_rollout(&self) -> &'static str {
         if self.bake_in_minutes > 0 {
             state::DEPLOYMENT_BAKING
         } else {
             state::DEPLOYMENT_COMPLETE
+        }
+    }
+
+    /// How long after the rollout that stage begins: a declared bake window begins at the
+    /// rollout's own end, while the completion a strategy that declares none owes falls one
+    /// stage span later (`state::Deployment::completion_due`), so the growth step that reached
+    /// every target precedes it instead of falling at the same instant.
+    fn after_the_rollout_in(&self) -> Duration {
+        if self.bake_in_minutes > 0 {
+            Duration::ZERO
+        } else {
+            state::STAGE_DURATION
         }
     }
 
@@ -213,9 +225,10 @@ fn a_rollout_with_no_growth_to_pace_is_not_held_for_the_declared_window() {
             before.percentage_complete
         );
 
-        // And once it is over every target holds the configuration and the stage that
-        // follows the rollout has begun — the declared bake, or the completion for a
-        // strategy that declares none.
+        // And once it is over every target holds the configuration, and the stage that
+        // follows the rollout has begun — the declared bake, which begins at the rollout's
+        // own end, or the completion a strategy that declares none owes one stage span after
+        // the step that reached every target.
         let after = row.at(started_at, expected + SLACK);
         assert!(
             (after.percentage_complete - 100.0).abs() < SHARE_SLACK,
@@ -223,12 +236,22 @@ fn a_rollout_with_no_growth_to_pace_is_not_held_for_the_declared_window() {
              target, got {}%",
             after.percentage_complete
         );
+        if row.bake_in_minutes == 0 {
+            assert_eq!(
+                after.state,
+                state::DEPLOYMENT_DEPLOYING,
+                "case {case:?}: the completion follows the step that reached every target, so \
+                 at the rollout's end the deployment is still DEPLOYING, got {:?}",
+                after.state
+            );
+        }
+        let settled = row.at(started_at, expected + row.after_the_rollout_in() + SLACK);
         assert_eq!(
-            after.state,
+            settled.state,
             row.after_the_rollout(),
             "case {case:?}: once its rollout is over the deployment is {:?}, got {:?}",
             row.after_the_rollout(),
-            after.state
+            settled.state
         );
 
         // A declared bake is measured from the end of that rollout and keeps its declared

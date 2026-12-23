@@ -494,7 +494,10 @@ pub(crate) async fn start(
 /// monitor the deployment for — so a row about a deployment that must COMPLETE drives the
 /// clock that transition is owed by instead of waiting the declared minute out. The
 /// transition itself is still the service's: nothing here moves a state or writes an event.
-fn bring_the_window_forward(
+///
+/// `pub(crate)` with the fixtures above: the sibling suite that monitors the same alarms
+/// through roles of its own ([`super::monitor_role_permissions`]) drives the same window.
+pub(crate) fn bring_the_window_forward(
     engine: &Arc<engine::InMemoryEngine>,
     application: &str,
     environment: &str,

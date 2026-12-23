@@ -201,8 +201,11 @@ pub(crate) const TERMINAL_DEPLOYMENT_STATES: &[&str] = &["COMPLETE", "ROLLED_BAC
 /// polling for.
 ///
 /// A generous ceiling on the WAIT rather than a statement about the span any stage takes:
-/// a deployment that has not got there by here is one nothing is moving.
-const DEPLOYMENT_STATE_BY: Duration = Duration::from_secs(60);
+/// a deployment that has not got there by here is one nothing is moving. Generous enough
+/// for a rollout paced over the shortest window the model allows PLUS the stages its
+/// schedule owes after that window (`state::Deployment::completion_due`), so a suite
+/// waiting out a declared window is not cut off by the ceiling itself.
+const DEPLOYMENT_STATE_BY: Duration = Duration::from_secs(90);
 
 /// How often [`deployment_in_state`] re-reads the deployment while waiting.
 const DEPLOYMENT_POLL_INTERVAL: Duration = Duration::from_millis(50);

@@ -22,9 +22,10 @@
 //! * the alarm cannot be read at all — because the account holds no alarm with the ARN the
 //!   monitor names, or because `AlarmRoleArn` — "ARN of an Identity and Access Management
 //!   (IAM) role for AppConfig to monitor `AlarmArn`" — names a role of this account whose
-//!   trust policy does not let [`SERVICE_PRINCIPAL`] assume it — so the monitoring the
-//!   deployment was started under cannot happen and the deployment is not left running
-//!   unmonitored.
+//!   trust policy does not let [`SERVICE_PRINCIPAL`] assume it, or names one whose own
+//!   PERMISSIONS do not carry the read AppConfig makes of that alarm ([`role_grant`]) — so
+//!   the monitoring the deployment was started under cannot happen and the deployment is not
+//!   left running unmonitored.
 //!
 //! Either way the rollback is a transition the CLOCK already made due: the alarm entered
 //! its state at an instant of its own, the trust policy withheld the grant from the start,
@@ -46,6 +47,10 @@ use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state as c
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 
 use crate::ops::types::Monitor;
+
+/// Whether the role a monitor names may READ the alarm it names: the permissions in force on
+/// that role, decided against the read AppConfig makes of that alarm.
+pub mod role_grant;
 
 /// The CloudWatch store an environment's monitors are read from: that service's OWN state
 /// struct, reached through the SAME shared engine this service's store lives in.
@@ -107,9 +112,16 @@ pub enum Breach {
         /// The earliest instant one of them entered the state it reports.
         since: SystemTime,
     },
-    /// The account holds no alarm with the ARNs the monitors named here carry, so AppConfig
-    /// has no alarm to watch at all: the monitoring the deployment was started under cannot be
-    /// performed, and as far as that monitoring is concerned those monitors are not there.
+    /// The account holds no alarm AppConfig can read with the ARNs the monitors named here
+    /// carry, so AppConfig has no alarm to watch at all: the monitoring the deployment was
+    /// started under cannot be performed, and as far as that monitoring is concerned those
+    /// monitors are not there.
+    ///
+    /// Either the account holds no alarm with that ARN, or the monitor role's own permissions
+    /// do not carry the read AppConfig makes of it ([`role_grant`]): AppConfig reads the alarm
+    /// through that role, so an alarm the role may not describe is one the monitoring finds
+    /// nothing at, which is what the rollback then states
+    /// ([`monitors_do_not_exist`]).
     Unreadable {
         /// The ARNs of those monitors, in the order the environment declares them.
         alarm_arns: Vec<String>,
@@ -202,6 +214,10 @@ struct AlarmReading {
     state_value: Option<String>,
     /// The instant it entered that state.
     since: SystemTime,
+    /// Which read AppConfig has to be permitted to make of this alarm for its state to be
+    /// readable at all ([`role_grant::AlarmRead`]), which is decided by what the alarm derives
+    /// its state from.
+    read: role_grant::AlarmRead,
     /// Whether the alarm's actions are enabled: `ActionsEnabled` is "indicates whether
     /// actions should be executed during any changes to the alarm state"
     /// (`smithy_query(query="shape",shape="MetricAlarm")`), and the rollback AppConfig makes
@@ -224,6 +240,12 @@ pub struct MonitorHealth {
     readable: bool,
     /// The monitor role ARNs the account's IAM shows [`SERVICE_PRINCIPAL`] cannot assume.
     unassumable: BTreeSet<String>,
+    /// The monitors whose role the account's IAM shows is not permitted the read AppConfig
+    /// makes of their alarm, as `(AlarmRoleArn, AlarmArn)` pairs ([`role_grant`]).
+    ///
+    /// Held per PAIR rather than per role: one role may monitor several alarms, and a grant
+    /// that carries the read of one of them need not carry the read of another.
+    unpermitted: BTreeSet<(String, String)>,
 }
 
 impl MonitorHealth {
@@ -242,7 +264,7 @@ impl MonitorHealth {
         monitors: impl IntoIterator<Item = &'monitors Monitor>,
     ) -> Self {
         let mut alarm_arns: BTreeSet<&str> = BTreeSet::new();
-        let mut role_arns: BTreeSet<&str> = BTreeSet::new();
+        let mut monitored: BTreeSet<(&str, &str)> = BTreeSet::new();
         for monitor in monitors {
             if alarm_arns.len() < MAX_WATCHED && !monitor.alarm_arn.is_empty() {
                 alarm_arns.insert(monitor.alarm_arn.as_str());
@@ -252,16 +274,18 @@ impl MonitorHealth {
                 .as_deref()
                 .filter(|role_arn| !role_arn.is_empty())
             {
-                if role_arns.len() < MAX_WATCHED {
-                    role_arns.insert(role_arn);
+                if monitored.len() < MAX_WATCHED {
+                    monitored.insert((role_arn, monitor.alarm_arn.as_str()));
                 }
             }
         }
         let (alarms, readable) = alarms_at(engine, &alarm_arns);
+        let (unassumable, unpermitted) = roles_at(engine, &monitored, &alarms);
         Self {
             alarms,
             readable,
-            unassumable: unassumable_at(engine, &role_arns),
+            unassumable,
+            unpermitted,
         }
     }
 
@@ -270,10 +294,11 @@ impl MonitorHealth {
     ///
     /// A monitor whose role cannot be assumed is breached whatever the alarm says: AppConfig
     /// cannot read that alarm at all, so no state of it is evidence of anything. An alarm the
-    /// account holds none of is breached for the same reason — there is no alarm to watch —
-    /// while an alarm nothing at all could be read about (an engine carrying no CloudWatch
-    /// store) breaches nothing, because then nothing is known about any alarm of the account
-    /// rather than about this one.
+    /// account holds none of, and one the monitor role's own permissions do not carry the read
+    /// of ([`role_grant`]), are breached for the same reason — there is no alarm AppConfig's
+    /// monitoring reaches — while an alarm nothing at all could be read about (an engine
+    /// carrying no CloudWatch store) breaches nothing, because then nothing is known about any
+    /// alarm of the account rather than about this one.
     ///
     /// A monitor AppConfig cannot read decides what the rollback REPORTS, whatever the
     /// monitors it could read say: the picture those monitors give is incomplete, so the
@@ -296,7 +321,17 @@ impl MonitorHealth {
             if !self.readable {
                 continue;
             }
-            let Some(reading) = self.alarms.get(&monitor.alarm_arn) else {
+            // A monitor whose role is not permitted the read AppConfig makes of its alarm is
+            // one AppConfig has no readable alarm for, exactly like a monitor naming an alarm
+            // the account holds none of ([`role_grant`]).
+            let permitted = !self
+                .unpermitted
+                .contains(&(role_arn.to_string(), monitor.alarm_arn.clone()));
+            let Some(reading) = self
+                .alarms
+                .get(&monitor.alarm_arn)
+                .filter(|_| permitted)
+            else {
                 unreadable.push(monitor.alarm_arn.clone());
                 continue;
             };
@@ -374,7 +409,8 @@ pub fn unable_to_assume_monitor_role(role_arn: &str) -> String {
 ///
 /// All three kinds of alarm CloudWatch holds are read — a monitor carries an alarm ARN and
 /// not the kind of alarm behind it — and each reports its own `StateValue`, `ActionsEnabled`
-/// and ARN.
+/// and ARN, plus the read AppConfig makes of it ([`role_grant::AlarmRead`]), which is the
+/// alarm KIND's: only a composite alarm derives its state from other alarms.
 fn alarms_at<Eng: Send + Sync + 'static>(
     engine: &Eng,
     alarm_arns: &BTreeSet<&str>,
@@ -394,6 +430,7 @@ fn alarms_at<Eng: Send + Sync + 'static>(
             &stored.alarm.state_updated_timestamp,
             &stored.alarm.alarm_arn,
             stored.alarm.actions_enabled,
+            role_grant::AlarmRead::AtItsOwnArn,
         )
     });
     let composite = store.composite_alarms.values().map(|stored| {
@@ -402,6 +439,7 @@ fn alarms_at<Eng: Send + Sync + 'static>(
             &stored.alarm.state_updated_timestamp,
             &stored.alarm.alarm_arn,
             stored.alarm.actions_enabled,
+            role_grant::AlarmRead::AcrossEveryAlarm,
         )
     });
     let logs = store.log_alarms.values().map(|stored| {
@@ -410,9 +448,12 @@ fn alarms_at<Eng: Send + Sync + 'static>(
             &stored.alarm.state_updated_timestamp,
             &stored.alarm.alarm_arn,
             stored.alarm.actions_enabled,
+            role_grant::AlarmRead::AtItsOwnArn,
         )
     });
-    for (state_value, state_updated, arn, actions_enabled) in metric.chain(composite).chain(logs) {
+    for (state_value, state_updated, arn, actions_enabled, read) in
+        metric.chain(composite).chain(logs)
+    {
         if readings.len() >= MAX_WATCHED {
             break;
         }
@@ -432,6 +473,7 @@ fn alarms_at<Eng: Send + Sync + 'static>(
             AlarmReading {
                 state_value: state_value.clone(),
                 since,
+                read,
                 // "The default is TRUE." (`PutMetricAlarm$ActionsEnabled`), which is also
                 // what an alarm reporting nothing for it is read as.
                 actions_enabled: actions_enabled.unwrap_or(true),
@@ -441,26 +483,36 @@ fn alarms_at<Eng: Send + Sync + 'static>(
     (readings, true)
 }
 
-/// Which of `role_arns` the account's IAM shows [`SERVICE_PRINCIPAL`] cannot assume.
+/// What the account's IAM shows about the monitor ROLES of `monitored` — the
+/// `(AlarmRoleArn, AlarmArn)` pairs an environment's monitors name: which of those roles
+/// [`SERVICE_PRINCIPAL`] cannot assume, and which of the pairs name a read the role's own
+/// permissions do not carry ([`role_grant`]).
 ///
-/// An ARN the IAM store holds no role for is NOT evidence of a missing trust — the role may
-/// belong to another account, or to a client that never told this emulator about it — so it
-/// is left out, and so is a role whose document this emulator cannot read as a policy at
-/// all. Only a role this emulator holds and whose trust policy withholds the grant is
-/// reported.
-fn unassumable_at<Eng: Send + Sync + 'static>(
+/// Both readings are taken in ONE pass over the store, with its guard held once: they are two
+/// readings of the same role records, and a monitor is unreadable under either of them.
+///
+/// An ARN the IAM store holds no role for is NOT evidence of a missing trust or of a missing
+/// grant — the role may belong to another account, or to a client that never told this
+/// emulator about it — so it is left out, and so is a role whose documents this emulator
+/// cannot read. Only what the account's own records STATE is reported. A role that cannot be
+/// assumed at all is reported as that and nothing further: its permissions decide nothing once
+/// AppConfig cannot take it on.
+fn roles_at<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    role_arns: &BTreeSet<&str>,
-) -> BTreeSet<String> {
+    monitored: &BTreeSet<(&str, &str)>,
+    alarms: &BTreeMap<String, AlarmReading>,
+) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
     let mut unassumable = BTreeSet::new();
-    if role_arns.is_empty() {
-        return unassumable;
+    let mut unpermitted = BTreeSet::new();
+    if monitored.is_empty() {
+        return (unassumable, unpermitted);
     }
     let Some(state) = iam::service_state(engine) else {
-        return unassumable;
+        return (unassumable, unpermitted);
     };
     let guard = state.lock();
     let store: &IamState = &guard;
+    let role_arns: BTreeSet<&str> = monitored.iter().map(|(role_arn, _)| *role_arn).collect();
     for role_arn in role_arns {
         if unassumable.len() >= MAX_WATCHED {
             break;
@@ -468,20 +520,36 @@ fn unassumable_at<Eng: Send + Sync + 'static>(
         let Some(role) = store.roles.values().find(|role| role.arn == *role_arn) else {
             continue;
         };
-        let Some(document) = role.assume_role_policy_document.as_deref() else {
-            continue;
-        };
         // The rule itself is IAM's, not this service's, so it is read through the ONE
         // evaluator every service that resolves a caller-supplied service role shares: the
         // statement must name the principal and `sts:AssumeRole`, an explicit `Deny` wins
         // over any `Allow`, and the document is percent-decoded before it is parsed.
-        if ::service_common::iam_trust_policy::admits_service_principal(document, SERVICE_PRINCIPAL)
-            == Some(false)
-        {
-            unassumable.insert((*role_arn).to_string());
+        let trust_withheld = role.assume_role_policy_document.as_deref().is_some_and(|document| {
+            ::service_common::iam_trust_policy::admits_service_principal(document, SERVICE_PRINCIPAL)
+                == Some(false)
+        });
+        if trust_withheld {
+            unassumable.insert(role_arn.to_string());
+            continue;
+        }
+        let Some(documents) = role_grant::role_documents(store, role_arn) else {
+            continue;
+        };
+        // The documents are read ONCE for every alarm this role monitors: one role may
+        // monitor several, and each is a request of its own against the same policies.
+        let prepared = ::service_common::iam_authorization::prepare_documents(&documents);
+        for (_, alarm_arn) in monitored.iter().filter(|(named, _)| *named == role_arn) {
+            // An alarm the account holds none of is already unreadable, and nothing is known
+            // about which read it would have taken.
+            let Some(reading) = alarms.get(*alarm_arn) else {
+                continue;
+            };
+            if role_grant::withholds_alarm_read(&prepared, alarm_arn, reading.read) {
+                unpermitted.insert((role_arn.to_string(), (*alarm_arn).to_string()));
+            }
         }
     }
-    unassumable
+    (unassumable, unpermitted)
 }
 
 /// Epoch seconds as an instant.
@@ -666,11 +734,13 @@ mod tests {
                 AlarmReading {
                     state_value: Some(ALARM_STATE_ALARMING.to_string()),
                     since: SystemTime::UNIX_EPOCH,
+                    read: role_grant::AlarmRead::AtItsOwnArn,
                     actions_enabled: true,
                 },
             )]),
             readable: true,
             unassumable: BTreeSet::from([role.clone()]),
+            unpermitted: BTreeSet::new(),
         };
         let with_role = vec![Monitor {
             alarm_arn: alarm.clone(),
@@ -745,17 +815,94 @@ mod tests {
                     AlarmReading {
                         state_value: Some(ALARM_STATE_ALARMING.to_string()),
                         since: SystemTime::UNIX_EPOCH,
+                        read: role_grant::AlarmRead::AtItsOwnArn,
                         actions_enabled,
                     },
                 )]),
                 readable: true,
                 unassumable: BTreeSet::new(),
+                unpermitted: BTreeSet::new(),
             };
             let actual = health.breach(&monitors);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
+        }
+    }
+
+    /// RULE: a monitor whose role is not permitted the read AppConfig makes of its alarm is
+    /// breached exactly as a monitor the account holds no alarm for — AppConfig's own
+    /// rollback, describing the monitor as one that does not exist — whatever state that
+    /// alarm reports, while the same alarm monitored by a role that IS permitted the read is
+    /// judged by the state it reports.
+    #[test]
+    fn a_monitor_its_role_may_not_read_is_breached_as_a_monitor_with_no_alarm() {
+        let watched = alarm_arn("permission-watched");
+        let role = "arn:aws:iam::111122223333:role/monitor".to_string();
+        let monitors = vec![Monitor {
+            alarm_arn: watched.clone(),
+            alarm_role_arn: Some(role.clone()),
+        }];
+        for (case, state_value, withheld, expected) in [
+            (
+                "a healthy alarm its role may not read",
+                ALARM_STATE_HEALTHY,
+                true,
+                Some(Breach::Unreadable {
+                    alarm_arns: vec![watched.clone()],
+                }),
+            ),
+            (
+                "an alarming alarm its role may not read",
+                ALARM_STATE_ALARMING,
+                true,
+                Some(Breach::Unreadable {
+                    alarm_arns: vec![watched.clone()],
+                }),
+            ),
+            (
+                "a healthy alarm its role may read",
+                ALARM_STATE_HEALTHY,
+                false,
+                None,
+            ),
+            (
+                "an alarming alarm its role may read",
+                ALARM_STATE_ALARMING,
+                false,
+                Some(Breach::Alarming {
+                    alarm_arns: vec![watched.clone()],
+                    since: SystemTime::UNIX_EPOCH,
+                }),
+            ),
+        ] {
+            let health = MonitorHealth {
+                unpermitted: if withheld {
+                    BTreeSet::from([(role.clone(), watched.clone())])
+                } else {
+                    BTreeSet::new()
+                },
+                ..snapshot(&[(watched.as_str(), state_value)])
+            };
+            let actual = health.breach(&monitors);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            if let Some(breach) = actual {
+                let expected_description = if withheld {
+                    format!("The following CloudWatch monitors do not exist: [{watched}]")
+                } else {
+                    format!("The following CloudWatch monitors are in alarm: [{watched}]")
+                };
+                assert_eq!(
+                    breach.description(),
+                    expected_description,
+                    "case {case:?}: expected the description {expected_description:?}, got {:?}",
+                    breach.description()
+                );
+            }
         }
     }
 
@@ -773,7 +920,7 @@ mod tests {
     }
 
     /// A snapshot in which every alarm of `alarms` reports `state_value` with its actions on,
-    /// and the account's alarms could be read.
+    /// read at its own ARN, and the account's alarms could be read.
     fn snapshot(alarms: &[(&str, &str)]) -> MonitorHealth {
         MonitorHealth {
             alarms: alarms
@@ -784,6 +931,7 @@ mod tests {
                         AlarmReading {
                             state_value: Some((*state_value).to_string()),
                             since: SystemTime::UNIX_EPOCH,
+                            read: role_grant::AlarmRead::AtItsOwnArn,
                             actions_enabled: true,
                         },
                     )
@@ -791,6 +939,7 @@ mod tests {
                 .collect(),
             readable: true,
             unassumable: BTreeSet::new(),
+            unpermitted: BTreeSet::new(),
         }
     }
 

@@ -2373,7 +2373,10 @@ mod tests {
             (
                 "a deployment the clock has already finished with",
                 0,
-                interval * 4,
+                // Past the completion a strategy with no bake window owes after its last
+                // growth step (`Deployment::completion_due`), so the clock really is done
+                // with this deployment.
+                interval * 4 + super::super::STAGE_DURATION,
                 None,
             ),
         ];
@@ -2615,7 +2618,7 @@ mod tests {
                 25.0,
                 1,
                 0,
-                &[0.0, 25.0, 50.0, 75.0],
+                &[0.0, 25.0, 50.0, 75.0, 100.0],
             ),
             (
                 "a linear rollout with a final bake window to monitor",
@@ -2631,7 +2634,7 @@ mod tests {
                 10.0,
                 1,
                 0,
-                &[0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0],
+                &[0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0],
             ),
             (
                 "an exponential rollout, which doubles the share it reaches per interval",
@@ -2639,7 +2642,7 @@ mod tests {
                 12.5,
                 2,
                 0,
-                &[0.0, 12.5, 25.0, 50.0],
+                &[0.0, 12.5, 25.0, 50.0, 100.0],
             ),
             (
                 "a rollout reaching every target in a single interval",
@@ -2647,7 +2650,7 @@ mod tests {
                 100.0,
                 1,
                 0,
-                &[0.0],
+                &[0.0, 100.0],
             ),
         ];
         for (case, growth_type, growth_factor, duration, bake, expected) in rows {
@@ -2664,10 +2667,12 @@ mod tests {
             };
             let mut store = store_with_a_deployment(&strategy, started_at);
             // The whole schedule and one tick interval past it: the rollout window, the bake
-            // window AppConfig monitors afterwards, and the completion at the end of them.
+            // window AppConfig monitors afterwards, the completion the schedule owes after
+            // them (`Deployment::completion_due`) and one tick past that.
             let horizon = started_at
                 + super::super::rollout_window(duration)
                 + super::super::bake_duration(bake)
+                + super::super::STAGE_DURATION
                 + TICK_INTERVAL;
             let mut walked: Vec<f64> = Vec::new();
             let mut now = started_at;
@@ -2759,22 +2764,22 @@ mod tests {
             TickAskRow {
                 case: "asked more often than the ticks are paced",
                 gaps: vec![TICK_INTERVAL / 5],
-                expected: vec![0.0, 25.0, 50.0, 75.0],
+                expected: vec![0.0, 25.0, 50.0, 75.0, 100.0],
             },
             TickAskRow {
                 case: "asked exactly as often as the ticks are paced",
                 gaps: vec![TICK_INTERVAL],
-                expected: vec![0.0, 25.0, 50.0, 75.0],
+                expected: vec![0.0, 25.0, 50.0, 75.0, 100.0],
             },
             TickAskRow {
                 case: "asked several times per growth interval",
                 gaps: vec![interval / 2],
-                expected: vec![0.0, 25.0, 50.0, 75.0],
+                expected: vec![0.0, 25.0, 50.0, 75.0, 100.0],
             },
             TickAskRow {
                 case: "asked further apart than a whole growth interval",
                 gaps: vec![interval + interval / 3],
-                expected: vec![25.0, 50.0],
+                expected: vec![25.0, 50.0, 100.0],
             },
             TickAskRow {
                 case: "asked twice in a row, then not for longer than a growth interval",
@@ -2802,8 +2807,13 @@ mod tests {
             };
             let mut store = store_with_a_deployment(&strategy, started_at);
             // The whole schedule and one tick interval past it, so the last ask of every row
-            // falls exactly there however far apart its asks are.
-            let horizon = started_at + super::super::rollout_window(minutes) + TICK_INTERVAL;
+            // falls exactly there however far apart its asks are. The schedule ends at the
+            // completion the rollout owes after its last growth step
+            // (`Deployment::completion_due`), not at the end of the window itself.
+            let horizon = started_at
+                + super::super::rollout_window(minutes)
+                + super::super::STAGE_DURATION
+                + TICK_INTERVAL;
             let mut walked: Vec<f64> = Vec::new();
             let mut gaps = row.gaps.iter().copied().cycle();
             let mut now = started_at;
