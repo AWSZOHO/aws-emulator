@@ -1036,41 +1036,62 @@ fn submitted_array<'o>(
     }
 }
 
+/// The object a submitted member carries, `None` when the object states none,
+/// or a refusal when the member is present and is not an object.
+///
+/// The object counterpart of [`submitted_array`] and [`submitted_string`], for
+/// the members CycloneDX types a single object of its own — the document's
+/// `metadata` ([`submitted_metadata`]) and the component that metadata
+/// describes ([`submitted_metadata_component`]): a value of another JSON type
+/// is not a value that member can hold, so the document is refused for the
+/// member it is rather than reported with a member of a type no consumer of a
+/// CycloneDX document can read.
+///
+/// A member present as `null` states no value, which is read as absent exactly
+/// as an absent member is.
+fn submitted_object<'o>(
+    object: &'o Map<String, Value>,
+    member: &'static str,
+) -> Result<Option<&'o Map<String, Value>>, ScanSbomError> {
+    match object.get(member) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(value)) => Ok(Some(value)),
+        Some(_) => Err(invalid(SbomDefect::InvalidValue(member))),
+    }
+}
+
 /// The submitted `metadata`, `None` when the document carries none, or a
 /// refusal when the member is present and is not an object.
 ///
-/// The same rule [`submitted_components`] applies, at the member CycloneDX
-/// declares an object: the report is the submitted document with the scan's own
-/// data added to it, so a `metadata` of another type left to fall through would
-/// be REPLACED by the object the scan builds.
+/// The object rule itself lives in [`submitted_object`], which this accessor
+/// delegates to, so `metadata` is read by the one rule every other object
+/// member of a submitted document is read by and the two cannot drift apart.
+/// What is stated HERE is why the member is read through an accessor at all:
+/// the report is the submitted document with the scan's own data added to it,
+/// so a `metadata` of another type left to fall through would be REPLACED by
+/// the object the scan builds.
 fn submitted_metadata(
     document: &Map<String, Value>,
 ) -> Result<Option<&Map<String, Value>>, ScanSbomError> {
-    match document.get("metadata") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(metadata)) => Ok(Some(metadata)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("metadata"))),
-    }
+    submitted_object(document, "metadata")
 }
 
 /// The component the submitted document DESCRIBES — CycloneDX's
 /// `metadata.component` — `None` when the metadata names none, or a refusal
 /// when the member is present and is not an object.
 ///
-/// The same rule [`submitted_metadata`] applies, at the member CycloneDX
-/// declares a single component object: the report clones the submitted
-/// `metadata` and writes it back into the answered document
+/// The object rule itself lives in [`submitted_object`], which this accessor
+/// delegates to, so the described component is read by the one rule the
+/// enclosing `metadata` ([`submitted_metadata`]) is read by. What is stated
+/// HERE is why the member is read through an accessor at all: the report clones
+/// the submitted `metadata` and writes it back into the answered document
 /// ([`cyclonedx_report`]), so whatever this member carries is part of the
 /// document the response presents as a CycloneDX 1.5 BOM, and a value of
 /// another JSON type is not a component any consumer of that document can read.
 fn submitted_metadata_component(
     metadata: &Map<String, Value>,
 ) -> Result<Option<&Map<String, Value>>, ScanSbomError> {
-    match metadata.get("component") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(component)) => Ok(Some(component)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("component"))),
-    }
+    submitted_object(metadata, "component")
 }
 
 /// What CycloneDX allows a submitted `metadata.tools` to be: the 1.5 object
