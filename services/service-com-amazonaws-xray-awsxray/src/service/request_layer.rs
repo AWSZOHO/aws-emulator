@@ -11,12 +11,18 @@
 //!   where it declares a `list`, or a value bound to a TIME member that no
 //!   instant can be read from — never becomes a value at all. AWS answers that
 //!   at the deserialization layer with the protocol-level
-//!   [`SERIALIZATION_EXCEPTION`] (HTTP 400), whose message states the two facts
-//!   the caller has to reconcile: the CLASS of JSON value it sent and what that
-//!   value could not become — the modelled type ("STRING_VALUE can not be
-//!   converted to an Integer"), or, for a time member, the FORM the protocol
-//!   reads an instant in ("STRING_VALUE can not be converted to milliseconds
-//!   since epoch");
+//!   [`SERIALIZATION_EXCEPTION`] (HTTP 400). A value bound to a SCALAR read
+//!   earns a message stating the two facts the caller has to reconcile: the
+//!   CLASS of JSON value it sent and what that value could not become — the
+//!   modelled type of that read ("STRING_VALUE can not be converted to an
+//!   Integer"), or, for a time member, the FORM the protocol reads an instant in
+//!   ("STRING_VALUE can not be converted to milliseconds since epoch"). A value
+//!   bound to an AGGREGATE read — a list, a map, a structure — earns the other
+//!   half of the codec's wording, which names the JSON FORM that read is read
+//!   from and nothing else ("Expected list or null"): the framing of an
+//!   aggregate and the coercion of a scalar are refused by two different halves
+//!   of the codec, and this tree words both in
+//!   `service_common::json_wire_values`;
 //! * a value that WAS read and then failed a rule the model declares (an absent
 //!   `@required` member, a `@length`/`@range`/`@pattern`/enum violation) is a
 //!   constraint refusal, which AWS answers with `ValidationException`.
@@ -123,7 +129,9 @@ const SERIALIZATION_EXCEPTION_STATUS: u16 = 400;
 #[derive(Debug)]
 pub enum PreDispatchRefusal {
     /// A value whose JSON type the modelled member it is bound to cannot be read
-    /// from, described by [`coercion_message`].
+    /// from, described by [`coercion_message`] where the read that refused it is
+    /// a scalar one and by the expected FORM where it is an aggregate one
+    /// ([`note_form`]).
     Unreadable(String),
     /// A value bound to a TIMESTAMP member that the codec read and could not
     /// convert to an instant at all, described by [`unconvertible_time_message`].
@@ -794,22 +802,72 @@ struct Probe<'d, 'f> {
     unconvertible: &'f RefCell<Option<String>>,
 }
 
-/// Record `error` as a coercion failure of `schema`'s modelled type, when that
-/// is what it is, and return it untouched.
+/// Record `error` as a coercion failure into `target`, when that is what it is,
+/// and return it untouched.
+///
+/// `target` is the modelled type the READ that failed is for, NOT the type of
+/// whatever schema that read was handed: the generated codec passes a list's own
+/// member schema down to each element it reads
+/// (`vendor/smithy-macros/src/codegen.rs`, `emit_read`'s `List` arm), so a schema
+/// can name the collection an unreadable value sits IN rather than the type that
+/// value could not be read as. Each read states its own type, so an element and a
+/// top-level member of the same modelled type are refused alike.
 ///
 /// A free function rather than a method, so a failing read can hand it the
 /// recorder while the deserializer it is reading through is still borrowed. The
 /// first record wins, which is why a nested read's own failure is never
 /// overwritten by the container it propagates through.
-fn note_in(found: &RefCell<Option<String>>, schema: &Schema, error: SerdeError) -> SerdeError {
+fn note_coercion(
+    found: &RefCell<Option<String>>,
+    target: ShapeType,
+    error: SerdeError,
+) -> SerdeError {
     let Some(class) = value_class(&error) else {
         return error;
     };
-    let mut held = found.borrow_mut();
-    if held.is_none() {
-        *held = Some(coercion_message(class, schema.shape_type()));
+    record(found, coercion_message(class, target));
+    error
+}
+
+/// Record `error` as a value that is not of the JSON FORM an AGGREGATE read is
+/// read from, when that is what it is, and return it untouched.
+///
+/// The other half of the codec's refusals, and the other half of AWS's wording:
+/// an aggregate is refused by the FRAMING half of the codec, which states the
+/// form it expected and admits a `null` in its place, naming neither the member
+/// nor the value that arrived — so this sentence is entirely fixed text per form
+/// ([`service_common::json_wire_values::expected_form_message`], the tree's one
+/// statement of it, beside the coercion sentence the scalar half answers).
+///
+/// `target` is the aggregate the READ is for, for the reason
+/// [`note_coercion`]'s is: a list's elements are read against the list's own
+/// schema, so a structure read inside a list would otherwise state the list.
+///
+/// The same split is what `services/service-com-amazonaws-macie2-macie2`'s
+/// request layer answers (its `unreadable_sentence`), reached there by walking
+/// the body against the input schema rather than by watching the framework's own
+/// deserializer: each layer detects an unreadable value its own way, and both
+/// state these two sentences.
+fn note_form(found: &RefCell<Option<String>>, target: ShapeType, error: SerdeError) -> SerdeError {
+    if value_class(&error).is_none() {
+        return error;
+    }
+    if let Some(form) = service_common::json_wire_values::json_form_read_from(target) {
+        record(
+            found,
+            service_common::json_wire_values::expected_form_message(form),
+        );
     }
     error
+}
+
+/// Hold `message` as the refusal this layer states, unless one is already held:
+/// the first record wins, because it is the read the caller has to fix first.
+fn record(found: &RefCell<Option<String>>, message: String) {
+    let mut held = found.borrow_mut();
+    if held.is_none() {
+        *held = Some(message);
+    }
 }
 
 /// The CLASS of JSON value a codec refusal is about, or `None` when the refusal
@@ -872,18 +930,18 @@ fn coercion_message(class: &str, target: ShapeType) -> String {
 }
 
 /// Forward one scalar read to the real deserializer, recording a JSON type
-/// mismatch against the modelled type that read was handed.
+/// mismatch against the modelled type THAT READ is for.
 ///
 /// `found` is copied out of `self` BEFORE the read starts, so the recorder is
 /// still reachable while the deserializer underneath is mutably borrowed.
 macro_rules! watched_reads {
-    ($($method:ident -> $value:ty),+ $(,)?) => {
+    ($($method:ident -> $value:ty as $target:expr),+ $(,)?) => {
         $(
             fn $method(&mut self, schema: &Schema) -> Result<$value, SerdeError> {
                 let found = self.found;
                 self.inner
                     .$method(schema)
-                    .map_err(|error| note_in(found, schema, error))
+                    .map_err(|error| note_coercion(found, $target, error))
             }
         )+
     };
@@ -907,7 +965,7 @@ impl ShapeDeserializer for Probe<'_, '_> {
         };
         self.inner
             .read_struct(schema, &mut watched)
-            .map_err(|error| note_in(found, schema, error))
+            .map_err(|error| note_form(found, ShapeType::Structure, error))
     }
 
     fn read_list(
@@ -927,7 +985,7 @@ impl ShapeDeserializer for Probe<'_, '_> {
         };
         self.inner
             .read_list(schema, &mut watched)
-            .map_err(|error| note_in(found, schema, error))
+            .map_err(|error| note_form(found, ShapeType::List, error))
     }
 
     fn read_map(
@@ -947,7 +1005,7 @@ impl ShapeDeserializer for Probe<'_, '_> {
         };
         self.inner
             .read_map(schema, &mut watched)
-            .map_err(|error| note_in(found, schema, error))
+            .map_err(|error| note_form(found, ShapeType::Map, error))
     }
 
     /// A timestamp read is watched like every other scalar one, and records one
@@ -967,25 +1025,27 @@ impl ShapeDeserializer for Probe<'_, '_> {
                     *held = schema.member_name().map(str::to_string);
                 }
             }
-            note_in(found, schema, error)
+            note_coercion(found, ShapeType::Timestamp, error)
         })
     }
 
     // Every value read, forwarded and watched. The list is the trait's own
-    // scalar surface; the modelled target type is the one each read is handed.
+    // scalar surface, and each read states the modelled type IT reads — which is
+    // the type an unreadable value could not become wherever that value sits,
+    // including inside a collection whose own schema the codec hands the read.
     watched_reads! {
-        read_boolean -> bool,
-        read_byte -> i8,
-        read_short -> i16,
-        read_integer -> i32,
-        read_long -> i64,
-        read_float -> f32,
-        read_double -> f64,
-        read_big_integer -> BigInteger,
-        read_big_decimal -> BigDecimal,
-        read_string -> String,
-        read_blob -> Blob,
-        read_document -> Document,
+        read_boolean -> bool as ShapeType::Boolean,
+        read_byte -> i8 as ShapeType::Byte,
+        read_short -> i16 as ShapeType::Short,
+        read_integer -> i32 as ShapeType::Integer,
+        read_long -> i64 as ShapeType::Long,
+        read_float -> f32 as ShapeType::Float,
+        read_double -> f64 as ShapeType::Double,
+        read_big_integer -> BigInteger as ShapeType::BigInteger,
+        read_big_decimal -> BigDecimal as ShapeType::BigDecimal,
+        read_string -> String as ShapeType::String,
+        read_blob -> Blob as ShapeType::Blob,
+        read_document -> Document as ShapeType::Document,
     }
 
     fn read_null(&mut self) -> Result<(), SerdeError> {
@@ -1043,7 +1103,7 @@ mod tests {
         // A string, a boolean and an object where the model declares an
         // `integer`; a number past that integer's width; a boolean where it
         // declares a `timestamp`; a string and an object where it declares a
-        // list.
+        // list; a number where a list's own element is a string.
         let integer_rows = [
             (r#""17""#, "STRING_VALUE can not be converted to an Integer"),
             (r#"true"#, "BOOLEAN_VALUE can not be converted to an Integer"),
@@ -1075,12 +1135,13 @@ mod tests {
             "a boolean where a timestamp is modelled: got {timestamp:?}"
         );
 
+        // A value that is no list where a list is modelled is refused by the
+        // FRAMING half of the codec, which states the form it reads and nothing
+        // about the value; a value that is no STRING where the list's element is
+        // one is refused by the coercion half, naming the element's own type.
         let list_rows = [
-            (r#""one-id""#, "STRING_VALUE can not be converted to a List"),
-            (
-                r#"{"0":"one-id"}"#,
-                "OBJECT_VALUE can not be converted to a List",
-            ),
+            (r#""one-id""#, "Expected list or null"),
+            (r#"{"0":"one-id"}"#, "Expected list or null"),
         ];
         for (sent, expected) in list_rows {
             let body = format!(r#"{{"TraceIds":{sent}}}"#);
@@ -1089,6 +1150,37 @@ mod tests {
                 recorded.as_deref(),
                 Some(expected),
                 "case {sent:?}: expected the refusal {expected:?}, got {recorded:?}"
+            );
+        }
+
+        let element_rows = [
+            (r#"7"#, "NUMBER_VALUE can not be converted to a String"),
+            (r#"false"#, "BOOLEAN_VALUE can not be converted to a String"),
+            (r#"{"id":"1"}"#, "OBJECT_VALUE can not be converted to a String"),
+        ];
+        for (sent, expected) in element_rows {
+            let body = format!(r#"{{"TraceIds":[{sent}]}}"#);
+            let recorded = recorded::<BatchGetTracesInput>(&body);
+            assert_eq!(
+                recorded.as_deref(),
+                Some(expected),
+                "case {sent:?}: expected the refusal {expected:?}, got {recorded:?}"
+            );
+        }
+
+        // And a structure where the model declares one: the framing half again,
+        // stating the form that read is read from — whether the structure is the
+        // request body itself or an element of a list of structures.
+        let structure_rows = [
+            r#"[{"TraceIds":[]}]"#,
+            r#"{"TelemetryRecords":["a record"]}"#,
+        ];
+        for body in structure_rows {
+            let recorded = recorded::<PutTelemetryRecordsInput>(body);
+            assert_eq!(
+                recorded.as_deref(),
+                Some("Expected structure or null"),
+                "case {body:?}: expected the framing refusal, got {recorded:?}"
             );
         }
 

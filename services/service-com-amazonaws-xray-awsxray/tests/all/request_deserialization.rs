@@ -5,17 +5,24 @@
 //! A body value whose JSON type cannot be read into the modelled type of the
 //! member it is bound to never becomes a value at all, so it is refused at the
 //! deserialization layer with the protocol-level `SerializationException` (HTTP
-//! 400) whose message states the CLASS of value sent and the modelled type it
-//! could not become — NOT with `ValidationException`, which is the answer to a
-//! value that WAS read and then broke a rule the model declares (an absent
-//! `@required` member, a `@length`/`@range`/`@pattern`/enum violation).
+//! 400) — NOT with `ValidationException`, which is the answer to a value that
+//! WAS read and then broke a rule the model declares (an absent `@required`
+//! member, a `@length`/`@range`/`@pattern`/enum violation).
+//!
+//! What the refusal SAYS has two halves, because two halves of the codec refuse
+//! a value: a value bound to a SCALAR read states the CLASS of value sent and
+//! the modelled type THAT read is for — the element's own type where the value
+//! is an element of a list, not the list's — while a value bound to an AGGREGATE
+//! read (a list, a map, a structure) states the JSON form that read is read from
+//! and admits a `null` in its place, naming neither the member nor the value.
 //!
 //! The table below spans the class along what the rule generalises over: the
 //! JSON type sent (string, boolean, number, object), the modelled type it is
-//! bound to (`integer`, `list`, `timestamp`), the operation carrying it, and how
-//! deep in the request it sits (a top-level member, a member of a structure
-//! inside a list). The rows after it are the OTHER side of the rule: a refusal
-//! that is not about a value's type keeps the error class it already had.
+//! bound to (`integer`, `timestamp`, `string`, `boolean`, and all three
+//! aggregates), the operation carrying it, and how deep in the request it sits (a
+//! top-level member, a member of a structure inside a list, an element of a
+//! list). The rows after it are the OTHER side of the rule: a refusal that is not
+//! about a value's type keeps the error class it already had.
 
 use serde_json::{json, Value};
 
@@ -29,24 +36,18 @@ struct Unreadable {
     /// The operation's `@http` URI.
     path: &'static str,
     body: Value,
-    /// The whole message, when the failing read is handed the schema of the
-    /// member that could not be read.
-    ///
-    /// `None` where the modelled type the read is handed is the CONTAINER's: the
-    /// generated codec passes a list member's own schema down to its elements
-    /// (`vendor/smithy-macros/src/codegen.rs`, `emit_read`'s `List` arm — "the
-    /// deserializer doesn't actually need a member schema for the element when
-    /// the codec is JSON"), so an unreadable element names the list it is in.
-    /// The error CODE, which is the requirement, is asserted for every row.
-    message: Option<&'static str>,
+    /// The whole message the refusal states.
+    message: &'static str,
 }
 
 /// The modelled types these rows reach, from the model
-/// (`smithy_query(query="shape", shape="TelemetryRecord,TraceIdList,TraceSegmentDocumentList")`):
+/// (`smithy_query(query="shape", shape="TelemetryRecord,TraceIdList,TraceSegmentDocumentList,SamplingRule")`):
 /// `TelemetryRecord$SegmentsReceivedCount` and its three sibling counters are
-/// `integer`, `TelemetryRecord$Timestamp` is a `timestamp`, `TraceIds` targets
-/// the `TraceIdList` list, and `TraceSegmentDocuments` the
-/// `TraceSegmentDocumentList` list of strings.
+/// `integer`, `TelemetryRecord$Timestamp` is a `timestamp`,
+/// `TelemetryRecord$BackendConnectionErrors` a structure, `TraceIds` targets
+/// the `TraceIdList` list of strings, `TraceSegmentDocuments` the
+/// `TraceSegmentDocumentList` list of strings, and `SamplingRule$Attributes` a
+/// map.
 fn unreadable_rows() -> Vec<Unreadable> {
     vec![
         Unreadable {
@@ -58,7 +59,7 @@ fn unreadable_rows() -> Vec<Unreadable> {
                     "SegmentsReceivedCount": "17",
                 }],
             }),
-            message: Some("STRING_VALUE can not be converted to an Integer"),
+            message: "STRING_VALUE can not be converted to an Integer",
         },
         Unreadable {
             case: "a boolean where a nested integer member is modelled",
@@ -69,7 +70,7 @@ fn unreadable_rows() -> Vec<Unreadable> {
                     "SegmentsSentCount": true,
                 }],
             }),
-            message: Some("BOOLEAN_VALUE can not be converted to an Integer"),
+            message: "BOOLEAN_VALUE can not be converted to an Integer",
         },
         Unreadable {
             case: "a number past the modelled integer's width",
@@ -81,7 +82,7 @@ fn unreadable_rows() -> Vec<Unreadable> {
                     "SegmentsSpilloverCount": 2_147_483_648_i64,
                 }],
             }),
-            message: Some("NUMBER_VALUE can not be converted to an Integer"),
+            message: "NUMBER_VALUE can not be converted to an Integer",
         },
         Unreadable {
             case: "an object where a nested integer member is modelled",
@@ -92,49 +93,90 @@ fn unreadable_rows() -> Vec<Unreadable> {
                     "SegmentsRejectedCount": {"Count": 3},
                 }],
             }),
-            message: Some("OBJECT_VALUE can not be converted to an Integer"),
+            message: "OBJECT_VALUE can not be converted to an Integer",
         },
         Unreadable {
             case: "a boolean where a nested timestamp member is modelled",
             path: "/TelemetryRecords",
             body: json!({ "TelemetryRecords": [{ "Timestamp": true }] }),
-            message: Some("BOOLEAN_VALUE can not be converted to a Timestamp"),
+            message: "BOOLEAN_VALUE can not be converted to a Timestamp",
         },
         Unreadable {
             case: "a string where a top-level list member is modelled",
             path: "/Traces",
             body: json!({ "TraceIds": "1-5759e988-bd862e3fe1be46a994272793" }),
-            message: Some("STRING_VALUE can not be converted to a List"),
+            message: "Expected list or null",
         },
         Unreadable {
             case: "an object where a top-level list member is modelled",
             path: "/Traces",
             body: json!({ "TraceIds": {"0": "1-5759e988-bd862e3fe1be46a994272793"} }),
-            message: Some("OBJECT_VALUE can not be converted to a List"),
+            message: "Expected list or null",
+        },
+        Unreadable {
+            case: "a number where the required list member is modelled",
+            path: "/TelemetryRecords",
+            body: json!({ "TelemetryRecords": 7 }),
+            message: "Expected list or null",
         },
         Unreadable {
             case: "a number where a list's string element is modelled",
             path: "/TraceSegments",
             body: json!({ "TraceSegmentDocuments": [7] }),
-            message: None,
+            message: "NUMBER_VALUE can not be converted to a String",
         },
         Unreadable {
             case: "a boolean where a list's string element is modelled",
             path: "/TraceSegments",
             body: json!({ "TraceSegmentDocuments": [false] }),
-            message: None,
+            message: "BOOLEAN_VALUE can not be converted to a String",
+        },
+        Unreadable {
+            case: "an object where another list's string element is modelled",
+            path: "/Traces",
+            body: json!({ "TraceIds": [{"Id": "1-5759e988-bd862e3fe1be46a994272793"}] }),
+            message: "OBJECT_VALUE can not be converted to a String",
+        },
+        Unreadable {
+            case: "a string where a list's structure element is modelled",
+            path: "/TelemetryRecords",
+            body: json!({ "TelemetryRecords": ["a record"] }),
+            message: "Expected structure or null",
+        },
+        Unreadable {
+            case: "a number where a nested structure member is modelled",
+            path: "/TelemetryRecords",
+            body: json!({
+                "TelemetryRecords": [{
+                    "Timestamp": 1_700_000_000.0,
+                    "BackendConnectionErrors": 3,
+                }],
+            }),
+            message: "Expected structure or null",
+        },
+        Unreadable {
+            case: "an array where the request body itself is a structure",
+            path: "/TelemetryRecords",
+            body: json!([{ "TelemetryRecords": [] }]),
+            message: "Expected structure or null",
+        },
+        Unreadable {
+            case: "a string where a nested map member is modelled",
+            path: "/CreateSamplingRule",
+            body: json!({ "SamplingRule": { "Attributes": "key=value" } }),
+            message: "Expected map or null",
         },
         Unreadable {
             case: "a number where a top-level string member is modelled",
             path: "/CreateGroup",
             body: json!({ "GroupName": 12 }),
-            message: Some("NUMBER_VALUE can not be converted to a String"),
+            message: "NUMBER_VALUE can not be converted to a String",
         },
         Unreadable {
             case: "a string where a top-level boolean member is modelled",
             path: "/TraceSummaries",
             body: json!({ "StartTime": 1_000.0, "EndTime": 2_000.0, "Sampling": "yes" }),
-            message: Some("STRING_VALUE can not be converted to a Boolean"),
+            message: "STRING_VALUE can not be converted to a Boolean",
         },
     ]
 }
@@ -153,20 +195,11 @@ async fn a_body_value_the_modelled_type_cannot_be_read_from_is_a_serialization_f
             row.case
         );
         let stated = answer.message().unwrap_or_default();
-        match row.message {
-            Some(expected) => assert_eq!(
-                stated, expected,
-                "case {:?}: expected the message {expected:?}, got {stated:?}",
-                row.case
-            ),
-            // The class of value sent is stated even where the type named is the
-            // container's: it is the fact the caller has to act on.
-            None => assert!(
-                stated.contains("_VALUE can not be converted to "),
-                "case {:?}: expected the refusal to name the class of value sent, got {stated:?}",
-                row.case
-            ),
-        }
+        assert_eq!(
+            stated, row.message,
+            "case {:?}: expected the message {:?}, got {stated:?}",
+            row.case, row.message
+        );
     }
 }
 
