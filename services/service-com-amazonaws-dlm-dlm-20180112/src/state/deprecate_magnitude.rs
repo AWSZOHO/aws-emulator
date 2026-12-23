@@ -39,9 +39,14 @@
 //! rule carrying no retention rule, or a schedule stating none, publishes no
 //! period for the deprecation to be measured against, and such a schedule is
 //! judged by the rules that decide whether it may omit its retention at all
-//! (`super::retention_required_violation`). The two magnitudes compared are
-//! always in the same mode, since the form rules refuse a deprecation stated in
-//! the mode its schedule does not retain by.
+//! (`super::retention_required_violation`). A retention the request DID state
+//! bounds the deprecation at what it states, the least value its own range admits
+//! included (`RetainRule$Count` is `@range(min: 0, max: 1000)` and
+//! `RetainRule$Interval` is `@range(min: 0)`): a schedule that retains nothing for
+//! no time bounds its deprecation at nothing, and both magnitudes are read the one
+//! way, so neither mode of the one sentence drops that bound. The two magnitudes
+//! compared are always in the same mode, since the form rules refuse a deprecation
+//! stated in the mode its schedule does not retain by.
 //!
 //! The periods are compared as spans of time rather than as member values, so a
 //! deprecation and a retention stated in different units of
@@ -98,8 +103,11 @@ fn schedule_deprecation_violation(
         return Some(refusal);
     }
 
-    // A retention stated beside the deprecation is what bounds it; a schedule
-    // stating none states no bound for it.
+    // A retention stated beside the deprecation is what bounds it, in whichever
+    // mode it states; a schedule stating none states no bound for it. Both
+    // magnitudes are read as the request stated them, so a retention of the least
+    // value its range admits bounds the deprecation at that value rather than
+    // dropping the bound.
     let retain_rule: &RetainRule = schedule.retain_rule.as_ref()?;
     if let (Some(deprecated), Some(retained)) = (rule.count, retain_rule.count) {
         if deprecated > retained {

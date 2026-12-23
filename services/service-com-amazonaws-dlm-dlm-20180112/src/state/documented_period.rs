@@ -19,8 +19,6 @@
 //! "100 years ... equivalent to 1200 months, 5200 weeks, or 36500 days": a week
 //! is 7 days, a year is 365 days, and a month is a twelfth of that year.
 
-use super::*;
-
 /// One DAY, in the unit periods are compared in.
 ///
 /// That unit is a twelfth of a day, so that a MONTH — a twelfth of the year the
@@ -61,17 +59,22 @@ impl ::std::fmt::Display for Period<'_> {
 /// The span `interval` of `unit` states, or `None` when the pair states no span
 /// this check can measure.
 ///
-/// A rule states a period only by stating BOTH members, and the interval it
-/// states is read through [`stated_interval`], the one reading of such a value:
-/// the interval this service itself materializes is not a period the request
-/// asked for. A unit outside `RetentionIntervalUnitValues` cannot reach a
-/// handler, the member being validated against that enum, so no span is measured
-/// for one.
+/// A rule states a period only by stating BOTH members, so the UNIT is what tells
+/// a stated period from the interval this service itself materializes onto a rule
+/// that stated none ([`super::stated_interval`]): that filler is written alone
+/// ([`super::materialized_policy_details`]), never beside a unit, and a rule stating a
+/// unit beside its count is refused for stating both forms before any period is
+/// read. So an interval accompanied by a unit is one the REQUEST stated, and it is
+/// measured as stated — the zero `StandardTierRetainRuleInterval`
+/// (`smithy_query(query="shape", shape="StandardTierRetainRuleInterval")`:
+/// `@range(min: 0)`) admits included, which states a period of no time rather than
+/// no period. A unit outside `RetentionIntervalUnitValues` cannot reach a handler,
+/// the member being validated against that enum, so no span is measured for one.
 pub(super) fn stated_period<'a>(
     interval: Option<i32>,
     unit: Option<&'a str>,
 ) -> Option<Period<'a>> {
-    let interval = stated_interval(interval)?;
+    let interval = interval?;
     let unit = unit?;
     let measured = i64::from(interval).checked_mul(unit_span(unit)?)?;
     Some(Period {

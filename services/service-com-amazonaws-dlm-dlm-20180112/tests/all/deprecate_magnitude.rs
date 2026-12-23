@@ -36,11 +36,12 @@
 //! The tables span the class rather than the two requests the issue cited: both
 //! documented modes, every member of `RetentionIntervalUnitValues` on each side
 //! of the comparison (so a deprecation and a retention stated in different units
-//! are compared as spans of time), the bound and the value one past it, the
-//! ceiling of the count's range, a schedule that states no retention for the
-//! deprecation to be measured against, the schedule's own rule and a
-//! cross-Region copy rule's, the first and a later element of
-//! `CrossRegionCopyRules`, and both the create and the update.
+//! are compared as spans of time), the bound and the value one past it, the floor
+//! and the ceiling of the count's range, a retention at the floor of its own range
+//! — which bounds the deprecation beside it at nothing in either mode — a schedule
+//! that states no retention for the deprecation to be measured against, the
+//! schedule's own rule and a cross-Region copy rule's, the first and a later
+//! element of `CrossRegionCopyRules`, and both the create and the update.
 
 use std::sync::Arc;
 
@@ -330,6 +331,12 @@ fn count_cases() -> Vec<Case> {
         (Some(1), 2),
         // Both sides at the ceiling of their ranges.
         (Some(COUNT_CEILING), COUNT_CEILING),
+        // A retention at the FLOOR of `StandardTierRetainRuleCount`'s range
+        // (`@range(min: 0, max: 1000)`) retains nothing, so it bounds the
+        // deprecation beside it at nothing: every count `DeprecateRule$Count`
+        // admits (`@range(min: 1, max: 1000)`) exceeds it.
+        (Some(0), 1),
+        (Some(0), COUNT_CEILING),
         // A schedule that states no retention states no bound for the
         // deprecation either.
         (None, 5),
@@ -381,6 +388,17 @@ fn period_cases() -> Vec<Case> {
         // At the ceiling of the deprecation period, within the retention.
         (
             Some(period(DEPRECATE_MAX_YEARS, "YEARS")),
+            period(DEPRECATE_MAX_YEARS, "YEARS"),
+        ),
+        // A retention at the FLOOR of `StandardTierRetainRuleInterval`'s range
+        // (`@range(min: 0)`) retains for no time, so it bounds the deprecation
+        // beside it at no time: every period `DeprecateRule$Interval` admits
+        // (`@range(min: 1)`) exceeds it, whichever unit either side states it in.
+        (Some(period(0, "DAYS")), period(1, "DAYS")),
+        (Some(period(0, "MONTHS")), period(1, "DAYS")),
+        (Some(period(0, "YEARS")), period(1, "WEEKS")),
+        (
+            Some(period(0, "DAYS")),
             period(DEPRECATE_MAX_YEARS, "YEARS"),
         ),
         // A schedule that states no retention states no bound for the
@@ -759,4 +777,55 @@ async fn an_update_cannot_patch_a_deprecation_past_its_bound() {
         json!(7),
         "an accepted update must store the deprecation it stated"
     );
+}
+
+/// RULE — the bound is on the DEPRECATION, not on the retention: a retention at
+/// the floor of its own range is admissible in its own right, so a schedule
+/// stating one and carrying no deprecation rule is accepted, stored and read back
+/// in either documented mode (`StandardTierRetainRuleCount` is
+/// `@range(min: 0, max: 1000)` and `StandardTierRetainRuleInterval` is
+/// `@range(min: 0)`).
+#[tokio::test]
+async fn a_retention_at_the_floor_of_its_range_is_admissible_on_its_own() {
+    let router = emulator();
+    let rows: Vec<(&str, Value, &str, Value)> = vec![
+        (
+            "a schedule retaining no AMIs",
+            json!({"Count": 0}),
+            "/RetainRule/Count",
+            json!(0),
+        ),
+        (
+            "a schedule retaining its AMIs for no days",
+            period(0, "DAYS").rule(),
+            "/RetainRule/Interval",
+            json!(0),
+        ),
+        (
+            "a schedule retaining its AMIs for no months",
+            period(0, "MONTHS").rule(),
+            "/RetainRule/Interval",
+            json!(0),
+        ),
+    ];
+
+    for (case, retain_rule, pointer, retained) in rows {
+        let details = image_details(vec![schedule_with(Some(retain_rule), json!({}))]);
+        let answer = create(&router, create_request(case, details)).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        let stored = at(
+            get(&router, &answer.policy_id()).await.policy(),
+            "/PolicyDetails/Schedules/0",
+        );
+        assert_eq!(
+            at(&stored, pointer),
+            retained,
+            "case {case:?}: the stored retention must be the one that was stated, got {:?}",
+            at(&stored, pointer)
+        );
+    }
 }

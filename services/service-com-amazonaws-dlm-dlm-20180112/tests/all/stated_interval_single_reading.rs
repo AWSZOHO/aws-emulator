@@ -17,7 +17,11 @@
 //!   half the `RetainRule`, the `FastRestoreRule`, the `DeprecateRule` and the
 //!   archive tier are all judged by;
 //! * the period a `DeprecateRule` or a `RetainRule` states, which is what bounds
-//!   how much a deprecation rule may deprecate.
+//!   how much a deprecation rule may deprecate. A period is stated by stating an
+//!   interval BESIDE a unit, and the filler is written alone, so the unit is what
+//!   tells it from a period the request stated — the zero
+//!   `StandardTierRetainRuleInterval` (`@range(min: 0)`) admits included, which
+//!   states a period of no time rather than no period at all.
 //!
 //! Each row drives one of those three checks through `CreateLifecyclePolicy` and
 //! `UpdateLifecyclePolicy`, and each is paired with a contrast row that states a
@@ -389,18 +393,35 @@ fn rows() -> Vec<Row> {
                 "Count based RetainRule and interval based RetainRule cannot both be present",
             ),
         },
-        // THE PERIOD A RULE STATES. A retention whose interval is the filler
-        // publishes no period, so it bounds no deprecation; a retention that
-        // states one does.
+        // THE PERIOD A RULE STATES. A count-based retention rule reports the
+        // filler beside its count, and the filler is written alone, so a rule
+        // carrying it publishes no period and bounds its deprecation by the count
+        // it does state; a rule stating an interval BESIDE a unit publishes the
+        // period it states, the zero `StandardTierRetainRuleInterval`
+        // (`@range(min: 0)`) admits included.
         Row {
-            case: "the filler on a RetainRule states no retention period to bound a deprecation",
+            case: "the filler on a count-based RetainRule states no retention period",
+            kind: PolicyKind::Image,
+            schedule: json!({
+                "CreateRule": {"Interval": 24, "IntervalUnit": CREATE_INTERVAL_UNIT},
+                "RetainRule": {"Count": 7, "Interval": MATERIALIZED_INTERVAL},
+                "DeprecateRule": {"Count": 7},
+            }),
+            owed: Owed::Accepted,
+        },
+        Row {
+            case: "a stated retention period of no time bounds the deprecation beside it at none",
             kind: PolicyKind::Image,
             schedule: json!({
                 "CreateRule": {"Interval": 24, "IntervalUnit": CREATE_INTERVAL_UNIT},
                 "RetainRule": {"Interval": MATERIALIZED_INTERVAL, "IntervalUnit": "DAYS"},
                 "DeprecateRule": {"Interval": 1, "IntervalUnit": "DAYS"},
             }),
-            owed: Owed::Accepted,
+            owed: Owed::Refused(
+                "The parameter DeprecateRule.Interval in schedule {under-test} was 1 DAYS. The \
+                 period must be less than or equal to the schedule's retention period, which is \
+                 0 DAYS.",
+            ),
         },
         Row {
             case: "a stated retention period bounds the deprecation beside it",
