@@ -87,7 +87,26 @@ fn names_a_private_endpoint(uri: &str) -> bool {
     }
     let resource = parsed.resource_type();
     (parsed.vendor == LOAD_BALANCING_VENDOR && resource == LISTENER_RESOURCE)
-        || (parsed.vendor == CLOUD_MAP_VENDOR && resource == CLOUD_MAP_SERVICE_RESOURCE)
+        || cloud_map_service_id(uri).is_some()
+}
+
+/// The AWS Cloud Map SERVICE this `IntegrationUri` names — the `srv-…` id of
+/// `arn:aws:servicediscovery:{region}:{account}:service/{id}` — or `None` for a URI that names
+/// anything else.
+///
+/// The one reading of that form this crate has: the gate above admits such a URI, and the data
+/// plane of a private integration resolves the instances registered in the service it names
+/// through it (`crate::service::invoke::private_integration`). An ARN of the right vendor and
+/// type carrying NO id names no service to discover anything in, so it is not one either.
+pub fn cloud_map_service_id(uri: &str) -> Option<&str> {
+    let uri = uri.trim();
+    let parsed = ::service_common::arn::parse(uri)?;
+    if parsed.vendor != CLOUD_MAP_VENDOR || parsed.resource_type() != CLOUD_MAP_SERVICE_RESOURCE {
+        return None;
+    }
+    ::service_common::arn::resource_id_of_type(uri, CLOUD_MAP_SERVICE_RESOURCE)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
 }
 
 /// Whether an integration over this connection KEEPS a `TlsConfig`.
@@ -204,6 +223,7 @@ mod tests {
             "arn:aws:elasticloadbalancing:us-west-2:{account}:targetgroup/web/0123456789abcdef"
         );
         let namespace = format!("arn:aws:servicediscovery:us-west-2:{account}:namespace/ns-abc123");
+        let no_service = format!("arn:aws:servicediscovery:us-west-2:{account}:service/");
         let rows: &[(&str, &str, bool)] = &[
             ("an Application Load Balancer listener", &app_listener, true),
             ("a Network Load Balancer listener", &net_listener, true),
@@ -211,6 +231,7 @@ mod tests {
             ("the load balancer itself", &load_balancer, false),
             ("a target group of it", &target_group, false),
             ("a Cloud Map namespace", &namespace, false),
+            ("a Cloud Map service ARN naming no service", &no_service, false),
             ("a fully qualified URL", "https://example.com/backend", false),
             ("a lambda function", "arn:aws:lambda:us-west-2:000000000000:function:f", false),
             ("text that is no ARN", "listener/app/web", false),
@@ -232,6 +253,48 @@ mod tests {
             assert_eq!(
                 &answered, admitted,
                 "case {case:?}: expected {uri:?} to be admitted={admitted}, got {answered}"
+            );
+        }
+    }
+
+    /// RULE: a private integration's URI names the AWS Cloud Map SERVICE whose instances the
+    /// delivery discovers exactly when it is a `service/<id>` ARN of that vendor, and the id it
+    /// names is the one the ARN carries.
+    ///
+    /// The rows span what the rule generalises over: both separators AWS writes a resource
+    /// with, the Region and the account the ARN can carry, the neighbouring resource type, the
+    /// other vendor a private integration may name, and the degenerate values a member holds.
+    #[test]
+    fn a_cloud_map_service_uri_names_the_service_its_arn_carries() {
+        let account = ::engine::emulator_account_id();
+        let slashed = format!("arn:aws:servicediscovery:us-west-2:{account}:service/srv-abc123");
+        let colonned = format!("arn:aws:servicediscovery:eu-west-1:{account}:service:srv-zz9999");
+        let other_account = "arn:aws:servicediscovery:us-west-2:111122223333:service/srv-abc123";
+        let padded = format!("  arn:aws:servicediscovery:us-west-2:{account}:service/srv-pad  ");
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            ("a service written with a slash", &slashed, Some("srv-abc123")),
+            ("a service written with a colon", &colonned, Some("srv-zz9999")),
+            ("a service of another account", other_account, Some("srv-abc123")),
+            ("a value carrying surrounding space", &padded, Some("srv-pad")),
+            (
+                "a namespace of the same vendor",
+                "arn:aws:servicediscovery:us-west-2:000000000000:namespace/ns-abc123",
+                None,
+            ),
+            (
+                "a load-balancer listener",
+                "arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/app/web/a/b",
+                None,
+            ),
+            ("a service naming no id", "arn:aws:servicediscovery:us-west-2:000000000000:service/", None),
+            ("text that is no ARN", "service/srv-abc123", None),
+            ("nothing at all", "", None),
+        ];
+        for (case, uri, expected) in rows {
+            let answered = cloud_map_service_id(uri);
+            assert_eq!(
+                answered, *expected,
+                "case {case:?}: expected {expected:?} from {uri:?}, got {answered:?}"
             );
         }
     }

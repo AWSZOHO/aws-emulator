@@ -602,15 +602,16 @@ async fn http_proxy_hop<Eng: Send + Sync + 'static>(
 /// in a VPC", and an `HTTP_PROXY` integration passes "the client request … through as-is" and
 /// answers with the endpoint's own response — so such a route is a DELIVERY: where the backend
 /// is reached is resolved through the service that owns the resource the URI names
-/// ([`private_integration::backend_url`]), the message the gateway would forward is carried
+/// ([`private_integration::backend`]), the message the gateway would forward is carried
 /// there over the in-process transport, and the status, headers and body the caller reads are
 /// the backend's.
 ///
 /// The three ways a delivery produces nothing are the classes every other integration of this
 /// plane has: a precondition the configuration does not satisfy — a link the account does not
-/// hold, one that carries no traffic yet, a listener nothing resolves — and a backend that
-/// answered nothing at all are the "produced no response" class; one that had not answered
-/// when the integration's own `TimeoutInMillis` elapsed is the timeout.
+/// hold, one that carries no traffic yet, a listener nothing resolves, a Cloud Map service
+/// reporting no healthy instance — and a backend that answered nothing at all are the "produced
+/// no response" class; one that had not answered when the integration's own `TimeoutInMillis`
+/// elapsed is the timeout.
 ///
 /// `hop` counts the forwards this request has already been through, and the delivery is bound
 /// by the same [`MAX_FORWARDED_HOPS`] an open hop is: a backend of this emulator that led back
@@ -639,11 +640,11 @@ async fn private_delivery<Eng: Send + Sync + 'static>(
         return json_response(UNPLACEABLE_STATUS, INTERNAL_MESSAGE, None);
     }
     let backend =
-        private_integration::backend_url(engine, ctx, &dispatch.request, integration, upstream)
-            .await;
-    let Some(forwarded) = backend.as_deref().and_then(|backend| {
-        http_proxy::forwarded_request(&dispatch.request, integration, backend, mapped_path)
-    }) else {
+        private_integration::backend(engine, ctx, &dispatch.request, integration, upstream).await;
+    let forwarded = backend.as_ref().and_then(|backend| {
+        http_proxy::forwarded_request(&dispatch.request, integration, &backend.url, mapped_path)
+    });
+    let (Some(backend), Some(forwarded)) = (backend.as_ref(), forwarded) else {
         ::tracing::warn!(
             api_id = %dispatch.request.api_id,
             stage = %dispatch.request.stage_name,
@@ -657,7 +658,7 @@ async fn private_delivery<Eng: Send + Sync + 'static>(
     let relayed = ::std::time::Instant::now();
     let answered = ::tokio::time::timeout(
         deadline(integration),
-        private_integration::delivered(ctx, forwarded, hop.saturating_add(1)),
+        private_integration::delivered(engine, ctx, backend, forwarded, hop.saturating_add(1)),
     )
     .await;
     let Ok(answered) = answered else {

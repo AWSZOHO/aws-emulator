@@ -13,29 +13,36 @@
 //!
 //! # Which backend, and how it is reached
 //!
-//! `IntegrationUri` names that backend by ARN for a private integration — the listener of an
-//! Application or Network Load Balancer the link's subnets reach — so WHERE it is reached is
-//! not something this configuration states and not something this service holds: a listener is
-//! Elastic Load Balancing's resource, and the address its load balancer answers on is what
-//! that service publishes for it (`LoadBalancer$DNSName`, "the public DNS name of the load
-//! balancer"). It is therefore ASKED there, the way this crate reaches every other service —
-//! over the in-process callback ([`smithy_server_runtime::OperationContext::callback`]), with
-//! the client below — so no socket is opened and nothing leaves this process. Nothing is
-//! cached: a listener created a moment ago resolves at once, and one just deleted stops
-//! resolving at once.
+//! `IntegrationUri` names that backend by ARN for a private integration — "the ARN of an
+//! Application Load Balancer listener, Network Load Balancer listener, or AWS Cloud Map
+//! service" — so WHERE it is reached is not something this configuration states and not
+//! something this service holds: a listener is Elastic Load Balancing's resource, and the
+//! address its load balancer answers on is what that service publishes for it
+//! (`LoadBalancer$DNSName`, "the public DNS name of the load balancer"); a Cloud Map service is
+//! a REGISTRY, and which instances it holds and which of them are healthy is what Cloud Map
+//! reports ([`cloud_map`], which states that half). Either is therefore ASKED there, the way
+//! this crate reaches every other service — over the in-process callback
+//! ([`smithy_server_runtime::OperationContext::callback`]), with the clients below — so no
+//! socket is opened and nothing leaves this process. Nothing is cached: a listener created a
+//! moment ago resolves at once, one just deleted stops resolving at once, and an instance
+//! registered a moment ago receives the next request.
 //!
 //! Two preconditions hold before anything is delivered, each read where it is OWNED:
 //!
 //! 1. the VPC LINK the `ConnectionId` names is this service's own record, and it carries
 //!    traffic only in the status it is available in ([`crate::state::VpcLink::status`]) — a
 //!    link the account does not hold, and one still coming up, reaches no VPC;
-//! 2. the LISTENER the `IntegrationUri` names, and the load balancer it belongs to, are
-//!    Elastic Load Balancing's, read through `DescribeListeners` and `DescribeLoadBalancers`.
+//! 2. the ENDPOINT the `IntegrationUri` names is the owning service's: a LISTENER and the load
+//!    balancer it belongs to are Elastic Load Balancing's, read through `DescribeListeners` and
+//!    `DescribeLoadBalancers`; a Cloud Map SERVICE's registrations are Cloud Map's, read
+//!    through `DiscoverInstances`.
 //!
-//! The request is then delivered to the address that load balancer publishes, over the SAME
-//! in-process transport, and what answers is the load balancer's own data plane — its
-//! listener's rules, its default action and the target it forwards to — so the status and the
-//! bytes the caller reads are the backend's and nothing is invented here. This is not the open
+//! The request is then delivered where that service says the backend is reached, over the SAME
+//! in-process transport: to the address the load balancer publishes, where the load balancer's
+//! own data plane answers — its listener's rules, its default action and the target it forwards
+//! to — or to the address a registered Cloud Map instance publishes, where the server that
+//! instance's own workload runs answers. Either way the status and the bytes the caller reads
+//! are the backend's and nothing is invented here. This is not the open
 //! hop an `HTTP_PROXY` integration naming a public URI would be ([`super::http_proxy`], which
 //! sends the caller there instead): the destination is an ARN of this account resolved through
 //! the service that owns it, never a host a configuration spelled, so a delivery can reach
@@ -53,6 +60,11 @@ use ::smithy_server_runtime::OperationContext;
 
 use super::proxy_event::ProxyRequest;
 use crate::state::Integration;
+
+/// The half of this plane that resolves an `IntegrationUri` naming an AWS CLOUD MAP SERVICE:
+/// which registered instance the delivery goes to, and the server of this account that answers
+/// it. A module of its own, because that is a REGISTRY read rather than an address lookup.
+mod cloud_map;
 
 /// The AWS service the listeners of an account are described from, and the vendor field their
 /// ARNs carry: both are `elasticloadbalancing` for either Elastic Load Balancing API
@@ -78,22 +90,54 @@ pub(super) fn is_private(integration: &Integration) -> bool {
     integration.connection_type == crate::state::VPC_LINK_CONNECTION_TYPE
 }
 
-/// The URL this emulator serves the private backend of `integration` at, or `None` when the
+/// The private backend of `integration` as this delivery reaches it, or `None` when the
 /// delivery cannot be made at all — which the caller answers as the integration that produced
 /// no response, with the reason said at `warn` and never told to the caller.
+#[derive(Debug)]
+pub(super) struct Backend {
+    /// The URL the message the gateway forwards is addressed at.
+    pub(super) url: String,
+    /// WHERE the workload that answers it is listening, for a backend reached at an address of
+    /// this account's OWN NETWORK rather than at an endpoint this emulator publishes: a Cloud
+    /// Map registration names such an address, and what listens there is the server that
+    /// workload runs ([`cloud_map`]). `None` for a backend reached at a published endpoint,
+    /// which the in-process transport carries the delivery to ([`delivered`]).
+    ///
+    /// This module's own: WHICH of the two a delivery is made over is decided here
+    /// ([`delivered`]), so the plane that performs it reads the url and nothing else.
+    listening: Option<cloud_map::ListeningAt>,
+}
+
+/// The private backend of `integration` for this request, resolved through the service that
+/// OWNS the resource its `IntegrationUri` names, or `None` when the delivery cannot be made.
 ///
 /// `integration_uri` is the integration's own URI as this request resolved it
-/// (`super::dispatch`), so a listener ARN written with a stage variable names the listener that
-/// variable's value names; the `ConnectionId` is resolved the same way, since a link named
-/// per stage is the same configuration read for this one.
-pub(super) async fn backend_url<Eng: Send + Sync + 'static>(
+/// (`super::dispatch`), so a listener or Cloud Map service ARN written with a stage variable
+/// names the resource that variable's value names; the `ConnectionId` is resolved the same way,
+/// since a link named per stage is the same configuration read for this one.
+pub(super) async fn backend<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
     request: &ProxyRequest,
     integration: &Integration,
     integration_uri: &str,
-) -> Option<String> {
+) -> Option<Backend> {
     let link = carries_the_call(engine, request, integration)?;
+    // A URI naming a Cloud Map SERVICE names no address: the delivery goes to one of the
+    // instances registered in it, which that registry reports ([`cloud_map`]).
+    if crate::state::private_integration_uri::cloud_map_service_id(integration_uri).is_some() {
+        let listening = cloud_map::discovered(ctx, request, integration_uri).await?;
+        ::tracing::debug!(
+            api_id = %request.api_id,
+            vpc_link = %link,
+            "this route's private integration is delivered through the VPC link to an instance \
+             the Cloud Map service it names reports as healthy"
+        );
+        return Some(Backend {
+            url: listening.addressed_at(&request.route_path),
+            listening: Some(listening),
+        });
+    }
     let listener_arn = integration_uri.trim();
     let region = ::service_common::arn::region_of(listener_arn, LOAD_BALANCING_VENDOR)
         .unwrap_or(request.region.as_str());
@@ -125,7 +169,10 @@ pub(super) async fn backend_url<Eng: Send + Sync + 'static>(
     // is not used for routing" — it names the listener the delivery is made at — so what the
     // backend is asked for is the path the client addressed, exactly as a proxy integration
     // passes the request through.
-    Some(format!("{scheme}://{authority}{}", request.route_path))
+    Some(Backend {
+        url: format!("{scheme}://{authority}{}", request.route_path),
+        listening: None,
+    })
 }
 
 /// The VPC link that CARRIES this call, as this service holds it: the link the integration's
@@ -251,20 +298,30 @@ async fn published_address(
         .map(ToString::to_string)
 }
 
-/// Deliver `forwarded` to the private backend and answer what it answered, or `None` when
+/// Deliver `forwarded` to the private `backend` and answer what it answered, or `None` when
 /// nothing answered it at all.
 ///
-/// The delivery goes over the one in-process hop this plane makes
-/// ([`super::http_proxy::delivered`], whose docs state the transport and the bound `hops`
-/// carries): the backend's own data plane serves it IN PROCESS, so no socket is opened and no
-/// name is resolved, and an address nothing in this emulator serves is reported as no answer
-/// rather than passed off as the backend's.
-pub(super) async fn delivered(
+/// Either way the backend serves it IN PROCESS, so no socket is opened and no name is resolved,
+/// and a backend nothing in this emulator stands behind is reported as no answer rather than
+/// passed off as one:
+///
+/// * a backend reached at an address of this account's own network is answered by the WORKLOAD
+///   listening there ([`cloud_map::answered`]), since no service of this emulator publishes an
+///   endpoint at such an address;
+/// * every other one is reached over the one in-process hop this plane makes
+///   ([`super::http_proxy::delivered`], whose docs state the transport and the bound `hops`
+///   carries), where the service claiming that endpoint answers from its own records.
+pub(super) async fn delivered<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &OperationContext<'_>,
+    backend: &Backend,
     forwarded: RtRequest,
     hops: u8,
 ) -> Option<RtResponse> {
-    let answered = super::http_proxy::delivered(ctx, forwarded, hops).await;
+    let answered = match backend.listening.as_ref() {
+        Some(listening) => cloud_map::answered(engine, listening, &forwarded),
+        None => super::http_proxy::delivered(ctx, forwarded, hops).await,
+    };
     if answered.is_none() {
         ::tracing::warn!(
             "this route's private integration reached no backend of this emulator, so nothing \
