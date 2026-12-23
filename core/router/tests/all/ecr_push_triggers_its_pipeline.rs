@@ -416,7 +416,7 @@ impl Emulator {
     }
 
     /// Put a rule matching a push of `tag` to `repository` on the default bus, with
-    /// `pipeline_arn` as its target under `role_arn`.
+    /// `pipeline_arn` as its target under `role_arn`, and answer the rule's own ARN.
     fn rule_for_push(
         &self,
         case: &str,
@@ -425,8 +425,8 @@ impl Emulator {
         tag: &str,
         pipeline_arn: &str,
         role_arn: &str,
-    ) {
-        self.pipeline_rule(case, rule, repository, Some(tag), pipeline_arn, role_arn);
+    ) -> String {
+        self.pipeline_rule(case, rule, repository, Some(tag), pipeline_arn, role_arn)
     }
 
     /// Put a rule matching a push to `repository`, whatever tag it carries, on the default
@@ -442,13 +442,16 @@ impl Emulator {
         repository: &str,
         pipeline_arn: &str,
         role_arn: &str,
-    ) {
-        self.pipeline_rule(case, rule, repository, None, pipeline_arn, role_arn);
+    ) -> String {
+        self.pipeline_rule(case, rule, repository, None, pipeline_arn, role_arn)
     }
 
     /// The one place a rule of this suite and its pipeline target are wired: a rule matching
     /// a push to `repository` — of `tag`, where the row filters on one — with `pipeline_arn`
     /// as its target under `role_arn`.
+    ///
+    /// Answers the `RuleArn` the service minted for the rule, which is the ARN an execution
+    /// this rule starts names as the detail of its trigger.
     fn pipeline_rule(
         &self,
         case: &str,
@@ -457,7 +460,7 @@ impl Emulator {
         tag: Option<&str>,
         pipeline_arn: &str,
         role_arn: &str,
-    ) {
+    ) -> String {
         let mut detail = json!({
             "action-type": ["PUSH"],
             "result": ["SUCCESS"],
@@ -472,11 +475,15 @@ impl Emulator {
             "detail": detail,
         })
         .to_string();
-        self.events_ok(
+        let put = self.events_ok(
             case,
             "PutRule",
             &json!({ "Name": rule, "EventPattern": pattern }),
         );
+        let arn = put["RuleArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: PutRule must answer a RuleArn, got {put}"))
+            .to_string();
         let targeted = self.events_ok(
             case,
             "PutTargets",
@@ -490,6 +497,7 @@ impl Emulator {
             Some(0),
             "case {case:?}: the pipeline target must be accepted, got {targeted}"
         );
+        arn
     }
 }
 
@@ -1107,6 +1115,199 @@ fn a_repository_starts_its_pipeline_once_a_rule_references_it() {
             "case {case:?}: the execution must report the digest the push stored ({digest}), \
              got {execution}"
         );
+    });
+}
+
+/// The `ExecutionTrigger$triggerType` an execution reports, wherever it is read from.
+fn trigger_type(reported: &Value) -> Option<String> {
+    reported["trigger"]["triggerType"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The `ExecutionTrigger$triggerDetail` an execution reports, wherever it is read from.
+fn trigger_detail(reported: &Value) -> Option<String> {
+    reported["trigger"]["triggerDetail"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The ARN prefix of every resource of the service that invokes a rule's targets: what the
+/// detail of a rule-started trigger begins with, and what no other start's detail does.
+const EVENTS_ARN_PREFIX: &str = "arn:aws:events:";
+
+/// An execution reports WHAT started it: one a rule's target invocation started carries the
+/// `TriggerType` member named for an Amazon EventBridge event and names THAT RULE as its
+/// detail, and a start made any other way carries the member named for the call that made it.
+///
+/// `ExecutionTrigger$triggerType` is "the type of change-detection method, command, or user
+/// interaction that started a pipeline execution" (`TriggerType` = `CreatePipeline` |
+/// `StartPipelineExecution` | `PollForSourceChanges` | `Webhook` | `CloudWatchEvent` |
+/// `PutActionRevision` | `WebhookV2` | `ManualRollback` | `AutomatedRollback`) and
+/// `ExecutionTrigger$triggerDetail` is "detail related to the event that started a pipeline
+/// execution", which for a rule-started one is the rule — the only thing that tells a client
+/// reading the pipeline's history that a matched push ran it, and through which wiring.
+///
+/// The rows differ along the mechanism that started the execution and, for the rule-started
+/// ones, along WHICH of two rules targeting the SAME pipeline matched the push: a trigger
+/// decided per pipeline, or carried over from the rule that was wired first, would name the
+/// wrong rule for one of them. Both reporting operations that publish the trigger
+/// (`ListPipelineExecutions`'s summary and `GetPipelineExecution`) are read, so the two
+/// cannot disagree about who started a run.
+#[test]
+fn each_execution_reports_the_mechanism_that_started_it() {
+    on_a_sized_thread(|| {
+        let emulator = Emulator::new();
+        let case = "the trigger an execution reports";
+        let first_repository = "attributed-orders";
+        let second_repository = "attributed-invoices";
+        let tag = "release";
+        let bucket = "ecr-attribution-artifacts";
+        let pipeline = "ecr-attribution";
+
+        emulator.bucket(bucket);
+        for repository in [first_repository, second_repository] {
+            emulator.ecr_ok(
+                case,
+                "CreateRepository",
+                &json!({ "repositoryName": repository }),
+            );
+        }
+        let pipeline_role = emulator.role("ecr-attribution-pipeline-role", PIPELINE_TRUST);
+        emulator.pipeline(case, pipeline, &pipeline_role, bucket, first_repository, tag);
+        emulator.drained(case, pipeline);
+
+        // The run creating the pipeline starts is the first execution it has, and it reports
+        // the member of `TriggerType` named for that call.
+        let created = emulator.execution_ids(case, pipeline);
+        assert_eq!(
+            created.len(),
+            1,
+            "case {case:?}: expected the one execution creating the pipeline starts, got \
+             {created:?}"
+        );
+        let initial = created
+            .iter()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the pipeline must have an execution"));
+        let initial_summary = emulator.execution_summary(case, pipeline, &initial);
+        assert_eq!(
+            trigger_type(&initial_summary).as_deref(),
+            Some("CreatePipeline"),
+            "case {case:?}: the run creating the pipeline starts must report its own trigger \
+             type, got {initial_summary}"
+        );
+
+        // A client's own start reports the call it made, and names no rule: that is the
+        // reading a rule-started execution has to be distinguishable from.
+        let answer = emulator.cp_ok(
+            case,
+            "StartPipelineExecution",
+            &json!({ "name": pipeline }),
+        );
+        let own = answer["pipelineExecutionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the start must answer an id, got {answer}"))
+            .to_string();
+        let own_summary = emulator.execution_summary(case, pipeline, &own);
+        assert_eq!(
+            trigger_type(&own_summary).as_deref(),
+            Some("StartPipelineExecution"),
+            "case {case:?}: a client's own start must report the call that made it, got \
+             {own_summary}"
+        );
+        // The detail of a client's own start is the ARN of the PRINCIPAL that made the call —
+        // an identity of this account, never a rule — which is what a rule-started execution
+        // has to be distinguishable from.
+        let own_detail = trigger_detail(&own_summary).unwrap_or_default();
+        assert!(
+            own_detail.starts_with("arn:")
+                && own_detail.contains(ACCOUNT)
+                && !own_detail.starts_with(EVENTS_ARN_PREFIX),
+            "case {case:?}: a client's own start must name the calling principal of {ACCOUNT} \
+             as its detail, got {own_detail:?}"
+        );
+        emulator.drained(case, pipeline);
+
+        let target_role = emulator.role("ecr-attribution-events-role", EVENTS_TRUST);
+        emulator.allow(
+            "ecr-attribution-events-role",
+            "codepipeline:StartPipelineExecution",
+            &pipeline_arn(pipeline),
+        );
+        // Two rules on the SAME pipeline, each reacting to pushes of its own repository.
+        let first_rule = emulator.rule_for_push(
+            case,
+            "ecr-attribution-first-rule",
+            first_repository,
+            tag,
+            &pipeline_arn(pipeline),
+            &target_role,
+        );
+        let second_rule = emulator.rule_for_push(
+            case,
+            "ecr-attribution-second-rule",
+            second_repository,
+            tag,
+            &pipeline_arn(pipeline),
+            &target_role,
+        );
+
+        // (case, the repository the push names, the rule whose pattern matches that push)
+        let rows: [(&str, &str, &str); 3] = [
+            (
+                "a push the first rule matches",
+                first_repository,
+                first_rule.as_str(),
+            ),
+            (
+                "a push the second rule matches",
+                second_repository,
+                second_rule.as_str(),
+            ),
+            (
+                "a second push the first rule matches",
+                first_repository,
+                first_rule.as_str(),
+            ),
+        ];
+
+        let mut baseline = emulator.execution_ids(case, pipeline);
+        for (index, (row, repository, rule)) in rows.into_iter().enumerate() {
+            emulator.push(
+                row,
+                repository,
+                &manifest_of(&format!("{row}-{index}")),
+                tag,
+            );
+            let started = emulator.started_execution(row, pipeline, &baseline);
+            let summary = emulator.execution_summary(row, pipeline, &started);
+            assert_eq!(
+                trigger_type(&summary).as_deref(),
+                Some("CloudWatchEvent"),
+                "case {row:?}: an execution a rule's target invocation started must report the \
+                 event trigger type, got {summary}"
+            );
+            assert_eq!(
+                trigger_detail(&summary).as_deref(),
+                Some(rule),
+                "case {row:?}: the trigger must name the rule that matched the push ({rule}), \
+                 got {summary}"
+            );
+            let execution = emulator.execution(row, pipeline, &started);
+            assert_eq!(
+                (
+                    trigger_type(&execution).as_deref(),
+                    trigger_detail(&execution).as_deref()
+                ),
+                (Some("CloudWatchEvent"), Some(rule)),
+                "case {row:?}: both reporting operations must report the same trigger, got \
+                 {execution}"
+            );
+            emulator.drained(row, pipeline);
+            baseline = emulator.execution_ids(row, pipeline);
+        }
     });
 }
 
