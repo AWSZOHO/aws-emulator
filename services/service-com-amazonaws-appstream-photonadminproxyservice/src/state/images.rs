@@ -352,11 +352,12 @@ impl ImageRecord {
 /// One application an image carries, as the image's record holds it.
 ///
 /// What an image states about an application it ships is the name it is launched by, the
-/// executable that launch runs, the directory it runs in and the icon that represents it.
-/// The URL the icon is fetched from is NOT held: `Application$IconURL` is "the URL for the
-/// application icon. This URL might be time-limited", so it is minted per read against the
-/// stored object ([`ImageApplication::reported`]), the way an account's own application
-/// reports the icon its create named ([`super::ApplicationRecord::to_application`]).
+/// executable that launch runs, the additional attributes the image publishes about it and
+/// the icon that represents it. The URL the icon is fetched from is NOT held:
+/// `Application$IconURL` is "the URL for the application icon. This URL might be
+/// time-limited", so it is minted per read against the stored object
+/// ([`ImageApplication::reported`]), the way an account's own application reports the icon
+/// its create named ([`super::ApplicationRecord::to_application`]).
 #[derive(Debug, Clone)]
 pub struct ImageApplication {
     /// The name the application is reported and launched under.
@@ -364,39 +365,31 @@ pub struct ImageApplication {
     /// "The path to the application executable in the instance"
     /// (`Application$LaunchPath`).
     pub launch_path: String,
-    /// The directory the application runs in on the instance, and `None` for an
-    /// application the image publishes no working directory for.
+    /// The "additional attributes that describe the application" (`Application$Metadata`)
+    /// the image PUBLISHES about it, keyed by the `ApplicationAttribute` names the model
+    /// states (`APPLICATION_ATTRIBUTE_VALUES` in `ops/types/shared_types.rs`).
     ///
-    /// What a published image states about an application BESIDE the members above travels
-    /// in the "additional attributes that describe the application"
-    /// (`Application$Metadata`), keyed by the `ApplicationAttribute` name of the attribute
-    /// ([`ImageApplication::metadata`]) — the same keying an account's own application
-    /// reports the attributes it has under ([`super::ApplicationRecord::metadata`]).
-    pub working_directory: Option<String>,
+    /// Held as the record's own data and reported as held
+    /// ([`ImageApplication::metadata`]): the attributes an image publishes about an
+    /// application are a fact of the published image, so an image that publishes none
+    /// reports an EMPTY map and no entry of the map is ever rendered from another member
+    /// of this record — a value derived from a sibling member would report an attribute
+    /// the image does not publish.
+    pub metadata: BTreeMap<String, String>,
     /// The object the icon the read reports an address for is stored in.
     pub icon: S3Location,
 }
 
 impl ImageApplication {
     /// The "additional attributes that describe the application" the image publishes about
-    /// it (`Application$Metadata`).
+    /// it (`Application$Metadata`), as the modelled map.
     ///
-    /// Keyed by the names the modelled `ApplicationAttribute` enumeration states
-    /// (`APPLICATION_ATTRIBUTE_VALUES` in `ops/types/shared_types.rs`), the way an
-    /// account's own application reports the attributes it has
-    /// ([`super::ApplicationRecord::metadata`]): the map carries one entry per attribute
-    /// the image publishes a value for, so an application the catalog states a working
-    /// directory for carries that entry and one it states none for carries no entry at all.
+    /// Exactly the entries the record holds: one per attribute the image publishes a value
+    /// for, and none at all for an application the catalog publishes no attribute of.
     pub fn metadata(&self) -> ::std::collections::HashMap<String, String> {
-        self.working_directory
+        self.metadata
             .iter()
-            .filter(|directory| !directory.is_empty())
-            .map(|directory| {
-                (
-                    super::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY.to_string(),
-                    directory.clone(),
-                )
-            })
+            .map(|(attribute, value)| (attribute.clone(), value.clone()))
             .collect()
     }
 
@@ -415,12 +408,10 @@ impl ImageApplication {
             // `Application$Enabled` is false only for one a problem took out of service.
             enabled: Some(true),
             // "Additional attributes that describe the application"
-            // (`Application$Metadata`): what the image publishes about the application
-            // beside the members above, keyed by the attribute names the model states
-            // ([`ImageApplication::metadata`]) — which is where a published image carries
-            // the directory its application runs in, rather than in the member of that
-            // name, which carries the one an account set on an `Application` resource of
-            // its own. The map is reported whether or not it has entries, so a reader never
+            // (`Application$Metadata`): the attributes the image PUBLISHES about the
+            // application, exactly as the record holds them
+            // ([`ImageApplication::metadata`]) and never a value copied from a sibling
+            // member. The map is reported whether or not it has entries, so a reader never
             // has to tell an absent map from one with none.
             metadata: Some(self.metadata()),
             ..Application::default()
@@ -541,7 +532,22 @@ struct PublishedApplication {
     /// rendered from [`Self::name`], which is an executable name and not a file name a
     /// published asset is addressed by.
     icon: &'static str,
+    /// The "additional attributes that describe the application" (`Application$Metadata`)
+    /// the catalog publishes about it, keyed by the `ApplicationAttribute` names the model
+    /// states (`APPLICATION_ATTRIBUTE_VALUES` in `ops/types/shared_types.rs`).
+    ///
+    /// PUBLISHED per application and EMPTY for every application of the sample image: AWS
+    /// publishes no additional attribute for the applications it ships, so a read reports
+    /// an empty map for them. In particular the directory the application is installed in
+    /// is NOT published as an attribute — it is the head of [`Self::install_directory`]'s
+    /// launch path and nothing else — so no entry of the map is rendered from it.
+    attributes: &'static [(&'static str, &'static str)],
 }
+
+/// The additional attributes the catalog publishes about an application the sample image
+/// ships: NONE, so every one of its applications reports an empty attribute map
+/// ([`PublishedApplication::attributes`]).
+const NO_PUBLISHED_ATTRIBUTES: &[(&str, &str)] = &[];
 
 /// The applications AWS publishes the sample image with: a browser, a text editor, a
 /// development environment and the office suite's launchers, each installed in the image
@@ -560,60 +566,70 @@ const SAMPLE_IMAGE_APPLICATIONS: &[PublishedApplication] = &[
         install_directory: r"C:\Program Files (x86)\Mozilla Firefox",
         executable: "firefox.exe",
         icon: "firefox.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "notepad++",
         install_directory: r"C:\Program Files\Notepad++",
         executable: "notepad++.exe",
         icon: "notepad-plus-plus.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "eclipse",
         install_directory: r"C:\Program Files\eclipse",
         executable: "eclipse.exe",
         icon: "eclipse.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "soffice",
         install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "soffice.exe",
         icon: "openoffice.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "scalc",
         install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "scalc.exe",
         icon: "openoffice-calc.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "sdraw",
         install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "sdraw.exe",
         icon: "openoffice-draw.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "simpress",
         install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "simpress.exe",
         icon: "openoffice-impress.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "smath",
         install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "smath.exe",
         icon: "openoffice-math.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "sweb",
         install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "sweb.exe",
         icon: "openoffice-web.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
     PublishedApplication {
         name: "swriter",
         install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "swriter.exe",
         icon: "openoffice-writer.png",
+        attributes: NO_PUBLISHED_ATTRIBUTES,
     },
 ];
 
@@ -633,11 +649,15 @@ fn sample_applications() -> Vec<ImageApplication> {
                 "{}\\{}",
                 published.install_directory, published.executable
             ),
-            // The directory the application runs in is the one its executable was
-            // installed to: an application the sample image ships is launched out of its
-            // own installation, which is what the catalog publishes about where it runs
-            // ([`ImageApplication::metadata`]).
-            working_directory: Some(published.install_directory.to_string()),
+            // The attributes the catalog publishes about the application, as published:
+            // the directory its executable was installed in is the head of its launch path
+            // and no attribute of it, so nothing here is rendered from another member of
+            // the row ([`ImageApplication::metadata`]).
+            metadata: published
+                .attributes
+                .iter()
+                .map(|(attribute, value)| ((*attribute).to_string(), (*value).to_string()))
+                .collect(),
             icon: S3Location {
                 s3_bucket: SAMPLE_IMAGE_ASSET_BUCKET.to_string(),
                 s3_key: Some(format!(
@@ -1608,6 +1628,116 @@ mod tests {
                     os.token
                 );
             }
+        }
+    }
+
+    /// RULE: an application a published image ships reports exactly the additional
+    /// attributes the catalog publishes about it, and no entry of that map is rendered
+    /// from another member of the record — not the directory its executable was installed
+    /// in, not its launch path, not the name it is launched by and not the icon object the
+    /// catalog publishes for it. An attribute derived from a sibling member reports an
+    /// attribute the image does not publish.
+    #[test]
+    fn a_published_application_reports_the_attributes_the_catalog_publishes_and_no_others() {
+        let mut applications = 0_usize;
+        for image in published_images() {
+            let image_name = image.name();
+            for application in &image.record().applications {
+                applications += 1;
+                let case = format!("{image_name} {}", application.name);
+                // Every key is an attribute the model names, so no entry of the map is an
+                // attribute of this emulator's own invention.
+                for attribute in application.metadata.keys() {
+                    assert!(
+                        crate::ops::types::APPLICATION_ATTRIBUTE_VALUES
+                            .contains(&attribute.as_str()),
+                        "case {case:?}: an attribute is one the model states, got \
+                         {attribute:?}"
+                    );
+                }
+                // The projection hands the read the entries the record holds and no
+                // others, which is where the attribute map is built — a projection that
+                // adds or drops an entry reports attributes the image does not publish.
+                let reported = application.metadata();
+                let projected: BTreeMap<String, String> = reported.into_iter().collect();
+                assert_eq!(
+                    projected, application.metadata,
+                    "case {case:?}: expected the stored attributes {:?} reported, got \
+                     {projected:?}",
+                    application.metadata
+                );
+                let siblings = [
+                    application.name.clone(),
+                    application.launch_path.clone(),
+                    application
+                        .launch_path
+                        .rsplit_once('\\')
+                        .map(|(directory, _)| directory.to_string())
+                        .unwrap_or_default(),
+                    application.icon.s3_bucket.clone(),
+                    application.icon.s3_key.clone().unwrap_or_default(),
+                ];
+                for sibling in siblings {
+                    assert!(
+                        !application
+                            .metadata
+                            .values()
+                            .any(|value| value == &sibling),
+                        "case {case:?}: an attribute is published data, so no entry repeats \
+                         the sibling member {sibling:?}, got {:?}",
+                        application.metadata
+                    );
+                }
+            }
+        }
+        assert!(
+            applications > 0,
+            "case \"the published catalog\": the catalog publishes an image that ships \
+             applications, got none"
+        );
+    }
+
+    /// RULE: the projection reports the attributes the record HOLDS, so an image that
+    /// publishes attributes reports every one of them and an image that publishes none
+    /// reports an empty map. Rows differ along how many attributes the record carries.
+    #[test]
+    fn the_projection_reports_every_attribute_the_record_holds() {
+        for published in [
+            Vec::new(),
+            vec![(
+                crate::state::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY,
+                r"C:\apps\tool",
+            )],
+            vec![
+                (
+                    crate::state::APPLICATION_ATTRIBUTE_LAUNCH_PARAMETERS,
+                    "--safe-mode",
+                ),
+                (
+                    crate::state::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY,
+                    "/opt/tool",
+                ),
+            ],
+        ] {
+            let metadata: BTreeMap<String, String> = published
+                .iter()
+                .map(|(attribute, value)| ((*attribute).to_string(), (*value).to_string()))
+                .collect();
+            let application = ImageApplication {
+                name: "tool".to_string(),
+                launch_path: r"C:\apps\tool\tool.exe".to_string(),
+                metadata: metadata.clone(),
+                icon: S3Location {
+                    s3_bucket: "assets".to_string(),
+                    s3_key: Some("icons/tool.png".to_string()),
+                },
+            };
+            let reported: BTreeMap<String, String> =
+                application.metadata().into_iter().collect();
+            assert_eq!(
+                reported, metadata,
+                "case {published:?}: expected the held attributes reported, got {reported:?}"
+            );
         }
     }
 

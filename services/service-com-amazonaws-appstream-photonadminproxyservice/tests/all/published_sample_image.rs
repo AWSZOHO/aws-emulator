@@ -17,9 +17,10 @@
 //!   reports an empty list;
 //! * a published application states only what an image publishes about it: it is no
 //!   `Application` resource of the account, so it carries no ARN, app block or description,
-//!   and what the image publishes about it beside its members — the directory it runs in —
-//!   travels in `Metadata`, the "additional attributes that describe the application",
-//!   keyed by the attribute names the model states;
+//!   and the "additional attributes that describe the application" it reports in `Metadata`
+//!   are the ones the catalog PUBLISHES about it — AWS publishes none for the applications
+//!   the sample image ships, so the map is present and empty rather than carrying an entry
+//!   rendered from one of the application's other members;
 //! * the applications are the image's own, so every form of the read — unfiltered, by name,
 //!   by ARN, by visibility — reports the same ones, in every Region;
 //! * `ImageBuilderSupported` tells a client which published images an image builder can be
@@ -53,17 +54,19 @@ const SAMPLE_IMAGE_DESCRIPTION: &str = "SampleApp Image";
 /// none of the members an account's own `Application` resource adds.
 const PUBLISHED_MEMBERS: &[&str] = &["Enabled", "IconURL", "LaunchPath", "Metadata", "Name"];
 
-/// The `ApplicationAttribute` name of the working directory
-/// (`APPLICATION_ATTRIBUTE_VALUES` in `src/ops/types/shared_types.rs`,
-/// `smithy_query(query="shape", shape="ApplicationAttribute")`), the key a published
-/// application's `Metadata` carries the directory it runs in under.
-const WORKING_DIRECTORY_ATTRIBUTE: &str = "WORKING_DIRECTORY";
-
-/// The other `ApplicationAttribute` the model declares. The catalog publishes no launch
-/// arguments for the applications the sample image ships, so their attribute map carries no
-/// entry for it — the map follows the attributes the image publishes rather than standing
-/// on its own.
-const LAUNCH_PARAMETERS_ATTRIBUTE: &str = "LAUNCH_PARAMETERS";
+/// The `ApplicationAttribute` names the model declares, read from the crate rather than
+/// restated (`APPLICATION_ATTRIBUTE_LAUNCH_PARAMETERS` and
+/// `APPLICATION_ATTRIBUTE_WORKING_DIRECTORY` in `src/state.rs`, kept as
+/// `APPLICATION_ATTRIBUTE_VALUES` in `src/ops/types/shared_types.rs`,
+/// `smithy_query(query="shape", shape="ApplicationAttribute")`): the keys an application's
+/// `Metadata` map can be keyed by. The catalog publishes NO attribute for the applications
+/// the sample image ships, so their map carries an entry for neither of them — the map
+/// follows the attributes the image publishes rather than being rendered from the
+/// application's other members.
+const APPLICATION_ATTRIBUTES: &[&str] = &[
+    service_com_amazonaws_appstream_photonadminproxyservice::state::APPLICATION_ATTRIBUTE_LAUNCH_PARAMETERS,
+    service_com_amazonaws_appstream_photonadminproxyservice::state::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY,
+];
 
 /// One application the sample image publishes.
 #[derive(Debug, Clone, Copy)]
@@ -85,9 +88,10 @@ impl PublishedApplication {
     }
 
     /// The "additional attributes that describe the application" the image publishes about
-    /// it: the directory it runs in, which is the one its executable was installed to.
+    /// it: the catalog publishes none for the applications the sample image ships
+    /// (`NO_PUBLISHED_ATTRIBUTES` in `src/state/images.rs`), so the map is empty.
     fn metadata(&self) -> Value {
-        json!({ WORKING_DIRECTORY_ATTRIBUTE: self.install_directory })
+        json!({})
     }
 }
 
@@ -227,9 +231,8 @@ fn assert_published_applications(case: &str, image: &Value) {
             // `Application$Enabled` is false only for an application a problem took out of
             // service, so every application the image ships is enabled.
             ("Enabled", json!(true)),
-            // "Additional attributes that describe the application": what the image
-            // publishes about it beside the members above, which is the directory it runs
-            // in, keyed by the attribute name the model states.
+            // "Additional attributes that describe the application": the ones the catalog
+            // publishes about it, which for an application the sample image ships is none.
             ("Metadata", published.metadata()),
         ];
         for (member, expected) in rows {
@@ -242,20 +245,29 @@ fn assert_published_applications(case: &str, image: &Value) {
         // this emulator and addresses the published icon object.
         assert_icon_url(&case, application, ICON_BUCKET, published.icon_key);
 
-        // The attribute map follows the attributes the image publishes: the directory the
-        // application runs in is one of them, and the launch arguments the catalog publishes
-        // none of are no entry of it.
-        assert_eq!(
-            application["Metadata"][WORKING_DIRECTORY_ATTRIBUTE].as_str(),
-            Some(published.install_directory),
-            "case {case:?}: expected the published working directory {:?}, got {application}",
-            published.install_directory
-        );
-        assert_eq!(
-            application["Metadata"][LAUNCH_PARAMETERS_ATTRIBUTE],
-            Value::Null,
-            "case {case:?}: the catalog publishes no launch arguments, so the map carries \
-             no entry for them, got {application}"
+        // The attribute map follows the attributes the image publishes and is rendered from
+        // nothing else: the directory the application was installed in is the head of its
+        // launch path and no attribute of it, and the catalog publishes no launch arguments
+        // either, so the map carries an entry for neither.
+        for attribute in APPLICATION_ATTRIBUTES {
+            assert_eq!(
+                application["Metadata"][attribute],
+                Value::Null,
+                "case {case:?}: an attribute the image publishes no value for is no entry \
+                 of the map, got {application}"
+            );
+        }
+        assert!(
+            !application["Metadata"]
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: Metadata is a map, got {application}"))
+                .values()
+                .any(|value| value == &json!(published.install_directory)
+                    || value == &json!(published.launch_path())
+                    || value == &json!(published.name)
+                    || value == &application["IconURL"]),
+            "case {case:?}: no entry of the map repeats another member of the application, \
+             got {application}"
         );
 
         let members: BTreeSet<String> = application
@@ -301,7 +313,10 @@ async fn the_office_suite_s_launchers_are_published_together_and_in_name_order()
                 .iter()
                 .enumerate()
                 .filter(|(_, application)| {
-                    application["Metadata"][WORKING_DIRECTORY_ATTRIBUTE].as_str()
+                    application["LaunchPath"]
+                        .as_str()
+                        .and_then(|path| path.rsplit_once('\\'))
+                        .map(|(directory, _)| directory)
                         == Some(OFFICE_SUITE_DIRECTORY)
                 })
                 .map(|(index, application)| {

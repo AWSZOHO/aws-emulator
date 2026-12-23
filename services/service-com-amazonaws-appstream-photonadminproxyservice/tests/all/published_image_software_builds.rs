@@ -16,10 +16,11 @@
 //!   image of one publication running the same operating system reports that one build,
 //!   and the Windows builds of a publication are none of its Linux builds;
 //! * an application an image publishes reports each property the model gives a member of
-//!   its own in THAT member, and what the image publishes about it BESIDE those members —
-//!   the directory it runs in — travels in `Application$Metadata`, "additional attributes
-//!   that describe the application", keyed by the attribute names the model states and
-//!   carrying an entry only for an attribute the image publishes a value for;
+//!   its own in THAT member, and the "additional attributes that describe the application"
+//!   it reports in `Application$Metadata` are the ones the image PUBLISHES about it, keyed
+//!   by the attribute names the model states — the catalog publishes none for the
+//!   applications it ships, so the map carries no entry and in particular no entry
+//!   rendered from the application's other members;
 //! * an application's launch path is the path its executable is installed to in the
 //!   instance: the directory it was installed in followed by that executable, so the
 //!   launchers of one installed suite share the directory their paths open with.
@@ -37,14 +38,18 @@ use crate::stack_fleet_lifecycle::Emulator;
 /// … `WINDOWS_SERVER_2025`), which is what tells a Windows image from a Linux one.
 const WINDOWS_PLATFORM_PREFIX: &str = "WINDOWS";
 
-/// The attribute names the modelled `ApplicationAttribute` enumeration states
-/// (`APPLICATION_ATTRIBUTE_VALUES` in `src/ops/types/shared_types.rs`,
+/// The `ApplicationAttribute` names the modelled enumeration states, read from the crate
+/// rather than restated (`APPLICATION_ATTRIBUTE_LAUNCH_PARAMETERS` and
+/// `APPLICATION_ATTRIBUTE_WORKING_DIRECTORY` in `src/state.rs`, kept as
+/// `APPLICATION_ATTRIBUTE_VALUES` in `src/ops/types/shared_types.rs`,
 /// `smithy_query(query="shape", shape="ApplicationAttribute")`): the attributes
 /// `UpdateApplication.AttributesToDelete` clears, which are the names an application's
 /// `Metadata` map is keyed by — the directory it runs in, and the arguments it is launched
-/// with.
-const WORKING_DIRECTORY_ATTRIBUTE: &str = "WORKING_DIRECTORY";
-const LAUNCH_PARAMETERS_ATTRIBUTE: &str = "LAUNCH_PARAMETERS";
+/// with. A published image states a value for neither of them.
+const APPLICATION_ATTRIBUTES: &[&str] = &[
+    service_com_amazonaws_appstream_photonadminproxyservice::state::APPLICATION_ATTRIBUTE_LAUNCH_PARAMETERS,
+    service_com_amazonaws_appstream_photonadminproxyservice::state::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY,
+];
 
 /// How many version components NVIDIA publishes a GRID driver build with, per operating
 /// system: the member's `@pattern ^[0-9]+(\.[0-9]+){1,2}$` admits two or three
@@ -208,22 +213,18 @@ async fn a_published_application_states_its_attributes_in_the_map_keyed_by_their
                 "case {case:?}: a launch path is the executable's own path in the instance, \
                  got {launch_path:?}"
             );
-            // The application runs out of the installation its launch path opens with, and
-            // that is what the attribute map states about where it runs.
-            assert_eq!(
-                application["Metadata"][WORKING_DIRECTORY_ATTRIBUTE].as_str(),
-                Some(directory),
-                "case {case:?}: expected the working directory {directory:?} among the \
-                 attributes that describe it, got {application}"
-            );
-            // The map follows the attributes the image publishes: the catalog publishes no
-            // launch arguments, so it carries no entry for them.
-            assert_eq!(
-                application["Metadata"][LAUNCH_PARAMETERS_ATTRIBUTE],
-                Value::Null,
-                "case {case:?}: an attribute the image publishes no value for is no entry of \
-                 the map, got {application}"
-            );
+            // The attribute map reports the attributes the image PUBLISHES about the
+            // application and nothing rendered from its other members: the installation its
+            // launch path opens with is no attribute of it, and the catalog publishes no
+            // launch arguments either, so the map carries an entry for neither.
+            for attribute in APPLICATION_ATTRIBUTES {
+                assert_eq!(
+                    application["Metadata"][attribute],
+                    Value::Null,
+                    "case {case:?}: an attribute the image publishes no value for is no \
+                     entry of the map, got {application}"
+                );
+            }
             directories
                 .entry(directory.to_string())
                 .or_default()
