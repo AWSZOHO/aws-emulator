@@ -4933,6 +4933,10 @@ mod published_sdk_apis;
 /// The members of each integration's ANSWER that are not the text their wire form
 /// carried, each with the kind the invoked model gives them.
 mod answer_kinds;
+/// WHICH members of a call's REQUEST the invoked operation types as a blob, and the base64
+/// form a JSON document carries one in.
+mod blob_members;
+use blob_members::*;
 mod instants;
 pub use instants::*;
 use answer_kinds::*;
