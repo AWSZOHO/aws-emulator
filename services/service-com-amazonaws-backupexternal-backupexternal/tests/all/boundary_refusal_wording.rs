@@ -24,9 +24,10 @@
 //!   one member.
 //!
 //! `tests/all/create_appliance_contract.rs` owns the same envelope over the scalar classes a
-//! create carries and over a tag MAP's keys; the rows below drive it over a list's own
-//! `@length`, a list's ELEMENTS, a map's own `@length` and one scalar, so the two suites meet
-//! at the same sentence.
+//! create carries and over a tag MAP's keys, and `tests/all/agent_upgrade_settings.rs` owns it
+//! over the hours of the agent-upgrade window; the rows below drive it over a list's own
+//! `@length`, a list's ELEMENTS, a map's own `@length`, a `@range` on a member bound to the
+//! QUERY STRING and one scalar `@pattern`, so the suites meet at the same sentence.
 //!
 //! The rules hold for every operation of this service, so the rows below drive them through
 //! the operations whose inputs carry a constrained collection, a constrained element and a
@@ -199,8 +200,31 @@ async fn a_value_outside_a_modelled_constraint_is_refused_as_aws_words_it() {
                 .to_string(),
         ),
         (
-            // A SCALAR outside its own pattern keeps its own clause: the value it submitted,
-            // its own member path, and the expression without its anchors.
+            // A NUMBER below its member's own published minimum, bound to the query string
+            // rather than to the body: the member and the bound, and no value either.
+            // `ListAppliancesInput.MaxResults` publishes `@range(min: 1, max: 100)`
+            // (`smithy_query(query="operation",operation="ListAppliances")`).
+            "a page size below the modelled minimum",
+            "GET",
+            "/appliances/appliance?maxResults=0".to_string(),
+            None,
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
+             Member must have value greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            // And one past the published maximum.
+            "a page size past the modelled maximum",
+            "GET",
+            "/appliances/appliance?maxResults=101".to_string(),
+            None,
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
+             Member must have value less than or equal to 100"
+                .to_string(),
+        ),
+        (
+            // A SCALAR outside its own pattern: its own member path and the expression
+            // without its anchors, and no value.
             "an IAM role ARN outside the modelled pattern",
             "POST",
             "/appliances/appliance".to_string(),

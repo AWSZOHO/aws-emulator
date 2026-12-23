@@ -308,9 +308,10 @@ fn create_body(name: &str, environment_type: &str, role_arn: &str) -> Value {
     })
 }
 
-/// The AWS validation envelope over one clause.
+/// The AWS validation envelope over one clause, as every other suite of this crate states it
+/// ([`crate::validation_envelope::refusal`]).
 fn one_violation(clause: &str) -> String {
-    format!("1 validation error detected: {clause}")
+    crate::validation_envelope::refusal(&[clause.to_string()])
 }
 
 /// A trust policy with one statement: `effect` on `sts:AssumeRole` for `principal`.

@@ -18,7 +18,9 @@
 //!   the members at fault and what they have to satisfy, and nothing of the error shape's
 //!   own description — and leaves the stored settings as they were;
 //! * a put refused for an hour outside the published range leaves the window that stood
-//!   standing, and the appliance still takes an admissible window afterwards;
+//!   standing, and the appliance still takes an admissible window afterwards, and is refused
+//!   with the sentence AWS words a broken bound by — the member as the wire spells it and the
+//!   bound the model publishes, with NOTHING of the hour the request submitted;
 //! * an appliance nobody has configured reports auto-upgrade off and no window;
 //! * the settings belong to ONE appliance: configuring one says nothing about another;
 //! * an `ApplianceArn` this emulator holds no appliance for is refused (404
@@ -312,33 +314,68 @@ fn put_body(enable: bool, start_hour_utc: Option<i64>, end_hour_utc: Option<i64>
 }
 
 /// Every put the published bounds of `HourOfDayUtc` refuse at the REQUEST boundary: one
-/// below and one past each bound, on either member, and both members past the last bound.
+/// below and one past each bound, on either member, and both members past the last bound —
+/// each with the WHOLE sentence its refusal carries.
+///
+/// A refusal for a value outside a declared bound states the member as the wire spells it
+/// and the bound the model publishes, and NOTHING of the value the request submitted: the
+/// clause is the requirement, not an echo of the request.
 ///
 /// One list, read by every case that asserts what such a refusal leaves behind, so the rows
 /// cannot drift apart from each other when the published bounds change.
-fn hours_outside_the_published_range() -> [(&'static str, Value); 5] {
+fn hours_outside_the_published_range() -> [(&'static str, Value, String); 5] {
     [
         (
             "a start hour below the first published one",
             put_body(true, Some(FIRST_HOUR_UTC - 1), Some(6)),
+            refusal(&[at_least_clause("startHourUtc", FIRST_HOUR_UTC)]),
         ),
         (
             "a start hour past the last published one",
             put_body(true, Some(LAST_HOUR_UTC + 1), Some(6)),
+            refusal(&[at_most_clause("startHourUtc", LAST_HOUR_UTC)]),
         ),
         (
             "an end hour below the first published one",
             put_body(true, Some(6), Some(FIRST_HOUR_UTC - 1)),
+            refusal(&[at_least_clause("endHourUtc", FIRST_HOUR_UTC)]),
         ),
         (
             "an end hour past the last published one",
             put_body(true, Some(6), Some(LAST_HOUR_UTC + 1)),
+            refusal(&[at_most_clause("endHourUtc", LAST_HOUR_UTC)]),
         ),
         (
             "both hours past the last published one",
             put_body(true, Some(LAST_HOUR_UTC + 1), Some(LAST_HOUR_UTC + 2)),
+            refusal(&[
+                at_most_clause("startHourUtc", LAST_HOUR_UTC),
+                at_most_clause("endHourUtc", LAST_HOUR_UTC),
+            ]),
         ),
     ]
+}
+
+/// AWS's envelope over the clauses one refusal states, as every other suite of this crate
+/// states it ([`crate::validation_envelope::refusal`]).
+fn refusal(clauses: &[String]) -> String {
+    crate::validation_envelope::refusal(clauses)
+}
+
+/// The clause a value PAST a published maximum earns.
+fn at_most_clause(member: &str, max: i64) -> String {
+    format!(
+        "Value at '{member}' failed to satisfy constraint: Member must have value less than \
+         or equal to {max}"
+    )
+}
+
+/// The clause a value BELOW a published minimum earns.
+fn at_least_clause(member: &str, min: i64) -> String {
+    format!(
+        "Value at '{member}' failed to satisfy constraint: Member must have value greater \
+         than or equal to {min}"
+    )
 }
 
 /// An `ApplianceArn` of the modelled form that nothing minted.
@@ -542,8 +579,10 @@ async fn an_hour_outside_the_published_range_is_refused() {
     let emulator = Emulator::new();
     let arn = emulator.create_appliance("bounded").await;
 
-    // An hour outside the published bounds, on either member.
-    for (case, body) in hours_outside_the_published_range() {
+    // An hour outside the published bounds, on either member — each with the whole sentence
+    // its refusal carries: the member as the wire spells it and the bound the model
+    // publishes, and nothing of the hour the request submitted.
+    for (case, body, expected) in hours_outside_the_published_range() {
         let answer = emulator.put_settings(&arn, body).await;
         answer.expect_status(case, 400);
         assert_eq!(
@@ -551,6 +590,18 @@ async fn an_hour_outside_the_published_range_is_refused() {
             "ValidationException",
             "case {case:?}: got {}",
             answer.document
+        );
+        assert!(
+            !answer.message().contains("Value '"),
+            "case {case:?}: a refusal of a value outside a published bound quotes no value \
+             at all, got {:?}",
+            answer.message()
+        );
+        assert_eq!(
+            answer.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            answer.message()
         );
         let reported = emulator.reported_settings(case, &arn).await;
         assert_eq!(
@@ -577,7 +628,7 @@ async fn a_refused_hour_leaves_the_standing_window_and_a_later_put_replaces_it()
     // A put refused at the request boundary stores NOTHING, so the read keeps reporting the
     // window that stood — the refusal must not clear it, and must not half-apply the hour the
     // request carried.
-    for (case, body) in hours_outside_the_published_range() {
+    for (case, body, _) in hours_outside_the_published_range() {
         let answer = emulator.put_settings(&arn, body).await;
         answer.expect_status(case, 400);
         assert_eq!(
