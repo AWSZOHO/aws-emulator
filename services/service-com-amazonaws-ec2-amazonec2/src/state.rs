@@ -2097,6 +2097,12 @@ pub use image_recycle_bin::{
 mod image_deregistration;
 pub use image_deregistration::*;
 
+/// Whether an AMI is USABLE: the `Image$State` reading `DisableImage` takes away and
+/// `EnableImage` gives back, and what losing it does to the image's sharing. Re-exported, so a
+/// handler reaches them as `crate::state::<item>` like every other primitive of this module.
+mod image_disablement;
+pub use image_disablement::*;
+
 /// The instance type compatibility rules one AMI carries: the stored reading of
 /// `Image$InstanceTypeSpecification` that `ReplaceImageInstanceTypeSpecification` writes and
 /// takes away, the constraints its entries are held to, and the evaluation a launch asks it.

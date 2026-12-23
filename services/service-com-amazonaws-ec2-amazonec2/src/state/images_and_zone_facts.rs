@@ -1506,7 +1506,7 @@ pub fn invalid_ami_id_malformed_expecting_ami<E>(image_id: &str) -> Scaffolded<E
 ///
 /// `not_found` is the NOT-FOUND sentence the asking operation answers, because EC2's
 /// per-operation validators do not agree about how they word that code (see
-/// [`image_id_not_found_for_deprecation`] beside [`invalid_ami_id_not_found`]) — which is the
+/// [`image_id_not_found_for_image_change`] beside [`invalid_ami_id_not_found`]) — which is the
 /// only thing the operations sharing this rule differ in.
 pub fn require_own_image_by<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,

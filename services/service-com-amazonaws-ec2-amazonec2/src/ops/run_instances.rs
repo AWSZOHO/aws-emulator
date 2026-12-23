@@ -1035,6 +1035,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // every reader of an absent AMI id refuses one, before anything is minted
             // ([`crate::state::require_image_not_of_another_region`]).
             crate::state::require_image_not_of_another_region(&store, &region, &image_id)?;
+            // "A disabled AMI can't be used for instance launches" (`DisableImage`): an AMI its
+            // owner has disabled is no longer usable, so a launch naming it is refused as a
+            // resource that is no longer available
+            // ([`crate::state::require_image_not_disabled`]), before anything is minted.
+            crate::state::require_image_not_disabled(&store, &image_id)?;
             let root_block_device = store
                 .launch_root_block_device(
                     Some(&image_id),
