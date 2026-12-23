@@ -291,15 +291,25 @@ fn entry_path(key: &str) -> &str {
 /// do. A dangling target inside the mount is held: a link to a path nothing is at is a link, and
 /// the filesystem answers the absence when something reads through it.
 fn contained_link_target(root: &str, at: &str, target: &str) -> Option<String> {
+    let landed = link_landing(at, target);
+    let inside = landed == root || landed.starts_with(&format!("{root}/"));
+    inside.then(|| target.to_string())
+}
+
+/// WHERE the link at `at` lands: the path `target` names, as one absolute path with nothing left
+/// to resolve.
+///
+/// A target that begins at the root names that path; any other is relative to the link's own
+/// directory, which is what a filesystem resolves one against. It is read the same way on both
+/// sides of the seam ([`collapsed_path`]), so the path a reading of the link reaches is one path.
+fn link_landing(at: &str, target: &str) -> String {
     let named = if target.starts_with('/') {
         target.to_string()
     } else {
         let directory = at.rsplit_once('/').map_or("", |(before, _)| before);
         format!("{directory}/{target}")
     };
-    let landed = collapsed_path(&named);
-    let inside = landed == root || landed.starts_with(&format!("{root}/"));
-    inside.then(|| target.to_string())
+    collapsed_path(&named)
 }
 
 /// `path` as one absolute path with no `.` or `..` left in it — the reading the environment's own
@@ -338,6 +348,15 @@ fn collapsed_path(path: &str) -> String {
 pub(super) struct MountedFiles {
     /// Each entry under its own absolute path in the execution environment.
     held: BTreeMap<String, MountedFile>,
+    /// Each SYMBOLIC LINK those mounts carry, under its own absolute path, holding the absolute
+    /// path inside the same mount it points to.
+    ///
+    /// A link is no file of a mount — nothing is held for it, and reading one reads what it names
+    /// ([`super::guest_mount`]) — so it is kept apart from the files above. What reads it is the
+    /// tree a CHILD PROCESS of a handler runs over
+    /// ([`super::guest_child_process::EnvironmentTree`]), which holds the file a link names under
+    /// the link's own name as well.
+    linked: BTreeMap<String, String>,
 }
 
 /// One file of those mounts: the text the archive carried, or the bytes of an entry that is no
@@ -356,6 +375,15 @@ impl MountedFile {
         match self {
             Self::Text(text) => text.len(),
             Self::Bytes(bytes) => bytes.len(),
+        }
+    }
+
+    /// The BYTES the file holds, whichever form the archive carried it in: a file holds bytes,
+    /// and a reader of this environment's filesystem reads exactly those.
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Bytes(bytes) => bytes.as_slice(),
         }
     }
 }
@@ -387,6 +415,34 @@ impl MountedFiles {
         self.held
             .keys()
             .any(|path| path.rsplit('/').next() == Some(name))
+    }
+
+    /// Every entry of these mounts, as the absolute path it has in the environment and the
+    /// bytes it holds.
+    ///
+    /// What a CHILD PROCESS of a handler runs over is this environment's own filesystem, so the
+    /// tree such a child is given is seeded from here
+    /// ([`super::guest_child_process::EnvironmentTree`]): the entries are held already, which is
+    /// what keeps starting a program a cost in what the program does rather than in what the
+    /// function's layers ship.
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.held
+            .iter()
+            .map(|(path, file)| (path.as_str(), file.bytes()))
+    }
+
+    /// Hold the symbolic link at `path`, which points at `target` — an absolute path inside the
+    /// same mount ([`Self::linked`]).
+    fn hold_link(&mut self, path: String, target: String) {
+        self.linked.insert(path, target);
+    }
+
+    /// Every symbolic LINK these mounts carry, as its own absolute path and the absolute path it
+    /// points at ([`Self::linked`]).
+    pub(super) fn links(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.linked
+            .iter()
+            .map(|(path, target)| (path.as_str(), target.as_str()))
     }
 }
 
@@ -1627,6 +1683,13 @@ impl Session {
         files.file(path).cloned()
     }
 
+    /// The FILES of this environment's own mounts, for the tree a CHILD PROCESS of a handler
+    /// runs over ([`super::guest_child_process`]): a child is a process of the same environment,
+    /// so what the deployment package and the layers carry is in its tree too.
+    fn mounted_entries(&self) -> Arc<MountedFiles> {
+        Arc::clone(&self.mounts.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// How many bytes the file at `path` IS, and 0 for a path those mounts hold none at.
     ///
     /// Answered without reading the file, which is what lets a `stat` of a large one cost the
@@ -2586,6 +2649,11 @@ fn runtime_input(
         if key.starts_with(LINK_ID_PREFIX) {
             if let Some(target) = contained_link_target(root, &at, &module.source) {
                 hold_directories(&at, root, &mut directories);
+                // WHERE that link lands, which is the path the tree a CHILD PROCESS runs over
+                // holds the target's file under the link's name at
+                // ([`super::guest_child_process::EnvironmentTree`]). The guest is handed the
+                // target AS THE ARCHIVE STORED IT, because its own filesystem resolves one.
+                files.hold_link(at.clone(), link_landing(&at, &target));
                 links.insert(at, ::serde_json::Value::String(target));
             }
             continue;
@@ -3563,6 +3631,14 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
                 return Ok(vm.ctx.new_str(answered?).into());
             }
             let programs = starting.programs();
+            // The FILES of this environment's own mounts, which are the child's tree too: the
+            // host holds them already, so the tree is seeded from there rather than read back
+            // out of the environment one file at a time ([`super::guest_child_process`]).
+            let mounted = starting.mounted_entries();
+            let environment = super::guest_child_process::EnvironmentTree {
+                files: mounted.entries().collect(),
+                links: mounted.links().collect(),
+            };
             Ok(vm
                 .ctx
                 .new_str(super::guest_child_process::answered_in(
@@ -3572,6 +3648,7 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
                     // child's own too: a program a child runs reads and writes the file system
                     // through the same mount point the program that started it does.
                     &starting.mounted_trees(),
+                    &environment,
                 ))
                 .into())
         },
