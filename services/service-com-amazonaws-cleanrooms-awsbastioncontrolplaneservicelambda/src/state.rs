@@ -110,7 +110,7 @@ use crate::ops::types::{
     ProtectedQueryOutputConfiguration, ProtectedQueryResultConfiguration,
     ProtectedQueryS3OutputConfiguration, ProtectedQueryStatistics,
     QueryComputePaymentConfig, ResourceNotFoundException, Schema, SchemaStatusDetail,
-    SchemaStatusReason, SchemaTypeProperties, SnowflakeTableSchema, SyntheticDataGenerationPaymentConfig,
+    SchemaStatusReason, SchemaSummary, SchemaTypeProperties, SnowflakeTableSchema, SyntheticDataGenerationPaymentConfig,
     SyntheticDataParameters,
     TableReference, WorkerComputeConfiguration, WorkerComputeConfigurationProperties,
 };
