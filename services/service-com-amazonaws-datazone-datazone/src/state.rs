@@ -179,6 +179,13 @@ pub use environment_blueprints::*;
 mod environment_profiles;
 pub use environment_profiles::*;
 
+/// Environment blueprint CONFIGURATIONS: what a domain has been configured to provision one
+/// of its blueprints with. A concern of its own, so it lives in its own module beside this
+/// one; everything it declares is re-exported here, so a handler reaches it as
+/// `crate::state::…` like the rest of the store.
+mod environment_blueprint_configurations;
+pub use environment_blueprint_configurations::*;
+
 /// Notebooks: the record one collaborative document of a project keeps, and the create
 /// request a `clientToken` stands for. A concern of its own, so it lives in its own module
 /// beside this one; everything it declares is re-exported here, so a handler reaches it as
@@ -664,6 +671,16 @@ pub struct Domain {
     /// `BTreeMap` so every listing iterates in one stable order and a pagination token can
     /// resume from a key. Bounded by [`MAX_ENVIRONMENT_PROFILES_PER_DOMAIN`].
     pub environment_profiles: BTreeMap<String, EnvironmentProfile>,
+    /// The environment blueprint configurations written in this domain, keyed by the
+    /// `EnvironmentBlueprintId` of the blueprint each configures — the identifier
+    /// `PutEnvironmentBlueprintConfiguration` writes one under and
+    /// `GetEnvironmentBlueprintConfiguration` addresses it by — so they go with the domain
+    /// when it is deleted and a blueprint carries at most one configuration.
+    ///
+    /// Bounded without a ceiling of its own: a configuration is written only for a
+    /// blueprint this domain holds, so this map holds at most one entry per stored
+    /// blueprint and inherits [`MAX_ENVIRONMENT_BLUEPRINTS_PER_DOMAIN`].
+    pub environment_blueprint_configurations: BTreeMap<String, EnvironmentBlueprintConfiguration>,
 }
 
 impl Domain {
@@ -4402,6 +4419,7 @@ pub enum ResourceKind {
     EnvironmentBlueprint,
     ProjectProfile,
     EnvironmentProfile,
+    EnvironmentBlueprintConfiguration,
 }
 
 impl ResourceKind {
@@ -4436,6 +4454,7 @@ impl ResourceKind {
             // capitalised, as for an account pool, rather than only the first.
             Self::ProjectProfile => "Project Profile",
             Self::EnvironmentProfile => "Environment profile",
+            Self::EnvironmentBlueprintConfiguration => "Environment blueprint configuration",
         }
     }
 
