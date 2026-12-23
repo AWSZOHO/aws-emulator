@@ -24,6 +24,13 @@ use std::collections::{BTreeMap, VecDeque};
 mod projects;
 pub use projects::*;
 
+/// Data products: the stored record of one, the data assets it packages, and the views every
+/// operation that reports one renders it with. A concern of its own, so it lives in its own
+/// module beside this one; everything it declares is re-exported here, so a handler reaches it
+/// as `crate::state::…` like the rest of the store.
+mod data_products;
+pub use data_products::*;
+
 /// Subscription requests: their stored record and the view every operation reports one
 /// with. A concern of its own, so it lives in its own module beside this one rather than
 /// growing this file; everything it declares is re-exported here, so a handler reaches
@@ -531,6 +538,10 @@ pub struct Domain {
     /// The catalog assets stored in this domain, keyed by their `AssetId`, so they go
     /// with the domain when it is deleted. Bounded by [`MAX_ASSETS_PER_DOMAIN`].
     pub assets: BTreeMap<String, Asset>,
+    /// The data products stored in this domain, keyed by their `DataProductId` — the
+    /// identifier `GetDataProduct`/`DeleteDataProduct` address one by — so they go with the
+    /// domain when it is deleted. Bounded by [`MAX_DATA_PRODUCTS_PER_DOMAIN`].
+    pub data_products: BTreeMap<String, DataProduct>,
     /// The policy grants stored in this domain, keyed by `grantId`, so they go with it
     /// when it is deleted. A `BTreeMap` so every `ListPolicyGrants` iterates in one
     /// stable order and a pagination token can resume from a key. Bounded by

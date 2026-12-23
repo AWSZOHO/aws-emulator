@@ -378,6 +378,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `CreateFormType` beside them.
             form_types: crate::state::managed_form_types(&id, now),
             assets: std::collections::BTreeMap::new(),
+            // A data product is created by `CreateDataProduct`; a freshly created domain
+            // holds none.
+            data_products: std::collections::BTreeMap::new(),
             policy_grants: std::collections::BTreeMap::new(),
             glossaries: std::collections::BTreeMap::new(),
             glossary_terms: std::collections::BTreeMap::new(),
