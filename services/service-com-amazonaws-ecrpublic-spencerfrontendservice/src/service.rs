@@ -237,11 +237,6 @@ fn clause(violation: &Violation) -> String {
             return stated(collection, &requirement);
         }
     }
-    // The collection's OWN `@length` — how many entries it may carry — is stated at the name
-    // of the LIST SHAPE the member targets, with the bare rule ([`collection_length_rule`]).
-    if let Some(refused) = collection_length_clause(&violation.path, &violation.kind) {
-        return refused;
-    }
     let member = published_path(&violation.path);
     // The members whose length rule the service states bare — see [`BARE_RULE_PATHS`],
     // keyed on the WIRE member the request carried rather than on the path the service
@@ -300,53 +295,6 @@ fn path_of(req: &aws_smithy_runtime_api::http::Request) -> &str {
             .map_or("/", |at| &after_scheme[at..]),
     };
     path.split('?').next().unwrap_or(path)
-}
-
-/// The LIST members whose own `@length` ECR Public states at the name of the LIST SHAPE the
-/// member targets, and that shape's name.
-///
-/// How many entries a collection may carry is a constraint of the LIST SHAPE rather than of
-/// one value inside it, and the service states it at that shape's own name — the `@length`
-/// the model declares on the list, which is also where the bound in the clause comes from.
-/// That is a different question from a constraint one ELEMENT broke, which is stated at the
-/// WIRE member carrying it with the element shape's whole set ([`element_set`]).
-///
-/// Keyed on the member name, so the substitution holds for every operation taking that member
-/// and for a member nested inside an input structure (`catalogData.architectures`). Read from
-/// the model: `smithy_query(query="operation", operation="…")` gives each input member's
-/// target, and `smithy_query(query="shape", shape="…List")` the `@length` on it. A member
-/// whose target DIFFERS between operations is absent deliberately — `layerDigests` is
-/// `BatchedOperationLayerDigestList` on the availability batch and `LayerDigestList` on an
-/// upload's completion, and a refusal does not say which operation it came from, so naming
-/// either shape would be a guess; such a member keeps the clause below, exactly as
-/// [`element_set`] leaves a member whose candidate sets disagree.
-const COLLECTION_SHAPES: &[(&str, &str)] = &[
-    ("repositoryNames", "RepositoryNameList"),
-    ("imageIds", "ImageIdentifierList"),
-    ("tags", "TagList"),
-    ("tagKeys", "TagKeyList"),
-    ("marketplaceProducts", "MarketplaceProductIdList"),
-    ("architectures", "ArchitectureList"),
-    ("operatingSystems", "OperatingSystemList"),
-];
-
-/// The clause ECR Public states for a collection whose own `@length` a request broke — how
-/// many entries it carried — or `None` for a violation that is not that.
-///
-/// The member is the LIST SHAPE the collection targets ([`COLLECTION_SHAPES`]) and the rule is
-/// stated bare, the way the service states a rule about a parameter rather than about a
-/// member inside one.
-fn collection_length_clause(path: &str, kind: &ViolationKind) -> Option<String> {
-    let member = path.rsplit_once('.').map_or(path, |(_, member)| member);
-    let (_, shape) = COLLECTION_SHAPES
-        .iter()
-        .find(|(collection, _)| *collection == member)?;
-    let requirement = match kind {
-        ViolationKind::MinLength(min) => format!("Must have length greater than or equal to {min}"),
-        ViolationKind::MaxLength(max) => format!("Must have length less than or equal to {max}"),
-        _ => return None,
-    };
-    Some(stated(shape, &requirement))
 }
 
 /// The member paths ECR Public publishes under a different spelling from the wire member

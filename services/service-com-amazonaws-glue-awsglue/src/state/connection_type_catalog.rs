@@ -327,14 +327,33 @@ pub fn carries_no_credentials(connection_type: &str, stated: Option<&str>) -> bo
 /// (`Connection$CompatibleComputeEnvironments`, "a list of compute environments compatible
 /// with the connection"), or `None` for a type published as usable from none at all.
 ///
-/// Compatibility is a property of the connection TYPE, so this is the very list the catalog
-/// publishes for that type ([`ConnectionTypeEntry::compute_environments`]) and the one
-/// `DescribeConnectionType` and `ListConnectionTypes` report in their `Capabilities` — a read
-/// of a connection and a read of its type cannot disagree about where the connection can be
-/// used.
+/// What a connection is used FROM is a Glue runtime: the environments the catalog publishes
+/// the type's connector for ([`ConnectionTypeEntry::compute_environments`]), with the
+/// federated-catalog one dropped where the type is published for ANOTHER environment beside
+/// it. A federated catalog reaches such a source through the catalog federation registered
+/// for it rather than through the connection, so that environment is published for the TYPE
+/// (`DescribeConnectionType` / `ListConnectionTypes` report it in their `Capabilities`, with
+/// the properties a federated query spills through) and is not one a connection of a type
+/// usable from a Glue runtime too is reported compatible with.
+///
+/// A type published for the federated catalog ALONE is the other half of that rule: it is
+/// reachable only that way, so a connection of it reports that one environment rather than
+/// none — a connection is compatible with no fewer environments than its type is usable from.
 pub fn compatible_compute_environments(connection_type: &str) -> Option<Vec<String>> {
     let published = connection_type_entry(connection_type)?.compute_environments;
-    (!published.is_empty()).then(|| published_values(published))
+    if published.is_empty() {
+        return None;
+    }
+    let published = published_values(published);
+    let beside_the_federation: Vec<String> = published
+        .iter()
+        .filter(|environment| *environment != COMPUTE_ENVIRONMENT_ATHENA)
+        .cloned()
+        .collect();
+    match beside_the_federation.is_empty() {
+        true => Some(published),
+        false => Some(beside_the_federation),
+    }
 }
 
 /// Everything `DescribeConnectionType` reports about one connection type — a connector the
@@ -1263,9 +1282,8 @@ const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. 
                                       eliminate hardcoding sensitive information.";
 
 /// The label of the `SecretArn` property: what the value IS rather than the words of its
-/// own name — the ARN of a secret of this cloud's own secret manager, which is what the caller
-/// picks.
-const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
+/// own name — the secret of this cloud's own secret manager, which is what the caller picks.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
 
 /// The position the catalog presents the stored secret at within the authentication
 /// configuration: after the authentication type a connection is created with and the

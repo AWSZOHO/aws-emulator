@@ -830,17 +830,16 @@ impl StoredRepository {
             .unwrap_or(REPOSITORY_STATE_DRAFT)
     }
 
-    /// The registry TIER to REPORT for this repository, and `None` for a repository whose
-    /// tier this registry makes no statement about.
+    /// The registry TIER to REPORT for this repository.
     ///
-    /// A tier is stated only where one was conferred: a PREMIUM repository is created by the
-    /// operation that confers that tier ([`PREMIUM_REPOSITORY_TYPE`]), so its tier is a fact
-    /// about the repository, while an ordinary public repository carries the default tier
-    /// ([`DEFAULT_REPOSITORY_TYPE`]) — which is what a repository with no tier annotation IS —
-    /// so there is nothing for a response to state about it. It is the same "a member nothing
-    /// has set is not reported" rule every other optional member of a reported shape follows.
+    /// Every repository of this registry sits in exactly one tier — the one the operation
+    /// that created it conferred ([`PREMIUM_REPOSITORY_TYPE`]) or the default tier an
+    /// ordinary public repository carries ([`DEFAULT_REPOSITORY_TYPE`]) — so the tier is a
+    /// fact about the record either way and is stated for either tier. A reader branching on
+    /// the member therefore reads the tier rather than having to infer the default from its
+    /// absence.
     pub fn reported_repository_type(&self) -> Option<String> {
-        (self.repository_type == PREMIUM_REPOSITORY_TYPE).then(|| self.repository_type.clone())
+        Some(self.repository_type.clone())
     }
 
     /// The image a caller's [`ImageIdentifier`] names, or `None` when nothing stored
@@ -908,14 +907,12 @@ impl StoredRepository {
     /// manifest itself, so both are projected from the repository that holds it and are the
     /// same on every entry of one repository's page.
     ///
-    /// `repositoryType` is reported on the same "a member nothing has set is not reported"
-    /// rule as `imageStatus` and `scheduledDeletionAt`: the tier is STATED only where this
-    /// registry has a tier to state, which is a premium repository's image
-    /// ([`PREMIUM_REPOSITORY_TYPE`]). A repository `CreateRepository` inserts carries the
-    /// default tier ([`DEFAULT_REPOSITORY_TYPE`]) — the tier of every ordinary public
-    /// repository — and AWS leaves the member absent for such an image rather than annotating
-    /// it, so a consumer that branches on the member's PRESENCE reads a tier only where one
-    /// was really conferred.
+    /// `repositoryType` is the registry TIER the repository holding the image sits in: the
+    /// tier conferred by the operation that created it ([`PREMIUM_REPOSITORY_TYPE`]) or the
+    /// default tier an ordinary public repository carries ([`DEFAULT_REPOSITORY_TYPE`]). Every
+    /// repository sits in exactly one of them, so the member is stated on every entry rather
+    /// than left to be inferred from its absence
+    /// ([`StoredRepository::reported_repository_type`]).
     pub fn image_detail(&self, image: &StoredImage) -> ImageDetail {
         ImageDetail {
             registry_id: Some(self.registry_id.clone()),
@@ -2395,6 +2392,20 @@ impl TagProblem {
 /// about the tag PARAMETERS the request carried.
 pub const SYSTEM_TAG_KEY_MESSAGE: &str = "Tag parameters are invalid";
 
+/// What the TAGGING API tells an ordinary caller that asks to write or remove a tag in the
+/// namespace AWS keeps for its own tags ([`RESERVED_TAG_KEY_PREFIX`]).
+///
+/// A tag under that namespace belongs to the system, and only an AWS service principal
+/// mutates one; the API caller is an end user, so the refusal states exactly that. Entirely
+/// fixed text with no variable part — it names neither the offending key, nor the resource,
+/// nor the caller.
+///
+/// A DIFFERENT refusal class from [`SYSTEM_TAG_KEY_MESSAGE`], which is what the repository
+/// WRITERS state: there a reserved key is one more tag parameter the request may not carry,
+/// while `TagResource`/`UntagResource` are asking to MUTATE a system tag.
+pub const SYSTEM_TAG_MUTATION_MESSAGE: &str =
+    "Caller is an end user and not allowed to mutate system tags";
+
 /// What `TooManyTagsException` states for a write that would leave a repository over the
 /// tag limit ([`MAX_TAGS_PER_REPOSITORY`]).
 ///
@@ -2422,6 +2433,25 @@ pub const UNPARSEABLE_ARN_MESSAGE: &str =
 /// refused before a handler runs. Two tags sharing a key are one tag of that key: the
 /// request's last value for it is what gets stored.
 pub fn stored_tags(tags: Option<&Vec<Tag>>) -> Result<BTreeMap<String, String>, TagProblem> {
+    accepted_tags(tags, SYSTEM_TAG_KEY_MESSAGE)
+}
+
+/// The tags a TAGGING WRITE supplied, keyed by key, once every one of them is a tag a caller
+/// may mutate.
+///
+/// The same reading as [`stored_tags`] over a different refusal class: `TagResource` asks to
+/// MUTATE the resource's tags, so a key in the namespace AWS keeps for its own tags is
+/// refused as a system tag an end user may not touch ([`SYSTEM_TAG_MUTATION_MESSAGE`]).
+pub fn mutated_tags(tags: &Vec<Tag>) -> Result<BTreeMap<String, String>, TagProblem> {
+    accepted_tags(Some(tags), SYSTEM_TAG_MUTATION_MESSAGE)
+}
+
+/// [`stored_tags`] and [`mutated_tags`] over the text the caller's own class states for a
+/// key AWS keeps for itself.
+fn accepted_tags(
+    tags: Option<&Vec<Tag>>,
+    system_tag_message: &str,
+) -> Result<BTreeMap<String, String>, TagProblem> {
     let mut stored = BTreeMap::new();
     for tag in tags.map(Vec::as_slice).unwrap_or_default() {
         let Some(key) = tag.key.as_deref().filter(|key| !key.is_empty()) else {
@@ -2431,7 +2461,7 @@ pub fn stored_tags(tags: Option<&Vec<Tag>>) -> Result<BTreeMap<String, String>, 
         };
         if is_system_tag_key(key) {
             return Err(TagProblem::InvalidTagParameter(
-                SYSTEM_TAG_KEY_MESSAGE.to_string(),
+                system_tag_message.to_string(),
             ));
         }
         stored.insert(key.to_string(), tag.value.clone().unwrap_or_default());
@@ -2442,9 +2472,9 @@ pub fn stored_tags(tags: Option<&Vec<Tag>>) -> Result<BTreeMap<String, String>, 
 /// The tag keys a request asked to have removed, deduplicated, once every one of them
 /// names a tag a caller may change.
 ///
-/// The rule is the one [`stored_tags`] applies to the keys a write supplies: a key in the
+/// The rule is the one [`mutated_tags`] applies to the keys a write supplies: a key in the
 /// namespace AWS keeps for its own tags ([`RESERVED_TAG_KEY_PREFIX`]) names a system tag,
-/// which an API caller may neither write nor delete ([`SYSTEM_TAG_KEY_MESSAGE`]). The
+/// which an API caller may neither write nor delete ([`SYSTEM_TAG_MUTATION_MESSAGE`]). The
 /// modelled 1..128 length is already refused before a handler runs. A key named twice in
 /// one request is one key: removing a tag is settled by which keys were named, not by how
 /// many times each was.
@@ -2453,7 +2483,7 @@ pub fn removed_tag_keys(tag_keys: &[String]) -> Result<BTreeSet<String>, TagProb
     for key in tag_keys {
         if is_system_tag_key(key) {
             return Err(TagProblem::InvalidTagParameter(
-                SYSTEM_TAG_KEY_MESSAGE.to_string(),
+                SYSTEM_TAG_MUTATION_MESSAGE.to_string(),
             ));
         }
         keys.insert(key.clone());

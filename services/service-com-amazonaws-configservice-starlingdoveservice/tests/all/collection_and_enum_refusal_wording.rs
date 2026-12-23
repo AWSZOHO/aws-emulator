@@ -219,13 +219,33 @@ async fn a_rule_name_is_refused_against_the_rule_the_layer_that_judged_it_applie
     let character_set = "[A-Za-z0-9_-]+";
 
     // Every operation that names ONE rule by a `ConfigRuleName` member and whose refusal
-    // this suite can read back the same way, so the rule is pinned as a property of the
-    // member rather than of one operation.
-    let operations = [
-        "DescribeRemediationExceptions",
-        "DescribeRemediationExecutionStatus",
-        "DeleteConfigRule",
+    // this suite can read back the same way, with the OTHER members its input requires beside
+    // the name. Which expression the request boundary quotes for a value the shape's own
+    // `@pattern` rejects is a property of the OPERATION: the remediation surface quotes the
+    // published whole-value pattern, while every operation outside that surface quotes the
+    // character set it also enforces — so the rows span both groups, including a by-name
+    // reader the recorded refusals did not cite.
+    let aggregated = json!({"ConfigurationAggregatorName": "org-wide", "AccountId":
+                            engine::emulator_account_id(), "AwsRegion": "us-east-1"});
+    let operations: [(&str, &str, Value); 5] = [
+        ("DescribeRemediationExceptions", published, json!({})),
+        ("DescribeRemediationExecutionStatus", published, json!({})),
+        ("DeleteConfigRule", character_set, json!({})),
+        ("GetCustomRulePolicy", character_set, json!({})),
+        (
+            "GetAggregateComplianceDetailsByConfigRule",
+            character_set,
+            aggregated,
+        ),
     ];
+
+    /// One request of `operation` carrying `value` at its rule-name member, beside the other
+    /// members its input requires.
+    fn naming(value: &str, others: &Value) -> Value {
+        let mut body = others.clone();
+        body["ConfigRuleName"] = json!(value);
+        body
+    }
 
     // Rows differ along HOW the value misses each rule: whitespace only (one space, several,
     // a tab, mixed whitespace) breaks the shape's own pattern, while a value carrying a
@@ -235,33 +255,26 @@ async fn a_rule_name_is_refused_against_the_rule_the_layer_that_judged_it_applie
     let against_the_character_set = ["my rule", " rule", "rule ", "no.dots", "rule/one"];
 
     let emulator = Emulator::new();
-    for operation in operations {
+    for (operation, boundary_expression, others) in &operations {
+        let operation = *operation;
         for value in against_the_pattern {
-            let (status, code, message) = refusal(
-                &emulator,
-                operation,
-                &json!({ "ConfigRuleName": value }),
-            )
-            .await;
+            let (status, code, message) =
+                refusal(&emulator, operation, &naming(value, others)).await;
             let expected = format!(
                 "1 validation error detected: Value '{value}' at 'configRuleName' failed to \
                  satisfy constraint: Member must satisfy regular expression pattern: \
-                 {published}"
+                 {boundary_expression}"
             );
             assert_eq!(
                 (status, code.as_str(), message.as_str()),
                 (400, "ValidationException", expected.as_str()),
-                "case {operation} carrying {value:?}: expected the published pattern, got \
-                 {status} {code} with {message:?}"
+                "case {operation} carrying {value:?}: expected the expression that operation \
+                 quotes, got {status} {code} with {message:?}"
             );
         }
         for value in against_the_character_set {
-            let (status, code, message) = refusal(
-                &emulator,
-                operation,
-                &json!({ "ConfigRuleName": value }),
-            )
-            .await;
+            let (status, code, message) =
+                refusal(&emulator, operation, &naming(value, others)).await;
             let expected = format!(
                 "1 validation error detected: Value '{value}' at 'configRuleName' failed to \
                  satisfy constraint: Member must satisfy regular expression pattern: \
@@ -276,15 +289,16 @@ async fn a_rule_name_is_refused_against_the_rule_the_layer_that_judged_it_applie
         }
     }
 
-    // The ELEMENT set of a list of those names nests the shape's own pattern, in the same
-    // published spelling: the expression belongs to the pattern, not to the position.
+    // The ELEMENT set of a list of those names nests the expression THAT OPERATION quotes:
+    // `DescribeConfigRules` sits outside the remediation surface, so the set it nests is the
+    // character set, exactly as a clause about a scalar name of the same operation would be.
     let (status, code, message) = refusal(
         &emulator,
         "DescribeConfigRules",
         &json!({ "ConfigRuleNames": [" "] }),
     )
     .await;
-    let nested = format!("Member must satisfy regular expression pattern: {published}]");
+    let nested = format!("Member must satisfy regular expression pattern: {character_set}]");
     assert_eq!(
         (status, code.as_str()),
         (400, "ValidationException"),

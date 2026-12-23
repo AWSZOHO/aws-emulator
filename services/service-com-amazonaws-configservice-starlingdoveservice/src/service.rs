@@ -73,10 +73,14 @@
 //!
 //! 1. a `@pattern` is advertised as the expression a value must satisfy, WITHOUT the
 //!    whole-value `^`/`$` anchors the public model spells it with ([`unanchored`]) — and a
-//!    member carrying a Config RULE NAME advertises the published whole-value spelling of
+//!    member carrying a Config RULE NAME advertises an expression the public model does not
+//!    spell at all: the REMEDIATION surface advertises the published whole-value spelling of
 //!    the `@pattern` that shape declares, which the model carries reduced to the fragment a
-//!    value has to contain ([`CONFIG_RULE_NAME_EXPRESSION`]), at a MEMBER carrying
-//!    one and in the ELEMENT set of a collection of them alike;
+//!    value has to contain ([`CONFIG_RULE_NAME_EXPRESSION`], over
+//!    [`NON_BLANK_RULE_NAME_INPUTS`]), while every other operation carrying such a name
+//!    advertises the CHARACTER SET Config writes rule names with
+//!    ([`crate::state::CONFIG_RULE_NAME_EXPRESSION`]) — at a MEMBER carrying one and in the
+//!    ELEMENT set of a collection of them alike;
 //! 2. a member refused by Config's OWN request validation rather than at the protocol
 //!    boundary is named by its declared name, read off the model's schema — `QueryName`,
 //!    not the path `storedQuery.queryName`, and `MaxResults`, not `maxResults` — with the
@@ -492,12 +496,12 @@ fn constraint_clause(
         // `@pattern` printed as the model declares it.
         Some(member) => (
             member.to_string(),
-            advertised_rule_name_expression(&violation.kind)
+            advertised_rule_name_expression(&violation.kind, input_schema)
                 .unwrap_or_else(|| violation.kind.clone()),
         ),
         // A member refused at the boundary: the framework's own path spelling, with a
         // `@pattern` advertised without the model's whole-value anchors.
-        None => (violation.path.clone(), advertised(&violation.kind)),
+        None => (violation.path.clone(), advertised(&violation.kind, input_schema)),
     };
     if is_withheld(violation) {
         let requirement = requirement(&kind)?;
@@ -534,8 +538,11 @@ fn constraint_clause(
 /// already been through [`enum_value_sets::in_stated_order`], and a set read off the MODEL
 /// is ordered where it is read ([`element_requirements`]) — so neither path can order one
 /// twice.
-fn advertised(kind: &ViolationKind) -> ViolationKind {
-    if let Some(stated) = advertised_rule_name_expression(kind) {
+fn advertised(
+    kind: &ViolationKind,
+    input_schema: Option<&::aws_smithy_schema::Schema>,
+) -> ViolationKind {
+    if let Some(stated) = advertised_rule_name_expression(kind, input_schema) {
         return stated;
     }
     match kind {
@@ -560,26 +567,77 @@ const CONFIG_RULE_NAME_PATTERN: &str = r"\S";
 /// same rule, spelled as the layer that applies it spells it. RECORDED behaviour of this
 /// boundary states it this way.
 ///
-/// It is NOT [`crate::state::CONFIG_RULE_NAME_EXPRESSION`], and the difference is the LAYER
-/// rather than the position: this one is the shape's own `@pattern`, judged at the request
-/// boundary, while that one is the character rule Config's own validator applies to a value
-/// this pattern ADMITS (a name carrying a dot, a colon or interior padding). A value broken
-/// both ways never reaches the second layer, so the two cannot both answer one request.
+/// It is the expression the REMEDIATION surface quotes ([`NON_BLANK_RULE_NAME_INPUTS`]).
+/// Every other operation carrying a rule name quotes the character set Config writes rule
+/// names with instead ([`crate::state::CONFIG_RULE_NAME_EXPRESSION`]), which is also the set
+/// those operations ENFORCE on a value this pattern ADMITS (a name carrying a dot, a colon or
+/// interior padding) — so for them one expression answers at both layers.
 ///
 /// Keyed on the `@pattern` the violation carries, which IS the rule-name shape's own
 /// ([`implied_account_id_length`] keys the same way), so the expression holds wherever a
 /// member targeting that shape travels — directly on an input, inside a wrapper, and in the
-/// ELEMENT set of a collection of those names — rather than being a property of one
-/// operation's input or of one request.
+/// ELEMENT set of a collection of those names — rather than being a property of one request.
 const CONFIG_RULE_NAME_EXPRESSION: &str = r".*\S.*";
+
+/// The operation inputs whose Config-rule-name member advertises the NON-BLANK rule the shape
+/// declares ([`CONFIG_RULE_NAME_EXPRESSION`]) rather than the CHARACTER SET Config writes rule
+/// names with ([`crate::state::CONFIG_RULE_NAME_EXPRESSION`]): the REMEDIATION surface, all of
+/// it.
+///
+/// Which expression the wire quotes for a rule name is a property of the OPERATION, not of the
+/// shape, and the split runs along that surface: the remediation operations quote the
+/// non-blank rule and let a name outside the character set reach their own lookup, while every
+/// other operation carrying a rule name quotes the set. So the exclusion is stated here, by the
+/// operation whose refusal is being worded and read off the model's own schemas, and the
+/// character set is what every input NOT listed advertises — rather than a list of the
+/// operations a recording happened to cover, which would leave the rest of the class answering
+/// a rule this service does not hold them to.
+///
+/// Every input of that surface is listed, including the three whose rule name arrives inside
+/// a wrapper or a list (`PutRemediationConfigurations`, `PutRemediationExceptions`,
+/// `DescribeRemediationConfigurations`), so the surface cannot answer two ways depending on
+/// which of its operations was called. Source: `grep -l remediation src/ops/*.rs`, the eight
+/// operations the model declares for it.
+static NON_BLANK_RULE_NAME_INPUTS: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::DELETE_REMEDIATION_CONFIGURATION_INPUT_SCHEMA,
+    crate::ops::types::DELETE_REMEDIATION_EXCEPTIONS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_REMEDIATION_CONFIGURATIONS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_REMEDIATION_EXCEPTIONS_INPUT_SCHEMA,
+    crate::ops::types::DESCRIBE_REMEDIATION_EXECUTION_STATUS_INPUT_SCHEMA,
+    crate::ops::types::PUT_REMEDIATION_CONFIGURATIONS_INPUT_SCHEMA,
+    crate::ops::types::PUT_REMEDIATION_EXCEPTIONS_INPUT_SCHEMA,
+    crate::ops::types::START_REMEDIATION_EXECUTION_INPUT_SCHEMA,
+];
+
+/// The expression a rule-name clause of the request against `input_schema` advertises: the
+/// non-blank rule for the remediation surface ([`NON_BLANK_RULE_NAME_INPUTS`]), else the
+/// character set Config writes rule names with.
+///
+/// A refusal raised with NO input shape in hand — one worded outside an operation's run — keeps
+/// the non-blank rule the shape itself declares, which is the fail-safe direction.
+fn rule_name_expression(input_schema: Option<&::aws_smithy_schema::Schema>) -> &'static str {
+    let Some(schema) = input_schema else {
+        return CONFIG_RULE_NAME_EXPRESSION;
+    };
+    let states_the_shapes_pattern = NON_BLANK_RULE_NAME_INPUTS.iter().any(|listed| {
+        listed.shape_id().shape_name() == schema.shape_id().shape_name()
+    });
+    match states_the_shapes_pattern {
+        true => CONFIG_RULE_NAME_EXPRESSION,
+        false => crate::state::CONFIG_RULE_NAME_EXPRESSION,
+    }
+}
 
 /// [`CONFIG_RULE_NAME_EXPRESSION`] as the constraint a clause states, for a violation of the
 /// rule-name shape's own `@pattern`; `None` for every other constraint, which is advertised
 /// as the model declares it.
-fn advertised_rule_name_expression(kind: &ViolationKind) -> Option<ViolationKind> {
+fn advertised_rule_name_expression(
+    kind: &ViolationKind,
+    input_schema: Option<&::aws_smithy_schema::Schema>,
+) -> Option<ViolationKind> {
     match kind {
         ViolationKind::Pattern(pattern) if pattern == CONFIG_RULE_NAME_PATTERN => Some(
-            ViolationKind::Pattern(CONFIG_RULE_NAME_EXPRESSION.to_string()),
+            ViolationKind::Pattern(rule_name_expression(input_schema).to_string()),
         ),
         _ => None,
     }
@@ -788,10 +846,13 @@ fn with_implied_account_id_lengths(declared: &[ViolationKind]) -> Vec<ViolationK
 /// over: it is listed here in the order this service lists a value set
 /// ([`enum_value_sets`], whose own derivation is the one home for that order), which is
 /// where the clauses the WALK reports get it.
-fn element_requirements(declared: &[ViolationKind]) -> Option<Vec<String>> {
+fn element_requirements(
+    declared: &[ViolationKind],
+    input_schema: Option<&::aws_smithy_schema::Schema>,
+) -> Option<Vec<String>> {
     with_implied_account_id_lengths(declared)
         .iter()
-        .map(|kind| requirement(&advertised(&enum_value_sets::as_stated(kind))))
+        .map(|kind| requirement(&advertised(&enum_value_sets::as_stated(kind), input_schema)))
         .collect()
 }
 
@@ -828,7 +889,7 @@ fn element_set<'v>(
         &element_set_shapes(input_schema?),
         member,
     )?;
-    let requirements = element_requirements(&declared)?;
+    let requirements = element_requirements(&declared, input_schema)?;
     Some((
         collection,
         ::service_common::validation_message::element_set_requirement(&requirements),

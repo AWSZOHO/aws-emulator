@@ -163,9 +163,9 @@ const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that w
 const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. AWS secrets \
                                       eliminate hardcoding sensitive information.";
 
-/// The label it publishes for that secret: the ARN of a secret of this cloud's own secret
-/// manager, which is what the caller picks rather than the words of the key's own name.
-const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
+/// The label it publishes for that secret: the secret of this cloud's own secret manager,
+/// which is what the caller picks rather than the words of the key's own name.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
 
 /// The prose it publishes for the base URL of a REST-reached type, which is the key a create
 /// of such a connection states the base address under.

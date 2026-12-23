@@ -242,8 +242,8 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             ),
         ),
         (
-            // `ImageIdentifierList` is `@length(1..100)` — a constraint of the LIST SHAPE, so
-            // the clause names that shape and states the rule bare.
+            // `ImageIdentifierList` is `@length(1..100)` — a constraint the list MEMBER
+            // carries, so the clause names that member and states it as a member rule.
             "more image identifiers than the list admits",
             "BatchDeleteImage",
             json!({
@@ -251,8 +251,8 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
                 "imageIds": (0..101).map(|i| json!({"imageTag": format!("v{i}")})).collect::<Vec<Value>>(),
             }),
             clause(
-                "ImageIdentifierList",
-                "Must have length less than or equal to 100",
+                "imageIds",
+                "Member must have length less than or equal to 100",
             ),
         ),
         (
@@ -260,8 +260,8 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
             "BatchDeleteImage",
             json!({"repositoryName": "probe", "imageIds": []}),
             clause(
-                "ImageIdentifierList",
-                "Must have length greater than or equal to 1",
+                "imageIds",
+                "Member must have length greater than or equal to 1",
             ),
         ),
         (
@@ -1182,6 +1182,114 @@ async fn how_the_expression_is_stated_does_not_change_which_names_are_admitted()
         assert_eq!(
             actual, expected,
             "case {case:?}: expected {name:?} to stay refused as {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+/// The `@length` bounds this model declares on the collection MEMBERS the next test drives.
+/// Written out rather than read from the service, so a later edit to a bound fails this suite
+/// instead of passing it. Source: `smithy_query(query="shape", shape="ImageIdentifierList,\
+/// TagList,MarketplaceProductIdList,RepositoryNameList")`.
+const IMAGE_IDS_MAX: usize = 100;
+const IMAGE_IDS_MIN: usize = 1;
+const TAGS_MAX: usize = 200;
+const MARKETPLACE_PRODUCTS_MIN: usize = 1;
+const REPOSITORY_NAMES_MAX: usize = 100;
+
+/// The requirement a clause states for how many entries a collection may carry: a MEMBER rule,
+/// the way every other modelled bound of a member is stated.
+fn entry_count_rule(bound: &str, limit: usize) -> String {
+    format!("Member must have length {bound} than or equal to {limit}")
+}
+
+/// RULE: the bound on how many entries a collection may carry is a requirement of the MEMBER
+/// the request carried the collection at, so the clause names that member by the WIRE name the
+/// request used and states the requirement as a member rule — never the name of the LIST SHAPE
+/// the member targets, and never the bare `Must have length …` sentence this service reserves
+/// for the one parameter it publishes that way.
+///
+/// The rows span what the rule generalises over: which member carried the list, which of the
+/// two bounds the request broke, which operation took it, and whether the member is a list of
+/// structures, of tags, or of strings.
+#[tokio::test]
+async fn a_collections_entry_count_is_stated_at_the_member_that_carried_it() {
+    let image_ids = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|at| json!({"imageTag": format!("v{at}")}))
+            .collect()
+    };
+    let tag_list = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|at| json!({"Key": format!("k{at}"), "Value": "v"}))
+            .collect()
+    };
+
+    // (case, operation, request, the member the clause names, the requirement it states).
+    let cases: Vec<(&str, &str, Value, &str, String)> = vec![
+        (
+            "a list of structures past its ceiling",
+            "BatchDeleteImage",
+            json!({"repositoryName": "probe", "imageIds": image_ids(IMAGE_IDS_MAX + 1)}),
+            "imageIds",
+            entry_count_rule("less", IMAGE_IDS_MAX),
+        ),
+        (
+            "the same list, empty, under its floor",
+            "BatchDeleteImage",
+            json!({"repositoryName": "probe", "imageIds": []}),
+            "imageIds",
+            entry_count_rule("greater", IMAGE_IDS_MIN),
+        ),
+        (
+            "the same member on another operation",
+            "DescribeImages",
+            json!({"repositoryName": "probe", "imageIds": image_ids(IMAGE_IDS_MAX + 1)}),
+            "imageIds",
+            entry_count_rule("less", IMAGE_IDS_MAX),
+        ),
+        (
+            "a list of tags past its ceiling on a create",
+            "CreateRepository",
+            json!({"repositoryName": "probe-tags", "tags": tag_list(TAGS_MAX + 1)}),
+            "tags",
+            entry_count_rule("less", TAGS_MAX),
+        ),
+        (
+            "the same list of tags on the tagging write",
+            "TagResource",
+            json!({
+                "resourceArn": "arn:aws:ecr-public::000000000000:repository/probe",
+                "tags": tag_list(TAGS_MAX + 1),
+            }),
+            "tags",
+            entry_count_rule("less", TAGS_MAX),
+        ),
+        (
+            "a list of strings under its floor",
+            "CreatePremiumRepository",
+            json!({"repositoryName": "probe-premium", "marketplaceProducts": []}),
+            "marketplaceProducts",
+            entry_count_rule("greater", MARKETPLACE_PRODUCTS_MIN),
+        ),
+        (
+            "a list of names past its ceiling on a reader",
+            "DescribeRepositories",
+            json!({
+                "repositoryNames": (0..REPOSITORY_NAMES_MAX + 1)
+                    .map(|at| json!(format!("probe-{at}")))
+                    .collect::<Vec<Value>>(),
+            }),
+            "repositoryNames",
+            entry_count_rule("less", REPOSITORY_NAMES_MAX),
+        ),
+    ];
+
+    for (case, operation, request, member, requirement) in cases {
+        let actual = refusal_message(operation, request, case).await;
+        let expected = clause(member, &requirement);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
         );
     }
 }

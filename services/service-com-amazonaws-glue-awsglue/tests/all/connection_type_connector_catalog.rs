@@ -716,7 +716,7 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     let secret = &read["AuthenticationConfiguration"]["SecretArn"];
     assert_eq!(
         secret.get("DisplayName").and_then(Value::as_str),
-        Some("AWS Secret Manager ARN"),
+        Some("AWS Secret"),
         "case the stored secret: the label names what the value is, got {secret}"
     );
     assert_eq!(
