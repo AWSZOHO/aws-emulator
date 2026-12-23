@@ -14,7 +14,11 @@
 //! than the specified age. The default value is -1, which sets the maximum age to infinite", so
 //! a pipe DISCARDS every record whose source reports it arrived longer than that ago — it
 //! reaches no stage and no target — while a pipe configuring no cap delivers a record however
-//! old it is, and a cap no record is past discards nothing.
+//! old it is, and a cap no record is past discards nothing. What this suite can drive is the
+//! second half: the smallest cap the service accepts is a minute ("MaximumRecordAgeInSeconds
+//! must be either -1 (forever) or between 60 and 604800 (inclusive)") and no record put by a
+//! test is a minute old, so the DISCARD is pinned where the arrival instant can be driven
+//! rather than waited for — the pipes crate's own unit tests over `maximum_record_age`.
 //!
 //! The rows differ along what the rule generalises over: the cap the pipe configures (none, the
 //! longest the member admits, the shortest the service accepts, and one in between) and the age

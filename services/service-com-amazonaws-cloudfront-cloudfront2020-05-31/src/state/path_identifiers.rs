@@ -291,6 +291,12 @@ impl MintedRecordKind {
 /// it reports an identifier it cannot read ([`super::unresolved_distribution_id`]).
 pub const ADDRESSED_BY_DISTRIBUTION_ID: &str = "DistributionId";
 
+/// The model's name for the member the operations addressed by the distribution an
+/// association is being moved ONTO carry that distribution's identifier in
+/// (`AssociateAlias$TargetDistributionId`), which is the member such a route names when it
+/// reports an identifier it cannot read ([`super::unresolved_distribution_id`]).
+pub const ADDRESSED_BY_TARGET_DISTRIBUTION_ID: &str = "TargetDistributionId";
+
 /// Whether an Anycast static IP list `Id` bound to the request path is resolved against the
 /// store, rather than refused unread as an argument the operation cannot read
 /// ([`id_format_invalid_message`]).

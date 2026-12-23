@@ -401,7 +401,7 @@ async fn each_requested_intent_type_is_classified_against_the_definition_and_the
     let emulator = Emulator::new();
     let domain = "intentprofiledom";
     emulator.create_domain(domain, 90).await;
-    emulator
+    let profile_id = emulator
         .create_profile(
             domain,
             json!({ "EmailAddress": "ada@example.com", "FirstName": "Ada" }),
@@ -562,18 +562,22 @@ async fn each_requested_intent_type_is_classified_against_the_definition_and_the
     );
 
     // Web clickstream activity: an object ingested under a type that feeds the domain's web
-    // analytics object. The enabled types then have activity to analyse, which this emulator
-    // generates no intent from, while a type the definition does not enable is unaffected.
+    // analytics object. The event carries the members that template's keys read — its own
+    // `EventId` (the UNIQUE key) and the `User.ProfileId` of the profile it was collected for
+    // (the PROFILE key), since a clickstream event names no email and creates no profile of
+    // its own — so the activity lands on the profile under test. The enabled types then have
+    // activity to analyse, which this emulator generates no intent from, while a type the
+    // definition does not enable is unaffected.
     put_template_type(&emulator, domain, "Clickstream", "WebAnalytics-Clickstream").await;
     put_object(
         &emulator,
         domain,
         "Clickstream",
         json!({
-            "eventId": "event-1",
-            "eventType": "PAGE_VIEW",
-            "pageUrl": "https://example.com/offers",
-            "email": "ada@example.com",
+            "EventId": "event-1",
+            "EventType": "PAGE_VIEW",
+            "Page": { "Location": "https://example.com/offers" },
+            "User": { "ProfileId": profile_id },
         }),
     )
     .await;
