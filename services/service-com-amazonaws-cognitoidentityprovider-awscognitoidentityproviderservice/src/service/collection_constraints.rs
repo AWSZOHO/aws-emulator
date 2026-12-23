@@ -94,6 +94,7 @@ pub(super) fn stated_clauses<O: Operation>(
         MapQuoting {
             held_to: super::MAX_QUOTED_VALUE,
             states_marked_maps: true,
+            ..MapQuoting::shared()
         },
     ));
     clauses

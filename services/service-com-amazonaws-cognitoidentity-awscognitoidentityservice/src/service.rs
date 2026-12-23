@@ -102,6 +102,7 @@ mod clause_order;
 pub mod error_type_header;
 mod map_key_constraints;
 mod map_length_clause;
+mod unapplied_element_bounds;
 pub mod unsigned_request;
 pub mod validation;
 
@@ -239,7 +240,20 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_id::GetId,
             get_open_id_token::GetOpenIdToken,
             get_open_id_token_for_developer_identity::GetOpenIdTokenForDeveloperIdentity,
-            unlink_identity::UnlinkIdentity,
+        );
+        // The one operation of this service whose requests the constraint walk may refuse for
+        // a requirement the endpoint does not apply as the model writes it, which is therefore
+        // the one wrapped so that such a request is SERVED past that walk
+        // ([`unapplied_element_bounds`] owns the rule and names it). Wired exactly as the five
+        // above are, behind the delivery of the data event its handler holds.
+        quoting_submitted_values.add_operation(
+            stringify!(UnlinkIdentity),
+            Box::new(DeliveringDataEvents::new(
+                QuotingSubmittedValues::serving_past_the_unapplied_bound(
+                    crate::ops::unlink_identity::UnlinkIdentity::new(Arc::clone(&engine)),
+                ),
+                Arc::clone(&data_events),
+            )) as Box<dyn ErasedOperation>,
         );
         Self {
             entry: MissingCredentialDefinition::new(ErrorTypeHeaderDefinition::new(

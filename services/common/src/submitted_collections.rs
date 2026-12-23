@@ -159,6 +159,12 @@ pub struct MapQuoting {
     /// member and the requirement alone, the map quoted nowhere — rather than left to the
     /// framework's own per-entry clause.
     pub states_marked_maps: bool,
+    /// Whether such a clause QUOTES the marked map — the entries the request carried, values
+    /// and all — rather than stating the member and the requirement alone. The third answer
+    /// the same `@sensitive` marking leaves to the service: a service whose recordings show
+    /// the submitted entries inside the clause reports them, since the one caller the clause
+    /// reaches is the one that sent them.
+    pub quotes_marked_values: bool,
 }
 
 impl MapQuoting {
@@ -169,6 +175,7 @@ impl MapQuoting {
         Self {
             held_to: MAX_RESTORED_ECHO,
             states_marked_maps: false,
+            quotes_marked_values: false,
         }
     }
 }
@@ -1270,7 +1277,7 @@ fn stated_clauses_within(
             // REQUEST carried under that member, which is a set lookup rather than a scan of
             // the map once per violation.
             if member_clause.keys.contains(&key) {
-                let stated_clause = if violation.sensitive {
+                let stated_clause = if violation.sensitive && !quoting.quotes_marked_values {
                     &member_clause.withheld
                 } else {
                     &member_clause.clause

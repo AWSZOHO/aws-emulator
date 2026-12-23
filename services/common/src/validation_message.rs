@@ -2626,6 +2626,38 @@ pub fn aws_validation_clauses_over_collections_quoting(
     )
 }
 
+/// [`aws_validation_clauses_over_collections_quoting`], with the nested REQUIREMENT a grouped
+/// clause states decided by the caller — the clause half of the choice
+/// [`aws_validation_refusal_over_elements_stating`] takes for a whole refusal.
+///
+/// `element_set` is asked for that requirement BY THE MEMBER PATH the clause is stated at, and
+/// `None` falls back to the set this module reads off `input_schemas`, so a service states only
+/// the collections whose set is its own: one whose endpoint ADMITS an element by a bound other
+/// than the one the model declares answers its caller with the bound the value was really held
+/// to rather than one nothing applied. The requirement is nested with
+/// [`element_set_requirement`] by whoever builds it; everything else is that function's — the
+/// same grouping, the same value halves and the same clause for every violation that is not a
+/// collection element's.
+#[must_use]
+pub fn aws_validation_clauses_over_collections_stating_quoting(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: impl Fn(&str) -> String,
+    quoted_collection: impl Fn(&str) -> Option<String>,
+    element_set: impl Fn(&str) -> Option<String>,
+    map_value_clause: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    grouped_clauses(
+        refusal,
+        input_schemas,
+        &quote_pattern,
+        &quoted_collection,
+        &|_| false,
+        &element_set,
+        &map_value_clause,
+    )
+}
+
 /// [`aws_validation_refusal_over_collections_quoting`], with the clauses that state NO VALUE
 /// decided from the VIOLATION rather than from its member path — the entry point for a
 /// service whose recordings show the map grouping AND a value half withheld for a whole
