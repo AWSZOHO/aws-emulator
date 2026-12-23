@@ -498,6 +498,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             ));
         }
 
+        // And whether the parts list VALIDATES against the schema S3 publishes for this
+        // payload, judged from the bytes the request carried: a codec reads an element it does
+        // not know by ignoring it, so a list that misspells, misnests or invents one — or that
+        // names a single member of a part twice, or names another container of this API as its
+        // root — parses to a list missing what that element was meant to carry, and what S3
+        // answers such a document is that the document did not validate
+        // ([`crate::state::completed_upload_document_is_malformed`]), not that the part it
+        // parsed to cannot be found. Before the upload is addressed, for the reason the element
+        // check below is.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .filter(|document| !crate::service::wire::carries_no_document(document))
+            .is_some_and(crate::state::completed_upload_document_is_malformed)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         // And what each `Part` of that list has to SPELL, judged before any of it is read
         // against the upload: "for each part in the list, you must provide the PartNumber
         // value and the ETag value that are returned after that part was uploaded" (this
@@ -994,6 +1015,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // for that below instead ([`crate::state::verify_declared_object_checksum`]): one
         // object carries one checksum, whichever kinds the members named.
         let declared = declared_checksums(&input);
+        // ONE object carries ONE checksum, so a completion stating SEVERAL whole-object
+        // checksums states more than the object it assembles has, whichever kinds the members
+        // named. That is a bad ARGUMENT of the request — recorded behaviour answers it with
+        // `InvalidArgument` (400) under [`INVALID_CHECKSUM_ARGUMENT_MESSAGE`], naming the
+        // `Checksum` argument and echoing the values as sent — which is the same refusal the
+        // parts list earns for stating several for one part (below). Before the comparisons
+        // below, which are each about ONE value, and before the write: such a completion stores
+        // no object and leaves the upload in progress with every part it held.
+        if declared.declared_count() > 1 {
+            let submitted: Vec<&str> = declared
+                .pairs()
+                .into_iter()
+                .filter_map(|(_, value)| value)
+                .collect();
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                CHECKSUM_ARGUMENT,
+                Some(&submitted.join(SUBMITTED_CHECKSUM_SEPARATOR)),
+                INVALID_CHECKSUM_ARGUMENT_MESSAGE,
+            ));
+        }
         if let Some((named, _)) = declared
             .named_algorithm()
             .filter(|_| declared.declared_count() == 1)
@@ -1296,6 +1337,21 @@ struct StatedPartDigest {
 /// FIXED text: it names neither the part, nor the member, nor the value, so what says which
 /// one the caller must fix is the `<ArgumentName>` / `<ArgumentValue>` pair beside it.
 const INVALID_PART_CHECKSUM_MESSAGE: &str = "Invalid Base64 or multiple checksums present in request";
+
+/// The `<Message>` S3 refuses a request stating SEVERAL whole-object checksums with: the same
+/// sentence the parts list earns for stating several for one part
+/// ([`INVALID_PART_CHECKSUM_MESSAGE`]), because it is the same fault about the same kind of
+/// value.
+const INVALID_CHECKSUM_ARGUMENT_MESSAGE: &str = INVALID_PART_CHECKSUM_MESSAGE;
+
+/// The request field such a refusal is reported against: the CHECKSUM of the object, named
+/// without an algorithm because the fault is about the checksum the request states rather than
+/// about one member — a request stating several names no single member to report.
+const CHECKSUM_ARGUMENT: &str = "Checksum";
+
+/// What separates the values in the `<ArgumentValue>` of that refusal: the checksums the request
+/// submitted, in the order the members are declared, as the request spelled them.
+const SUBMITTED_CHECKSUM_SEPARATOR: &str = ", ";
 
 /// The `<Message>` S3 refuses a completion that states, for one part, a well-formed digest
 /// that is not the digest of the bytes that part holds.

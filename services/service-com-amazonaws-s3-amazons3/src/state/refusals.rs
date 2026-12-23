@@ -846,6 +846,31 @@ pub fn invalid_region_message(value: &str) -> String {
     format!("Argument value {value} is not a valid AWS Region")
 }
 
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a Region filter that names a
+/// Region OTHER than the one the endpoint the request reached serves.
+///
+/// FIXED text, naming the parameter and nothing of the request: which Region was asked for and
+/// which endpoint answered are no part of it, and the `<ArgumentName>` beside it is what names
+/// the parameter the caller has to drop or re-address. See [`names_the_endpoints_region`].
+pub const BUCKET_REGION_NEEDS_ITS_ENDPOINT_MESSAGE: &str =
+    "Requests with bucket-region specified must be made to the corresponding regional endpoint";
+
+/// Whether the Region filter `value` is one the endpoint `endpoint_region` may answer: the
+/// endpoint's OWN Region.
+///
+/// "Limits the response to buckets that are located in the specified Amazon Web Services
+/// Region" (`ListBucketsRequest$BucketRegion`), and a Region's endpoint serves that Region:
+/// recorded behaviour refuses a listing whose filter names another Region for the parameter
+/// ([`BUCKET_REGION_NEEDS_ITS_ENDPOINT_MESSAGE`]) rather than answering a listing narrowed to
+/// buckets the endpoint does not serve. A request naming NO filter asks nothing of the
+/// endpoint and is served, which is why `None` is admitted here.
+///
+/// The legacy alias a bucket's Region may be stated by is the Region it names
+/// ([`bucket_region`]), so a filter spelling the endpoint's Region either way is its own.
+pub fn names_the_endpoints_region(value: Option<&str>, endpoint_region: &str) -> bool {
+    value.is_none_or(|value| bucket_region(Some(value)) == endpoint_region)
+}
+
 /// Whether `value` is an AWS Region code.
 ///
 /// "The Amazon Web Services Region must be expressed according to the Amazon Web Services

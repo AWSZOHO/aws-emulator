@@ -505,21 +505,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 relay.message,
             ));
         }
-        // The algorithm this part's digest is computed under: the one an individual
-        // `Checksum*` member named — "if you provide an individual checksum, Amazon S3
-        // ignores any provided ChecksumAlgorithm parameter"
-        // (`UploadPartRequest$ChecksumAlgorithm`) — else the `ChecksumAlgorithm` member
-        // itself, else the one this part's TRAILER declares (a framed body sends its checksum
-        // in the trailing header `x-amz-trailer` names,
-        // [`crate::service::chunked_upload::trailer_checksum_algorithm`]), else the algorithm
-        // the INITIATION settled, because "this checksum algorithm must be the same for all
-        // parts" and the parts of such an upload each carry one.
-        let algorithm = declared
+        // The ALGORITHM this part declares, which has to be the one the UPLOAD was created
+        // with: "this checksum algorithm must be the same for all parts and it match the
+        // algorithm that you specified for the multipart upload request"
+        // (`UploadPartRequest$ChecksumAlgorithm`), and the algorithm an upload composes its
+        // object checksum under was settled by the initiation. So a part declaring ANOTHER
+        // algorithm — through an individual `x-amz-checksum-*` member, through the
+        // `x-amz-sdk-checksum-algorithm` one, or through the trailer its framing declares —
+        // names a digest of a kind this upload holds none of, whatever its value. S3 refuses
+        // that as a request it cannot carry out (`InvalidRequest`, 400) naming both kinds
+        // ([`crate::state::mismatched_checksum_algorithm_message`], the one place this service
+        // words that refusal, which `CompleteMultipartUpload` answers the same mismatch with),
+        // before the part is recorded: the slot that part number addresses is left as it was.
+        //
+        // WHICH algorithm the part declares is the one its digest is computed under below, read
+        // in the same order and for the same reason: an individual member outranks the
+        // `ChecksumAlgorithm` parameter, because "if you provide an individual checksum, Amazon
+        // S3 ignores any provided ChecksumAlgorithm parameter" (that member's own
+        // documentation), and a framed body declares its algorithm in the trailing header
+        // `x-amz-trailer` names ([`crate::service::chunked_upload::trailer_checksum_algorithm`]).
+        let declared_algorithm = declared
             .named_algorithm()
             .map(str::to_string)
             .or_else(|| input.checksum_algorithm.clone())
-            .or_else(|| crate::service::chunked_upload::trailer_checksum_algorithm(ctx.parts()))
-            .or(initiated_algorithm);
+            .or_else(|| crate::service::chunked_upload::trailer_checksum_algorithm(ctx.parts()));
+        //
+        // A part declaring NO algorithm states nothing to contradict the upload — it is stored
+        // under the upload's own, below — which is why only a part that named one is judged
+        // here. An upload created with NO algorithm contradicts nothing either: recorded
+        // behaviour stores such a part under the algorithm it named, so what is refused is a
+        // part naming an algorithm the upload was created under ANOTHER of.
+        if let Some((created_with, named)) = initiated_algorithm
+            .as_deref()
+            .zip(declared_algorithm.as_deref())
+            .filter(|(created_with, named)| !named.eq_ignore_ascii_case(created_with))
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::mismatched_checksum_algorithm_message(Some(created_with), named),
+            ));
+        }
+
+        // The algorithm this part's digest is computed under: the one the part declared, else
+        // the algorithm the INITIATION settled, because "this checksum algorithm must be the
+        // same for all parts" and the parts of such an upload each carry one.
+        let algorithm = declared_algorithm.or(initiated_algorithm);
         // Computed over THIS part's bytes, never over the object the parts will assemble
         // into: "the Base64 encoded, … checksum of the part" (`UploadPartOutput`'s
         // `Checksum*` members). An algorithm this emulator cannot compute records and
