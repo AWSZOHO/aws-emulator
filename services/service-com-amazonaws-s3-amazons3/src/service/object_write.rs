@@ -229,6 +229,39 @@ pub fn unsupported_encryption_method<E>(requested: &str) -> crate::scaffolded::S
     )
 }
 
+/// The wire codes S3 answers a request for what IT STATES about an ACL with, as against the
+/// ACL that statement names.
+///
+/// Each of these is about the payload and the headers of the request itself — its document
+/// does not validate against the schema the API publishes for an access control policy
+/// ("The XML you provided was not well-formed or did not validate against our published
+/// schema", `MalformedACLError`), there is no document where one is required ("Request Body is
+/// empty", `MissingRequestBodyError`), the request names one ACL in both header forms at once
+/// ([`state::BOTH_ACL_FORMS_MESSAGE`]) or carries a body beside an ACL its headers already
+/// name ([`state::UNEXPECTED_CONTENT_CODE`]) — so S3 answers it as it reads the request, before
+/// it reads anything about the bucket that request addressed. Every other refusal an ACL earns
+/// is about WHO it names or what it grants, which is judged against the bucket and so comes
+/// after the gate its Object Ownership setting puts on the call ([`is_acl_statement_refusal`]
+/// is what the two ACL writes order by).
+pub const ACL_STATEMENT_REFUSAL_CODES: &[&str] = &[
+    state::MALFORMED_ACL_CODE,
+    state::MISSING_REQUEST_BODY_CODE,
+    state::INVALID_REQUEST_CODE,
+    state::UNEXPECTED_CONTENT_CODE,
+];
+
+/// Whether `refusal` is one of [`ACL_STATEMENT_REFUSAL_CODES`] — a statement about what the
+/// request itself says, which is answered before the bucket's Object Ownership setting is read.
+///
+/// ONE reading, so `PutBucketAcl` and `PutObjectAcl` order their refusals identically.
+pub fn is_acl_statement_refusal<E: ::smithy_server_runtime::OperationError>(
+    refusal: &crate::scaffolded::Scaffolded<E>,
+) -> bool {
+    use ::smithy_server_runtime::OperationError as _;
+
+    ACL_STATEMENT_REFUSAL_CODES.contains(&refusal.shape_name())
+}
+
 /// The refusal the CHECKSUM headers of an object write earn, or `None` when each names a
 /// value the operation's own member publishes — step 4 of the order this module's header
 /// states, for the two headers whose VALUE SET the model states: the algorithm an object's
@@ -295,17 +328,14 @@ pub fn rejected_object_lock_header<E>(
 /// `aws:kms:dsse`" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`): a KMS key id, an
 /// encryption context or an S3 Bucket Key names something only SSE-KMS has
 /// ([`state::ObjectEncryption::kms_only_member`]), so one of them without SSE-KMS is a
-/// parameter that is not valid for the request — `InvalidArgument` (400) either way. WHICH
-/// sentence S3 states depends on what the caller has to CHANGE, and the two are different
-/// refusal classes:
-///
-/// * the write named NO `x-amz-server-side-encryption` at all, so what is missing is that
-///   header — the sentence names it and the value it has to carry
-///   ([`state::KMS_KEY_WITHOUT_ENCRYPTION_HEADER_MESSAGE`]), which is the one thing that tells
-///   a caller to ADD a header rather than to drop the key id;
-/// * the write named an algorithm that is not an SSE-KMS one, so the member and the algorithm
-///   disagree — the sentence names the member and the two algorithms it is valid with, which
-///   tells the caller to change one of the two.
+/// parameter that is not valid for the request — `InvalidArgument` (400), in ONE class
+/// whichever member asked for it and whether the write named a non-SSE-KMS algorithm or named
+/// none at all: what the caller has to do either way is make `x-amz-server-side-encryption`
+/// carry an SSE-KMS value, which is what that class's own fixed sentence states
+/// ([`state::KMS_KEY_WITHOUT_ENCRYPTION_HEADER_MESSAGE`], recorded response). The sentence
+/// states no value, so the `<ArgumentName>` / `<ArgumentValue>` pair beside it names that
+/// header and the algorithm the request supplied for it — nothing for a write that supplied
+/// none, there being no value at fault then.
 ///
 /// Judged before anything is stored, and in ONE place, so the three writes that bind those
 /// members — `PutObject`, `CopyObject` and `CreateMultipartUpload` — cannot word one refusal
@@ -316,18 +346,11 @@ pub fn kms_only_member_refusal<E>(
     if requested.uses_kms() {
         return None;
     }
-    let member = requested.kms_only_member()?;
-    let message = match requested.sse_algorithm.is_none() {
-        true => state::KMS_KEY_WITHOUT_ENCRYPTION_HEADER_MESSAGE.to_string(),
-        false => format!(
-            "{member} is only valid with a server-side encryption algorithm of {}",
-            state::KMS_SSE_ALGORITHMS.join(" or ")
-        ),
-    };
-    Some(crate::scaffolded::Scaffolded::unmodeled(
-        state::INVALID_ARGUMENT_CODE,
-        state::INVALID_ARGUMENT_STATUS,
-        message,
+    requested.kms_only_member()?;
+    Some(crate::scaffolded::Scaffolded::invalid_argument(
+        state::SERVER_SIDE_ENCRYPTION_HEADER,
+        requested.sse_algorithm.as_deref(),
+        state::KMS_KEY_WITHOUT_ENCRYPTION_HEADER_MESSAGE,
     ))
 }
 

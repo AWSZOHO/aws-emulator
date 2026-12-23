@@ -632,10 +632,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // a READ of the finished object are decided by
         // ([`crate::state::customer_key_use_refusal`]). Judged before anything is stored,
         // so a completion under the wrong key assembles no object and takes no upload away.
+        //
+        // WHETHER this completion needs the SSE-C parameters at all, which is what decides what
+        // the caller is told when they are not the upload's own: "this parameter is required
+        // only when the object was created using a checksum algorithm or if your bucket policy
+        // requires the use of SSE-C" (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`) —
+        // so an upload INITIATED under a checksum algorithm, and a list that states a part's
+        // own checksum, each make the parameters part of what this call needs: the checksums
+        // are of the parts' bytes, which are sealed under that key. Such a request is then
+        // refused as one S3 cannot carry out, with the sentence that states that reason
+        // (`crate::state::KeyUse::CompletionWithPartChecksums`), rather than reporting the key
+        // as a caller that may not read the object — which is what a completion that needs no
+        // checksum of any part is told.
+        let checksums_require_the_key = upload.checksum_algorithm.is_some()
+            || named_parts
+                .iter()
+                .any(|part| part_checksums(part).named_algorithm().is_some());
+        let key_use = match checksums_require_the_key {
+            true => crate::state::KeyUse::CompletionWithPartChecksums,
+            false => crate::state::KeyUse::Read,
+        };
         if let Some(refusal) = crate::state::customer_key_use_refusal(
             &upload.encryption,
             presented_key.as_ref(),
-            crate::state::KeyUse::Read,
+            key_use,
         ) {
             return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
         }

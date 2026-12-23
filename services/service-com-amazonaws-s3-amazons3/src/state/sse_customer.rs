@@ -165,6 +165,21 @@ const INITIATE_ENCRYPTED_MESSAGE: &str =
 const PARAMETERS_MISMATCH_MESSAGE: &str =
     "The provided encryption parameters did not match the ones used originally.";
 
+/// The sentence S3 answers a COMPLETION that needs the parameters for the CHECKSUMS of its
+/// parts, and whose customer-provided key is not the one the upload was initiated under —
+/// absent, or another key.
+///
+/// "This parameter is required only when the object was created using a checksum algorithm"
+/// (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`): the checksums are of the parts'
+/// bytes, and the parts of such an upload are sealed under the caller's key, so what the caller
+/// is told names both halves — that the object was stored under a form of server-side
+/// encryption, and that this request needs the right SSE-C parameters BECAUSE a checksum per
+/// part is in play. Fixed text, naming neither the key nor any other value the request carried
+/// (recorded response).
+const PART_CHECKSUM_PARAMETERS_MESSAGE: &str =
+    "The object was stored using a form of Server Side Encryption. Correct SSE-C request \
+     parameters are required for this request when specifying checksums for each part.";
+
 /// The customer-provided key one request carries, as this service keeps it: the algorithm it
 /// names and the DIGEST of the key, which is all an object records of it and all a later read
 /// is compared against. The key itself is read for its digest and dropped.
@@ -503,6 +518,14 @@ pub enum KeyUse {
     /// answers that those parameters are not the ones the source was stored under — the same
     /// sentence a part presenting another key than its upload's is told.
     CopySource,
+    /// Completing a multipart upload that needs the parameters for the CHECKSUMS of its parts:
+    /// "this parameter is required only when the object was created using a checksum algorithm"
+    /// (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`), the checksums being of bytes
+    /// sealed under the caller's key — so a request whose SSE-C parameters are not the upload's
+    /// own cannot be carried out ([`super::INVALID_REQUEST_CODE`], 400) and the sentence states
+    /// that reason ([`PART_CHECKSUM_PARAMETERS_MESSAGE`]), whether the request presented no key
+    /// or another one.
+    CompletionWithPartChecksums,
 }
 
 /// Why a request's customer-provided key cannot be used: its own PARAMETERS, or what they are
@@ -578,7 +601,7 @@ pub fn checked_against(
         // The copy's own source parameters, whose digest member states a check rather than a
         // value S3 keeps ([`PresentedCustomerKey::with_any_stated_digest`]).
         KeyUse::CopySource => presented.with_any_stated_digest(),
-        KeyUse::Read | KeyUse::Part => presented.checked(),
+        KeyUse::Read | KeyUse::Part | KeyUse::CompletionWithPartChecksums => presented.checked(),
     }
     .map_err(CustomerKeyUseRefusal::Parameters)?;
     match mismatch_refusal(stored, &key, key_use) {
@@ -608,6 +631,7 @@ fn applicability_refusal(
         (false, true) => refused(KEY_NOT_APPLICABLE_MESSAGE),
         (true, false) => refused(match key_use {
             KeyUse::Part => INITIATE_ENCRYPTED_MESSAGE,
+            KeyUse::CompletionWithPartChecksums => PART_CHECKSUM_PARAMETERS_MESSAGE,
             KeyUse::Read | KeyUse::CopySource => KEY_REQUIRED_MESSAGE,
         }),
         _ => None,
@@ -631,6 +655,11 @@ fn mismatch_refusal(
             code: super::ACCESS_DENIED_CODE,
             status: super::ACCESS_DENIED_STATUS,
             message: WRONG_KEY_MESSAGE,
+        },
+        KeyUse::CompletionWithPartChecksums => ReadRefusal {
+            code: super::INVALID_REQUEST_CODE,
+            status: super::INVALID_REQUEST_STATUS,
+            message: PART_CHECKSUM_PARAMETERS_MESSAGE,
         },
         KeyUse::Part | KeyUse::CopySource => ReadRefusal {
             code: super::INVALID_REQUEST_CODE,
