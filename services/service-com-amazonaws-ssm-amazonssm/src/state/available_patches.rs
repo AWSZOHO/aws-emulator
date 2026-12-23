@@ -188,20 +188,16 @@ pub const DEFAULT_AVAILABLE_PATCH_PAGE_SIZE: i32 = 100;
 /// The page size an available-patch read serves, or the refusal message for a `MaxResults`
 /// the read does not admit.
 ///
-/// The ONE bound enforced here is the floor: a page of zero patches, or of fewer than none,
-/// is no page at all, and the clause states that bound exactly as the boundary walk states a
-/// broken `@range` minimum — the value the request carried, the member path, and the limit —
-/// so a client reads one wording whichever layer judged the page size. A value ABOVE the
-/// modelled maximum is SERVED, at the size it asked for.
+/// The ONE bound enforced here is the floor, stated through the crate's one statement of a
+/// floor-only page size ([`super::page_size_above_the_floor`], which the sibling patch read
+/// bounds its own page with): a page of zero patches, or of fewer than none, is no page at
+/// all, while a value ABOVE the modelled maximum is SERVED, at the size it asked for.
 pub fn available_patch_page_size(max_results: Option<i32>) -> Result<usize, String> {
-    let requested = max_results.unwrap_or(DEFAULT_AVAILABLE_PATCH_PAGE_SIZE);
-    usize::try_from(requested).ok().filter(|_| requested >= MIN_AVAILABLE_PATCH_PAGE_SIZE).ok_or_else(|| {
-        format!(
-            "1 validation error detected: Value '{requested}' at 'maxResults' failed to \
-             satisfy constraint: Member must have value greater than or equal to \
-             {MIN_AVAILABLE_PATCH_PAGE_SIZE}"
-        )
-    })
+    super::page_size_above_the_floor(
+        max_results,
+        MIN_AVAILABLE_PATCH_PAGE_SIZE,
+        DEFAULT_AVAILABLE_PATCH_PAGE_SIZE,
+    )
 }
 
 /// One filter of an available-patch read, read off the request: the patch property it

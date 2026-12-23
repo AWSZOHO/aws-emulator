@@ -656,15 +656,16 @@ async fn paging_walks_every_published_value_once() {
     );
 }
 
-/// A `MaxResults` outside the published range, and a `NextToken` this read never issued,
-/// are refused — and the refusal reports nothing.
+/// A `MaxResults` below the published floor, and a `NextToken` this read never issued,
+/// are refused — and the refusal reports nothing. A `MaxResults` PAST the published ceiling
+/// is served: this read holds the member to its floor alone.
 #[tokio::test]
 async fn an_unserviceable_page_request_is_refused() {
     let router = router();
 
     for (case, max_results) in [
         ("one below the published floor", MAX_RESULTS_MIN - 1),
-        ("one past the published ceiling", MAX_RESULTS_MAX + 1),
+        ("far below the published floor", -1),
     ] {
         let mut body = request("WINDOWS", PRODUCT, None);
         body["MaxResults"] = json!(max_results);
@@ -677,15 +678,16 @@ async fn an_unserviceable_page_request_is_refused() {
         );
     }
 
-    // Each published bound of `MaxResults` is itself served.
-    for max_results in [MAX_RESULTS_MIN, MAX_RESULTS_MAX] {
+    // Each published bound of `MaxResults` is itself served, and so is a page size past the
+    // ceiling: the live service bounds this member server-side by its floor alone (RECORDED
+    // BEHAVIOUR: a `MaxResults` one past the ceiling served the whole value set in one page).
+    for max_results in [MAX_RESULTS_MIN, MAX_RESULTS_MAX, MAX_RESULTS_MAX + 1] {
         let mut body = request("WINDOWS", PRODUCT, None);
         body["MaxResults"] = json!(max_results);
         let (status, response) = describe(&router, REGION, &body).await;
         assert_eq!(
             status, 200,
-            "case MaxResults={max_results} is inside the published range: it must be \
-             served, got {status} {response}"
+            "case MaxResults={max_results}: this read serves it, got {status} {response}"
         );
     }
 

@@ -187,6 +187,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // How large a page this read serves. The modelled `@range` on `MaxResults` is not a
+        // band the live service holds the member to: only its FLOOR is enforced, so the member
+        // is judged here rather than by the boundary walk
+        // ([`crate::state::patch_properties::page_size`], and the member's `skip_validation`
+        // in `crate::ops::types::describe_patch_properties_types`).
         let page_size = page_size(input.max_results).map_err(|why| {
             DescribePatchPropertiesErrorModeled::ValidationException(ValidationException {
                 message: Some(why),

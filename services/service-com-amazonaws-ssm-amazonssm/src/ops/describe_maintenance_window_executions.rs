@@ -154,9 +154,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         use crate::state::INVALID_NEXT_TOKEN;
 
-        // `WindowId`'s presence, length and pattern, the filter list's length and
-        // `MaxResults`'s range are MODELLED constraints the centralized request walk has
-        // already refused anything outside of.
+        // `WindowId`'s presence, length and pattern and `MaxResults`'s range are MODELLED
+        // constraints the centralized request walk has already refused anything outside of. The
+        // filter list's COUNT is not one this read is held to at all
+        // ([`crate::state::maintenance_windows::stated_filters`]), so a request narrows by
+        // every filter it states.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeMaintenanceWindowExecutionsErrorModeled::InternalServerError(
                 InternalServerError {
@@ -213,6 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .filter(|token| !token.is_empty());
 
+        // What the runs are matched against: the filters that NARROW, read once and before the
+        // store is taken ([`crate::state::maintenance_windows::distinct_stated_filters`]).
+        let narrowing = crate::state::maintenance_windows::distinct_stated_filters(filters);
         // A window — and so every run of it — lives in the Region its endpoint names, which is
         // the signed credential scope's.
         let region = crate::state::request_region(ctx.parts());
@@ -242,7 +247,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .maintenance_window_executions_newest_first(&region, &input.window_id)
             .into_iter()
             .filter(|execution| {
-                crate::state::maintenance_windows::stated_filters(filters)
+                narrowing
+                    .iter()
                     .all(|(key, values)| execution.matches_filter(key, values))
             })
             .collect();

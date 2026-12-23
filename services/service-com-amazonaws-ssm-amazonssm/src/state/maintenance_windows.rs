@@ -48,7 +48,7 @@
 //! expression this service takes, whether it was written for a maintenance window or for a
 //! State Manager association ([`super::associations::schedule_rejection`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
@@ -294,8 +294,50 @@ pub fn stated_filter<F: StatedFilter>(filter: &F) -> Option<(&str, &[String])> {
 
 /// The filters of `filters` that state a key ([`stated_filter`]), in the order the request
 /// carried them.
+///
+/// HOW MANY filters a request may state is NOT bounded server-side, which is the other rule
+/// every maintenance-window read narrows by this one reading for. `MaintenanceWindowFilterList`
+/// declares `@length` 0..5, and RECORDED BEHAVIOUR shows a read carrying one filter MORE than
+/// that SERVED — the page it asked for, narrowed by the filters it stated — rather than refused
+/// against the list's declared maximum: the window listing
+/// (`ssm-describe-maintenance-windows-page-size-and-filter-count-edges` step `task#4`, which
+/// answered a window identity), the read of a window's registered targets
+/// (`ssm-maintenance-window-targets-window-id-and-filters-length` step `task#5`, which answered
+/// a registration) and the read of a run's tasks
+/// (`ssm-describe-maintenance-window-execution-tasks-id-length-and-filter-count` step `task#3`,
+/// which answered an empty page). So the count belongs to no layer at all: the boundary walk
+/// enforces a declared length whole or not at all, so each of these reads declares its `Filters`
+/// member `skip_validation` (`crate::ops::types`) and narrows by every filter a request states,
+/// whatever their number. A filter's OWN members keep every modelled constraint, which
+/// `MaintenanceWindowFilter`'s schema carries: only the COUNT is unbounded.
 pub fn stated_filters<F: StatedFilter>(filters: &[F]) -> impl Iterator<Item = (&str, &[String])> {
     filters.iter().filter_map(stated_filter)
+}
+
+/// The filters of `filters` that NARROW: each DISTINCT key-and-values pair once
+/// ([`stated_filters`]), in the order the request first stated it.
+///
+/// This is what every one of these reads MATCHES its records against, and it is read ONCE per
+/// request, outside the store's guard. Two reasons, and both are about the work one request can
+/// ask for now that the count is unbounded:
+///
+/// * The filters of one read INTERSECT, so a filter the request already stated narrows nothing
+///   further — the result of matching a record against the distinct pairs is the result of
+///   matching it against every pair. Reading them once therefore changes no answer, while
+///   leaving the repetition a flood is made of costing the read one pass rather than one pass
+///   per record.
+/// * It bounds what runs while the store is held. The records one of these reads walks are
+///   bounded by this store's own per-Region ceilings ([`MAX_MAINTENANCE_WINDOWS`] windows, and
+///   the per-window ceilings on a window's targets, tasks, runs and one task's invocations), and
+///   how many filters one request can carry at all is bounded by the emulator server's cap on a
+///   request body, so the matching this read performs is bounded by the PRODUCT of the two
+///   figures rather than by either alone. The pass that reads the distinct pairs — the only part
+///   that grows with the filter count — happens before the guard is taken.
+pub fn distinct_stated_filters<F: StatedFilter>(filters: &[F]) -> Vec<(&str, &[String])> {
+    let mut stated: HashSet<(&str, &[String])> = HashSet::new();
+    stated_filters(filters)
+        .filter(|narrowing| stated.insert(*narrowing))
+        .collect()
 }
 
 /// The smallest page a describe of the account's windows serves, from the modelled

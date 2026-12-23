@@ -42,6 +42,36 @@ pub(super) fn page_size(max_results: Option<i32>, minimum: i32, maximum: i32) ->
     Ok(requested as usize)
 }
 
+/// The page size a read whose modelled range the live service enforces only the FLOOR of
+/// serves, or the refusal message for a figure under that floor.
+///
+/// A page of zero items, or of fewer than none, is no page at all, so the floor is stated in
+/// the clause the boundary walk states a broken `@range` minimum in — the value the request
+/// carried, the member path and the limit, inside the envelope every boundary refusal of this
+/// service travels in. A figure ABOVE the modelled maximum is SERVED, at the size it asked
+/// for; `default_page` is what a request naming no `MaxResults` is served up to.
+///
+/// `pub(super)`, so each read whose member is declared `skip_validation` for this reason —
+/// the available-patch read and the patch-property read, each recorded serving a figure past
+/// its own modelled ceiling — states that one clause through this one function rather than a
+/// copy of it per read.
+pub(super) fn page_size_above_the_floor(
+    max_results: Option<i32>,
+    minimum: i32,
+    default_page: i32,
+) -> Result<usize, String> {
+    let requested = max_results.unwrap_or(default_page);
+    usize::try_from(requested)
+        .ok()
+        .filter(|_| requested >= minimum)
+        .ok_or_else(|| {
+            format!(
+                "1 validation error detected: Value '{requested}' at 'maxResults' failed to \
+                 satisfy constraint: Member must have value greater than or equal to {minimum}"
+            )
+        })
+}
+
 /// The page size a hierarchy read serves (see [`page_size`]).
 pub fn parameters_by_path_page_size(max_results: Option<i32>) -> Result<usize, String> {
     page_size(

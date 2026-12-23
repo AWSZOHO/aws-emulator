@@ -426,6 +426,20 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   (`ssm-maintenance-window-schedule-max-results-floor` step `task#3`, stated
 ///   `Value at 'maxResults' …`). The one maintenance-window read recorded BEFORE them is
 ///   stated the same way (`DescribeMaintenanceWindowsForTarget`, above).
+/// * The three PAGED maintenance-window reads below, each recorded in corpus
+///   `simparity-wire-aws-v1` and each over a member of its own: the page size a
+///   `DescribeMaintenanceWindows` asks for
+///   (`ssm-describe-maintenance-windows-page-size-and-filter-count-edges` step `task#2`, a
+///   `MaxResults` above its `@range` maximum stated `Value at 'maxResults' …`), the run a
+///   `DescribeMaintenanceWindowExecutionTasks` reports the tasks of
+///   (`ssm-describe-maintenance-window-execution-tasks-id-length-and-filter-count` step
+///   `task#1`, a `WindowExecutionId` outside its expression AND past the length its shape
+///   fixes, both clauses stated `Value at 'windowExecutionId' …`) and the window a
+///   `DescribeMaintenanceWindowTargets` reports the registrations of
+///   (`ssm-maintenance-window-targets-window-id-and-filters-length` step `task#4`, both
+///   clauses stated `Value at 'windowId' …`) — so the paged reads of a window withhold the
+///   value the nine window operations above withhold too, over a page size, an expression
+///   and a length alike.
 /// * The EDIT of a registered window task, the sibling of the register above — unit
 ///   `ssm.update-maintenance-window-task-zero-max-concurrency-rejected` (corpus
 ///   `simparity-behavioral-aws-v1`), where an `UpdateMaintenanceWindowTask` whose
@@ -558,6 +572,9 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "RegisterTaskWithMaintenanceWindow",
     "UpdateMaintenanceWindowTask",
     "DescribeMaintenanceWindowSchedule",
+    "DescribeMaintenanceWindows",
+    "DescribeMaintenanceWindowExecutionTasks",
+    "DescribeMaintenanceWindowTargets",
     "GetExecutionPreview",
     "RemoveTagsFromResource",
     "ResumeSession",

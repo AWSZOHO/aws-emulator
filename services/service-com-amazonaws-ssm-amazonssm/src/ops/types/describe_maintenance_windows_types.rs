@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#DescribeMaintenanceWindowsRequest")]
+// `skip_validation = ["Filters"]`: the live service does not bound the NUMBER of filters a
+// maintenance-window read may carry, which is one rule over every read of that family
+// ([`crate::state::maintenance_windows::stated_filters`], whose header states that rule, the
+// recorded behaviour behind it and the reads it covers). RECORDED BEHAVIOUR for this read: fixture
+// `ssm-describe-maintenance-windows-page-size-and-filter-count-edges` step `task#4`, a read
+// carrying one filter more than `MaintenanceWindowFilterList`'s `@length` maximum SERVED,
+// answering the window identities the page holds.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#DescribeMaintenanceWindowsRequest",
+    skip_validation = ["Filters"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeMaintenanceWindowsInput {
     pub filters: Option<Vec<MaintenanceWindowFilter>>,

@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#DescribeMaintenanceWindowExecutionTasksRequest")]
+// `skip_validation = ["Filters"]`: the live service does not bound the NUMBER of filters a
+// maintenance-window read may carry, which is one rule over every read of that family
+// ([`crate::state::maintenance_windows::stated_filters`], whose header states that rule, the
+// recorded behaviour behind it and the reads it covers). RECORDED BEHAVIOUR for this read: fixture
+// `ssm-describe-maintenance-window-execution-tasks-id-length-and-filter-count` step
+// `task#3`, a read carrying one filter more than `MaintenanceWindowFilterList`'s `@length`
+// maximum SERVED, answering the empty page a run with no tasks reported holds.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#DescribeMaintenanceWindowExecutionTasksRequest",
+    skip_validation = ["Filters"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeMaintenanceWindowExecutionTasksInput {
     pub window_execution_id: String,

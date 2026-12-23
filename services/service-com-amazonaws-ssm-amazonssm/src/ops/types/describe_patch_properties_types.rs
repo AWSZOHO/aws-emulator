@@ -11,7 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#DescribePatchPropertiesRequest")]
+// `skip_validation = ["MaxResults"]`: the live service enforces only the LOWER bound of this
+// member's modelled range server-side. `MaxResults` declares `@range` 1..50, and RECORDED
+// BEHAVIOUR shows a `MaxResults` of 51 SERVED — one page carrying every value the property
+// publishes (fixture `ssm-describe-patch-properties-page-size-edge` step `task#2`) — as the
+// sibling patch read records a `MaxResults` of 101 served past its own modelled ceiling. The
+// boundary walk enforces a declared range whole or not at all, so the member's band is judged
+// in the handler instead ([`crate::state::patch_properties::page_size`]), which states the
+// floor in the same clause the walk would have. The reads whose `MaxResults` targets the same
+// shape keep the modelled band: nothing recorded says they diverge from it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#DescribePatchPropertiesRequest",
+    skip_validation = ["MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribePatchPropertiesInput {
     pub operating_system: String,

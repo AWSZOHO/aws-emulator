@@ -91,20 +91,32 @@ pub const PROPERTY_PRIORITY: &str = "PRIORITY";
 pub const PROPERTY_SEVERITY: &str = "SEVERITY";
 
 /// The lower bound the modelled `MaxResults` of this read carries
-/// (`DescribePatchPropertiesRequest$MaxResults`, range 1..50).
+/// (`DescribePatchPropertiesRequest$MaxResults`, range 1..50), and the only one this read
+/// enforces.
 pub const MIN_PATCH_PROPERTIES_PAGE_SIZE: i32 = 1;
 
-/// The upper bound of the same member, and the page size a request naming no
-/// `MaxResults` is served up to: "The maximum number of items to return for this call"
-/// bounds a page the caller asked to be bounded, so a caller asking for no bound is
-/// served up to the modelled maximum.
+/// The upper bound of the same member, which is the page a request naming no `MaxResults` is
+/// served up to: "The maximum number of items to return for this call" bounds a page the
+/// caller asked to be bounded, so a caller asking for no bound is served up to the modelled
+/// maximum.
+///
+/// It is NOT a ceiling on what a request may ask for: RECORDED BEHAVIOUR shows this read
+/// serving a `MaxResults` ONE PAST it — the whole value set of the property in one page — so
+/// the band this read holds the member to server-side is the floor alone ([`page_size`], and
+/// the member's `skip_validation` in `crate::ops::types::describe_patch_properties_types`),
+/// exactly as the sibling patch read of this service holds its own
+/// ([`super::available_patches::available_patch_page_size`]).
 pub const MAX_PATCH_PROPERTIES_PAGE_SIZE: i32 = 50;
 
 /// The page size a patch-property read serves, or the refusal message for a `MaxResults`
-/// outside the modelled range — which the boundary validator already refuses, so this is
-/// a backstop rather than the first line of defence (see [`super::page_size`]).
+/// this read does not admit.
+///
+/// The ONE bound enforced here is the floor, stated through the crate's one statement of a
+/// floor-only page size ([`super::page_size_above_the_floor`], which the sibling patch read
+/// bounds its own page with): a value ABOVE the modelled maximum is SERVED, at the size it
+/// asked for.
 pub fn page_size(max_results: Option<i32>) -> Result<usize, String> {
-    super::page_size(
+    super::page_size_above_the_floor(
         max_results,
         MIN_PATCH_PROPERTIES_PAGE_SIZE,
         MAX_PATCH_PROPERTIES_PAGE_SIZE,

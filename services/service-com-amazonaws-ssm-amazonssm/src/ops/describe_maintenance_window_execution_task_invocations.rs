@@ -173,9 +173,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         use crate::state::INVALID_NEXT_TOKEN;
 
-        // Both ids' presence, length and pattern, the filter list's length and `MaxResults`'s
-        // range are MODELLED constraints the centralized walk has already refused anything
-        // outside of.
+        // Both ids' presence, length and pattern and `MaxResults`'s range are MODELLED
+        // constraints the centralized walk has already refused anything outside of. The filter
+        // list's COUNT is not one this read is held to at all
+        // ([`crate::state::maintenance_windows::stated_filters`]), so a request narrows by
+        // every filter it states.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeMaintenanceWindowExecutionTaskInvocationsErrorModeled::InternalServerError(
                 InternalServerError {
@@ -222,6 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(token.to_string()),
         };
 
+        // What the invocations are matched against: the filters that NARROW, read once and
+        // before the store is taken
+        // ([`crate::state::maintenance_windows::distinct_stated_filters`]).
+        let narrowing = crate::state::maintenance_windows::distinct_stated_filters(filters);
         // A window — and so every run of it — lives in the Region its endpoint names, which is
         // the signed credential scope's.
         let region = crate::state::request_region(ctx.parts());
@@ -252,7 +258,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into_iter()
                 .filter(|invocation| {
-                    crate::state::maintenance_windows::stated_filters(filters)
+                    narrowing
+                        .iter()
                         .all(|(key, values)| invocation.matches_filter(key, values))
                 })
                 .collect();

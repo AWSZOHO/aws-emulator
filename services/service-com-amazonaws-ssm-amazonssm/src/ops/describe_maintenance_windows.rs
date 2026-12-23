@@ -154,13 +154,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::maintenance_windows::{
-            is_maintenance_window_id, is_window_filter_key, stated_filters, window_page_size,
-            WINDOW_FILTER_KEYS,
+            distinct_stated_filters, is_maintenance_window_id, is_window_filter_key, stated_filters,
+            window_page_size, WINDOW_FILTER_KEYS,
         };
         use crate::state::{invalid_filter_key_message, INVALID_NEXT_TOKEN};
 
-        // The filter list's length (0..5) and `MaxResults`'s range (10..100) are MODELLED
-        // constraints the centralized walk has already refused anything outside of.
+        // `MaxResults`'s range (10..100) is a MODELLED constraint the centralized walk has
+        // already refused anything outside of. The filter list's COUNT is not one it is held
+        // to at all ([`crate::state::maintenance_windows::stated_filters`]), so a request
+        // narrows by every filter it states.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeMaintenanceWindowsErrorModeled::InternalServerError(InternalServerError {
                 message: Some("the maintenance window store is unavailable".to_string()),
@@ -201,6 +203,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(_) => return Err(crate::scaffolded::Scaffolded::validation(INVALID_NEXT_TOKEN)),
         };
 
+        // What the windows are matched against: the filters that NARROW, read once and before
+        // the store is taken ([`crate::state::maintenance_windows::distinct_stated_filters`]).
+        let narrowing = distinct_stated_filters(filters);
         // A window lives in the Region its endpoint names, which is the signed credential
         // scope's — so the windows "in an Amazon Web Services account" this read reports are
         // that Region's.
@@ -211,7 +216,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .maintenance_windows_in(&region)
             .into_iter()
             .filter(|window| {
-                stated_filters(filters)
+                narrowing
+                    .iter()
                     .all(|(key, values)| window.matches_filter(key, values))
             })
             .collect();

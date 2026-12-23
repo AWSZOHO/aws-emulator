@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#DescribeMaintenanceWindowTasksRequest")]
+// `skip_validation = ["Filters"]`: the live service does not bound the NUMBER of filters a
+// maintenance-window read may carry, which is one rule over every read of that family
+// ([`crate::state::maintenance_windows::stated_filters`], whose header states that rule, the
+// recorded behaviour behind it and the reads it covers) — this read among them, over the same
+// `MaintenanceWindowFilterList` its siblings carry.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#DescribeMaintenanceWindowTasksRequest",
+    skip_validation = ["Filters"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeMaintenanceWindowTasksInput {
     pub window_id: String,
