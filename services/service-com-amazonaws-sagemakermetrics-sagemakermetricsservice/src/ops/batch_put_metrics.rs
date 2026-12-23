@@ -31,7 +31,7 @@
 //!   of blanks states no more than an absent member does
 //!   ([`crate::service::member_text`]), so it is answered the same way.
 //! * a DATA POINT whose own values lie outside the constraints its modelled shape declares
-//!   — [`METRIC_NAME_PATTERN`]/[`METRIC_NAME_MAX_LENGTH`] for its `MetricName`,
+//!   — [`crate::service::metric_name`] for its `MetricName`,
 //!   [`MIN_STEP`] for its `Step` — failed validation, so it is reported at its own index as
 //!   `VALIDATION_ERROR` and stores nothing, while every other point of the same batch is
 //!   ingested.
@@ -136,15 +136,6 @@ const CODE_CONFLICT_ERROR: &str = "CONFLICT_ERROR";
 /// See [`CODE_METRIC_LIMIT_EXCEEDED`].
 const CODE_VALIDATION_ERROR: &str = "VALIDATION_ERROR";
 
-/// The expression the model constrains a data point's series name with: `MetricName`'s
-/// `@pattern`, as `smithy_query(query="shape",shape="MetricName")` reports it.
-pub const METRIC_NAME_PATTERN: &str = "^.+$";
-
-/// `MetricName`'s modelled `@length` maximum, in CHARACTERS (a Smithy `@length` over a
-/// string counts characters), as `smithy_query(query="shape",shape="MetricName")` reports
-/// it.
-pub const METRIC_NAME_MAX_LENGTH: usize = 255;
-
 /// The smallest iteration a data point may name: `Step`'s modelled `@range` minimum, as
 /// `smithy_query(query="shape",shape="Step")` reports it. The model declares no maximum, so
 /// every greater iteration the member's width holds is a value.
@@ -215,19 +206,6 @@ fn instant(timestamp: &::aws_smithy_types::DateTime) -> (i64, u32) {
     (timestamp.secs(), timestamp.subsec_nanos() / 1_000_000)
 }
 
-/// Whether `value` is one the modelled constraints of the member it was bound to admit: no
-/// more than `max_length` characters, and admitted by `pattern`.
-///
-/// Both halves are read the way the framework's own constraint walk reads them, so a value
-/// this admits is one that walk would have admitted while the traits were on the member: a
-/// `@length` over a string counts CHARACTERS, and a `@pattern` is a FIND over the value,
-/// judged by the workspace's one statement of that question
-/// (`service_common::unapplied_patterns::modelled_pattern_admits`).
-fn admitted_by(value: &str, max_length: usize, pattern: &'static str) -> bool {
-    value.chars().count() <= max_length
-        && ::service_common::unapplied_patterns::modelled_pattern_admits(pattern, value)
-}
-
 /// Whether `name` names a trial component this service can associate metrics with: text
 /// that STATES a value ([`crate::service::member_text`]).
 ///
@@ -243,14 +221,15 @@ fn names_a_trial_component(name: &str) -> bool {
 }
 
 /// Whether one data point's own values lie outside the constraints `RawMetricData` declares
-/// for them: its `MetricName` past [`METRIC_NAME_MAX_LENGTH`] or outside
-/// [`METRIC_NAME_PATTERN`], or its `Step` below [`MIN_STEP`].
+/// for them: its `MetricName` outside what that member models
+/// ([`crate::service::metric_name`], this service's one reading of those constraints, which
+/// the sibling read side holds a query's own name to), or its `Step` below [`MIN_STEP`].
 ///
 /// A point this answers `true` for failed validation and is reported at its own index
 /// ([`CODE_VALIDATION_ERROR`]). `Timestamp` and `Value` carry no modelled constraint, so
 /// neither is judged here; a `Step` the request leaves unset states no value to judge.
 fn fails_modelled_validation(raw: &RawMetricData) -> bool {
-    !admitted_by(&raw.metric_name, METRIC_NAME_MAX_LENGTH, METRIC_NAME_PATTERN)
+    !crate::service::metric_name::admits(&raw.metric_name)
         || raw.step.is_some_and(|step| step < MIN_STEP)
 }
 

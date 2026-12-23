@@ -790,12 +790,20 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
         ]}),
     )
     .await;
+    // That name is past the modelled maximum of the member it arrived in, which the READ
+    // side holds a query's own name to as well: the query carrying it is that query's own
+    // `ValidationError` and selects nothing, so no point is addressable under it from either
+    // side (`query_metric_name_constraints.rs` for the whole class of such names).
     assert_eq!(
-        read.body["MetricQueryResults"][0]["MetricValues"]
-            .as_array()
-            .map(Vec::len),
-        Some(0),
-        "the refused point stored nothing, got {:?}",
+        read.body["MetricQueryResults"][0]["Status"].as_str(),
+        Some("ValidationError"),
+        "a name past the modelled maximum is that query's own ValidationError, got {:?}",
+        read.body["MetricQueryResults"][0]
+    );
+    assert_eq!(
+        read.body["MetricQueryResults"][0]["MetricValues"].as_array(),
+        None,
+        "a failed query carries no MetricValues, got {:?}",
         read.body["MetricQueryResults"][0]
     );
     assert_eq!(

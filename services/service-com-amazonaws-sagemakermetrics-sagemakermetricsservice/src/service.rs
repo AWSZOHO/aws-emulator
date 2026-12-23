@@ -63,6 +63,7 @@
 pub mod authorization;
 pub(crate) mod envelope;
 pub(crate) mod member_text;
+pub(crate) mod metric_name;
 mod unset_members;
 
 use aws_smithy_schema::Schema;

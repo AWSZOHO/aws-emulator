@@ -26,18 +26,30 @@
 //! `Status` reports what happened to that one query:
 //!
 //! * `Complete` — every matching bucket is in the result. A query that SELECTS NOTHING is
-//!   `Complete` with two empty lists, which covers every way of selecting nothing: an
-//!   unknown resource or metric name, a member the request left unset or sent a value this
-//!   service cannot read as that member's type, a reference naming no resource, and a
-//!   window no point falls in. Nothing was stored for what it asked for, which is not a
-//!   failure.
+//!   `Complete` with two empty lists, which covers every way of selecting nothing: a
+//!   resource or a metric name this store holds no point under, a member the request left
+//!   unset or sent a value this service cannot read as that member's type, a reference
+//!   naming no resource, and a window no point falls in. Nothing was stored for what it
+//!   asked for, which is not a failure.
 //! * `Truncated` — more than [`MAX_RESULT_POINTS_PER_QUERY`] buckets matched; the lowest
 //!   that many in x are returned.
-//! * `ValidationError` — the query CONTRADICTS itself: its `Period` and its `XAxisType`
-//!   disagree about the iteration axis, so there is no one axis to bucket and report on.
-//!   That is the one per-query failure this service reports, with the sentence naming
-//!   whichever of the two has to change for the pair to agree
-//!   ([`PERIOD_PAIRING_MESSAGE`], [`X_AXIS_TYPE_PAIRING_MESSAGE`]).
+//! * `ValidationError` — the query states something this service will not evaluate, with a
+//!   sentence naming the requirement that has to be satisfied. Two faults are such a thing:
+//!   * its `MetricName` STATES a value outside the constraints that member models, which
+//!     this service judges itself ([`crate::service::metric_name`], the one reading of
+//!     those constraints it takes wherever it judges a name) because the boundary judges
+//!     none of them (`skip_validation` in `super::types`). A name that states NO value is
+//!     not such a value: it names no series rather than breaking a bound
+//!     ([`crate::service::member_text`]), so that query selects nothing like any other that
+//!     asks for nothing.
+//!   * the query CONTRADICTS itself: its `Period` and its `XAxisType` disagree about the
+//!     iteration axis, so there is no one axis to bucket and report on, and the sentence
+//!     names whichever of the two has to change for the pair to agree
+//!     ([`PERIOD_PAIRING_MESSAGE`], [`X_AXIS_TYPE_PAIRING_MESSAGE`]).
+//!
+//!   What ONE member states is judged before a rule about two of them, as a request
+//!   boundary holds each member to its own constraints before anything reads across
+//!   members.
 //! * `InternalError` — the shared store is unreachable.
 //!
 //! A result that reports a FAILING status carries NO value lists at all: `XAxisValues` and
@@ -57,6 +69,14 @@
 //! it names no series, so that query selects nothing — and a reference of blank text states
 //! no value any more than an absent member does
 //! ([`crate::service::member_text`]), so it is answered the same way.
+//!
+//! The member's OTHER modelled constraint, its `@length` maximum, is not judged in any
+//! layer, and that is this service's own reading rather than an omission: a reference is how
+//! a stored series is addressed, and the name a series is stored under is an opaque key held
+//! only to what the store itself holds ([`crate::state::MAX_NAME_BYTES`], which is wider
+//! than that maximum leaves room for), so holding a reference to it would make points this
+//! service ACCEPTED unreadable — no accepted point may be written where no reference
+//! resolves ([`trial_component_of`]).
 //!
 //! The refusals this service words for a request its envelope cannot serve at all — no
 //! queries, a member whose JSON type its shape cannot hold — are
@@ -511,9 +531,22 @@ fn evaluate(
     query: &MetricQuery,
     index: usize,
 ) -> MetricQueryResult {
-    // The one failure a query reports: its two axis members contradict each other, so
-    // there is no one axis to bucket and report on. Judged first, because it is a fault in
-    // what the query SAYS rather than in what it selects.
+    // What ONE member of the query STATES is judged first, before any rule about two of
+    // them and before anything is selected: a `MetricName` outside the constraints its
+    // member models is a value the boundary was told this handler owns
+    // (`skip_validation` in `super::types`), so it is judged here or in no layer at all. A
+    // name that states NO value is not judged against them: it names no series rather than
+    // breaking a bound, so it selects nothing like any other query that asks for nothing
+    // (`crate::service::member_text`).
+    let stated_name = (!crate::service::member_text::states_no_value(&query.metric_name))
+        .then_some(query.metric_name.as_str());
+    if let Some(violation) = stated_name.and_then(crate::service::metric_name::violation) {
+        return failed(STATUS_VALIDATION_ERROR, violation.message());
+    }
+
+    // The other failure a query reports: its two axis members contradict each other, so
+    // there is no one axis to bucket and report on. Judged before what it selects, because
+    // it is a fault in what the query SAYS rather than in what it selects.
     let grouping = Grouping::parse(&query.period);
     let axis = Axis::parse(&query.x_axis_type);
     if let (Some(grouping), Some(axis)) = (grouping, axis) {

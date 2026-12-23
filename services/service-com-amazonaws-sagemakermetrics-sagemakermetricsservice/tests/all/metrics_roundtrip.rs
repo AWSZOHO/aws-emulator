@@ -998,6 +998,9 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
             ServedAs::Query("Complete"),
         ),
         (
+            // The same member's same bounds on the read side: a name that STATES a value
+            // outside them is the per-query `ValidationError` this service reports, as the
+            // write side reports `VALIDATION_ERROR` at the point's index below.
             "metric-name-past-its-length",
             "POST",
             "/BatchGetMetrics",
@@ -1008,7 +1011,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                 "Period": "IterationNumber",
                 "XAxisType": "IterationNumber",
             }] }),
-            ServedAs::Query("Complete"),
+            ServedAs::Query("ValidationError"),
         ),
         (
             // ExperimentEntityName's documentation states the name must be entirely
