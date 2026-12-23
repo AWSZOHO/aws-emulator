@@ -678,6 +678,46 @@ pub(super) const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         minimum: Some(1.0),
         maximum: Some(100.0),
     },
+    // `AWS::KMS::Key$PendingWindowInDays` is the waiting period AWS KMS counts down before it
+    // deletes the key, and that service publishes the range of the member the property is carried
+    // onto: "This value is optional. If you include a value, it must be between 7 and 30,
+    // inclusive"
+    // (`smithy_query(query="doc",shape="ScheduleKeyDeletionRequest",member="PendingWindowInDays",
+    // model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
+    // which is the `minimum`/`maximum` pair that type's schema states for the property. The
+    // `@range(min: 1, max: 365)` on the `PendingWindowInDaysType` that member targets is wider,
+    // the shape being shared, which is why the documented window is the bound.
+    //
+    // The property is a member of NO call this type's arm makes to create the key — it travels
+    // only on the call that DELETES it — so nothing AWS KMS does could refuse an out-of-range
+    // declaration when the key is created: it is THIS stage that judges it, and the key's own
+    // resource is what fails, with the schema validator's sentence naming the keyword the number
+    // broke. The OWNING service reads the same published window for the value a deletion request
+    // may carry at all (its own `ScheduleKeyDeletion` handler, in
+    // `services/service-com-amazonaws-kms-trentservice/src/ops/schedule_key_deletion.rs`); the
+    // window is restated here because nothing of that crate's state is reachable from this one,
+    // and each doc names the other so the two cannot drift silently.
+    BoundedProperty {
+        resource_type: crate::state::template::KMS_KEY,
+        property: "PendingWindowInDays",
+        minimum: Some(7.0),
+        maximum: Some(30.0),
+    },
+    // ...and `RotationPeriodInDays`, how long that service leaves between two automatic rotations
+    // of the key's material, whose bounds are the ones AWS KMS states on the member it IS passed
+    // to: `EnableKeyRotation$RotationPeriodInDays` targets a `RotationPeriodInDaysType` with
+    // `@range(min: 90, max: 2560)`
+    // (`smithy_query(query="shape",shape="RotationPeriodInDaysType",
+    // model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
+    // which that type's schema states as the property's `minimum`/`maximum`. A declaration outside
+    // them is refused HERE rather than carried to that call, so the key the stack would have been
+    // left with is never created.
+    BoundedProperty {
+        resource_type: crate::state::template::KMS_KEY,
+        property: "RotationPeriodInDays",
+        minimum: Some(90.0),
+        maximum: Some(2560.0),
+    },
 ];
 
 /// One property whose admitted TEXT its type's schema states: the LENGTH a value is held
