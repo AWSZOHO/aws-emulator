@@ -23,11 +23,18 @@
 //!
 //! A record per STAGE is a record per stage the execution HANDS A BATCH TO — the enrichment
 //! and the target ([`Execution::stage_started`]) — and it is named FOR THAT STAGE and what
-//! became of it (`EnrichmentStageEntered`, `TargetStageSucceeded`, and their siblings
-//! [`stage_entered`], [`stage_succeeded`], [`stage_failed`]), the same naming the pipe's own
-//! per-stage counters carry ([`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]), so one
-//! stage is never called two things. What the SOURCE poll took is the [`EXECUTION_STARTED`]
-//! record's own payload rather than a stage record of its own, because that record is what the
+//! became of it (`ENRICHMENT_STAGE_ENTERED`, `TARGET_STAGE_SUCCEEDED`, and their siblings
+//! [`stage_entered`], [`stage_succeeded`], [`stage_failed`]), so one stage is never called two
+//! things. The same outcome is counted under that stage's own metric
+//! ([`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]), which is a CloudWatch metric name
+//! and not a record's: the two name one stage in each surface's own spelling. Inside a stage
+//! is the CALL it makes, which is finer
+//! still: that the invocation was made and that it was answered are records of their own
+//! ([`Execution::invocation_started`], [`Execution::invocation_succeeded`]) and they are the
+//! records [`Level::Trace`] adds over [`Level::Info`] — a pipe logging at `INFO` reports the
+//! stages its execution reached without the calls inside them.
+//! What the SOURCE poll took is the [`EXECUTION_STARTED`] record's own payload rather than a
+//! stage record of its own, because that record is what the
 //! execution beginning IS; a stage that failed the execution is named by its failure record
 //! ([`Execution::verdict`]) whichever stage it was.
 //!
@@ -136,38 +143,56 @@ const REQUEST_ID_FIELD: &str = "requestId";
 const MESSAGE_FIELD: &str = "message";
 
 /// The kinds of record an execution writes.
-const EXECUTION_STARTED: &str = "ExecutionStarted";
+///
+/// The names are the ones EventBridge Pipes publishes for the STEPS of an execution, as its
+/// own log records carry them, so a reader filtering a destination for a step finds it under
+/// the name the service writes.
+const EXECUTION_STARTED: &str = "EXECUTION_STARTED";
 /// See [`EXECUTION_STARTED`].
-const EXECUTION_SUCCEEDED: &str = "ExecutionSucceeded";
+const EXECUTION_SUCCEEDED: &str = "EXECUTION_SUCCEEDED";
 /// See [`EXECUTION_STARTED`].
-const EXECUTION_FAILED: &str = "ExecutionFailed";
+const EXECUTION_FAILED: &str = "EXECUTION_FAILED";
 
 /// The kinds of record ONE STAGE of an execution writes, named for that stage and what
 /// became of it: the stage was entered, it took what it was handed, or it failed.
 ///
 /// One set per stage a pipe hands a batch to ([`stage_entered`], [`stage_succeeded`],
-/// [`stage_failed`]) — the naming the pipe's own per-stage counters already carry
+/// [`stage_failed`]). The same outcome is counted under that stage's own metric
 /// ([`super::super::metrics::ENRICHMENT_STAGE_FAILED_METRIC`],
-/// [`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]), so one stage is never called two
-/// things.
-const ENRICHMENT_STAGE_ENTERED: &str = "EnrichmentStageEntered";
+/// [`super::super::metrics::TARGET_STAGE_FAILED_METRIC`]) — a CloudWatch metric name rather
+/// than a record's, so the two name one stage in each surface's own spelling.
+const ENRICHMENT_STAGE_ENTERED: &str = "ENRICHMENT_STAGE_ENTERED";
 /// See [`ENRICHMENT_STAGE_ENTERED`].
-const ENRICHMENT_STAGE_SUCCEEDED: &str = "EnrichmentStageSucceeded";
+const ENRICHMENT_STAGE_SUCCEEDED: &str = "ENRICHMENT_STAGE_SUCCEEDED";
 /// See [`ENRICHMENT_STAGE_ENTERED`].
-const ENRICHMENT_STAGE_FAILED: &str = "EnrichmentStageFailed";
+const ENRICHMENT_STAGE_FAILED: &str = "ENRICHMENT_STAGE_FAILED";
 /// See [`ENRICHMENT_STAGE_ENTERED`].
-const TARGET_STAGE_ENTERED: &str = "TargetStageEntered";
+const TARGET_STAGE_ENTERED: &str = "TARGET_STAGE_ENTERED";
 /// See [`ENRICHMENT_STAGE_ENTERED`].
-const TARGET_STAGE_SUCCEEDED: &str = "TargetStageSucceeded";
+const TARGET_STAGE_SUCCEEDED: &str = "TARGET_STAGE_SUCCEEDED";
 /// See [`ENRICHMENT_STAGE_ENTERED`].
-const TARGET_STAGE_FAILED: &str = "TargetStageFailed";
+const TARGET_STAGE_FAILED: &str = "TARGET_STAGE_FAILED";
+
+/// The kinds of record the INVOCATION one stage makes writes: the call itself was made, and
+/// the called service answered it.
+///
+/// A stage's invocation is the finest thing an execution does — the stage was entered, and
+/// inside it one call was made — so these are written at [`Level::Trace`] and a pipe logging
+/// at [`Level::Info`] carries the stage records without them.
+const ENRICHMENT_INVOCATION_STARTED: &str = "ENRICHMENT_INVOCATION_STARTED";
+/// See [`ENRICHMENT_INVOCATION_STARTED`].
+const ENRICHMENT_INVOCATION_SUCCEEDED: &str = "ENRICHMENT_INVOCATION_SUCCEEDED";
+/// See [`ENRICHMENT_INVOCATION_STARTED`].
+const TARGET_INVOCATION_STARTED: &str = "TARGET_INVOCATION_STARTED";
+/// See [`ENRICHMENT_INVOCATION_STARTED`].
+const TARGET_INVOCATION_SUCCEEDED: &str = "TARGET_INVOCATION_SUCCEEDED";
 
 /// The kind of record the INVOCATION a stage made being refused is reported by, one per
 /// stage that makes one: the enrichment's and the target's
 /// ([`Execution::invocation_failed`]).
-const ENRICHMENT_INVOCATION_FAILED: &str = "EnrichmentInvocationFailed";
+const ENRICHMENT_INVOCATION_FAILED: &str = "ENRICHMENT_INVOCATION_FAILED";
 /// See [`ENRICHMENT_INVOCATION_FAILED`].
-const TARGET_INVOCATION_FAILED: &str = "TargetInvocationFailed";
+const TARGET_INVOCATION_FAILED: &str = "TARGET_INVOCATION_FAILED";
 
 /// How a record about a refused invocation OPENS its message, per stage: the stage whose
 /// invocation failed, then the service that refused it ([`invocation_message`]).
@@ -443,6 +468,26 @@ impl<'a> Execution<'a> {
             return;
         };
         self.record(Level::Info, message_type, Some(stage), answered, None);
+    }
+
+    /// The INVOCATION `stage` makes was MADE, carrying what that call was handed: the finest
+    /// step an execution writes, which a pipe logging at [`Level::Trace`] carries and one
+    /// logging at [`Level::Info`] does not.
+    pub(super) fn invocation_started(&mut self, stage: Stage, payload: &[Value]) {
+        let Some(message_type) = invocation_started(stage) else {
+            return;
+        };
+        self.record(Level::Trace, message_type, Some(stage), Some(payload), None);
+    }
+
+    /// The INVOCATION `stage` made was ANSWERED by the service it was made to, carrying what
+    /// that service answered where it answered the caller at all. See
+    /// [`Execution::invocation_started`].
+    pub(super) fn invocation_succeeded(&mut self, stage: Stage, answered: Option<&[Value]>) {
+        let Some(message_type) = invocation_succeeded(stage) else {
+            return;
+        };
+        self.record(Level::Trace, message_type, Some(stage), answered, None);
     }
 
     /// The INVOCATION `stage` made was REFUSED by the service it was made to: the record
@@ -725,6 +770,28 @@ fn stage_failed(stage: Stage) -> Option<&'static str> {
         Stage::Source => None,
         Stage::Enrichment => Some(ENRICHMENT_STAGE_FAILED),
         Stage::Target => Some(TARGET_STAGE_FAILED),
+    }
+}
+
+/// The kind of record the CALL `stage` makes being made is reported by, as [`stage_entered`]
+/// is for entering the stage.
+///
+/// `None` for a stage that makes no invocation of its own — the source POLL is the execution
+/// beginning rather than a call the pipe hands a batch to.
+fn invocation_started(stage: Stage) -> Option<&'static str> {
+    match stage {
+        Stage::Source => None,
+        Stage::Enrichment => Some(ENRICHMENT_INVOCATION_STARTED),
+        Stage::Target => Some(TARGET_INVOCATION_STARTED),
+    }
+}
+
+/// The kind of record that call being ANSWERED is reported by. See [`invocation_started`].
+fn invocation_succeeded(stage: Stage) -> Option<&'static str> {
+    match stage {
+        Stage::Source => None,
+        Stage::Enrichment => Some(ENRICHMENT_INVOCATION_SUCCEEDED),
+        Stage::Target => Some(TARGET_INVOCATION_SUCCEEDED),
     }
 }
 
