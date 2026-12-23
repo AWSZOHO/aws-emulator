@@ -555,6 +555,16 @@ impl ManagedLoginBranding {
 /// (`smithy_query(query="operation",operation="CreateManagedLoginBranding")`).
 pub const MAX_BRANDING_ASSETS: usize = 40;
 
+/// The colour the status indicator is drawn in while the step it reports is
+/// still PENDING, under both display modes.
+///
+/// The provided document styles that state with ONE neutral colour rather than a
+/// colour per display mode: a step that has not finished carries no outcome to
+/// signal, so `lightMode` and `darkMode` read back this same RRGGBBAA value,
+/// while the states that do signal an outcome — `error`, `success` and
+/// `warning` — each carry the colour of their meaning in each mode.
+const PENDING_STATUS_INDICATOR_COLOR: &str = "AAAAAAAA";
+
 /// The branding options this service manages for a style that customizes none
 /// of them: the baseline the MERGED view of a style reports.
 ///
@@ -672,7 +682,7 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
                         "borderColor": "eb6f6fff",
                         "indicatorColor": "eb6f6fff"
                     },
-                    "pending": { "indicatorColor": "aeb6c0ff" },
+                    "pending": { "indicatorColor": PENDING_STATUS_INDICATOR_COLOR },
                     "success": {
                         "backgroundColor": "001a02ff",
                         "borderColor": "29ad32ff",
@@ -690,7 +700,7 @@ pub fn default_branding_settings() -> ::aws_smithy_types::Document {
                         "borderColor": "d91515ff",
                         "indicatorColor": "d91515ff"
                     },
-                    "pending": { "indicatorColor": "5f6b7aff" },
+                    "pending": { "indicatorColor": PENDING_STATUS_INDICATOR_COLOR },
                     "success": {
                         "backgroundColor": "f2fcf3ff",
                         "borderColor": "037f0cff",

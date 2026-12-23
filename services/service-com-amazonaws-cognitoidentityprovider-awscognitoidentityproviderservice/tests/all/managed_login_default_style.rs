@@ -21,7 +21,11 @@
 //!   option under `lightMode`;
 //! * both readers of a style — by branding id and by app client — render that
 //!   same style, a read never changes it, and a style that fills one role of its
-//!   own keeps every other provided file.
+//!   own keeps every other provided file;
+//! * each state of a component class is drawn in the colour the provided
+//!   document publishes for it, as an RRGGBBAA hex string — one
+//!   mode-independent value where the document styles the state with one, and a
+//!   colour per display mode where it styles each mode on its own.
 //!
 //! The rows span what the rule generalises over: every category, both display
 //! modes, every provider, and each option group of the settings document; the
@@ -385,6 +389,146 @@ async fn the_provided_styles_options_are_defined_for_both_display_modes() {
         by_client["Settings"], settings,
         "the reader by app client must serve the same provided settings, got {by_client}"
     );
+}
+
+/// The colour the provided style draws the status indicator's PENDING state in,
+/// under BOTH display modes: an RRGGBBAA hex string of the service's published
+/// default branding document. `Settings` is a `Document` shape, so the model
+/// types none of the document's contents
+/// (`smithy_query(query="operation",operation="DescribeManagedLoginBranding")`)
+/// and the published document is what names this value.
+const PENDING_INDICATOR_COLOR: &str = "AAAAAAAA";
+
+/// One state the status indicator component class is styled for, and how the
+/// provided style colours it: `Some(colour)` where the state is styled with one
+/// mode-independent colour, `None` where each display mode carries a colour of
+/// its own.
+struct IndicatorState {
+    state: &'static str,
+    shared: Option<&'static str>,
+}
+
+/// Every state the provided style draws the status indicator in: the states the
+/// published default document styles that component class for. The rows differ
+/// along what the rule generalises over — whether the state's colour is one
+/// mode-independent value or a colour per display mode.
+const INDICATOR_STATES: [IndicatorState; 4] = [
+    // The step is still running, so there is no outcome to signal: one neutral
+    // colour under both display modes.
+    IndicatorState {
+        state: "pending",
+        shared: Some(PENDING_INDICATOR_COLOR),
+    },
+    // The states that signal an outcome carry the colour of their meaning,
+    // which each display mode renders in its own tone.
+    IndicatorState {
+        state: "error",
+        shared: None,
+    },
+    IndicatorState {
+        state: "success",
+        shared: None,
+    },
+    IndicatorState {
+        state: "warning",
+        shared: None,
+    },
+];
+
+/// Whether `name` names a COLOUR option of the settings document.
+fn names_a_colour(name: &str) -> bool {
+    name.ends_with("Color") || name == "color"
+}
+
+/// Every `(path, value)` leaf of `value` held under a name that names a colour,
+/// so the document's colours can be checked wherever in it they sit.
+fn colour_options(value: &Value) -> BTreeMap<String, Value> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![(String::new(), value)];
+    while let Some((prefix, here)) = pending.pop() {
+        if let Value::Object(members) = here {
+            for (name, member) in members {
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                pending.push((path, member));
+            }
+        } else if prefix.rsplit('.').next().is_some_and(names_a_colour) {
+            found.insert(prefix, here.clone());
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn the_provided_style_draws_each_status_indicator_state_in_its_published_colour() {
+    let router = router();
+    let (user_pool_id, client_id, branding_id) = provided_style(&router, "provided-status").await;
+    let merged = merged_by_id(&router, &user_pool_id, &branding_id).await;
+    // The reader by app client resolves the same style, so it must serve the
+    // same colours for it.
+    let by_client = merged_by_client(&router, &user_pool_id, &client_id).await;
+
+    for row in INDICATOR_STATES {
+        let case = row.state;
+        for (path, document) in [("by branding id", &merged), ("by app client", &by_client)] {
+            let indicator = &document["Settings"]["componentClasses"]["statusIndicator"];
+            let dark = indicator["darkMode"][case]["indicatorColor"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let light = indicator["lightMode"][case]["indicatorColor"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            for (mode, colour) in [("darkMode", &dark), ("lightMode", &light)] {
+                assert!(
+                    colour.len() == 8 && colour.chars().all(|digit| digit.is_ascii_hexdigit()),
+                    "case {case:?}/{mode:?} read {path}: the state's indicator colour must be an \
+                     RRGGBBAA hex string, got {colour:?} in {indicator}"
+                );
+            }
+            match row.shared {
+                // A state the published document styles mode-independently
+                // reads back that one value under both display modes.
+                Some(published) => assert_eq!(
+                    (dark.as_str(), light.as_str()),
+                    (published, published),
+                    "case {case:?} read {path}: the state is styled with the one published \
+                     colour {published} under both display modes, got {indicator}"
+                ),
+                // A state styled per display mode carries a colour of its own in
+                // each of them.
+                None => assert_ne!(
+                    dark, light,
+                    "case {case:?} read {path}: the state carries a colour of its own per \
+                     display mode, got {indicator}"
+                ),
+            }
+        }
+    }
+
+    // Both readers serve one document for the style, and every colour option in
+    // it — wherever it sits — is an RRGGBBAA hex string.
+    let colours = colour_options(&merged["Settings"]);
+    assert_eq!(
+        colours,
+        colour_options(&by_client["Settings"]),
+        "both readers of the style must serve the same colours, got {by_client}"
+    );
+    assert!(
+        colours.len() >= 10,
+        "the provided settings colour the pages across the document, got {colours:?}"
+    );
+    for (path, colour) in &colours {
+        let held = colour.as_str().unwrap_or_default();
+        assert!(
+            held.len() == 8 && held.chars().all(|digit| digit.is_ascii_hexdigit()),
+            "case {path:?}: every colour option carries an RRGGBBAA hex string, got {colour}"
+        );
+    }
 }
 
 #[tokio::test]
