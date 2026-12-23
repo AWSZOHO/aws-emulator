@@ -754,6 +754,11 @@ pub mod injected_api_faults;
 /// byte to whoever reads the stream next — for every service that serves one announced
 /// address over both schemes.
 pub mod in_band_tls;
+/// The TLS FINGERPRINTS of the client that opened one connection — the JA3 and JA4 hashes
+/// a web ACL inspects — computed from the client hello the in-band reading above already
+/// has in hand, so every plane that terminates a viewer's handshake states them the same
+/// way.
+pub mod tls_client_fingerprint;
 /// The ONE reading of whether an in-process call to another emulated service reached that
 /// service at all, rather than being refused by the front door for a request no mounted
 /// service claims — so no performer of such a call maps the transport's own refusal as if

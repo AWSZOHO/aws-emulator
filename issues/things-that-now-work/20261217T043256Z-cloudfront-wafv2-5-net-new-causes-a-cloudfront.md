@@ -100,3 +100,21 @@ Cause 5:
 1. Create a CLOUDFRONT web ACL with a MonetizationConfig (wallet, base price, multiplier, TEST/BASE_SEPOLIA) and a rule whose action is Monetize matching an x-agent: bot header; attach it to a distribution and wait for Deployed.
 2. GET the object with the origin key and x-agent: bot: it answers 200 with the origin bytes instead of 402 with a payment-required header.
 3. Or replay the named checks.
+
+## Resolution
+
+Causes 1, 2, 3 and 5 are fixed, and their replay keys pass.
+
+Cause 4 (DomainName published as `host:port`) is NOT fixed and its key still fails:
+
+    cloudfront__wafv2.known-bad-inputs-rule-group-passes-plain-get-to-default-action|run#31|AssertionError|assert domain and not re.search(r"[/:\s]", domain), (
+
+The core owns every data-plane listener and chooses its interface and port
+(`vendor/server/src/listeners.rs`, read-only here), so the `host:port` that listener answers on
+is the only value a client of this emulator can dial: publishing a bare host instead makes the
+distribution's edge unreachable (its published name is refused as "not one of the emulator's own
+hosts"), and publishing the emulator's own bare loopback host makes the edge claim the
+control-plane traffic that arrives at the same name. The requirement — a bare DNS host the
+emulator also serves — needs the core to lend a listener on a chosen port or interface. It is
+carried with its own replay key by
+`issues/things-that-do-not-work/20261221T182558Z-cloudfront-lambda-createdistribution-publishes-distribution-domainname-as-the.md`.
