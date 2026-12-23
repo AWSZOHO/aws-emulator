@@ -41,6 +41,12 @@ csv = "1"
 # interpreting an utterance here. Only the generated client is needed — the emulator supplies
 # the transport.
 aws-sdk-lexruntimev2 = { version = "1", default-features = false }
+# The two published word lists the bot-recommendation discovery folds an utterance with:
+# `stop-words` names the English function words that tell no utterance apart, and
+# `rust-stemmers` is the Snowball stemmer that folds a word to the form two phrasings of one
+# subject share (`src/state/discovered_intents.rs`).
+stop-words = "0.8"
+rust-stemmers = "1.2"
 # `uuid`: the `botAnalyzerRequestId` a bot analyzer run is minted under is the textual form of
 # a version 4 UUID (the modelled `UUID` shape), so one is drawn rather than rendered by hand.
 uuid = { version = "1", features = ["v4"] }

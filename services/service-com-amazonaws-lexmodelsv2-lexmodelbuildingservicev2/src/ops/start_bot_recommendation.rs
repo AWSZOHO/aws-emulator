@@ -17,9 +17,11 @@
 //! for a locale outside them is invalid whatever the store holds.
 //!
 //! What this records is the JOB together with what it found: the objects the
-//! `transcriptSourceSetting` names are listed and read out of the caller's own bucket and
-//! the intents and slot types they hold are read off those records
-//! ([`crate::state::read_transcripts`]), and the two artifacts the results hand out are
+//! `transcriptSourceSetting` names are listed and read out of the caller's own bucket, the
+//! intents and slot types their records state are read off them and the intents their
+//! customers' unlabelled utterances raise are grouped out of those utterances
+//! ([`crate::state::read_transcripts`], [`crate::state::discovered_intents`]), and the two
+//! artifacts the results hand out are
 //! assembled from them here. Doing that work with the call that records the job is what
 //! makes the recommendation a snapshot of the instant it was asked for, and it is why the
 //! status the clock then owes ([`crate::state::BOT_RECOMMENDATION_SETTLES_AFTER`]) is the

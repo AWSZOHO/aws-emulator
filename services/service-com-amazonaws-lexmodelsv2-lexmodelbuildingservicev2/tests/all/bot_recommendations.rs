@@ -316,9 +316,9 @@ async fn recommendable_locale(
 }
 
 /// RULE: a recommendation is made from the transcripts the request points at, and what it
-/// reports is read off what those transcripts RECORD — one intent per intent they state, each
-/// carrying the distinct utterances they recorded for it, while an utterance they record no
-/// intent for is carried among the transcripts and reported as no intent.
+/// reports is read off those transcripts — one intent per intent they state, each carrying the
+/// distinct utterances they recorded for it, and one intent per subject their customers raised
+/// where they state none.
 ///
 /// The rows differ in the DOCUMENT the conversations are recorded as, in how many objects
 /// carry them, and in whether the source narrows the listing by prefix.
@@ -379,12 +379,12 @@ async fn a_recommendation_reports_what_its_transcripts_hold() {
         (
             "the logs and the contact analyses together, whose turns name no intent",
             json!(["logs", "calls"]),
-            vec![("BookFlight", 2), ("CancelBooking", 1)],
+            vec![("BookFlight", 2), ("Pizza", 2), ("CancelBooking", 1)],
         ),
         (
             "every object of the bucket, the source narrowing nothing",
             Value::Null,
-            vec![("BookFlight", 2), ("CancelBooking", 1)],
+            vec![("BookFlight", 2), ("Pizza", 2), ("CancelBooking", 1)],
         ),
     ];
 
@@ -1134,13 +1134,12 @@ async fn the_listing_reports_every_recommendation_of_the_locale() {
 
 /// RULE: the one transcript format the model admits is the one this service reads, so a
 /// request naming any other value is refused with the modelled `ValidationException`; and a
-/// source this emulator can recommend nothing from records a job that reaches the modelled
-/// `Failed` status reporting WHY, rather than one reporting results it does not hold.
+/// source that could not be PROCESSED at all records a job that reaches the modelled `Failed`
+/// status reporting WHY, rather than one reporting results it does not hold.
 ///
-/// The rows differ in why nothing can be recommended: a source holding no object at all, one
-/// whose objects are no conversation, and one whose conversations record no intent — the case
-/// Amazon Lex answers by clustering utterances with a trained model, which this emulator does
-/// not run.
+/// The rows differ in why the source could not be processed: one holding no object at all, and
+/// one whose objects are no conversation. A source that WAS read is never one of them, however
+/// little it recommends.
 #[tokio::test]
 async fn a_source_this_service_cannot_read_is_reported_as_such() {
     let router = emulator();
@@ -1170,25 +1169,12 @@ async fn a_source_this_service_cannot_read_is_reported_as_such() {
         b"this file is no conversation",
     )
     .await;
-    stage_object(
-        &router,
-        &format!("/{bucket}/unlabelled/call.json"),
-        &analysed_call(&[
-            ("AGENT", "How can I help?"),
-            ("CUSTOMER", "I would like to order a pizza"),
-        ]),
-    )
-    .await;
 
     let rows: &[(&str, Value)] = &[
         ("a source holding no object at all", json!(["nothing"])),
         (
             "a source whose object is no conversation",
             json!(["unreadable"]),
-        ),
-        (
-            "a source whose conversations record no intent",
-            json!(["unlabelled"]),
         ),
     ];
 
@@ -1227,4 +1213,213 @@ async fn a_source_this_service_cannot_read_is_reported_as_such() {
             "case {case:?}: a failed recommendation lists no intent, got {listed:?}"
         );
     }
+}
+
+/// One row of the designer table: the case, the prefix its conversations are staged under, the
+/// customer turns of each conversation, and the intents the recommendation discovers in them
+/// with the count of utterances each carries.
+type DesignerRow = (
+    &'static str,
+    &'static str,
+    Vec<Vec<&'static str>>,
+    Vec<(&'static str, i64)>,
+);
+
+/// RULE: the conversations a recommendation is made from carry no intent of their own, so the
+/// intents it reports are the SUBJECTS their customers raised, grouped out of the utterances
+/// themselves — each carrying the utterances it was found from — and a source of such
+/// conversations that was read finishes available whatever it found, never failed.
+///
+/// The rows differ in how many subjects the customers raised, in how often each was raised,
+/// and in whether any was raised often enough to recommend at all.
+#[tokio::test]
+async fn the_intents_of_unlabelled_conversations_are_discovered_from_their_utterances() {
+    let router = emulator();
+    let bucket = "lex-recommendation-suite-designer";
+    let bot_id = recommendable_locale(&router, "RecommendationDesignerBot", bucket).await;
+
+    let rows: &[DesignerRow] = &[
+        (
+            "two subjects, each raised in conversations of its own",
+            "subjects",
+            vec![
+                vec![
+                    "I would like to reset my password",
+                    "can you reset the password on my account",
+                ],
+                vec!["my password needs resetting", "I want to check my balance"],
+                vec![
+                    "what is the balance of my account",
+                    "check the balance please",
+                ],
+            ],
+            vec![("CheckBalance", 3), ("ResetPassword", 3)],
+        ),
+        (
+            "a subject raised once beside two the customers kept raising",
+            "mixed",
+            vec![
+                vec!["I want to book a flight", "book a flight to Berlin"],
+                vec!["I would like to rent a car", "rent a car for the weekend"],
+                vec!["is the lounge open on Sundays"],
+            ],
+            vec![("BookFlight", 2), ("RentCar", 2)],
+        ),
+        (
+            "conversations whose customers each raised a subject of their own",
+            "singletons",
+            vec![
+                vec!["I would like to order a pizza"],
+                vec!["where is my delivery driver"],
+            ],
+            vec![],
+        ),
+    ];
+
+    for (case, prefix, conversations, expected) in rows {
+        for (position, said) in conversations.iter().enumerate() {
+            let mut turns: Vec<(&str, &str)> =
+                vec![("AGENT", "Thank you for calling, how can I help?")];
+            turns.extend(said.iter().map(|utterance| ("CUSTOMER", *utterance)));
+            stage_object(
+                &router,
+                &format!("/{bucket}/{prefix}/call-{position}.json"),
+                &analysed_call(&turns),
+            )
+            .await;
+        }
+
+        let started = start_recommendation(
+            &router,
+            case,
+            &bot_id,
+            &start_body(bucket, json!([prefix]), json!({})),
+        )
+        .await;
+        let recommendation_id = text(&started, "botRecommendationId");
+        let described = settled_recommendation(&router, case, &bot_id, &recommendation_id).await;
+        assert_eq!(
+            (
+                text(&described, "botRecommendationStatus"),
+                member(&described, "failureReasons"),
+            ),
+            (
+                state::BOT_RECOMMENDATION_STATUS_AVAILABLE.to_string(),
+                Value::Null,
+            ),
+            "case {case:?}: a source of conversations that was read finishes available, got \
+             {described:?}"
+        );
+
+        let listed = listed_intents(&router, case, &bot_id, &recommendation_id).await;
+        let reported: Vec<(&str, i64)> = listed
+            .iter()
+            .map(|(name, count)| (name.as_str(), *count))
+            .collect();
+        assert_eq!(
+            reported, *expected,
+            "case {case:?}: expected one intent per subject the customers raised, got \
+             {reported:?}"
+        );
+        let statistics = member(
+            &member(&described, "botRecommendationResults"),
+            "statistics",
+        );
+        assert_eq!(
+            member(&member(&statistics, "intents"), "discoveredIntentCount").as_i64(),
+            Some(expected.len() as i64),
+            "case {case:?}: the statistics count the intents the listing serves, got \
+             {statistics:?}"
+        );
+
+        // Every transcript a discovered intent was found from is an utterance the staged
+        // conversations really hold, and the count the listing reports is how many it carries.
+        let staged: Vec<&str> = conversations.iter().flatten().copied().collect();
+        for (intent_id, intent_name, count) in
+            intent_ids(&router, case, &bot_id, &recommendation_id).await
+        {
+            let served = searched_transcripts(&router, case, &bot_id, &recommendation_id, &intent_id).await;
+            assert_eq!(
+                i64::try_from(served.len()).expect("the count fits an i64"),
+                count,
+                "case {case:?}: intent {intent_name:?} serves the utterances it was found \
+                 from, got {served:?}"
+            );
+            for transcript in &served {
+                assert!(
+                    staged.contains(&transcript.as_str()),
+                    "case {case:?}: intent {intent_name:?} carries {transcript:?}, which no \
+                     staged conversation holds"
+                );
+            }
+        }
+    }
+}
+
+/// The recommended intents of one recommendation as the listing serves them, each with its id,
+/// its name and the count of utterances it carries.
+async fn intent_ids(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_id: &str,
+    recommendation_id: &str,
+) -> Vec<(String, String, i64)> {
+    let (status, listed) = call(
+        router,
+        "POST",
+        &recommended_intents_uri(bot_id, LOCALE, recommendation_id),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected ListRecommendedIntents to answer 200, got {status} {listed:?}"
+    );
+    member(&listed, "summaryList")
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| {
+                    (
+                        text(entry, "intentId"),
+                        text(entry, "intentName"),
+                        member(entry, "sampleUtterancesCount")
+                            .as_i64()
+                            .unwrap_or(i64::MIN),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The transcripts a search filtered by one recommended intent's id serves.
+async fn searched_transcripts(
+    router: &MultiServiceRouter,
+    case: &str,
+    bot_id: &str,
+    recommendation_id: &str,
+    intent_id: &str,
+) -> Vec<String> {
+    let (status, searched) = call(
+        router,
+        "POST",
+        &associated_transcripts_uri(bot_id, LOCALE, recommendation_id),
+        Some(json!({ "filters": [{ "name": "IntentId", "values": [intent_id] }] })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the search to answer 200, got {status} {searched:?}"
+    );
+    member(&searched, "associatedTranscripts")
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| text(entry, "transcript"))
+                .collect()
+        })
+        .unwrap_or_default()
 }

@@ -32,26 +32,31 @@
 //!
 //! ## What is found in them
 //!
-//! Only what the transcripts RECORD. An utterance the source states an intent for belongs to
-//! that intent, and an intent is reported for each intent the source states, carrying the
-//! DISTINCT utterances it recorded for it — so `sampleUtterancesCount` is read off the records
-//! and nothing else. A slot type is found the same way, for each slot a recorded turn filled.
+//! An utterance the source states an intent for belongs to that intent, and an intent is
+//! reported for each intent the source states, carrying the DISTINCT utterances it recorded
+//! for it — so `sampleUtterancesCount` is read off the records and nothing else. A slot type
+//! is found the same way, for each slot a recorded turn filled.
 //!
-//! WHICH intent an utterance the source records none for belongs to is what Amazon Lex answers
-//! by clustering utterances with a trained model. This emulator runs no such model and will
-//! not invent one: such an utterance is carried among the associated transcripts under no
-//! intent, and a source NO record of which states an intent recommends nothing at all — the
-//! job that read it reaches the modelled `Failed` status reporting that
-//! ([`TranscriptSourceRefused::NoRecordedIntents`]) rather than reporting intents nothing
-//! produced.
+//! An utterance the source states NO intent for — every turn of a contact analysis, and a
+//! logged turn the bot missed — is what the recommendation itself has to find the intent of:
+//! those utterances are GROUPED by the subject they share and one intent is reported per
+//! group ([`super::discovered_intents`]), which is the work the automated designer exists to
+//! do. A source whose conversations carry no subject raised more than once recommends nothing
+//! and is still a source that was READ: the job finishes with the intents it found, however
+//! few, and the `Failed` status is kept for a source that genuinely could not be processed —
+//! one nothing holds, one the store will not serve, one whose objects are no conversation at
+//! all, or one whose turns all fall outside the window its own filter names.
 //!
 //! Every read is BOUNDED, because the bytes are caller-written: at most
 //! [`TRANSCRIPT_OBJECTS_READ`] objects are read, at most [`TRANSCRIPT_OBJECT_MAX_BYTES`] of
 //! each, at most [`TRANSCRIPT_TURNS_READ`] turns are taken out of them, at most
-//! [`RECOMMENDED_INTENTS_PER_RECOMMENDATION`] intents are reported and at most
-//! [`UTTERANCES_PER_RECOMMENDED_INTENT`] utterances are kept for each — so the WORK a source
-//! can ask for is bounded by a count as well as by the bytes, and grouping the turns is linear
-//! in them ([`Grouped`]). Parsing them is synchronous CPU work over caller bytes, so the
+//! [`SLOTS_PER_INTENT_QUOTA`] slots are read off one turn, at most
+//! [`RECOMMENDED_INTENTS_PER_RECOMMENDATION`] intents and
+//! [`RECOMMENDED_SLOT_TYPES_PER_RECOMMENDATION`] slot types are GROUPED at all, and at most
+//! [`UTTERANCES_PER_RECOMMENDED_INTENT`] utterances are kept for each — so the WORK and the
+//! MEMORY a source can ask for are bounded by a count as well as by the bytes, while the turns
+//! are being grouped and not only once the groups are reported, and grouping the turns is
+//! linear in them ([`Grouped`]). Parsing them is synchronous CPU work over caller bytes, so the
 //! caller runs it on the blocking pool (see `crate::ops::start_bot_recommendation`).
 
 use std::collections::{HashMap, HashSet};
@@ -122,10 +127,6 @@ pub enum TranscriptSourceRefused {
     /// Objects were read and conversations found in them, and no turn of those conversations
     /// falls inside the window the source's own date range filter names.
     OutsideWindow,
-    /// Conversations were read and NO record of them states an intent, so there is nothing to
-    /// recommend: which intent an unlabelled utterance belongs to is what a trained model
-    /// answers, and this emulator runs none (see the module header).
-    NoRecordedIntents,
     /// Nothing answered the listing at all, so nothing is known about the source.
     Unanswered,
 }
@@ -151,12 +152,6 @@ impl TranscriptSourceRefused {
             Self::OutsideWindow => {
                 "No transcripts in the Amazon S3 location you provided fall inside the date \
                  range you specified."
-                    .to_string()
-            }
-            Self::NoRecordedIntents => {
-                "The transcripts in the Amazon S3 location you provided record no intents. \
-                 This emulator reports the intents a transcript records and runs no model \
-                 that recommends intents for the utterances a transcript records none for."
                     .to_string()
             }
             Self::Unanswered => {
@@ -238,12 +233,6 @@ pub async fn read_transcripts(
         } else {
             TranscriptSourceRefused::Unreadable
         });
-    }
-    // Conversations were read and none of them records an intent: there is nothing this
-    // emulator can recommend from them, so the job reports that rather than intents nothing
-    // produced (see the module header).
-    if read.intents.is_empty() {
-        return Err(TranscriptSourceRefused::NoRecordedIntents);
     }
     Ok(read)
 }
@@ -463,6 +452,10 @@ fn logged_turn(record: &Value, within: Option<(f64, f64)>) -> Option<TranscriptT
         .map(str::trim)
         .filter(|name| !missed && *name != FALLBACK_INTENT_NAME && is_modelled_name(name))
         .map(str::to_string);
+    // What a turn may have filled is the slots of ONE intent, so a record naming more names no
+    // more slots than that ([`SLOTS_PER_INTENT_QUOTA`]): the names are a caller's own JSON, and
+    // each one carries this turn's utterance into a group of its own, so the count is bounded
+    // here where the names are read rather than once they have been grouped.
     let slot_names = intent
         .and_then(|intent| intent.get("slots"))
         .and_then(Value::as_object)
@@ -472,6 +465,7 @@ fn logged_turn(record: &Value, within: Option<(f64, f64)>) -> Option<TranscriptT
                 .filter(|(_, value)| !value.is_null())
                 .map(|(name, _)| name.trim().to_string())
                 .filter(|name| !name.is_empty())
+                .take(SLOTS_PER_INTENT_QUOTA)
                 .collect()
         })
         .unwrap_or_default();
@@ -520,7 +514,7 @@ fn taken_at(record: &Value) -> Option<f64> {
 ///
 /// The names are read from, or built out of, a caller's own file, so one that shape would not
 /// admit names no intent this listing can report.
-fn is_modelled_name(name: &str) -> bool {
+pub(crate) fn is_modelled_name(name: &str) -> bool {
     if !(1..=100).contains(&name.chars().count()) {
         return false;
     }
@@ -546,15 +540,14 @@ fn is_modelled_name(name: &str) -> bool {
     true
 }
 
-/// What the turns hold: the intents the source RECORDED with the distinct utterances it
-/// recorded for each, the slot types those turns filled, and every utterance read.
+/// What the turns hold: the intents found in them with the distinct utterances recorded for
+/// each, the slot types those turns filled, and every utterance read.
 ///
-/// An utterance the source records an intent for belongs to that intent. One it records none
-/// for — every turn of a contact analysis, and a logged turn the bot missed — belongs to NO
-/// intent here: which intent such an utterance belongs to is what Amazon Lex answers with a
-/// trained model, and this emulator runs none, so the utterance is carried among the
-/// transcripts and nothing is reported for it (see the module header, and
-/// [`TranscriptSourceRefused::NoRecordedIntents`] for the source that records none at all).
+/// An utterance the source records an intent for belongs to that intent. The utterances it
+/// records none for are grouped by the subject they share and one intent is reported per
+/// group ([`super::discovered_intents`]), which is what makes a recommendation over a contact
+/// centre's conversations — a source that labels nothing — the recommendation it is; an
+/// utterance that joined no group is carried among the transcripts under no intent.
 ///
 /// The intents are ordered by how many utterances were recorded for each, most-recorded
 /// first, and by name where two were recorded alike, so one source always yields one order.
@@ -564,17 +557,54 @@ fn is_modelled_name(name: &str) -> bool {
 /// scan of what is already held.
 #[must_use]
 pub fn discovered(turns: Vec<TranscriptTurn>) -> DiscoveredTranscripts {
-    let mut utterances_of: Grouped = Grouped::new();
-    let mut utterances_of_slot_type: Grouped = Grouped::new();
+    let mut utterances_of: Grouped = Grouped::new(RECOMMENDED_INTENTS_PER_RECOMMENDATION);
+    let mut utterances_of_slot_type: Grouped =
+        Grouped::new(RECOMMENDED_SLOT_TYPES_PER_RECOMMENDATION);
     let mut transcripts: Vec<(Option<String>, String)> = Vec::new();
+    let mut unlabelled: Vec<String> = Vec::new();
+    let mut unlabelled_held: HashSet<String> = HashSet::new();
+    let mut recorded_names: HashSet<String> = HashSet::new();
     for turn in turns {
         for slot_name in turn.slot_names {
             utterances_of_slot_type.add(slot_name, &turn.utterance);
         }
-        if let Some(intent_name) = turn.intent_name.clone() {
-            utterances_of.add(intent_name, &turn.utterance);
+        match turn.intent_name.clone() {
+            Some(intent_name) => {
+                recorded_names.insert(intent_name.clone());
+                utterances_of.add(intent_name, &turn.utterance);
+            }
+            // The utterances nothing labelled are what the recommendation finds the intents
+            // of, each of them once: the subject an utterance states is stated by its words,
+            // not by how many turns repeated it.
+            None => {
+                if unlabelled_held.insert(turn.utterance.clone()) {
+                    unlabelled.push(turn.utterance.clone());
+                }
+            }
         }
         transcripts.push((turn.intent_name, turn.utterance));
+    }
+
+    // The intents the source states none of are DISCOVERED from the utterances themselves, and
+    // the transcripts of each one are carried under the intent it was found for, so a search
+    // over the recommendation's transcripts answers for a discovered intent exactly as it does
+    // for a recorded one.
+    let discovered = super::discovered_intents(&unlabelled, &recorded_names);
+    let mut intent_of: HashMap<&str, &str> = HashMap::new();
+    for (intent_name, utterances) in &discovered {
+        for utterance in utterances {
+            intent_of.insert(utterance.as_str(), intent_name.as_str());
+        }
+    }
+    for (intent_name, utterance) in &mut transcripts {
+        if intent_name.is_none() {
+            *intent_name = intent_of.get(utterance.as_str()).map(|found| (*found).to_string());
+        }
+    }
+    for (intent_name, utterances) in discovered {
+        for utterance in utterances {
+            utterances_of.add(intent_name.clone(), &utterance);
+        }
     }
 
     let mut intents = utterances_of.into_groups();
@@ -596,25 +626,38 @@ pub fn discovered(turns: Vec<TranscriptTurn>) -> DiscoveredTranscripts {
     }
 }
 
-/// The distinct utterances grouped under each name, in the order they were first seen.
+/// The distinct utterances grouped under each name, in the order they were first seen, with a
+/// CAP on how many groups there are.
 ///
 /// The order is the list; whether an utterance is already held is answered by the set beside
 /// it, so adding one costs a hash lookup rather than a scan of the list — which is what keeps
 /// grouping the turns of a source LINEAR in the turns read. Each group is capped at
-/// [`UTTERANCES_PER_RECOMMENDED_INTENT`].
-#[derive(Debug, Default)]
+/// [`UTTERANCES_PER_RECOMMENDED_INTENT`], and the NUMBER of groups at the cap the grouping was
+/// opened with, so the memory one source's turns can ask for is bounded while they are grouped
+/// and not only once the groups are reported: a name past the cap is dropped rather than
+/// opening a group that a later truncation would discard anyway.
+#[derive(Debug)]
 struct Grouped {
     groups: HashMap<String, (HashSet<String>, Vec<String>)>,
+    /// How many groups this may hold — see the type's own documentation.
+    cap: usize,
 }
 
 impl Grouped {
-    /// Nothing grouped yet.
-    fn new() -> Self {
-        Self::default()
+    /// Nothing grouped yet, and at most `cap` groups to come.
+    fn new(cap: usize) -> Self {
+        Self {
+            groups: HashMap::new(),
+            cap,
+        }
     }
 
-    /// Add `utterance` to the group `name`, unless that group already holds it or is full.
+    /// Add `utterance` to the group `name`, unless that group already holds it or is full, or
+    /// the grouping already holds every group it may.
     fn add(&mut self, name: String, utterance: &str) {
+        if !self.groups.contains_key(&name) && self.groups.len() >= self.cap {
+            return;
+        }
         let (held, ordered) = self.groups.entry(name).or_default();
         if ordered.len() >= UTTERANCES_PER_RECOMMENDED_INTENT || held.contains(utterance) {
             return;
@@ -674,6 +717,46 @@ mod tests {
                 .collect::<Vec<::serde_json::Value>>(),
         })
         .to_string()
+    }
+
+    /// RULE: what one turn may have filled is the slots of ONE intent, so a record naming more
+    /// slot names than that names no more slot types, and the grouping holds no more groups
+    /// than it may report — the memory a caller's own JSON can ask for is bounded while the
+    /// turns are grouped, not only once the groups are reported.
+    #[test]
+    fn a_record_naming_more_slots_than_an_intent_holds_names_no_more_slot_types() {
+        let slots: ::serde_json::Map<String, ::serde_json::Value> = (0..SLOTS_PER_INTENT_QUOTA
+            * 3)
+            .map(|position| {
+                (
+                    format!("Slot{position}"),
+                    ::serde_json::json!({ "value": { "interpretedValue": "x" } }),
+                )
+            })
+            .collect();
+        let document = ::serde_json::json!({
+            "inputTranscript": "book a flight to Berlin",
+            "sessionState": { "intent": { "name": "BookFlight", "slots": slots } },
+            "missedUtterance": false,
+            "timestamp": "2026-01-01T00:00:00Z",
+        })
+        .to_string()
+        .into_bytes();
+
+        let read = turns(::std::slice::from_ref(&document), None);
+        let named = read.first().map(|turn| turn.slot_names.len());
+        assert_eq!(
+            named,
+            Some(SLOTS_PER_INTENT_QUOTA),
+            "expected at most the slots of one intent to be read off a turn, got {named:?}"
+        );
+        let found = discovered(read);
+        assert_eq!(
+            found.slot_types.len(),
+            SLOTS_PER_INTENT_QUOTA,
+            "expected one slot type per slot read, got {}",
+            found.slot_types.len()
+        );
     }
 
     /// RULE: the turns of a source are read from every form one object is written in — one
@@ -755,30 +838,73 @@ mod tests {
         );
     }
 
-    /// RULE: an utterance the source records NO intent for is carried among the transcripts
-    /// under no intent, and recommends none: which intent it belongs to is what a trained
-    /// model answers, and this emulator runs none.
+    /// RULE: the utterances a source records NO intent for are grouped by the subject they
+    /// share and reported as the intents of that source, each carrying the utterances it was
+    /// found from — and the transcripts name the intent they were grouped under.
     #[test]
-    fn an_utterance_no_intent_was_recorded_for_recommends_none() {
+    fn the_utterances_no_intent_was_recorded_for_are_grouped_into_intents() {
         let document = analysed(&[
             ("AGENT", "Thank you for calling, how can I help?"),
             ("CUSTOMER", "I would like to order a pizza please"),
+            ("CUSTOMER", "can I order a pizza for tonight"),
             ("CUSTOMER", "I would like to cancel my delivery"),
+            ("CUSTOMER", "please cancel the delivery of my order"),
+        ])
+        .into_bytes();
+
+        let found = discovered(turns(::std::slice::from_ref(&document), None));
+        let reported: Vec<(String, usize)> = found
+            .intents
+            .iter()
+            .map(|(name, utterances)| (name.clone(), utterances.len()))
+            .collect();
+        assert_eq!(
+            reported.len(),
+            2,
+            "expected one intent per subject the customers raised, got {reported:?}"
+        );
+        assert!(
+            reported.iter().all(|(_, utterances)| *utterances >= 2),
+            "expected each discovered intent to carry the utterances it was found from, got \
+             {reported:?}"
+        );
+        let unlabelled = found
+            .transcripts
+            .iter()
+            .filter(|(intent_name, _)| intent_name.is_none())
+            .count();
+        assert_eq!(
+            unlabelled, 0,
+            "expected every grouped utterance to name the intent it was grouped under, got \
+             {:?}",
+            found.transcripts
+        );
+    }
+
+    /// RULE: an utterance that states no subject of its own — one carrying no content word at
+    /// all — is carried among the transcripts under no intent, and the agent's turns are not
+    /// carried at all.
+    #[test]
+    fn an_utterance_that_states_no_subject_recommends_none() {
+        let document = analysed(&[
+            ("AGENT", "Thank you for calling, how can I help?"),
+            ("CUSTOMER", "yes"),
+            ("CUSTOMER", "no thanks"),
         ])
         .into_bytes();
 
         let found = discovered(turns(::std::slice::from_ref(&document), None));
         assert!(
             found.intents.is_empty() && found.slot_types.is_empty(),
-            "a source that records no intent recommends none, got {:?}",
+            "a source stating no subject recommends nothing, got {:?}",
             found.intents
         );
         let carried: Vec<(Option<String>, String)> = found.transcripts.clone();
         assert_eq!(
             carried,
             vec![
-                (None, "I would like to order a pizza please".to_string()),
-                (None, "I would like to cancel my delivery".to_string()),
+                (None, "yes".to_string()),
+                (None, "no thanks".to_string()),
             ],
             "every customer utterance is carried under no intent, the agent's are not: got \
              {carried:?}"

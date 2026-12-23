@@ -87,7 +87,9 @@
 //! `StartBotRecommendation` reads the transcripts its request points at
 //! ([`bot_recommendation_transcripts`]) and records one job per locale it was asked for,
 //! which is what `DescribeBotRecommendation` reports and `ListRecommendedIntents` serves the
-//! intents of — see [`bot_recommendations`].
+//! intents of — see [`bot_recommendations`]. The intents those transcripts state none of are
+//! found by grouping their utterances by the subject each raises — see
+//! [`discovered_intents`].
 //!
 //! The resource policy slice (`CreateResourcePolicy`, `DescribeResourcePolicy`,
 //! `UpdateResourcePolicy`, `DeleteResourcePolicy`, `CreateResourcePolicyStatement`,
@@ -108,6 +110,7 @@ mod built_in_intents;
 mod built_in_slot_types;
 mod built_locale;
 mod custom_vocabularies;
+mod discovered_intents;
 mod export_archive;
 mod exports;
 mod import_archive;
@@ -130,6 +133,7 @@ pub use built_in_intents::*;
 pub use built_in_slot_types::*;
 pub use built_locale::*;
 pub use custom_vocabularies::*;
+pub use discovered_intents::*;
 pub use export_archive::*;
 pub use exports::*;
 pub use import_archive::*;
