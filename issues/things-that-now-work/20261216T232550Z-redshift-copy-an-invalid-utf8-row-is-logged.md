@@ -7,8 +7,37 @@ Issue-Key: redshift|PutObject|413
 Issue-Finder-Service: com.amazonaws.redshift#RedshiftServiceVersion20121201
 Issue-Trace-Services: com.amazonaws.redshift#RedshiftServiceVersion20121201 com.amazonaws.redshiftdata#RedshiftData
 Issue-Commit: 3724f34bf9b53752bedffa9a38f8cf36322ca85e
+Issue-Resolution: PARTIAL — cause 1 (the invalid-UTF8 load error) is fixed and its replay key reports `fixed`; cause 2 (S3 `PutObject` answering 413 for a 64,000,000-byte body) stays still_failing and is blocked in the read-only core at `vendor/server/src/lib.rs:913` / `:993-1018` (see "Resolution" below)
 
 # redshift COPY: an invalid-UTF8 row is logged as 'Input line contained no data', and a 64,000,000-byte record cannot be staged because S3 PutObject answers 413 (2 causes)
+
+## Resolution — one cause fixed, one blocked in the core
+
+* **Cause 1 (an invalid-UTF8 row logged as an empty line) — fixed.** `COPY` now reads each source
+  object's BYTES and decodes every field from them
+  (`src/state/copy_load/source_text.rs`), instead of handing the CSV reader a text decode whose
+  failure made the whole record look like a record with no fields. A field whose bytes are not
+  valid UTF-8 is rejected under err_code 1220 with the engine's reason naming the offending
+  sequence in hexadecimal and which of the four ways the bytes fail UTF-8, against the target
+  column the field maps onto (`src/state/copy_load.rs::row`). `ACCEPTINVCHARS [AS]
+  ['replacement_char']` is now read (`src/state/warehouse_statements.rs::copy_option`) and loads
+  the row with one replacement character per invalid sequence, logging each replaced field in the
+  `STL_REPLACEMENTS` system table (`src/state/system_tables.rs`), which this engine did not serve
+  before. Suites `tests/all/copy_source_encoding.rs` and the unit table in
+  `src/state/copy_load/source_text.rs` carry the rows.
+* **Cause 2 (a 64,000,000-byte `PutObject` answered 413) — NOT fixed, blocked in `vendor/`.** The
+  refusal is produced by the core before any service sees the request: `read_production_body` /
+  `refused_unread` in `vendor/server/src/lib.rs:993-1018` answer
+  `http::StatusCode::PAYLOAD_TOO_LARGE` for every body above the private
+  `const MAX_PRODUCTION_BODY_BYTES = 16 * 1024 * 1024` (`vendor/server/src/lib.rs:913`), which has
+  no per-service override. `vendor/` is read-only, so no edit under `services/` can raise the cap
+  or change the shape of that refusal, and Amazon S3's own `PutObject` handler never runs for such
+  a body. **Required core change:** raise that cap above the largest single-object write the
+  emulated services publish (Amazon S3's own single-PUT limit is 5 GiB), and/or expose the cap and
+  its response writer per service so an over-cap write is refused with the service's modelled
+  error. The same core cap is already on record as a blocker in
+  `issues/things-that-do-not-work/20261118T090000Z-s3-2-causes-left-open-a-32-mib-putobject-and-the-v1-metadata-table-sentence.md`
+  (cause 1) and in `issues/things-that-now-work/20261216T114935Z-dynamodb-3-net-new-causes-the-16-mib.md`.
 
 > _Note: this issue was identified against the code base at commit `3724f34bf9b53752bedffa9a38f8cf36322ca85e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
