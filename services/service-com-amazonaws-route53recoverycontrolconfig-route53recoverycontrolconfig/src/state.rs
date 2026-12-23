@@ -50,7 +50,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     AccessDeniedException, AssertionRule, Cluster, ClusterEndpoint, ControlPanel, GatingRule,
-    RoutingControl, Rule, RuleConfig, ValidationException, NETWORK_TYPE_VALUES,
+    RoutingControl, Rule, RuleConfig, ValidationException, NETWORK_TYPE_VALUES, RULE_TYPE_VALUES,
 };
 
 /// The ARN service segment Route 53 Application Recovery Controller's recovery-control
@@ -1615,14 +1615,15 @@ pub fn wrong_rule_kind_message(arn: &str, stored: &str, requested: &str) -> Stri
     format!("{SAFETY_RULE_RESOURCE} {arn} is a {stored} rule, not a {requested} rule.")
 }
 
-/// The `ValidationException$Message` a `NetworkType` outside the set the model declares is
-/// refused with, or `None` when the value is one of them.
+/// The `ValidationException$Message` a value outside the set its enumerated type declares
+/// is refused with, or `None` when the value is one of them.
 ///
-/// Both operations that write a cluster's network — the create and the update — decide the
-/// member against the SAME set ([`crate::ops::types::NETWORK_TYPE_VALUES`], the values the
-/// model declares for the enumerated type) and state the same sentence, so the set, the
-/// separator the sentence lists it with, and the quoting of the value the request sent are
-/// worded once here, beside the other refusals those operations share.
+/// Every handler of this service that STORES a member whose type the model enumerates
+/// decides it here, against the set the model declares for that type
+/// ([`crate::ops::types::NETWORK_TYPE_VALUES`], [`crate::ops::types::RULE_TYPE_VALUES`]) —
+/// so the set, the separator the sentence lists it with, and the quoting of the value the
+/// request sent are worded once, beside the other refusals those operations share, and no
+/// two of them can say the same thing differently.
 ///
 /// The sentence names the member, then every value it admits in the order the model
 /// declares them, then the value the request sent, quoted so an empty or space-carrying
@@ -1632,13 +1633,27 @@ pub fn wrong_rule_kind_message(arn: &str, stored: &str, requested: &str) -> Stri
 /// refuses a value outside an enumerated type's set with its own `BadRequestException`
 /// (400) before a handler runs. It is the handlers' own decision about an input they must
 /// not store, which is why it is worded, and decided, in one place.
-pub fn network_type_refusal(network_type: &str) -> Option<String> {
-    (!NETWORK_TYPE_VALUES.contains(&network_type)).then(|| {
+pub fn enumerated_member_refusal(member: &str, declared: &[&str], value: &str) -> Option<String> {
+    (!declared.contains(&value)).then(|| {
         format!(
-            "NetworkType must be one of {}, got \"{network_type}\"",
-            NETWORK_TYPE_VALUES.join(", ")
+            "{member} must be one of {}, got \"{value}\"",
+            declared.join(", ")
         )
     })
+}
+
+/// The gate both operations that write a cluster's network — the create and the update —
+/// decide `NetworkType` with ([`enumerated_member_refusal`]).
+pub fn network_type_refusal(network_type: &str) -> Option<String> {
+    enumerated_member_refusal("NetworkType", NETWORK_TYPE_VALUES, network_type)
+}
+
+/// The gate the operation that writes a safety rule's configuration decides
+/// `RuleConfig$Type` with ([`enumerated_member_refusal`]): the member names how the rule's
+/// controls are evaluated, so only a value the model declares for the enumerated `RuleType`
+/// is one a stored rule can carry.
+pub fn rule_type_refusal(rule_type: &str) -> Option<String> {
+    enumerated_member_refusal("RuleType", RULE_TYPE_VALUES, rule_type)
 }
 
 /// A request's `Tags` map as the ordered map a record stores.
@@ -1950,6 +1965,63 @@ mod tests {
                 actual, expected,
                 "case outside the set {value:?}: expected {expected:?}, got {actual:?}"
             );
+        }
+    }
+
+    /// RULE: every member of this service's inputs whose type the model ENUMERATES is
+    /// decided by one shared gate before a handler stores it — each value the type declares
+    /// is admitted, and every value outside the declared set is refused with one sentence
+    /// naming the member, the whole set in the order the model declares it, and the value
+    /// the request sent, quoted.
+    #[test]
+    fn every_enumerated_input_gate_admits_its_declared_set_and_states_one_refusal() {
+        /// The shape of a gate: one enumerated input member decided from the request alone.
+        type Gate = fn(&str) -> Option<String>;
+
+        // Rows: every enumerated member this service's INPUTS carry
+        // (`smithy_query(query="shape",shape="NetworkType,RuleType")` — `Status` is
+        // declared for outputs only, so no input gate decides it), with the gate that
+        // decides it and the set its refusal must list, restated here rather than read off
+        // the constant the gate itself uses.
+        let cases: [(&str, Gate, &str); 2] = [
+            (
+                "NetworkType",
+                network_type_refusal as Gate,
+                "IPV4, DUALSTACK",
+            ),
+            ("RuleType", rule_type_refusal as Gate, "ATLEAST, AND, OR"),
+        ];
+
+        for (member, gate, set) in cases {
+            for value in set.split(", ") {
+                let verdict = gate(value);
+                assert!(
+                    verdict.is_none(),
+                    "case {member} declared {value:?}: a value the model declares is admitted, \
+                     got {verdict:?}"
+                );
+            }
+
+            // Four forms of a value outside the set, built from the declared set itself: a
+            // declared value in the wrong case, a declared value with other characters
+            // around it, a plausible spelling the model declares for no member at all, and
+            // the empty string.
+            let first = set.split(", ").next().unwrap_or_default();
+            let outside = [
+                first.to_lowercase(),
+                format!("{first}-ONLY"),
+                "NOTADECLAREDVALUE".to_string(),
+                String::new(),
+            ];
+            for value in outside {
+                let actual = gate(&value);
+                let expected = Some(format!("{member} must be one of {set}, got \"{value}\""));
+                assert_eq!(
+                    actual, expected,
+                    "case {member} outside the set {value:?}: expected {expected:?}, got \
+                     {actual:?}"
+                );
+            }
         }
     }
 

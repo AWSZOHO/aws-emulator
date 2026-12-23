@@ -22,6 +22,11 @@
 //! [`crate::state::MAX_TAG_KEY_LENGTH`] characters — and a request past either is
 //! `ValidationException` (400), refused before anything is stored.
 //!
+//! `RuleConfig$Type` names how the rule's controls are evaluated and its type is enumerated
+//! by the model, so a value outside the declared set is `ValidationException` (400) as well,
+//! decided by the gate every enumerated input member of this service passes
+//! ([`crate::state::rule_type_refusal`]) before the rule is stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -276,9 +281,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(message));
         }
 
-        // The rule configuration is stored as the request sends it: the threshold is how
-        // many of the rule's controls must be set, which the DATA plane evaluates, so the
-        // control plane does not couple it to how many controls the rule names.
+        // `RuleConfig$Type` is a modelled enum, so only a value the model declares names a
+        // way a stored rule's controls can be evaluated — decided by the gate every
+        // enumerated input member of this service passes, the one the cluster writers
+        // decide `NetworkType` with ([`crate::state::enumerated_member_refusal`]).
+        if let Some(message) = crate::state::rule_type_refusal(&rule_config.r#type) {
+            return Err(invalid(message));
+        }
+
+        // The REST of the rule configuration is stored as the request sends it: the
+        // threshold is how many of the rule's controls must be set, which the DATA plane
+        // evaluates, so the control plane does not couple it to how many controls the rule
+        // names.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateSafetyRuleErrorModeled::InternalServerException(
                 InternalServerException {
@@ -408,5 +422,298 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             assertion_rule: record.to_assertion_rule(),
             gating_rule: record.to_gating_rule(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! This operation's own decision about the one enumerated member its input carries,
+    //! `RuleConfig$Type`.
+    //!
+    //! The request-body validator ahead of the operation refuses a value outside an
+    //! enumerated type's declared set with its own `BadRequestException` (400) before this
+    //! handler runs (`tests/all/body_enum_refusals.rs` pins that layer), so the handler's
+    //! OWN gate is observable only by calling the handler directly — which is what the rows
+    //! below do, over both kinds of safety rule.
+
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use smithy_server_runtime::{
+        EmbeddedEmulator, MultiServiceRouter, Operation, OperationContext, Service,
+    };
+
+    use super::*;
+
+    /// The values `RuleType` declares, in the order the model declares them
+    /// (`smithy_query(query="shape",shape="RuleType")`), restated here rather than read off
+    /// the constant the gate under test decides against.
+    const DECLARED_RULE_TYPES: [&str; 3] = ["ATLEAST", "AND", "OR"];
+
+    /// Which kind of safety rule a row creates: the two alternatives of this operation's
+    /// one choice, both of which carry a `RuleConfig`.
+    #[derive(Debug, Clone, Copy)]
+    enum Kind {
+        Assertion,
+        Gating,
+    }
+
+    /// Both kinds, so every row is driven through each member that carries the enumerated
+    /// one.
+    const KINDS: [Kind; 2] = [Kind::Assertion, Kind::Gating];
+
+    /// This service on one engine, with the control panel a rule is scoped to and the
+    /// routing control it references already stored — seeded directly, because what is
+    /// under test is the create's decision about its own input, not how its parents were
+    /// made.
+    struct Harness {
+        engine: Arc<::engine::InMemoryEngine>,
+        service: crate::EmulatedService<::engine::InMemoryEngine>,
+        router: MultiServiceRouter,
+        parts: ::http::request::Parts,
+        panel_arn: String,
+        control_arn: String,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let engine = Arc::new(::engine::InMemoryEngine::new());
+            let panel_arn = ::engine::emulator_arn(
+                crate::state::ARN_SERVICE,
+                crate::state::ARN_REGION,
+                "controlpanel/00000000-0000-0000-0000-000000000000",
+            );
+            let control_arn = format!("{panel_arn}/routingcontrol/00000000-0000-0000-0000-000000000001");
+            {
+                let state = crate::state::service_state(&*engine)
+                    .expect("the in-memory engine holds this service's store");
+                let mut guard = state.lock();
+                guard.control_panels.insert(
+                    panel_arn.clone(),
+                    crate::state::ControlPanelRecord {
+                        seq: 0,
+                        arn: panel_arn.clone(),
+                        cluster_arn: ::engine::emulator_arn(
+                            crate::state::ARN_SERVICE,
+                            crate::state::ARN_REGION,
+                            "cluster/00000000-0000-0000-0000-000000000002",
+                        ),
+                        name: "panel".to_string(),
+                        owner: ::engine::emulator_account_id().to_string(),
+                        default_control_panel: false,
+                        tags: BTreeMap::new(),
+                        deploy_due: crate::state::deploy_due(),
+                    },
+                );
+                guard.routing_controls.insert(
+                    control_arn.clone(),
+                    crate::state::RoutingControlRecord {
+                        seq: 1,
+                        arn: control_arn.clone(),
+                        control_panel_arn: panel_arn.clone(),
+                        cluster_arn: ::engine::emulator_arn(
+                            crate::state::ARN_SERVICE,
+                            crate::state::ARN_REGION,
+                            "cluster/00000000-0000-0000-0000-000000000002",
+                        ),
+                        name: "control".to_string(),
+                        owner: ::engine::emulator_account_id().to_string(),
+                        tags: BTreeMap::new(),
+                        deploy_due: crate::state::deploy_due(),
+                        health_check_sequence_number:
+                            crate::state::FIRST_HEALTH_CHECK_SEQUENCE_NUMBER,
+                    },
+                );
+            }
+            let (parts, ()) = ::http::Request::builder()
+                .method("POST")
+                .uri("/safetyrule")
+                .body(())
+                .expect("a well-formed request")
+                .into_parts();
+            Self {
+                service: crate::EmulatedService::new(Arc::clone(&engine)),
+                engine,
+                router: MultiServiceRouter::new(),
+                parts,
+                panel_arn,
+                control_arn,
+            }
+        }
+
+        /// The request metadata a handler is given. This operation reads nothing out of it,
+        /// so it carries only what every request carries.
+        fn ctx(&self) -> OperationContext<'_> {
+            OperationContext::new(
+                &self.parts,
+                self.service.definition().identity(),
+                EmbeddedEmulator::from_router(self.router.clone()),
+            )
+        }
+
+        /// Create one safety rule of `kind` whose `RuleConfig$Type` is `rule_type`, as the
+        /// HANDLER answers it.
+        async fn create(
+            &self,
+            kind: Kind,
+            name: &str,
+            rule_type: &str,
+        ) -> Result<CreateSafetyRuleOutput, CreateSafetyRuleError> {
+            let rule_config = RuleConfig {
+                inverted: false,
+                threshold: 1,
+                r#type: rule_type.to_string(),
+            };
+            let input = match kind {
+                Kind::Assertion => CreateSafetyRuleInput {
+                    assertion_rule: Some(NewAssertionRule {
+                        asserted_controls: vec![self.control_arn.clone()],
+                        control_panel_arn: self.panel_arn.clone(),
+                        name: name.to_string(),
+                        rule_config,
+                        wait_period_ms: 5_000,
+                    }),
+                    ..CreateSafetyRuleInput::default()
+                },
+                Kind::Gating => CreateSafetyRuleInput {
+                    gating_rule: Some(NewGatingRule {
+                        control_panel_arn: self.panel_arn.clone(),
+                        gating_controls: vec![self.control_arn.clone()],
+                        name: name.to_string(),
+                        rule_config,
+                        target_controls: vec![self.control_arn.clone()],
+                        wait_period_ms: 5_000,
+                    }),
+                    ..CreateSafetyRuleInput::default()
+                },
+            };
+            CreateSafetyRule::new(Arc::clone(&self.engine))
+                .handle(input, &self.ctx())
+                .await
+        }
+
+        /// The same rule read back through `DescribeSafetyRule`, so a stored value is
+        /// observed through the reader a caller would use.
+        async fn describe(&self, arn: &str) -> DescribeSafetyRuleOutput {
+            crate::ops::describe_safety_rule::DescribeSafetyRule::new(Arc::clone(&self.engine))
+                .handle(
+                    DescribeSafetyRuleInput {
+                        safety_rule_arn: arn.to_string(),
+                    },
+                    &self.ctx(),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("the rule just created must be readable: {error:?}"))
+        }
+
+        /// How many safety rules the store holds.
+        fn stored_rules(&self) -> usize {
+            let state = crate::state::service_state(&*self.engine)
+                .expect("the in-memory engine holds this service's store");
+            let count = state.lock().safety_rules.len();
+            count
+        }
+    }
+
+    /// The `RuleConfig` a created rule carries, whichever kind it is, and the ARN it was
+    /// minted under.
+    fn created_config(case: &str, created: &CreateSafetyRuleOutput) -> (String, RuleConfig) {
+        match (&created.assertion_rule, &created.gating_rule) {
+            (Some(rule), None) => (rule.safety_rule_arn.clone(), rule.rule_config.clone()),
+            (None, Some(rule)) => (rule.safety_rule_arn.clone(), rule.rule_config.clone()),
+            other => panic!("case {case}: exactly one kind of rule must be answered, got {other:?}"),
+        }
+    }
+
+    /// The `RuleConfig` a read rule carries, whichever kind it is.
+    fn described_config(case: &str, read: &DescribeSafetyRuleOutput) -> RuleConfig {
+        match (&read.assertion_rule, &read.gating_rule) {
+            (Some(rule), None) => rule.rule_config.clone(),
+            (None, Some(rule)) => rule.rule_config.clone(),
+            other => panic!("case {case}: exactly one kind of rule must be read, got {other:?}"),
+        }
+    }
+
+    /// RULE: a `RuleConfig$Type` the model declares is admitted by this create and is the
+    /// value the stored rule carries — for either kind of rule — which a later
+    /// `DescribeSafetyRule` projects.
+    #[tokio::test]
+    async fn every_declared_rule_type_is_admitted_and_stored_by_both_kinds() {
+        let harness = Harness::new();
+
+        // Rows: every value `RuleType` declares, created under each kind of safety rule.
+        for kind in KINDS {
+            for rule_type in DECLARED_RULE_TYPES {
+                let case = format!("{kind:?} rule of declared type {rule_type}");
+                let name = format!("{kind:?}-{rule_type}");
+                let created = harness
+                    .create(kind, &name, rule_type)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("case {case}: a declared RuleType must be admitted, got {error:?}")
+                    });
+                let (arn, config) = created_config(&case, &created);
+                assert_eq!(
+                    config.r#type, rule_type,
+                    "case {case}: expected the admitted value stored, got {:?}",
+                    config.r#type
+                );
+
+                let read = described_config(&case, &harness.describe(&arn).await);
+                assert_eq!(
+                    read.r#type, rule_type,
+                    "case {case}: expected the read-back value {rule_type}, got {:?}",
+                    read.r#type
+                );
+            }
+        }
+    }
+
+    /// RULE: a `RuleConfig$Type` outside the set the model declares is refused by this
+    /// handler with one `ValidationException` sentence — the member, the whole declared set
+    /// in the model's order, and the value the request sent, quoted — and no rule is
+    /// stored, for either kind of rule.
+    #[tokio::test]
+    async fn a_rule_type_outside_the_declared_set_is_refused_and_nothing_is_stored() {
+        let harness = Harness::new();
+        let expected_set = DECLARED_RULE_TYPES.join(", ");
+
+        // Rows: four forms of a value outside the declared set — a declared value in the
+        // wrong case, a declared value with other characters around it, a plausible
+        // spelling the model declares for nothing, and the empty string — under each kind.
+        for kind in KINDS {
+            for value in ["atleast", "ATLEAST-ONLY", "MAJORITY", ""] {
+                let case = format!("{kind:?} rule of undeclared type {value:?}");
+                let before = harness.stored_rules();
+                let refused = harness
+                    .create(kind, &format!("{kind:?}-outside"), value)
+                    .await
+                    .err()
+                    .unwrap_or_else(|| {
+                        panic!("case {case}: a value outside the declared set must be refused")
+                    });
+
+                let message = match &refused {
+                    crate::scaffolded::Scaffolded::Modeled(
+                        CreateSafetyRuleErrorModeled::ValidationException(refusal),
+                    ) => refusal.message.clone(),
+                    other => panic!(
+                        "case {case}: expected the modelled ValidationException, got {other:?}"
+                    ),
+                };
+                let expected = format!("RuleType must be one of {expected_set}, got \"{value}\"");
+                assert_eq!(
+                    message, expected,
+                    "case {case}: expected {expected:?}, got {message:?}"
+                );
+                assert_eq!(
+                    harness.stored_rules(),
+                    before,
+                    "case {case}: a refused create must store nothing, got {} rules where {before} \
+                     were held",
+                    harness.stored_rules()
+                );
+            }
+        }
     }
 }

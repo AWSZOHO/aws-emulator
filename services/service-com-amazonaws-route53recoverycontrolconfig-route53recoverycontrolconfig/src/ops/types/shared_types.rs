@@ -757,7 +757,8 @@ pub const NETWORK_TYPE_VALUES: &[&str] = &["IPV4", "DUALSTACK"];
 
 /// The values `RuleType` accepts on the wire, in the order the model declares them
 /// (`smithy_query(query="shape",shape="RuleType")`). See [`NETWORK_TYPE_VALUES`] for why
-/// the order is the model's.
+/// the order is the model's; the gate the safety-rule create decides `RuleConfig$Type` with
+/// reads it ([`crate::state::rule_type_refusal`]).
 pub const RULE_TYPE_VALUES: &[&str] = &["ATLEAST", "AND", "OR"];
 
 /// The values `Status` accepts on the wire, in the order the model declares them
