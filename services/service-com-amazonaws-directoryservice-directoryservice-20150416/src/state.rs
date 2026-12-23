@@ -3773,6 +3773,36 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
         !self.directories.contains_key(directory_id) && !self.was_deleted(directory_id)
     }
 
+    /// The directory `directory_id` names while the account still HOLDS it, and `None` once
+    /// a delete has taken it out of service.
+    ///
+    /// THE lookup every operation that resolves ONE directory by id performs. A delete takes
+    /// the directory out of service inside the call that orders it — it counts towards no
+    /// limit and serves no DNS from that instant
+    /// ([`Self::directories_in_category`], [`Self::domains_served`]) — and the record it
+    /// leaves behind is there for ONE purpose: so that `DescribeDirectories`, the listing a
+    /// delete-and-wait client reads its own teardown off, can report the stage that teardown
+    /// has reached ([`directory_deletion`]). Every other operation addresses the DIRECTORY,
+    /// which the account no longer holds, so the id resolves to nothing here and each caller
+    /// answers it with the not-found refusal its own operation models.
+    ///
+    /// One predicate, stated once: the reads and writes that resolve a directory cannot
+    /// disagree with the limits, the DNS peers or each other about which ids the account
+    /// still holds a directory under.
+    pub fn directory_in_service(&self, directory_id: &str) -> Option<&Directory> {
+        self.directories
+            .get(directory_id)
+            .filter(|directory| !DIRECTORY_TEARDOWN_STAGES.contains(&directory.stage.as_str()))
+    }
+
+    /// The same lookup [`Self::directory_in_service`] performs, for a caller that MUTATES the
+    /// directory it resolves.
+    pub fn directory_in_service_mut(&mut self, directory_id: &str) -> Option<&mut Directory> {
+        self.directories
+            .get_mut(directory_id)
+            .filter(|directory| !DIRECTORY_TEARDOWN_STAGES.contains(&directory.stage.as_str()))
+    }
+
     /// Place `count` domain controllers in the directory `directory_id`, as of `now`.
     ///
     /// One controller per subnet of the directory's VPC settings, taken in the order the

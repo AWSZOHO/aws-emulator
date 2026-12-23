@@ -10,13 +10,13 @@
 //! * DEREGISTRATION. A registration a load balancer is sending traffic to enters
 //!   `draining` (reason `Target.DeregistrationInProgress`) when it is deregistered,
 //!   receives no new request, and leaves the target group once the drain it is owed has
-//!   passed — that group's own `deregistration_delay.timeout_seconds` where a caller
-//!   WROTE one, so a client that drains connections before tearing a target down can
-//!   observe exactly the drain it asked for, and otherwise the span this emulator settles
-//!   its own transitions in (which
-//!   `tests/all/registration_restatement_and_drain_spans.rs` polls for). A registration
-//!   nothing is sending traffic to (a target group no load balancer forwards to, or a
-//!   delay of zero) has no connections to drain and leaves the group at once.
+//!   passed — that group's own `deregistration_delay.timeout_seconds`, the value a caller
+//!   WROTE and otherwise the documented default a read of the group reports, so a client
+//!   that drains connections before tearing a target down observes exactly the drain the
+//!   group carries (which `tests/all/registration_restatement_and_drain_spans.rs` tables).
+//!   The drain is the group's own whoever forwards to it, so a deregistration from a target
+//!   group no load balancer forwards to drains just the same; only a drain of no length at
+//!   all releases the registration at once.
 //! * THE SETTLING SPAN. Health checking on a registration BEGINS when the registration is
 //!   made or when the target group first becomes one a load balancer forwards to,
 //!   whichever is later — so the first state reported after the attach is `initial`
@@ -404,12 +404,13 @@ async fn a_drain_ends_by_the_clock_and_a_second_deregistration_does_not_restart_
     }
 }
 
-/// A target group no load balancer forwards to has no connections to drain, so a
-/// deregistration releases the registration at once however long the configured delay is
-/// — and a registration that was draining and is REGISTERED AGAIN is back in service: it
-/// is checked from the new registration rather than removed when the old drain runs out.
+/// The drain is the target group's own whoever forwards to it: a deregistration from a
+/// group no load balancer forwards to still puts the registration in `draining` for the
+/// delay the group carries — and a registration that was draining and is REGISTERED AGAIN
+/// is back in service: it is checked from the new registration rather than removed when the
+/// old drain runs out.
 #[tokio::test]
-async fn nothing_to_drain_releases_at_once_and_re_registering_returns_a_target_to_service() {
+async fn a_detached_group_still_drains_and_re_registering_returns_a_target_to_service() {
     let (router, engine) = emulator();
 
     // No load balancer forwards to this group, and its delay is the published maximum.
@@ -449,11 +450,32 @@ async fn nothing_to_drain_releases_at_once_and_re_registering_returns_a_target_t
         DRAINED,
     )
     .await;
-    let registered = health(&router, "a group no load balancer forwards to", &detached).await;
-    assert!(
-        registered.is_empty(),
-        "case a group no load balancer forwards to: the registration is gone at once, got \
-         {registered:?}"
+    let detached_state = health_of(
+        &router,
+        "a group no load balancer forwards to",
+        &detached,
+        DRAINED,
+    )
+    .await;
+    assert_eq!(
+        detached_state,
+        (
+            "draining".to_string(),
+            "Target.DeregistrationInProgress".to_string()
+        ),
+        "case a group no load balancer forwards to: the deregistration drains for the delay \
+         the group carries, got {detached_state:?}"
+    );
+    let registered: Vec<String> = health(&router, "a group no load balancer forwards to", &detached)
+        .await
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    assert_eq!(
+        registered,
+        vec![DRAINED.to_string()],
+        "case a group no load balancer forwards to: a draining registration is still in the \
+         group, got {registered:?}"
     );
 
     // And a group a load balancer forwards to, whose draining target is registered again.

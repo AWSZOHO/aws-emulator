@@ -279,8 +279,19 @@ struct ReportedTarget {
     availability_zone: String,
 }
 
-/// The targets Elastic Load Balancing v2 reports as registered with `arn`, sorted, read
-/// through its own `DescribeTargetHealth`.
+/// The `TargetHealth$State` of a registration a deregistration has taken out of service:
+/// "the load balancer is draining connections to the target" (`TargetHealth$State`), which it
+/// reports until the group's `deregistration_delay.timeout_seconds` has passed.
+const TARGET_STATE_DRAINING: &str = "draining";
+
+/// The targets Elastic Load Balancing v2 reports as registered with `arn` and still IN
+/// SERVICE, sorted, read through its own `DescribeTargetHealth`.
+///
+/// A registration reported `draining` is one a deregistration has already taken out of
+/// service — it receives no further request and leaves the group when the drain it was given
+/// is over — so it is not one of the group's targets for the question these rows ask, which
+/// is WHICH instances the Auto Scaling group has registered. That a deregistered instance is
+/// reported draining is asserted where the deregistration itself is the subject.
 async fn registered_targets(router: &MultiServiceRouter, arn: &str) -> Vec<ReportedTarget> {
     let (status, body) =
         elbv2_query(router, "DescribeTargetHealth", &[p("TargetGroupArn", arn)]).await;
@@ -291,6 +302,7 @@ async fn registered_targets(router: &MultiServiceRouter, arn: &str) -> Vec<Repor
     let inner = element_inner(&body, "TargetHealthDescriptions").unwrap_or_default();
     let mut targets: Vec<ReportedTarget> = members(inner)
         .into_iter()
+        .filter(|member| tag_value(member, "State") != TARGET_STATE_DRAINING)
         .map(|member| ReportedTarget {
             id: tag_value(member, "Id"),
             port: tag_value(member, "Port"),
@@ -476,6 +488,22 @@ async fn a_detached_target_group_deregisters_the_groups_instances() {
     assert!(
         actual.is_empty(),
         "the detached target group must hold no target of the group, got {actual:?}"
+    );
+    // What the detach DID to them: the deregistration it performed puts each of the group's
+    // instances in `draining` for the drain that target group carries, exactly as
+    // `DeregisterTargets` does.
+    let draining = target_health_states(&router, &dropped).await;
+    let mut expected_draining: Vec<(String, String)> = instances
+        .iter()
+        .map(|(id, _)| (id.clone(), TARGET_STATE_DRAINING.to_string()))
+        .collect();
+    expected_draining.sort();
+    let mut reported_draining = draining.clone();
+    reported_draining.sort();
+    assert_eq!(
+        reported_draining, expected_draining,
+        "the detached target group must report every instance of the group draining out of \
+         it, got {draining:?}"
     );
     let actual = registered_targets(&router, &kept).await;
     assert_eq!(

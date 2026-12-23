@@ -2273,12 +2273,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// this emulator handed out no such challenge or the clock has taken it past
     /// [`WebAuthnRegistration::expires_at`].
     ///
-    /// A challenge is answerable for its WINDOW, not for one response:
-    /// `WebAuthnChallengeNotFoundException` is "thrown when the challenge from
-    /// StartWebAuthn registration has expired" (this service's model), which is the one
-    /// ground a challenge is refused on, so a response that answers a registration leaves it
-    /// where it stands and a later response presenting the same challenge is served against
-    /// it. The CLOCK is what retires it.
+    /// A challenge is answerable inside its WINDOW and until a response ANSWERS it: a
+    /// registration the clock has taken past [`WebAuthnRegistration::expires_at`] resolves
+    /// to nothing here, and a registration a completion has spent
+    /// ([`WebAuthnRegistration::registered_credential_id`]) answers no FURTHER credential —
+    /// which is the caller's business to decide, because re-presenting the very response
+    /// that spent it is the retry of the call that answered it. The record itself is left
+    /// where it stands either way; the CLOCK is what retires it.
     ///
     /// A PURE read: an expired registration is refused where it stands rather
     /// than swept, so asking changes nothing a later caller sees.
@@ -2290,6 +2291,21 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.web_authn_registrations
             .get(challenge)
             .filter(|registration| registration.expires_at > now)
+    }
+
+    /// Record that the response presenting `credential_id` ANSWERED the registration
+    /// `challenge` names, so the challenge is spent.
+    ///
+    /// Called by the completion that registered the credential, which is the response that
+    /// ends the ceremony the challenge named. A registration already answered keeps the
+    /// credential it first registered: the retry that re-presents that response registers
+    /// the same credential again, and no other response can answer it.
+    pub fn answer_web_authn_registration(&mut self, challenge: &str, credential_id: &str) {
+        if let Some(registration) = self.web_authn_registrations.get_mut(challenge) {
+            registration
+                .registered_credential_id
+                .get_or_insert_with(|| credential_id.to_string());
+        }
     }
 
     /// The token record for `token`, or `None` when this emulator never issued it.
@@ -2889,6 +2905,17 @@ pub struct WebAuthnRegistration {
     /// When the challenge stops being answerable, one
     /// [`WEB_AUTHN_REGISTRATION_TIMEOUT`] after it was handed out.
     pub expires_at: SystemTime,
+    /// The credential the response that ANSWERED this registration presented, and
+    /// `None` while no response has answered it.
+    ///
+    /// A challenge names ONE ceremony, so the response that completes it SPENDS it: a
+    /// later completion presenting another credential over the same challenge answers a
+    /// ceremony that is over, which is refused as a challenge that cannot be answered
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::web_authn_registration`]).
+    /// Re-presenting the SAME response is the retry of the call that answered it, and
+    /// registers the credential it already registered, so the credential is recorded here
+    /// rather than a bare flag.
+    pub registered_credential_id: Option<String>,
 }
 
 /// One passkey credential registered to a user, as the completed registration
