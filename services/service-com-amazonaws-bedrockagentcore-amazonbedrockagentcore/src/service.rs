@@ -39,6 +39,11 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! A sixth seam, `override_protocol`, is one this service DOES take: a timestamp member
+//! this model declares `@timestampFormat("date-time")` on is an RFC 3339 string on this
+//! wire rather than the epoch-seconds number the protocol defaults to, which the shared
+//! correction supplies for the members [`date_time_members`] names.
 
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
@@ -98,6 +103,12 @@ pub(crate) mod browser_action_union;
 /// The one modelled requirement this service does NOT apply to a request: the declared length of
 /// a member carrying one of the HTTP exchange's own media types.
 pub(crate) mod media_type_length;
+
+/// Which timestamp members of this model declare the `date-time` form, which the shared
+/// correction at [`Service::override_protocol`] is applied over. Public because the member
+/// ids it names are a transcription of this model, which
+/// `tests/all/date_time_wire_form.rs` re-derives from the shipped model file.
+pub mod date_time_members;
 
 /// The host-style endpoint this service is addressed by:
 /// `bedrock-agentcore.<region>.amazonaws.com`.
@@ -238,6 +249,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// see [`browser_action_union`]. It stands in FRONT of the generated `InvokeBrowser` and
     /// delegates every request it states nothing about to it.
     invoke_browser_action: browser_action_union::BrowserActionUnion<InvokeBrowser<Eng>>,
+    /// This service's wire codec, built ONCE here because [`Service::override_protocol`]
+    /// hands back a borrow of it: the model's own `restJson1`, with the `date-time` form
+    /// supplied for the timestamp members this model declares it on
+    /// ([`date_time_members`]).
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -280,6 +296,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 memory_write_size::MAX_REQUEST_BYTES,
             ),
             invoke_browser_action,
+            protocol: ::service_common::date_time_json::DateTimeRestJson::for_members(
+                date_time_members::DATE_TIME_MEMBERS,
+            ),
         }
     }
 }
@@ -530,5 +549,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The codec is the model's own `restJson1` in every respect but one: a timestamp
+        // member this model declares `@timestampFormat("date-time")` on is written as an
+        // RFC 3339 string rather than as the epoch-seconds number the protocol defaults to,
+        // and a date-time string a request carries for one is read back the same way. The
+        // vendored codegen attaches no member-level format, so without this the form
+        // depended on whether a shape's schema was hand-written — two members of one plane,
+        // modelled alike, went out in different forms. Which members those are is
+        // [`date_time_members`], a transcription of the model that
+        // `tests/all/date_time_wire_form.rs` re-derives from the shipped model file; every
+        // other timestamp member of this model declares no format and keeps the protocol's
+        // own.
+        Some(&self.protocol)
     }
 }

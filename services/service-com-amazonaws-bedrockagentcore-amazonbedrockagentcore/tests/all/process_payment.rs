@@ -429,10 +429,21 @@ async fn each_rail_answers_a_generated_proof_of_the_payment() {
                 "case {case:?}: expected {member} to be {expected:?}, got {paid}"
             );
         }
+        // `ProcessPaymentResponse$createdAt` / `$updatedAt` target `DateTimestamp`, which
+        // carries `@timestampFormat("date-time")`, so each is an RFC 3339 string on this
+        // wire rather than the protocol's default epoch-seconds number (the form
+        // `tests/all/date_time_wire_form.rs` states for every such member of this model).
         for member in ["createdAt", "updatedAt"] {
+            let reported = paid[member].as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: expected {member} as a date-time string, got {paid}")
+            });
             assert!(
-                paid[member].is_number(),
-                "case {case:?}: expected {member} to be reported, got {paid}"
+                aws_smithy_types::DateTime::from_str(
+                    reported,
+                    aws_smithy_types::date_time::Format::DateTime,
+                )
+                .is_ok(),
+                "case {case:?}: expected {member} to parse as a date-time, got {reported:?}"
             );
         }
 

@@ -373,7 +373,14 @@ fn round_trip_cases() -> Vec<(&'static str, Value)> {
                     "logGroupNamePrefixes": ["/aws/bedrock-agentcore/support"],
                     "filterConfig": {
                         "sessionIds": ["session-01", "session-02"],
-                        "timeRange": {"startTime": 1_767_225_600, "endTime": 1_767_312_000},
+                        // `SessionFilterConfig$startTime` / `$endTime` carry
+                        // `@timestampFormat("date-time")`, so a request states each as the
+                        // RFC 3339 string an SDK built from this model sends (source:
+                        // smithy_query query="shape" shape="SessionFilterConfig").
+                        "timeRange": {
+                            "startTime": "2026-01-01T00:00:00Z",
+                            "endTime": "2026-01-02T00:00:00Z",
+                        },
                         "sessionTraceIds": [{
                             "sessionId": "session-01",
                             "traceIds": ["4bf92f3577b34da6a3ce929d0e0e4736"],
@@ -391,7 +398,10 @@ fn round_trip_cases() -> Vec<(&'static str, Value)> {
                 "description": "re-score yesterday's sessions",
                 "dataSourceConfig": {"onlineEvaluationConfigSource": {
                     "onlineEvaluationConfigArn": ONLINE_EVALUATION_CONFIG_ARN,
-                    "timeRange": {"startTime": 1_767_225_600, "endTime": 1_767_312_000},
+                    "timeRange": {
+                        "startTime": "2026-01-01T00:00:00Z",
+                        "endTime": "2026-01-02T00:00:00Z",
+                    },
                 }},
                 "evaluators": evaluators(3),
                 "insights": insights(1),

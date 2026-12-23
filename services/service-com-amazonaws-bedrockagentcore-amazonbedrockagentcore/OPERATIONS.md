@@ -655,6 +655,7 @@ contents — read that shape in the model above when you need its own members.
 ## SearchRegistryRecords
 
 - **Route:** `POST /registry-records/search -> 200`
+- **Traits:** @deprecated
 - **Input:** `searchQuery` (string, required), `registryIds` (list<string>, required), `maxResults` (integer, default 10, required), `filters` (document)
 - **Output:** `registryRecords` (list<RegistryRecordSummary>, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `UnauthorizedException (HTTP 401)`, `ValidationException (HTTP 400)`
