@@ -2,21 +2,28 @@
 
 //! End-to-end HTTP tests for the `forms` a SUBSCRIBED asset listing reports.
 //!
-//! The rule under test, asserted over a TABLE of published entities rather than one
-//! request: every operation that reports a subscribed asset listing reports, as the modelled
-//! `Forms` string, the form output of the PUBLISHED LISTING REVISION the subscribed listing
-//! references — one JSON object keyed by the name each form it holds is addressed by: the
-//! service's own descriptive form for the published entity (how it is named and, where it has
-//! one, how it is described) beside every metadata form that revision captured, each carrying
-//! its own content exactly as the catalog's read of the same revision reports it. So a
-//! consumer that keys its lookup by a published form name finds that key on the subscription
-//! surface too, and the catalog read is asserted beside each case to pin which part of the
-//! document the two surfaces share.
+//! The rules under test, asserted over a TABLE of published entities rather than one request:
+//!
+//! 1. An ask for access — the subscription-REQUEST surface — reports, as the modelled `Forms`
+//!    string, the form output of the PUBLISHED LISTING REVISION the subscribed listing
+//!    references: one JSON object keyed by the name each form it holds is addressed by, the
+//!    service's own descriptive form for the published entity (how it is named and, where it
+//!    has one, how it is described) beside every metadata form that revision captured, each
+//!    carrying its own content exactly as the catalog's read of the same revision reports it.
+//! 2. The ACCESS that ask was granted — every operation that reports a stored SUBSCRIPTION —
+//!    reports the service's own descriptive form ALONE: the producer's metadata forms are the
+//!    catalog's record of the published entity, not part of the access a consumer holds, so a
+//!    list, a read and a cancel of one subscription all report the same single-entry document
+//!    whatever forms the producer attached.
+//!
+//! The catalog read is asserted beside each case to pin which forms the published revision
+//! captured, so a case states all three projections of one published entity.
 //!
 //! Every assertion is made on the HTTP answer alone: the subscription-request create and its
 //! reader, the accept that grants a pending ask, and the list, the read and the cancel the
-//! granted subscription is reported through. A handler that drops the published revision's
-//! own forms, or that rebuilds the document from the producer's entity record, fails here.
+//! granted subscription is reported through. A handler that rebuilds either document from the
+//! producer's entity record, or that projects the producer's forms into a subscription, fails
+//! here.
 
 use crate::harness::{attribute_project_to, Emulator};
 use serde_json::{json, Value};
@@ -33,10 +40,25 @@ const LISTING_NAME_MAX_LEN: usize = 64;
 const SERVICE_FORM_NAME: &str =
     service_com_amazonaws_datazone_datazone::state::SUBSCRIBED_LISTING_FORM_NAME;
 
-/// The document a subscribed listing's `forms` string must parse to for an entity named
+/// The document a SUBSCRIPTION's `forms` string must parse to for an entity named `name` and
+/// described by `description` (empty when it has none): the service's own descriptive form,
+/// and nothing the producer attached.
+pub(crate) fn service_form_document(name: &str, description: &str) -> Value {
+    let mut content = serde_json::Map::new();
+    content.insert("name".to_string(), json!(name));
+    if !description.is_empty() {
+        content.insert("description".to_string(), json!(description));
+    }
+    let mut document = serde_json::Map::new();
+    document.insert(SERVICE_FORM_NAME.to_string(), Value::Object(content));
+    Value::Object(document)
+}
+
+/// The document a subscription REQUEST's `forms` string must parse to for an entity named
 /// `name`, described by `description` (empty when it has none), whose published revision
-/// captured the forms `published_forms` — the very document the CATALOG read of that revision
-/// reports, or `None` where the entity carries no form at all.
+/// captured the forms `published_forms` — the service's own form beside the very document the
+/// CATALOG read of that revision reports, or that form alone where the entity carries no form
+/// at all.
 ///
 /// Shared with [`crate::subscription_requests`], so the two suites cannot assert two
 /// different projections of one published revision.
@@ -45,14 +67,10 @@ pub(crate) fn subscribed_forms_document(
     description: &str,
     published_forms: Option<&Value>,
 ) -> Value {
-    let mut content = serde_json::Map::new();
-    content.insert("name".to_string(), json!(name));
-    if !description.is_empty() {
-        content.insert("description".to_string(), json!(description));
-    }
-    let mut document = serde_json::Map::new();
-    document.insert(SERVICE_FORM_NAME.to_string(), Value::Object(content));
-    if let Some(Value::Object(forms)) = published_forms {
+    let mut document = service_form_document(name, description);
+    if let (Some(Value::Object(forms)), Some(document)) =
+        (published_forms, document.as_object_mut())
+    {
         for (form_name, form_content) in forms {
             // The service's own form is part of the published record, so a producer form
             // carrying that same name does not displace it.
@@ -61,7 +79,7 @@ pub(crate) fn subscribed_forms_document(
             }
         }
     }
-    Value::Object(document)
+    document
 }
 
 /// A DataZone user profile id of the form the model admits (smithy_query
@@ -270,6 +288,12 @@ async fn a_subscribed_listing_reports_the_published_revisions_form_output() {
             &case.expect_description,
             case.expect_catalog_forms.as_ref(),
         ));
+        // The ACCESS the ask is granted reports the service's own form alone, whatever the
+        // producer attached to the published entity.
+        let expected_granted = Some(service_form_document(
+            &case.expect_name,
+            &case.expect_description,
+        ));
 
         // The ask itself: the caller owns the producing project, so it resolves when it is
         // made and the access it asks for is granted with it.
@@ -357,8 +381,8 @@ async fn a_subscribed_listing_reports_the_published_revisions_form_output() {
         );
         assert_eq!(
             forms_at(&held[0], "/subscribedListing/item/assetListing/forms"),
-            expected,
-            "case {:?}: the listed subscription reports the same forms, got {:?}",
+            expected_granted,
+            "case {:?}: the listed subscription reports the service's own form alone, got {:?}",
             case.label,
             held[0]
         );
@@ -385,9 +409,8 @@ async fn a_subscribed_listing_reports_the_published_revisions_form_output() {
                 &subscription_read.body,
                 "/subscribedListing/item/assetListing/forms"
             ),
-            expected,
-            "case {:?}: the subscription read reports the published revision's form output, got \
-             {:?}",
+            expected_granted,
+            "case {:?}: the subscription read reports the service's own form alone, got {:?}",
             case.label,
             subscription_read.body
         );
@@ -406,8 +429,8 @@ async fn a_subscribed_listing_reports_the_published_revisions_form_output() {
         );
         assert_eq!(
             forms_at(&cancelled.body, "/subscribedListing/item/assetListing/forms"),
-            expected,
-            "case {:?}: the cancel reports the published revision's form output, got {:?}",
+            expected_granted,
+            "case {:?}: the cancel reports the service's own form alone, got {:?}",
             case.label,
             cancelled.body
         );
@@ -499,6 +522,58 @@ async fn accepting_a_pending_ask_reports_the_same_forms_the_create_reported() {
             "case {:?}: the accept reports the forms the create reported, got {:?}",
             case.label,
             accepted.body
+        );
+
+        // The access that accept granted is the consumer's, and every reader of it reports
+        // the service's own form alone — the reader that WITHDRAWS it too.
+        let listed = dz
+            .call("GET", &format!("/v2/domains/{domain}/subscriptions"), None)
+            .await;
+        assert_eq!(
+            listed.status, 200,
+            "case {:?}: listing subscriptions: expected 200, got {} {:?}",
+            case.label, listed.status, listed.body
+        );
+        let subscription = listed
+            .body
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|items| {
+                items.iter().find(|item| {
+                    item.pointer("/subscribedListing/id").and_then(Value::as_str)
+                        == Some(listing.as_str())
+                })
+            })
+            .and_then(|item| item.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the accept granted a subscription on {listing:?}, got {:?}",
+                    case.label, listed.body
+                )
+            })
+            .to_string();
+        let revoked = dz
+            .call(
+                "PUT",
+                &format!("/v2/domains/{domain}/subscriptions/{subscription}/revoke"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            revoked.status, 200,
+            "case {:?}: revoking the subscription: expected 200, got {} {:?}",
+            case.label, revoked.status, revoked.body
+        );
+        assert_eq!(
+            forms_at(&revoked.body, "/subscribedListing/item/assetListing/forms"),
+            Some(service_form_document(
+                &case.expect_name,
+                &case.expect_description
+            )),
+            "case {:?}: the revoke reports the service's own form alone, got {:?}",
+            case.label,
+            revoked.body
         );
     }
 }

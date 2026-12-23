@@ -346,11 +346,20 @@ async fn a_revision_of_a_settled_ask_conflicts_with_the_status_it_carries() {
             refused.status,
             refused.body
         );
+        // The sentence AWS words this conflict with: fixed text around ONE variable part, the
+        // status the stored ask carries, naming the modelled shape the revision addresses.
+        let expected_message =
+            format!("Unable to update SubscriptionRequest with status {settled_status}.");
         assert_eq!(
             member(&refused.body, "message"),
-            cannot_update_message(settled_status),
+            expected_message,
             "case {label:?}: the refusal names the status the stored ask carries, got {:?}",
             refused.body
+        );
+        assert_eq!(
+            cannot_update_message(settled_status),
+            expected_message,
+            "case {label:?}: and the service states that one sentence in one place"
         );
 
         // The refusal wrote nothing: the ask reads back exactly as the decision left it.
