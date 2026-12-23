@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The ACTIVE sessions one user holds, as a session listing reports them.
+//!
+//! A session is what a SIGN-IN established rather than a record some call writes
+//! beside the tokens: every token of one sign-in carries that sign-in's own
+//! lineage ([`TokenRecord::origin`], the `origin_jti` claim) and every refresh of
+//! it mints into the same lineage, so a lineage IS one token session and the
+//! stored tokens are what say whether it is still active — "only active sessions
+//! are returned; revoked and expired sessions aren't included"
+//! (`AdminListUserSessions` in this service's model). A pool's hosted sign-in
+//! pages establish a browser session of their own ([`HostedSession`]), which is
+//! the SSO session reported beside the token ones, since a listing returns "both
+//! token sessions and SSO sessions" (the same sentence).
+//!
+//! Both session listings of this API read the sessions from here, so neither can
+//! report a session, or an attribute of one, that the other does not.
+
+use super::*;
+
+/// `SessionTypeType`'s value for the session of the TOKENS one sign-in issued:
+/// one of the modelled [`crate::ops::types::SESSION_TYPE_TYPE_VALUES`].
+pub const TOKEN_SESSION_TYPE: &str = "TOKEN";
+
+/// `SessionTypeType`'s value for the browser session a hosted sign-in
+/// established, the other modelled value.
+pub const SSO_SESSION_TYPE: &str = "SSO";
+
+/// The prefix a TOKEN session's id carries: `SessionIdType`'s pattern is
+/// `^(tkn|sso)[a-z0-9]{25}$` (this service's model), so the kind of session an id
+/// names is readable from its first three characters.
+const TOKEN_SESSION_ID_PREFIX: &str = "tkn";
+
+/// The prefix an SSO session's id carries, the other alternative of that pattern.
+const SSO_SESSION_ID_PREFIX: &str = "sso";
+
+/// How many characters follow that prefix, from the same pattern.
+const SESSION_ID_BODY_LENGTH: usize = 25;
+
+/// The most sessions one page of a session listing serves: "Amazon Cognito
+/// returns all of a user's sessions in a single page of up to 125 sessions"
+/// (`AdminListUserSessions` in this service's model), which is also
+/// `SessionsListType`'s modelled maximum length.
+pub const MAX_SESSIONS_PER_PAGE: usize = 125;
+
+/// The message a session listing is refused with on a pool that does not track
+/// its users' sessions.
+///
+/// Server-side session tracking is what a pool holds these sessions under
+/// ("Set this value to ENABLED to turn on server-side session tracking",
+/// `SetUserPoolSessionConfiguration.UserSessionTracking`), so a pool with it off
+/// serves no listing of them at all and reports the configuration that is
+/// missing rather than an empty list. The sentence names neither the pool nor
+/// the caller.
+pub const SESSION_TRACKING_NOT_ENABLED_MESSAGE: &str =
+    "Session Tracking is not enabled for this pool";
+
+/// One active session of a user, as the stored state leaves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSession {
+    /// The id this session is reported under ([`session_id`]).
+    pub session_id: String,
+    /// Which kind of session it is ([`TOKEN_SESSION_TYPE`],
+    /// [`SSO_SESSION_TYPE`]).
+    pub session_type: String,
+    /// The app client the session's tokens were issued for, and `None` for a
+    /// session no app client established — the browser session of a pool's
+    /// hosted pages, which is the pool's rather than one client's.
+    pub client_id: Option<String>,
+    /// When the sign-in that established the session happened.
+    pub created_at: SystemTime,
+    /// The last instant this service did something on the session: the most
+    /// recent token minted into its lineage, so a refresh moves it.
+    pub last_active_at: SystemTime,
+}
+
+impl UserSession {
+    /// The key this session takes in a listing's stable ascending order.
+    ///
+    /// Sessions are ordered by the instant they were established, oldest first,
+    /// with the session id breaking a tie: two sign-ins at the same instant
+    /// still take a total order a page token can index into. The instant is
+    /// rendered as fixed-width nanoseconds since the epoch, so the keys compare
+    /// in that order as strings.
+    #[must_use]
+    pub fn listing_key(&self) -> String {
+        let created_at = self
+            .created_at
+            .duration_since(UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or_default();
+        format!("{created_at:020}{SESSION_LISTING_KEY_SEPARATOR}{}", self.session_id)
+    }
+
+    /// This session as the modelled element a listing carries, told whether the
+    /// calling access token belongs to it.
+    ///
+    /// The members this service holds nothing behind carry NOTHING rather than a
+    /// value nothing observed: a session records no device, no address and no
+    /// place a call reached it from, and no link from a token session back to the
+    /// SSO session that created it, so `DeviceType`, `LastIPAddress`,
+    /// `LastLocation` and `OriginSessionId` are absent.
+    #[must_use]
+    pub fn to_description(&self, is_current_session: bool) -> SessionDescriptionType {
+        SessionDescriptionType {
+            session_id: Some(self.session_id.clone()),
+            session_type: Some(self.session_type.clone()),
+            client_id: self.client_id.clone(),
+            create_date: Some(to_date_time(self.created_at)),
+            last_active_date: Some(to_date_time(self.last_active_at)),
+            device_type: None,
+            last_ip_address: None,
+            last_location: None,
+            origin_session_id: None,
+            // "The IsCurrentSession field identifies the session that the
+            // calling access token belongs to" (`ListUserSessions` in this
+            // service's model), so every element states it — `false` for the
+            // sessions it does not belong to.
+            is_current_session: Some(is_current_session),
+        }
+    }
+}
+
+/// What separates the two parts of a [`UserSession::listing_key`]: the unit
+/// separator, a character no session id carries, so the key splits nowhere else.
+const SESSION_LISTING_KEY_SEPARATOR: char = '\u{1f}';
+
+impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
+    /// Every ACTIVE session the stored user `user` of the pool `pool` holds as of
+    /// `now`, in the listing's stable ascending order.
+    ///
+    /// The TOKEN sessions are the sign-in lineages of the tokens this service
+    /// issued to that user and still holds: a lineage with no token left — every
+    /// one of them revoked by a sign-out or a revocation, or taken by the clock —
+    /// is no longer an active session, and one whose refresh token is still live
+    /// is, whether or not the access token of its latest refresh has expired. They
+    /// are reported "across every app client in the user pool"
+    /// (`ListUserSessions` in this service's model), so the app client a lineage
+    /// belongs to narrows nothing. The SSO sessions are the unexpired browser
+    /// sessions that user's hosted sign-ins established.
+    ///
+    /// The user is identified by its immutable id, so a token issued to a user
+    /// that was deleted and created again under the same name belongs to the
+    /// earlier user's sessions and not to this one's.
+    ///
+    /// A PURE read: nothing is swept, revoked or expired here, so asking changes
+    /// nothing a later caller sees.
+    #[must_use]
+    pub fn user_sessions(&self, pool: &UserPool, user: &User, now: SystemTime) -> Vec<UserSession> {
+        // One entry per sign-in lineage, folded from every token of it this
+        // service still holds: the earliest token of the lineage dates the
+        // sign-in and the latest dates the last activity on it.
+        let mut token_sessions: BTreeMap<String, UserSession> = BTreeMap::new();
+        for record in self.issued_tokens.values() {
+            let of_this_user = record.user_pool_id == pool.id
+                && record.sub == user.sub
+                && record.kind != TokenKind::ClientCredentials;
+            if !of_this_user || record.revoked || record.expires_at <= now {
+                continue;
+            }
+            let session = token_sessions
+                .entry(record.origin.clone())
+                .or_insert_with(|| UserSession {
+                    session_id: session_id(TOKEN_SESSION_ID_PREFIX, &record.origin),
+                    session_type: TOKEN_SESSION_TYPE.to_string(),
+                    client_id: Some(record.client_id.clone()),
+                    created_at: record.issued_at,
+                    last_active_at: record.issued_at,
+                });
+            session.created_at = session.created_at.min(record.issued_at);
+            session.last_active_at = session.last_active_at.max(record.issued_at);
+        }
+
+        let mut sessions: Vec<UserSession> = token_sessions.into_values().collect();
+
+        // The browser sessions the pool's hosted pages established for this same
+        // user, each identified by the stored user its own name resolves to.
+        for (id, hosted) in &self.hosted_sessions {
+            let of_this_user = hosted.user_pool_id == pool.id
+                && pool
+                    .user(&hosted.username)
+                    .is_some_and(|stored| stored.sub == user.sub);
+            if !of_this_user || hosted.expires_at <= now {
+                continue;
+            }
+            sessions.push(UserSession {
+                session_id: session_id(SSO_SESSION_ID_PREFIX, id),
+                session_type: SSO_SESSION_TYPE.to_string(),
+                client_id: None,
+                created_at: hosted.started_at,
+                last_active_at: hosted.started_at,
+            });
+        }
+
+        sessions.sort_by_key(UserSession::listing_key);
+        sessions
+    }
+
+    /// The id of the session the access token `access_token` belongs to, or
+    /// `None` when this service issued no such token.
+    ///
+    /// "The IsCurrentSession field identifies the session that the calling access
+    /// token belongs to" (`ListUserSessions` in this service's model): a token
+    /// belongs to the sign-in lineage its record names, so the session it belongs
+    /// to is that lineage's.
+    #[must_use]
+    pub fn session_id_of_token(&self, access_token: &str) -> Option<String> {
+        self.token(access_token)
+            .map(|record| session_id(TOKEN_SESSION_ID_PREFIX, &record.origin))
+    }
+}
+
+/// The id the session stored under `key` is reported under: `prefix` followed by
+/// [`SESSION_ID_BODY_LENGTH`] lowercase alphanumeric characters derived from
+/// `key`.
+///
+/// `SessionIdType` fixes the FORM of the value (`^(tkn|sso)[a-z0-9]{25}$`) and
+/// the value identifies one session, so it is derived from what this service
+/// already holds that session under — the sign-in lineage of a token session, the
+/// opaque id of a browser session — rather than drawn fresh: a listing read twice
+/// reports one session under one id, two sessions take different ids, and nothing
+/// of the key can be read back out of the digest the id is spelled from.
+fn session_id(prefix: &str, key: &str) -> String {
+    use ::sha2::Digest as _;
+
+    let digest = ::sha2::Sha256::digest(key.as_bytes());
+    let leading: [u8; 16] = digest
+        .get(..16)
+        .and_then(|leading| leading.try_into().ok())
+        .unwrap_or_default();
+    // The digest read as one number, spelled in the 36 characters the pattern's
+    // body allows, which is what makes the body lowercase alphanumeric.
+    let alphabet = LOWERCASE_ALPHANUMERIC_ALPHABET;
+    let base = alphabet.len() as u128;
+    let mut remaining = u128::from_be_bytes(leading);
+    let mut body = String::with_capacity(SESSION_ID_BODY_LENGTH);
+    for _ in 0..SESSION_ID_BODY_LENGTH {
+        let index = usize::try_from(remaining % base).unwrap_or_default();
+        body.push(char::from(alphabet[index.min(alphabet.len() - 1)]));
+        remaining /= base;
+    }
+    format!("{prefix}{body}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a session id is the kind's prefix followed by 25 lowercase
+    /// alphanumeric characters, the same on every derivation from one stored key
+    /// and different for different keys.
+    ///
+    /// The rows span what the rule generalises over: the two kinds of session,
+    /// keys of the two forms this service stores sessions under (a hyphenated
+    /// sign-in lineage and an opaque browser-session id), a key that differs from
+    /// another in one character, and an empty key.
+    #[test]
+    fn a_session_id_takes_the_modelled_form_for_every_stored_key() {
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a sign-in lineage",
+                TOKEN_SESSION_ID_PREFIX,
+                "6ff1a0c2-4d6c-4f52-9a9a-0f1b3c5d7e90",
+            ),
+            (
+                "another sign-in lineage differing in one character",
+                TOKEN_SESSION_ID_PREFIX,
+                "6ff1a0c2-4d6c-4f52-9a9a-0f1b3c5d7e91",
+            ),
+            (
+                "an opaque browser-session id",
+                SSO_SESSION_ID_PREFIX,
+                "VGhlIGJyb3dzZXIgc2Vzc2lvbg",
+            ),
+            ("an empty key", SSO_SESSION_ID_PREFIX, ""),
+        ];
+        let mut minted: Vec<String> = Vec::new();
+        for (case, prefix, key) in rows {
+            let id = session_id(prefix, key);
+            let body = id.strip_prefix(prefix).unwrap_or_default();
+            assert_eq!(
+                body.len(),
+                SESSION_ID_BODY_LENGTH,
+                "case {case:?}: expected {SESSION_ID_BODY_LENGTH} characters after {prefix:?}, got {id:?}"
+            );
+            assert!(
+                body.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+                "case {case:?}: expected lowercase alphanumerics after {prefix:?}, got {id:?}"
+            );
+            let again = session_id(prefix, key);
+            assert_eq!(
+                again, id,
+                "case {case:?}: expected the id of one key to be stable, got {again:?} after {id:?}"
+            );
+            assert!(
+                !minted.contains(&id),
+                "case {case:?}: expected an id no other key took, got {id:?} among {minted:?}"
+            );
+            minted.push(id);
+        }
+    }
+}

@@ -24,6 +24,12 @@ use super::*;
 /// nothing has configured reports ([`DEFAULT_USER_SESSION_TRACKING`]).
 pub const USER_SESSION_TRACKING_DISABLED: &str = "DISABLED";
 
+/// The same type's value for a pool that DOES track them server-side, the other
+/// modelled [`crate::ops::types::USER_SESSION_TRACKING_TYPE_VALUES`] entry and
+/// the one a pool has to hold for the session listings to serve a caller at all
+/// ([`UserPool::tracks_user_sessions`]).
+pub const USER_SESSION_TRACKING_ENABLED: &str = "ENABLED";
+
 /// The `UserSessionTracking` a pool no `SetUserPoolSessionConfiguration` has
 /// reached reports: that operation "returns the default values:
 /// UserSessionTracking as DISABLED and a MaxPerUser value of 20"
@@ -106,5 +112,19 @@ impl UserPool {
     /// configuration is written at once and nothing of an earlier one survives.
     pub fn set_session_configuration(&mut self, configuration: PoolSessionConfiguration) {
         self.session_configuration = Some(configuration);
+    }
+
+    /// Whether this pool TRACKS its users' sessions server-side: "Set this value
+    /// to ENABLED to turn on server-side session tracking, or DISABLED to turn it
+    /// off" (`SetUserPoolSessionConfiguration.UserSessionTracking` in this
+    /// service's model).
+    ///
+    /// The sessions of a pool's users are what that tracking holds, so it is what
+    /// decides whether a session listing of this pool serves a caller at all
+    /// ([`SESSION_TRACKING_NOT_ENABLED_MESSAGE`]); a pool nothing has configured
+    /// tracks none ([`DEFAULT_USER_SESSION_TRACKING`]).
+    #[must_use]
+    pub fn tracks_user_sessions(&self) -> bool {
+        self.session_configuration().user_session_tracking == USER_SESSION_TRACKING_ENABLED
     }
 }

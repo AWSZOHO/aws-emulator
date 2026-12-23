@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListUserSessions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListUserSessions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! The signed-in user's own ACTIVE sessions: the `AccessToken` the sign-in issued is what
+//! names the user, resolved through
+//! [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::signed_in_user`],
+//! and the sessions are the ones the STORED state leaves that user
+//! ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::user_sessions`]):
+//! the sign-in lineages of the tokens this service still holds for it, "across every app
+//! client in the user pool", beside the browser sessions its hosted sign-ins established,
+//! so the response carries "both token sessions and SSO sessions". The session the calling
+//! token belongs to is the one that reports `IsCurrentSession`.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListUserSessions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Those sessions are what SERVER-SIDE session tracking holds, so a pool that does not
+//! track them serves no listing at all and is refused with the `OperationNotEnabledException`
+//! that reports the configuration which is missing
+//! ([`crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE`]) rather than answered with an
+//! empty list.
+//!
+//! A pure read: nothing is written, so a later caller sees what this one saw.
 //!
 //! ## Shape of an operation
 //!
@@ -174,20 +182,147 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListUserSessions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListUserSessionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListUserSessions"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+        // An access token's lifetime, and a session's, are read against the clock, so an
+        // expired one is left out whether or not anything has swept it.
+        let now = ::std::time::SystemTime::now();
+
+        let guard = state.lock();
+        let (pool, user) = guard
+            .signed_in_user(&input.access_token, now)
+            .map_err(token_rejected)?;
+
+        // Server-side session tracking is what the pool holds these sessions under, so a
+        // pool with it off has no listing to serve — whatever tokens its users hold.
+        if !pool.tracks_user_sessions() {
+            return Err(session_tracking_not_enabled());
+        }
+
+        // The STORED sessions of this user, keyed by what orders them: the stable
+        // ascending order the page token indexes into.
+        let ordered: ::std::collections::BTreeMap<String, crate::state::UserSession> = guard
+            .user_sessions(pool, user, now)
+            .into_iter()
+            .map(|session| (session.listing_key(), session))
+            .collect();
+        let keys: Vec<String> = ordered.keys().cloned().collect();
+
+        // The listing a page token belongs to: this operation, over this user's sessions
+        // in this pool. The user's `sub` identifies the user however the access token
+        // named them, so a token names no page of another user's listing.
+        let scope = format!("{}|{}|{}", Self::NAME, pool.id, user.sub);
+        let page = crate::state::page_of_up_to(
+            &scope,
+            &keys,
+            crate::state::MAX_SESSIONS_PER_PAGE,
+            input.next_token.as_deref(),
+        )
+        .ok_or_else(invalid_next_token)?;
+
+        // Which session the CALLING token belongs to, so exactly that element reports
+        // itself as the current one.
+        let current = guard.session_id_of_token(&input.access_token);
+
+        let served: Vec<SessionDescriptionType> = page
+            .keys
+            .iter()
+            .filter_map(|key| ordered.get(key))
+            .map(|session| {
+                session.to_description(current.as_deref() == Some(session.session_id.as_str()))
+            })
+            .collect();
+
+        // Rendered from the STORED sessions: this read changes nothing. `Sessions` is
+        // PRESENT and empty for a tracked user holding none, which is what a paginating
+        // client reads.
+        Ok(ListUserSessionsOutput {
+            sessions: Some(served),
+            next_token: page.next_token,
+        })
     }
+}
+
+/// This operation's answer to an `AccessToken` that names no signed-in user.
+///
+/// The rejection the shared token resolution hands back decides which modelled error THIS
+/// operation raises, and carries the sentence it is worded with
+/// ([`crate::state::TokenRejection`], which states both once so that no two operations
+/// report the same state differently): a pool or an app client the token names and this
+/// service no longer holds is the resource that cannot be found, a name no user of the
+/// pool holds is the user that cannot be found, a registration waiting on its confirmation
+/// and a user owing a new password are the errors the model declares for those states, and
+/// every remaining rejection is of the token itself — `NotAuthorizedException`, which "is
+/// thrown when a user isn't authorized" (this service's model).
+fn token_rejected(rejection: crate::state::TokenRejection) -> ListUserSessionsError {
+    let message = rejection.message();
+    match rejection {
+        // The caller named neither the pool nor the app client — the token did — so these
+        // refusals name the one that is gone, which is the only way a client can tell a
+        // deleted pool from a deleted app client.
+        crate::state::TokenRejection::PoolGone(_)
+        | crate::state::TokenRejection::ClientGone(_) => {
+            ListUserSessionsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TokenRejection::UserGone => {
+            ListUserSessionsErrorModeled::UserNotFoundException(UserNotFoundException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TokenRejection::UserNotConfirmed => {
+            ListUserSessionsErrorModeled::UserNotConfirmedException(UserNotConfirmedException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TokenRejection::PasswordResetRequired => {
+            ListUserSessionsErrorModeled::PasswordResetRequiredException(
+                PasswordResetRequiredException {
+                    message: Some(message),
+                },
+            )
+            .into()
+        }
+        _ => ListUserSessionsErrorModeled::NotAuthorizedException(NotAuthorizedException {
+            message: Some(message),
+        })
+        .into(),
+    }
+}
+
+/// This operation's `OperationNotEnabledException` for a pool that does not track its
+/// users' sessions, carrying the sentence that refusal is worded with
+/// ([`crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE`]).
+fn session_tracking_not_enabled() -> ListUserSessionsError {
+    ListUserSessionsErrorModeled::OperationNotEnabledException(OperationNotEnabledException {
+        message: Some(crate::state::SESSION_TRACKING_NOT_ENABLED_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a `NextToken` that names no page of
+/// this listing ([`crate::state::PAGINATION_TOKEN_INVALID_MESSAGE`]).
+fn invalid_next_token() -> ListUserSessionsError {
+    ListUserSessionsErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(crate::state::PAGINATION_TOKEN_INVALID_MESSAGE.to_string()),
+        // `reasonCode` is AWS's own classification of the bad parameter and this service's
+        // model documents no value for it, so nothing is invented here.
+        reason_code: None,
+    })
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> ListUserSessionsError {
+    ListUserSessionsErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
 }

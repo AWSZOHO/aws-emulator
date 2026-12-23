@@ -109,6 +109,10 @@ mod sessions;
 /// The pool-wide session configuration a user pool holds: whether it tracks its
 /// users' token sessions, and how many of them one user may hold at once.
 mod session_tracking;
+/// The ACTIVE sessions one user holds, as a session listing reports them: the
+/// sign-in lineages of the tokens this service still holds for that user, and the
+/// browser sessions its hosted sign-ins established.
+mod user_sessions;
 /// Answering the `NEW_PASSWORD_REQUIRED` challenge: the password a user chooses
 /// for it and the attributes it asked for, checked and stored in one place for
 /// both of the operations that carry such a response.
@@ -234,6 +238,7 @@ pub use pool_email_configuration::*;
 pub use ses_sender_gate::*;
 pub use sessions::*;
 pub use session_tracking::*;
+pub use user_sessions::*;
 pub use software_tokens::*;
 pub use token_exchange::*;
 pub use token_validity::*;
@@ -268,7 +273,8 @@ use crate::ops::types::{
     RefreshTokenRotationType,
     ResourceServerScopeType, ResourceServerType, RiskConfigurationType,
     RiskExceptionConfigurationType, RoutingType,
-    SchemaAttributeType, SignInPolicyType, SmsConfigurationType, SmsMfaConfigType,
+    SchemaAttributeType, SessionDescriptionType,
+    SignInPolicyType, SmsConfigurationType, SmsMfaConfigType,
     SoftwareTokenMfaConfigType, StringAttributeConstraintsType,
     TermsDescriptionType, TermsType, TokenValidityUnitsType, UserAttributeUpdateSettingsType,
     UserImportJobType,
@@ -4820,6 +4826,19 @@ pub fn page_of(
     limit: Option<i32>,
     next_token: Option<&str>,
 ) -> Option<Page> {
+    page_of_up_to(scope, keys, page_size(limit), next_token)
+}
+
+/// The same page for a listing whose page size its own MODEL fixes rather than a
+/// request's `Limit` member: at most `size` keys, resumed from `next_token` the
+/// way [`page_of`] resumes one.
+#[must_use]
+pub fn page_of_up_to(
+    scope: &str,
+    keys: &[String],
+    size: usize,
+    next_token: Option<&str>,
+) -> Option<Page> {
     let start = match next_token {
         None => 0,
         Some(token) => {
@@ -4827,7 +4846,7 @@ pub fn page_of(
             keys.partition_point(|key| key <= &after)
         }
     };
-    Some(page_from(scope, keys, limit, start))
+    Some(page_from(scope, keys, size, start))
 }
 
 /// The FIRST page of `keys` for `limit` in `scope`'s listing: the page a request
@@ -4838,13 +4857,13 @@ pub fn page_of(
 /// listing whose whole set is one page, which mints no token to resume from.
 #[must_use]
 pub fn first_page_of(scope: &str, keys: &[String], limit: Option<i32>) -> Page {
-    page_from(scope, keys, limit, 0)
+    page_from(scope, keys, page_size(limit), 0)
 }
 
-/// The page of `keys` for `limit` that begins at `start`, with the token the
-/// page after it resumes at.
-fn page_from(scope: &str, keys: &[String], limit: Option<i32>, start: usize) -> Page {
-    let end = start.saturating_add(page_size(limit)).min(keys.len());
+/// The page of `keys` holding at most `size` of them that begins at `start`,
+/// with the token the page after it resumes at.
+fn page_from(scope: &str, keys: &[String], size: usize, start: usize) -> Page {
+    let end = start.saturating_add(size).min(keys.len());
     let served = keys.get(start..end).unwrap_or_default().to_vec();
     let next_token = match served.last() {
         Some(last) if end < keys.len() => Some(encode_page_token(scope, last)),
