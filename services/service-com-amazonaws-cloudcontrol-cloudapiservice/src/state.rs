@@ -426,7 +426,9 @@ pub struct RequestRecord {
 
 impl RequestRecord {
     /// A request that has just been accepted: `IN_PROGRESS`, owing `effect` one
-    /// [`RESOURCE_OPERATION_SPAN`] from `now`.
+    /// [`RESOURCE_OPERATION_SPAN`] from `now` — or, where the work is a call on the OWNING
+    /// service's own API, from `now` itself, because the call that ACCEPTS the request is
+    /// what makes it ([`owning_api::settle`]).
     pub fn accepted(
         request_token: String,
         type_name: String,
@@ -436,7 +438,20 @@ impl RequestRecord {
         effect: ResourceEffect,
         role_arn: Option<String>,
     ) -> Self {
-        let due = now + RESOURCE_OPERATION_SPAN;
+        // "When to next request the status of this resource operation request": one span
+        // out, whichever kind of work the request owes — that is how long the operation
+        // this service answered for takes to report somewhere.
+        let retry_after = now + RESOURCE_OPERATION_SPAN;
+        // Work this store applies ITSELF falls due one span later, and that span IS the
+        // operation. Work owed to an owning service's own API is owed from the instant the
+        // request is accepted instead: that service's own create, update or delete is what
+        // acts on the resource and that service's own lifecycle is the span the resource
+        // takes, so the resource is there — and that service's OWN reads report it, while
+        // this request is still `IN_PROGRESS` — from the moment the accepting call answers.
+        let due = match owning_api::backs(&type_name) {
+            true => now,
+            false => retry_after,
+        };
         Self {
             request_token,
             type_name,
@@ -451,7 +466,7 @@ impl RequestRecord {
             resource_model: None,
             status_message: None,
             error_code: None,
-            retry_after: Some(due),
+            retry_after: Some(retry_after),
             // Filled by the Hooks operation of the call that accepted the request
             // ([`Self::with_hooks`]); a request whose registry held no Hook for it carries
             // the token of the Hooks operation that found none, and no invocation.
