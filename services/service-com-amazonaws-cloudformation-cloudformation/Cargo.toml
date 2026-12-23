@@ -123,6 +123,12 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Amazon CodeGuru Profiler, which OWNS the `AWS::CodeGuruProfiler::ProfilingGroup` a stack really
+# creates there (`state::provisioner::codeguruprofiler_profiling_groups`). It is mounted by ONE
+# suite's own router (`codeguruprofiler_profiling_group_provisioning`), which reads the profiling
+# group and its tags back through that service's own wire — deliberately NOT by the shared
+# harness, which no other suite needs it in.
+service-com-amazonaws-codeguruprofiler-codeguruprofiler = { workspace = true }
 # The Amazon Web Services Agent Registry CONTROL plane, which OWNS the
 # `AWS::AgentRegistry::Registry` and `AWS::AgentRegistry::RegistryRecord` a stack really creates
 # there (`state::provisioner::agent_registry_resources`). It is mounted by ONE suite's own router

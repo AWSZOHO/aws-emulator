@@ -1568,6 +1568,11 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 describe_detective_graph(ctx, region, physical_resource_id).await
             }
+            // Amazon CodeGuru Profiler's own read of ONE profiling group, by the name that is
+            // this resource's physical id.
+            Self::CodeGuruProfilerProfilingGroup => {
+                describe_codeguruprofiler_profiling_group(ctx, region, physical_resource_id).await
+            }
             // Security Hub's own read of each V2 resource, by the ARN that service answered
             // for it.
             Self::SecurityHubV2(resource_kind) => {

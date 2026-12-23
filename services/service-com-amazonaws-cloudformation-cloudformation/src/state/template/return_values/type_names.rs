@@ -2002,6 +2002,36 @@ pub(super) const DETECTIVE_GRAPH_PATH: &str = "graph";
 /// the width that pattern's `[abcdef\d]{32}` fixes, so a stand-in is exactly that many.
 pub(super) const DETECTIVE_GRAPH_ID_DIGITS: usize = 32;
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an AMAZON CODEGURU PROFILER PROFILING
+/// GROUP: the group that service's own `CreateProfilingGroup` makes under the name the
+/// declaration states, which the profiling agents of one application report their profiles into.
+///
+/// "Ref returns the profiling group name" — the type's primary identifier, which is the
+/// `profilingGroupName` every later call of that service on a group binds as its URI label — and
+/// `Fn::GetAtt` reads [`CODEGURUPROFILER_PROFILING_GROUP_ATTRIBUTES`], whose one entry is the ARN
+/// that service identifies the group by. The identity is therefore the name the declaration
+/// states rather than anything that service mints, which is why [`identity_is_service_assigned`]
+/// does not name this type.
+pub const CODEGURUPROFILER_PROFILING_GROUP: &str = "AWS::CodeGuruProfiler::ProfilingGroup";
+
+/// Every `Fn::GetAtt` attribute a [`CODEGURUPROFILER_PROFILING_GROUP`] publishes: the ARN of the
+/// profiling group, the one value its own "Return values" section names beside the `Ref` that
+/// carries the group's name.
+pub(super) const CODEGURUPROFILER_PROFILING_GROUP_ATTRIBUTES: &[&str] =
+    &[CODEGURUPROFILER_PROFILING_GROUP_ARN_ATTRIBUTE];
+
+/// The name that one attribute is published under, which is also the attribute the arm that
+/// provisions the group reports Amazon CodeGuru Profiler's own answer over
+/// ([`crate::state::provisioner::Provisioner::CodeGuruProfilerProfilingGroup`]).
+pub const CODEGURUPROFILER_PROFILING_GROUP_ARN_ATTRIBUTE: &str = "Arn";
+
+/// Amazon CodeGuru Profiler's ARN namespace, which is the namespace a profiling group's ARN
+/// carries (that model's own `awsService.arnNamespace`, which is also its `sigv4Name`), and the
+/// resource path such an ARN carries before the group's own name — the form that service's own
+/// `ProfilingGroupArn` is minted in.
+pub(super) const CODEGURUPROFILER_ARN_NAMESPACE: &str = "codeguru-profiler";
+pub(super) const CODEGURUPROFILER_PROFILING_GROUP_PATH: &str = "profilingGroup";
+
 /// Amazon AppIntegrations' ARN namespace, which is the namespace a data integration's ARN
 /// carries (that model's own `awsService.arnNamespace`, which is also its `sigv4Name`), and the
 /// resource path such an ARN carries before the id that service minted.

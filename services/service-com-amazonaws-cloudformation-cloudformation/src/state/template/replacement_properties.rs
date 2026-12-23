@@ -1153,6 +1153,26 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `CreateGraphSnapshot`, and that service publishes no call that changes a snapshot at
         // all, so a declaration naming another graph asks for a different snapshot.
         NEPTUNE_GRAPH_GRAPH_SNAPSHOT => &["GraphIdentifier"],
+        // An Amazon CodeGuru Profiler PROFILING GROUP keeps the compute platform it was made
+        // for: `computePlatform` is a member of `CreateProfilingGroup` and of no member of
+        // `UpdateProfilingGroup` (which takes the agent orchestration alone), so a declaration
+        // restating it asks for a group this stack can only make by creating it.
+        //
+        // Its `AgentPermissions`, its `AnomalyDetectionNotificationConfiguration` and its `Tags`
+        // are here for the reason a Network Security Manager entity's tags are rather than as an
+        // exception: that service does change each of them on a group that exists — through its
+        // own `PutPermission`, `AddNotificationChannels`/`RemoveNotificationChannel` and
+        // `TagResource`/`UntagResource` — but no arm of [`crate::state::provisioner`] calls them
+        // on a CHANGE yet, so a changed value is applied by replacing the group, whose create
+        // and its following calls carry all three, rather than reported as applied by nothing.
+        // An in-place arm retires these entries. (Its `ProfilingGroupName` is in this position
+        // through [`name_is_create_only`]: no call of that service renames a group.)
+        CODEGURUPROFILER_PROFILING_GROUP => &[
+            crate::state::provisioner::codeguruprofiler_profiling_groups::COMPUTE_PLATFORM_PROPERTY,
+            "AgentPermissions",
+            "AnomalyDetectionNotificationConfiguration",
+            "Tags",
+        ],
         // An Amazon Redshift Serverless NAMESPACE keeps the first database it was made with and
         // the IAM Identity Center application it was registered against: `dbName` and
         // `redshiftIdcApplicationArn` are members of `CreateNamespace` and of no member of

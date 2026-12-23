@@ -182,6 +182,7 @@ use super::template::{
     CLOUDFRONT_REALTIME_LOG_CONFIG, CLOUDFRONT_TRUST_STORE, CLOUDFRONT_VPC_ORIGIN,
     CLOUDHSM_CLUSTER,
     CUSTOMER_PROFILES_DOMAIN, DETECTIVE_GRAPH,
+    CODEGURUPROFILER_PROFILING_GROUP,
     CHATBOT_CUSTOM_ACTION,
     DIRECT_CONNECT_GATEWAY, DIRECT_CONNECT_RESILIENCY_GROUP,
     DIRECTORY_SERVICE_MICROSOFT_AD, DIRECTORY_SERVICE_SIMPLE_AD,
@@ -758,6 +759,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::CodeDeploy::Application",
     "AWS::CodeDeploy::DeploymentConfig",
     "AWS::CodeDeploy::DeploymentGroup",
+    // Amazon CodeGuru Profiler. The PROFILING GROUP the profiling agents of one application
+    // report into is created in the owning service
+    // (`super::provisioner::codeguruprofiler_profiling_groups`): that service's own
+    // `CreateProfilingGroup` makes it under the name the declaration states and
+    // `DeleteProfilingGroup` removes it.
+    CODEGURUPROFILER_PROFILING_GROUP,
     // AWS CodePipeline
     "AWS::CodePipeline::CustomActionType",
     "AWS::CodePipeline::Pipeline",

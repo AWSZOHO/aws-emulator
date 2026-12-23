@@ -1603,6 +1603,11 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 delete_detective_graph(ctx, region, physical_resource_id).await
             }
+            // A profiling group is addressed by the name it was created under, which is this
+            // resource's physical id.
+            Self::CodeGuruProfilerProfilingGroup => {
+                delete_codeguruprofiler_profiling_group(ctx, region, physical_resource_id).await
+            }
             // Each Security Hub V2 resource is addressed by the ARN that service answered for
             // it, which is this resource's physical id — the subscription by its account and
             // Region, which that ARN names and the call is signed for.

@@ -927,6 +927,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // An Amazon Detective behavior graph publishes the one value its own "Return values"
         // section names: the ARN Detective drew for it, which is also what its `Ref` returns.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ATTRIBUTES,
+        // An Amazon CodeGuru Profiler profiling group publishes the one value its own "Return
+        // values" section names: the ARN that service identifies the group by, beside the `Ref`
+        // that carries the group's own name.
+        CODEGURUPROFILER_PROFILING_GROUP => CODEGURUPROFILER_PROFILING_GROUP_ATTRIBUTES,
         // Each Security Hub V2 resource publishes what that service reports for it: the
         // subscription's ARN, the aggregator's ARN beside the Region it aggregates into, and
         // the rule's ARN and identifier beside the two instants of its own clock.

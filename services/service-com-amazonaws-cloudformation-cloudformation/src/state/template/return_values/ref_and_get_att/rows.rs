@@ -22,6 +22,8 @@ mod devops_agent;
 use devops_agent::*;
 /// The AWS HealthImaging row, carried in a file of its own for the same reason.
 mod health_imaging;
+/// The Amazon CodeGuru Profiler row, carried in a file of its own for the same reason.
+mod codeguru_profiler;
 /// The two Amazon Kinesis Data Streams rows, carried in a file of their own for the same reason.
 mod kinesis_streams;
 // That type's own name and the forms its identity is built on, beside the arm that provisions
@@ -4989,6 +4991,9 @@ pub(crate) fn return_values(
                 other, properties, region, name, scope, budget, attributes,
             )
         }
+        // "Ref returns the profiling group name"; its one attribute is the ARN that service
+        // identifies the group by ([`codeguru_profiler`]).
+        CODEGURUPROFILER_PROFILING_GROUP => codeguru_profiler::row(region, name, attributes),
         _ => (name.to_string(), attributes),
     }
 }
