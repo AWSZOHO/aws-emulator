@@ -488,6 +488,19 @@ impl FlowExecution {
         )
     }
 
+    /// `true` while the `StartFlow` call that recorded this run is STILL BEING SERVED.
+    ///
+    /// A run is recorded before its transfer begins and is handed to the clock only once
+    /// that work is done ([`Flow::attach_run_outcome`] is what sets `settles_at`), so an
+    /// `InProgress` run that the clock does not yet owe a terminal status is exactly one
+    /// whose starting request has not answered yet.
+    ///
+    /// That — and not a run that merely has not finished — is what a second `StartFlow` of
+    /// the same flow collides with: the collision is between two CALLS on one flow record.
+    pub fn is_start_in_flight(&self) -> bool {
+        self.execution_status == ExecutionStatus::InProgress && self.settles_at.is_none()
+    }
+
     /// Begin cancelling this run, answering whether it was eligible at all.
     ///
     /// "When you send your request, the status for each run becomes CancelStarted. When
@@ -784,6 +797,17 @@ impl Flow {
     /// finished still reads as running.
     pub fn has_running_execution(&self) -> bool {
         self.executions.iter().any(FlowExecution::is_active)
+    }
+
+    /// `true` while a `StartFlow` of this flow is still being served — see
+    /// [`FlowExecution::is_start_in_flight`].
+    ///
+    /// Distinct from [`Flow::has_running_execution`], which is about a run that has not
+    /// reached a terminal status whether or not anything is still working on it.
+    pub fn has_start_in_flight(&self) -> bool {
+        self.executions
+            .iter()
+            .any(FlowExecution::is_start_in_flight)
     }
 
     /// Begin cancelling the run `execution_id`, answering what this flow did with it: a
