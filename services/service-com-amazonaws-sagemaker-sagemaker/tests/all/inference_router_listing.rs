@@ -24,13 +24,14 @@
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_sagemaker_sagemaker::state::STALE_PAGE_TOKEN;
+
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator, ACCOUNT};
 
 /// The wording this service refuses a pagination token it cannot resolve with — the one
-/// sentence every listing of this service answers for an unusable token
-/// (`crate::state::pagination::STALE_PAGE_TOKEN`, as the other token-refusal suites of this
-/// crate assert it).
-const STALE_TOKEN: &str = "Invalid pagination token because \"{0}\".";
+/// sentence every listing of this service answers for an unusable token, read from the one
+/// place that states it so this suite asserts that wording rather than a sentence of its own.
+const STALE_TOKEN: &str = STALE_PAGE_TOKEN;
 
 /// A destination ARN this account holds no resource for: accepted unchecked, so a listing case
 /// needs no endpoint behind it.
