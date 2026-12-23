@@ -450,9 +450,10 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
                     multiple_values_setting: slot.shape("multipleValuesSetting"),
                     sub_slot_setting,
                     creation_date_time: now,
-                    // The instant the imported definition was written, which it reports as
-                    // its last update the way a created slot does.
-                    last_updated_date_time: now,
+                    // An imported slot is a slot the import CREATED, so it carries no
+                    // last-update instant until an update writes one, the way a created
+                    // slot does.
+                    last_updated_date_time: None,
                 });
             }
             let mut intent_confirmation_setting = intent.shape("intentConfirmationSetting");
