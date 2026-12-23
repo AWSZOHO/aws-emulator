@@ -1271,7 +1271,7 @@ contents — read that shape in the model above when you need its own members.
 ## CreateRegistryRecord
 
 - **Route:** `POST /registries/{registryId}/records -> 202`
-- **Traits:** @idempotent
+- **Traits:** @idempotent, @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required), `name` (string, len 1..255, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$, required), `description` (string, len 1..4096), `descriptorType` (DescriptorType, one of: A2A | AGENT_SKILLS | CUSTOM | MCP, required), `descriptors` (Descriptors), `recordVersion` (string, len 1..255, pattern ^[a-zA-Z0-9.-]+$), `synchronizationType` (SynchronizationType, one of: URL), `synchronizationConfiguration` (SynchronizationConfiguration), `clientToken` (string, len 33..256, pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$, @idempotencyToken)
 - **Output:** `recordArn` (string, len 1..2048, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/[a-zA-Z0-9]{12}$, required), `status` (RegistryRecordStatus, one of: APPROVED | CREATE_FAILED | CREATING | DEPRECATED | DRAFT | PENDING_APPROVAL | REJECTED | UPDATE_FAILED | UPDATING, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1279,7 +1279,7 @@ contents — read that shape in the model above when you need its own members.
 ## GetRegistryRecord
 
 - **Route:** `GET /registries/{registryId}/records/{recordId} -> 200`
-- **Traits:** @readonly
+- **Traits:** @readonly, @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required), `recordId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/)?[a-zA-Z0-9]{12}$, @httpLabel, required)
 - **Output:** `registryArn` (string, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$, required), `recordArn` (string, len 1..2048, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/[a-zA-Z0-9]{12}$, required), `recordId` (string, len 12..12, pattern ^[a-zA-Z0-9]{12}$, required), `name` (string, len 1..255, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$, required), `description` (string, len 1..4096), `descriptorType` (DescriptorType, one of: A2A | AGENT_SKILLS | CUSTOM | MCP, required), `descriptors` (Descriptors, required), `recordVersion` (string, len 1..255, pattern ^[a-zA-Z0-9.-]+$), `status` (RegistryRecordStatus, one of: APPROVED | CREATE_FAILED | CREATING | DEPRECATED | DRAFT | PENDING_APPROVAL | REJECTED | UPDATE_FAILED | UPDATING, required), `createdAt` (timestamp, required), `updatedAt` (timestamp, required), `statusReason` (string), `synchronizationType` (SynchronizationType, one of: URL), `synchronizationConfiguration` (SynchronizationConfiguration)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1287,6 +1287,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateRegistryRecord
 
 - **Route:** `PATCH /registries/{registryId}/records/{recordId} -> 202`
+- **Traits:** @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required), `recordId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/)?[a-zA-Z0-9]{12}$, @httpLabel, required), `name` (string, len 1..255, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$), `description` (UpdatedDescription), `descriptorType` (DescriptorType, one of: A2A | AGENT_SKILLS | CUSTOM | MCP), `descriptors` (UpdatedDescriptors), `recordVersion` (string, len 1..255, pattern ^[a-zA-Z0-9.-]+$), `synchronizationType` (UpdatedSynchronizationType), `synchronizationConfiguration` (UpdatedSynchronizationConfiguration), `triggerSynchronization` (boolean)
 - **Output:** `registryArn` (string, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$, required), `recordArn` (string, len 1..2048, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/[a-zA-Z0-9]{12}$, required), `recordId` (string, len 12..12, pattern ^[a-zA-Z0-9]{12}$, required), `name` (string, len 1..255, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$, required), `description` (string, len 1..4096), `descriptorType` (DescriptorType, one of: A2A | AGENT_SKILLS | CUSTOM | MCP, required), `descriptors` (Descriptors, required), `recordVersion` (string, len 1..255, pattern ^[a-zA-Z0-9.-]+$), `status` (RegistryRecordStatus, one of: APPROVED | CREATE_FAILED | CREATING | DEPRECATED | DRAFT | PENDING_APPROVAL | REJECTED | UPDATE_FAILED | UPDATING, required), `createdAt` (timestamp, required), `updatedAt` (timestamp, required), `statusReason` (string), `synchronizationType` (SynchronizationType, one of: URL), `synchronizationConfiguration` (SynchronizationConfiguration)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1294,7 +1295,7 @@ contents — read that shape in the model above when you need its own members.
 ## DeleteRegistryRecord
 
 - **Route:** `DELETE /registries/{registryId}/records/{recordId} -> 200`
-- **Traits:** @idempotent
+- **Traits:** @idempotent, @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required), `recordId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/)?[a-zA-Z0-9]{12}$, @httpLabel, required)
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1302,7 +1303,7 @@ contents — read that shape in the model above when you need its own members.
 ## ListRegistryRecords
 
 - **Route:** `GET /registries/{registryId}/records -> 200`
-- **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=registryRecords), @readonly
+- **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=registryRecords), @readonly, @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required), `maxResults` (integer, range 1..100, @httpQuery(maxResults)), `nextToken` (string, len 1..2048, pattern ^\S*$, @httpQuery(nextToken)), `name` (string, len 1..255, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$, @httpQuery(name)), `status` (RegistryRecordStatus, one of: APPROVED | CREATE_FAILED | CREATING | DEPRECATED | DRAFT | PENDING_APPROVAL | REJECTED | UPDATE_FAILED | UPDATING, @httpQuery(status)), `descriptorType` (DescriptorType, one of: A2A | AGENT_SKILLS | CUSTOM | MCP, @httpQuery(descriptorType))
 - **Output:** `registryRecords` (list<RegistryRecordSummary>, required), `nextToken` (string, len 1..2048, pattern ^\S*$)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1310,6 +1311,7 @@ contents — read that shape in the model above when you need its own members.
 ## SubmitRegistryRecordForApproval
 
 - **Route:** `POST /registries/{registryId}/records/{recordId}/submit-for-approval -> 202`
+- **Traits:** @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required), `recordId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/)?[a-zA-Z0-9]{12}$, @httpLabel, required)
 - **Output:** `registryArn` (string, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$, required), `recordArn` (string, len 1..2048, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/[a-zA-Z0-9]{12}$, required), `recordId` (string, len 12..12, pattern ^[a-zA-Z0-9]{12}$, required), `status` (RegistryRecordStatus, one of: APPROVED | CREATE_FAILED | CREATING | DEPRECATED | DRAFT | PENDING_APPROVAL | REJECTED | UPDATE_FAILED | UPDATING, required), `updatedAt` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1317,6 +1319,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateRegistryRecordStatus
 
 - **Route:** `PATCH /registries/{registryId}/records/{recordId}/status -> 202`
+- **Traits:** @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required), `recordId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/)?[a-zA-Z0-9]{12}$, @httpLabel, required), `status` (RegistryRecordStatus, one of: APPROVED | CREATE_FAILED | CREATING | DEPRECATED | DRAFT | PENDING_APPROVAL | REJECTED | UPDATE_FAILED | UPDATING, required), `statusReason` (string, required)
 - **Output:** `registryArn` (string, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$, required), `recordArn` (string, len 1..2048, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}/record/[a-zA-Z0-9]{12}$, required), `recordId` (string, len 12..12, pattern ^[a-zA-Z0-9]{12}$, required), `status` (RegistryRecordStatus, one of: APPROVED | CREATE_FAILED | CREATING | DEPRECATED | DRAFT | PENDING_APPROVAL | REJECTED | UPDATE_FAILED | UPDATING, required), `statusReason` (string, required), `updatedAt` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1324,7 +1327,7 @@ contents — read that shape in the model above when you need its own members.
 ## CreateRegistry
 
 - **Route:** `POST /registries -> 202`
-- **Traits:** @idempotent
+- **Traits:** @idempotent, @deprecated
 - **Input:** `name` (string, len 1..64, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$, required), `description` (string, len 1..4096), `authorizerType` (RegistryAuthorizerType, one of: AWS_IAM | CUSTOM_JWT), `authorizerConfiguration` (AuthorizerConfiguration), `clientToken` (string, len 33..256, pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$, @idempotencyToken), `approvalConfiguration` (ApprovalConfiguration)
 - **Output:** `registryArn` (string, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1332,7 +1335,7 @@ contents — read that shape in the model above when you need its own members.
 ## GetRegistry
 
 - **Route:** `GET /registries/{registryId} -> 200`
-- **Traits:** @readonly
+- **Traits:** @readonly, @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required)
 - **Output:** `name` (string, len 1..64, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$, required), `description` (string, len 1..4096), `registryId` (string, len 12..16, pattern ^[a-zA-Z0-9]{12,16}$, required), `registryArn` (string, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$, required), `authorizerType` (RegistryAuthorizerType, one of: AWS_IAM | CUSTOM_JWT), `authorizerConfiguration` (AuthorizerConfiguration), `approvalConfiguration` (ApprovalConfiguration), `status` (RegistryStatus, one of: CREATE_FAILED | CREATING | DELETE_FAILED | DELETING | READY | UPDATE_FAILED | UPDATING, required), `statusReason` (string), `createdAt` (timestamp, required), `updatedAt` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1340,6 +1343,7 @@ contents — read that shape in the model above when you need its own members.
 ## UpdateRegistry
 
 - **Route:** `PATCH /registries/{registryId} -> 202`
+- **Traits:** @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required), `name` (string, len 1..64, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$), `description` (UpdatedDescription), `authorizerConfiguration` (UpdatedAuthorizerConfiguration), `approvalConfiguration` (UpdatedApprovalConfiguration)
 - **Output:** `name` (string, len 1..64, pattern ^[a-zA-Z0-9][a-zA-Z0-9_\-\.\/]*$, required), `description` (string, len 1..4096), `registryId` (string, len 12..16, pattern ^[a-zA-Z0-9]{12,16}$, required), `registryArn` (string, pattern ^arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/[a-zA-Z0-9]{12,16}$, required), `authorizerType` (RegistryAuthorizerType, one of: AWS_IAM | CUSTOM_JWT), `authorizerConfiguration` (AuthorizerConfiguration), `approvalConfiguration` (ApprovalConfiguration), `status` (RegistryStatus, one of: CREATE_FAILED | CREATING | DELETE_FAILED | DELETING | READY | UPDATE_FAILED | UPDATING, required), `statusReason` (string), `createdAt` (timestamp, required), `updatedAt` (timestamp, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1347,7 +1351,7 @@ contents — read that shape in the model above when you need its own members.
 ## DeleteRegistry
 
 - **Route:** `DELETE /registries/{registryId} -> 202`
-- **Traits:** @idempotent
+- **Traits:** @idempotent, @deprecated
 - **Input:** `registryId` (string, len 1..2048, pattern ^(arn:aws(-[^:]+)?:bedrock-agentcore:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$, @httpLabel, required)
 - **Output:** `status` (RegistryStatus, one of: CREATE_FAILED | CREATING | DELETE_FAILED | DELETING | READY | UPDATE_FAILED | UPDATING, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
@@ -1355,7 +1359,7 @@ contents — read that shape in the model above when you need its own members.
 ## ListRegistries
 
 - **Route:** `GET /registries -> 200`
-- **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=registries), @readonly
+- **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=registries), @readonly, @deprecated
 - **Input:** `maxResults` (integer, range 1..100, @httpQuery(maxResults)), `nextToken` (string, len 1..2048, pattern ^\S*$, @httpQuery(nextToken)), `status` (RegistryStatus, one of: CREATE_FAILED | CREATING | DELETE_FAILED | DELETING | READY | UPDATE_FAILED | UPDATING, @httpQuery(status)), `authorizerType` (RegistryAuthorizerType, one of: AWS_IAM | CUSTOM_JWT, @httpQuery(authorizerType))
 - **Output:** `registries` (list<RegistrySummary>, required), `nextToken` (string, len 1..2048, pattern ^\S*$)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
