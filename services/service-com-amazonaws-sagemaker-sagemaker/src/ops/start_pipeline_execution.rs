@@ -639,10 +639,12 @@ fn start_run(
         .filter(|step| selected_steps.is_empty() || selected_steps.contains(&step.name))
         .cloned()
         .collect();
-    // What a SELECTIVE run REUSES from its source: a row for every step of the definition it
-    // did not select that the source run performed, as that run performed it. They are
-    // resolved BEFORE the dispatch, because they are what this run has already performed —
-    // the selected step's own dependencies are satisfied by them.
+    // What a SELECTIVE run REUSES from its source: a row for every UNSELECTED step of the
+    // definition the SELECTION DEPENDS ON that the source run performed — the collaterals
+    // the source supplies. They are resolved BEFORE the dispatch, because they are what this
+    // run has already performed — the selected step's own dependencies are satisfied by them.
+    // An unselected step no selected step depends on supplies nothing and is performed by
+    // nothing here, so this run reports no row for it.
     let reused: Vec<crate::state::PipelineStepRun> = match reused_source
         .as_deref()
         .and_then(|source| store.pipeline_executions.get(source))
@@ -669,10 +671,9 @@ fn start_run(
             &reused,
         ),
     };
-    // The run holds the steps it reused beside the ones it dispatched: a selective run
-    // REPORTS every step of its definition, which is what `SelectiveExecutionResult` names
-    // the source of. A run that selected nothing, and one that named no source to copy from,
-    // reuses none.
+    // The run holds the steps it reused beside the ones it dispatched: those are the steps
+    // this run reports, which is what `SelectiveExecutionResult` names the source of. A run
+    // that selected nothing, and one that named no source to copy from, reuses none.
     let mut steps = reused;
     steps.extend(dispatch.runs);
     store.pipeline_executions.insert(

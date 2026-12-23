@@ -11,8 +11,10 @@
 //! non-specified pipeline steps"
 //! (`smithy_query(query="shape",shape="SelectiveExecutionConfig")`). So this module holds
 //! the two admission rules those sentences state, and the projection of the run they admit:
-//! every step of the definition is reported, the re-run ones from this run's own dispatch
-//! and the others from the source run, tagged with the source they were reused from.
+//! the selected steps this run really performs, and the unselected steps they DEPEND ON
+//! taken from the source run, tagged with the source they were reused from. An unselected
+//! step no selected step depends on supplies no collateral and this run performs nothing
+//! for it, so it is no step of this run at all.
 
 use super::*;
 
@@ -78,6 +80,27 @@ pub fn unselected_step_dependencies(
     selected: &BTreeSet<String>,
 ) -> Vec<String> {
     let dependencies = pipeline_definition_step_dependencies(definition);
+    let unselected = unselected_upstream_steps(&dependencies, selected);
+    // Declaration order, which is the order every other listing of one definition's steps
+    // is in, so the refusal reads in the order the caller wrote the steps.
+    pipeline_definition_step_names(definition)
+        .into_iter()
+        .filter(|name| unselected.contains(name.as_str()))
+        .collect()
+}
+
+/// The UNSELECTED steps a selection depends on, transitively, given the `DependsOn` edges
+/// `dependencies` keys by the waiting step's name — the upstream closure of `selected`.
+///
+/// The one walk of those edges, so the refusal that lists the upstream steps a selection
+/// left out ([`unselected_step_dependencies`]) and the projection that reuses them from a
+/// source run ([`reused_step_runs`]) resolve the same set. A step is in the closure only
+/// because something selected waits for it: a step on the other side of every edge — one no
+/// selected step reaches by following `DependsOn` — is not reached by the walk.
+fn unselected_upstream_steps<'edges>(
+    dependencies: &'edges BTreeMap<String, Vec<String>>,
+    selected: &BTreeSet<String>,
+) -> BTreeSet<&'edges str> {
     let mut unselected: BTreeSet<&str> = BTreeSet::new();
     let mut pending: Vec<&str> = selected.iter().map(String::as_str).collect();
     while let Some(step) = pending.pop() {
@@ -93,34 +116,39 @@ pub fn unselected_step_dependencies(
             }
         }
     }
-    // Declaration order, which is the order every other listing of one definition's steps
-    // is in, so the refusal reads in the order the caller wrote the steps.
-    pipeline_definition_step_names(definition)
-        .into_iter()
-        .filter(|name| unselected.contains(name.as_str()))
-        .collect()
+    unselected
 }
 
-/// The step runs a SELECTIVE run REUSES from its source: a row for every step of `declared`
-/// it did not select that the source run performed.
+/// The step runs a SELECTIVE run REUSES from its source: a row for every UNSELECTED step of
+/// `declared` the selection DEPENDS ON that the source run performed.
 ///
-/// A selective run reports a row for every step of its definition: the selected ones it
-/// really re-runs, and the others exactly as the source run performed them — the same status,
-/// the same instants and the same outputs — tagged with the source they came from
-/// ([`PipelineStepRun::reused_from`]), which is what `SelectiveExecutionResult` reports. A
-/// step the source performed nothing for has nothing to reuse, so it contributes no row.
+/// A source run is "used to copy input collaterals needed for the selected steps to run"
+/// (`SelectiveExecutionConfig$SourcePipelineExecutionArn`), so what a selective run takes
+/// from it is exactly the steps whose outputs the selected ones consume — the upstream
+/// closure of the selection ([`unselected_upstream_steps`]) — reported as the source
+/// performed them, with the same status, the same instants and the same outputs, tagged
+/// with the source they came from ([`PipelineStepRun::reused_from`]), which is what
+/// `SelectiveExecutionResult` reports. An unselected step NO selected step depends on
+/// supplies no collateral and is not performed by this run either way, so this run reports
+/// no row for it at all; a step in the closure the source performed nothing for has nothing
+/// to reuse, so it contributes no row.
 ///
-/// They are what the selected steps' own dependencies are satisfied by, so the run resolves
-/// what it may dispatch against them ([`crate::state::dispatch_pipeline_steps`]).
+/// The rows are what the selected steps' own dependencies are satisfied by, so the run
+/// resolves what it may dispatch against them ([`crate::state::dispatch_pipeline_steps`]).
 #[must_use]
 pub fn reused_step_runs(
     source: &PipelineExecution,
     declared: &[PipelineStepDeclaration],
     selected: &BTreeSet<String>,
 ) -> Vec<PipelineStepRun> {
+    let dependencies: BTreeMap<String, Vec<String>> = declared
+        .iter()
+        .map(|step| (step.name.clone(), step.depends_on.clone()))
+        .collect();
+    let reusable = unselected_upstream_steps(&dependencies, selected);
     declared
         .iter()
-        .filter(|step| !selected.contains(&step.name))
+        .filter(|step| reusable.contains(step.name.as_str()))
         .filter_map(|step| {
             let mut reused = source.step_run(&step.name)?.clone();
             reused.reused_from = Some(source.arn.clone());

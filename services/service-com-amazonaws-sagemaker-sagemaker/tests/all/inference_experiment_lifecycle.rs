@@ -925,6 +925,77 @@ async fn the_tags_a_create_stored_are_reachable_under_the_experiment_arn() {
     }
 }
 
+/// The WHOLE sentence a call addressing an inference experiment this account does not hold
+/// answers. A literal on purpose: this suite is what pins the wording, so it does not ask
+/// the implementation what it is. The fixed text is `InferenceExperiment ` and
+/// ` not found for account ` — the name UNQUOTED and no closing period — and the variable
+/// parts are the `Name` the request sent and the account it was looked for in.
+fn experiment_absent(name: &str) -> String {
+    format!("InferenceExperiment {name} not found for account {ACCOUNT}")
+}
+
+/// RULE: every operation that resolves an inference experiment `Name` this account holds no
+/// record under words that one fact the same way — the resource kind, the name as the caller
+/// sent it, and the account the experiment was looked for in — whichever call resolved it and
+/// whether the name was never created or has just been released.
+#[tokio::test]
+async fn an_unknown_inference_experiment_is_refused_by_its_name_and_account() {
+    let emulator = Emulator::new();
+    seed_endpoint(&emulator, "us-east-1").await;
+
+    // One experiment is created and then RELEASED, so a row covers a name the account held a
+    // moment ago as well as names nothing was ever stored under.
+    let released = "shadow-released";
+    emulator
+        .ok(
+            "CreateInferenceExperiment",
+            &create_body(
+                released,
+                &json!({ "Schedule": { "StartTime": at_offset(3_600), "EndTime": at_offset(7_200) } }),
+            ),
+        )
+        .await;
+    poll_until_status(&emulator, "released", released, "Created").await;
+    emulator
+        .ok("DeleteInferenceExperiment", &json!({ "Name": released }))
+        .await;
+
+    // Rows differ along what the rule generalises over: the shape, case and length of the
+    // name — the shortest and the longest `Name` admits (len 1..120, pattern
+    // ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,119}$, `smithy_query` operation=CreateInferenceExperiment)
+    // — and whether the name was never created or has just been released.
+    let longest = format!("z{}", "y".repeat(119));
+    let names: [(&str, &str); 6] = [
+        ("never created", "never-created"),
+        ("just released", released),
+        ("the shortest name", "a"),
+        ("the longest name", longest.as_str()),
+        ("a case variant of a released name", "Shadow-Released"),
+        ("a name of digits only", "20260101"),
+    ];
+    for (case, name) in names {
+        for operation in [
+            "DescribeInferenceExperiment",
+            "DeleteInferenceExperiment",
+        ] {
+            let (status, refused) = emulator.call(operation, &json!({ "Name": name })).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (400, "ResourceNotFound"),
+                "case {case:?}/{operation}: expected 400 ResourceNotFound, got {status} \
+                 with {refused}"
+            );
+            let expected = experiment_absent(name);
+            assert_eq!(
+                message(&refused),
+                expected,
+                "case {case:?}/{operation}: expected {expected:?}, got {:?}",
+                message(&refused)
+            );
+        }
+    }
+}
+
 /// RULE: a name already in use is refused with the modelled `ResourceInUse` and the stored
 /// experiment is kept, and a read or a delete of a name nothing was created under is refused
 /// with the modelled `ResourceNotFound`.

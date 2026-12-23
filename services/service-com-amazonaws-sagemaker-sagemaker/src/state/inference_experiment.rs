@@ -21,13 +21,23 @@ use super::*;
 /// once here so the create mints and the readers match the same ARN.
 pub const INFERENCE_EXPERIMENT_KIND: &str = "inference-experiment";
 
-/// The kind label [`could_not_find`] names an inference experiment by.
+/// The entity label the inference-experiment family's not-found sentence names the resource
+/// by — one word, the way the shape itself spells it.
+pub const INFERENCE_EXPERIMENT_ENTITY: &str = "InferenceExperiment";
+
+/// How every operation that cannot resolve the inference experiment a request names states
+/// it: the entity, the `Name` AS THE CALLER SENT IT — unquoted — and the ACCOUNT the
+/// experiment was looked for in, which is the one scope an experiment name is unique within.
 ///
-/// The hosting family's own template (`Could not find <kind> "<identifier>".`) rather than
-/// the lineage one: an experiment is addressed by `InferenceExperimentName` alone, like the
-/// endpoint it runs on, so a consumer cutting the offending name out of the message finds
-/// exactly what it sent.
-pub const INFERENCE_EXPERIMENT_KIND_LABEL: &str = "inference experiment";
+/// A different template from the hosting family's [`could_not_find`]: this family states
+/// where it searched, so a cross-account caller reads whose namespace answered. Stated once
+/// so the reader and the delete that resolve the same name word the one fact the same way.
+pub fn inference_experiment_not_found(name: &str) -> String {
+    format!(
+        "{INFERENCE_EXPERIMENT_ENTITY} {name} not found for account {}",
+        ::engine::emulator_account_id()
+    )
+}
 
 /// See [`ENDPOINT_QUOTA`]. Bounds the inference-experiment store the same way, and is what
 /// `CreateInferenceExperiment` answers `ResourceLimitExceeded` past.

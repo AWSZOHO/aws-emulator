@@ -471,6 +471,89 @@ async fn creating_a_studio_lifecycle_config_whose_name_is_taken_is_refused_as_re
     }
 }
 
+/// The WHOLE sentence a call addressing a Studio Lifecycle Configuration nothing is stored
+/// under answers. A literal on purpose: this suite is what pins the wording, so it does not
+/// ask the implementation what it is. The fixed text is `LifecycleConfig [` and
+/// `] does not exist.` — the closing period included — and the only variable part is the ARN
+/// the requested name resolves to in the Region the request signed for.
+fn lifecycle_config_absent(arn: &str) -> String {
+    format!("LifecycleConfig [{arn}] does not exist.")
+}
+
+/// RULE: every operation that resolves a `StudioLifecycleConfigName` nothing is stored
+/// under words that one fact the same way — the resource kind, the ARN the name resolves to
+/// in the Region the request signed for in square brackets, and `does not exist.` — so a
+/// caller recognising a gone configuration by the sentence recognises it whichever call it
+/// made and whichever Region it signed for.
+#[tokio::test]
+async fn an_unknown_studio_lifecycle_config_is_refused_by_the_resolved_arn() {
+    let emulator = Emulator::new();
+    // One stored configuration, so the rows below miss against a non-empty store.
+    emulator
+        .ok(
+            "CreateStudioLifecycleConfig",
+            &create_body("stored-config", "c3RvcmVkCg==", "JupyterLab", &json!({})),
+        )
+        .await;
+
+    // Rows differ along what the rule generalises over: the shape and length of the name —
+    // the shortest and the longest `StudioLifecycleConfigName` admits (len 0..63, pattern
+    // ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$, `smithy_query` operation=CreateStudioLifecycleConfig)
+    // — its case, and whether it is a near miss of the stored one.
+    let longest = format!("z{}", "y".repeat(62));
+    let names: [(&str, &str); 6] = [
+        ("never created", "absent-config"),
+        ("the shortest name", "a"),
+        ("the longest name", longest.as_str()),
+        ("a case variant of the stored name", "Stored-Config"),
+        ("a prefix of the stored name", "stored-confi"),
+        ("a name with digits only", "20260101"),
+    ];
+    // Both calls that resolve the name, in two Regions: the ARN is the one the request
+    // signed for, and both calls word the one fact identically.
+    for region in ["us-east-1", "eu-west-1"] {
+        for (case, name) in names {
+            for target in [
+                "DescribeStudioLifecycleConfig",
+                "DeleteStudioLifecycleConfig",
+            ] {
+                let (status, refusal) = emulator
+                    .call_in(region, target, &json!({ "StudioLifecycleConfigName": name }))
+                    .await;
+                assert_eq!(
+                    (status, error_code(&refusal).as_str()),
+                    (400, "ResourceNotFound"),
+                    "case {case}/{target}/{region}: expected 400 ResourceNotFound, got \
+                     {status} with {refusal}"
+                );
+                let expected = lifecycle_config_absent(&format!(
+                    "arn:aws:sagemaker:{region}:{ACCOUNT}:studio-lifecycle-config/{name}"
+                ));
+                assert_eq!(
+                    message(&refusal),
+                    expected,
+                    "case {case}/{target}/{region}: expected {expected:?}, got {:?}",
+                    message(&refusal)
+                );
+            }
+        }
+    }
+
+    // The stored configuration is untouched by every refusal above, and reading it answers
+    // no refusal at all.
+    let described = emulator
+        .ok(
+            "DescribeStudioLifecycleConfig",
+            &json!({ "StudioLifecycleConfigName": "stored-config" }),
+        )
+        .await;
+    assert_eq!(
+        str_field(&described, "StudioLifecycleConfigName"),
+        "stored-config",
+        "case the-stored-configuration: still readable, got {described:?}"
+    );
+}
+
 /// RULE: addressing a Studio Lifecycle Configuration under a name nothing is stored under
 /// is refused with `ResourceNotFound` (HTTP 400), never answered with an empty 200 or a
 /// silent success — for the read and for the delete alike, and whatever else the account

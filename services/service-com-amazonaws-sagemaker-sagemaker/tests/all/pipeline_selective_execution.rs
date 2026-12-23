@@ -832,3 +832,129 @@ async fn a_selective_run_reports_the_steps_it_reused() {
          with, got {rows:?}"
     );
 }
+
+/// The three callback steps the closure cases below run: a CHAIN, so one step of it has no
+/// upstream, one sits between the other two, and one has nothing downstream of it.
+fn three_callback_steps(queue_url: &str) -> Value {
+    let mut clean = callback_step("Clean", queue_url, json!({ "ticket": "clean" }));
+    clean["DependsOn"] = json!(["Collect"]);
+    let mut publish = callback_step("Publish", queue_url, json!({ "ticket": "publish" }));
+    publish["DependsOn"] = json!(["Clean"]);
+    json!([
+        callback_step("Collect", queue_url, json!({ "ticket": "collect" })),
+        clean,
+        publish,
+    ])
+}
+
+/// RULE: a selective run's steps are the ones it SELECTED plus the unselected steps those
+/// depend on — the collaterals its source supplies — so an unselected step NO selected step
+/// depends on is not a step of that run at all and is reported by nothing it answers.
+#[tokio::test]
+async fn a_selective_run_reports_no_step_its_selection_does_not_depend_on() {
+    let emulator = CallbackEmulator::new();
+    let queue_url = emulator.given_queue("closure").await;
+    let role = given_role(&emulator, "closure").await;
+    let source = emulator
+        .given_run("closurepipe", &role, three_callback_steps(&queue_url))
+        .await;
+
+    // The source run performs the whole chain, so every step of it has a result a selective
+    // run could reuse.
+    answer_every_callback(&emulator, "the source run", &source).await;
+    let settled = emulator.settled_execution("the source run", &source).await;
+    assert_eq!(
+        str_field(&settled, "PipelineExecutionStatus"),
+        "Succeeded",
+        "case \"the source run\": it succeeds once every step reports back, got {settled}"
+    );
+
+    // Rows differ along WHERE the selection sits in the chain and how much of it is selected:
+    // the head (nothing upstream, two steps downstream), the middle (one of each), the tail
+    // (the whole chain upstream), and both ends at once. The expected names are sorted, since
+    // the listing's order is another rule's.
+    let cases: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+        ("the-head-alone", vec!["Collect"], vec!["Collect"]),
+        ("the-middle-alone", vec!["Clean"], vec!["Clean", "Collect"]),
+        (
+            "the-tail-alone",
+            vec!["Publish"],
+            vec!["Clean", "Collect", "Publish"],
+        ),
+        (
+            "the-head-and-the-tail",
+            vec!["Collect", "Publish"],
+            vec!["Clean", "Collect", "Publish"],
+        ),
+    ];
+
+    let mut head_alone = String::new();
+    for (case, selected, expected) in cases {
+        let selected_steps: Vec<Value> = selected
+            .iter()
+            .map(|name| json!({ "StepName": name }))
+            .collect();
+        let started = emulator
+            .sagemaker_ok(
+                "StartPipelineExecution",
+                &json!({
+                    "PipelineName": "closurepipe",
+                    "ClientRequestToken": token(case),
+                    "SelectiveExecutionConfig": {
+                        "SourcePipelineExecutionArn": source,
+                        "SelectedSteps": selected_steps,
+                    },
+                }),
+            )
+            .await;
+        let run = str_field(&started, "PipelineExecutionArn");
+        if case == "the-head-alone" {
+            head_alone = run.clone();
+        }
+
+        let rows = emulator.steps(&run).await;
+        let mut names: Vec<String> = rows.iter().map(|row| str_field(row, "StepName")).collect();
+        names.sort();
+        let expected_names: Vec<String> =
+            expected.iter().map(|name| (*name).to_string()).collect();
+        assert_eq!(
+            names, expected_names,
+            "case {case}: expected the run to report {expected_names:?}, got {rows:?}"
+        );
+
+        // Each reported step is tagged exactly when it was REUSED: a selected step carries no
+        // source, and every other reported step is one the source supplied.
+        for row in &rows {
+            let name = str_field(row, "StepName");
+            let reused_from = row
+                .pointer("/SelectiveExecutionResult/SourcePipelineExecutionArn")
+                .and_then(Value::as_str);
+            let expected_source = (!selected.contains(&name.as_str())).then_some(source.as_str());
+            assert_eq!(
+                reused_from, expected_source,
+                "case {case}/{name}: expected the reused source {expected_source:?}, got {row}"
+            );
+        }
+    }
+
+    // The run that selected only the HEAD of the chain ends on its own answer, and what it
+    // reports then is still the one step it performed: the steps downstream of the selection
+    // never ran and are no steps of this run.
+    answer_every_callback(&emulator, "the-head-alone", &head_alone).await;
+    let settled = emulator
+        .settled_execution("the-head-alone", &head_alone)
+        .await;
+    assert_eq!(
+        str_field(&settled, "PipelineExecutionStatus"),
+        "Succeeded",
+        "case the-head-alone: the answered selective run succeeds, got {settled}"
+    );
+    let rows = emulator.steps(&head_alone).await;
+    let names: Vec<String> = rows.iter().map(|row| str_field(row, "StepName")).collect();
+    assert_eq!(
+        names,
+        vec!["Collect".to_string()],
+        "case the-head-alone: the finished run still reports only the step it performed, \
+         got {rows:?}"
+    );
+}

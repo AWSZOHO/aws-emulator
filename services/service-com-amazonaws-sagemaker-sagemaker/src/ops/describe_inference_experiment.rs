@@ -185,10 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let Some(experiment) = store.inference_experiments.get_mut(&input.name) else {
             return Err(DescribeInferenceExperimentErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::could_not_find(
-                    crate::state::INFERENCE_EXPERIMENT_KIND_LABEL,
-                    &input.name,
-                )),
+                message: Some(crate::state::inference_experiment_not_found(&input.name)),
             })
             .into());
         };

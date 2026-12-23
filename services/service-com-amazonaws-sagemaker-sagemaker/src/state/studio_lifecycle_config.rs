@@ -30,18 +30,23 @@ pub const STUDIO_LIFECYCLE_CONFIG_QUOTA: usize = 1_000;
 /// way [`MODEL_PACKAGE_GROUP_ENTITY`] spells its kind).
 pub const STUDIO_LIFECYCLE_CONFIG_ENTITY: &str = "StudioLifecycleConfig";
 
+/// The entity label the NOT-FOUND sentence of this resource names it by, which is the kind
+/// WITHOUT the `Studio` prefix: the service words that one sentence about the lifecycle
+/// configuration itself, not about the Studio family member it belongs to, where the
+/// in-use refusal keeps the full [`STUDIO_LIFECYCLE_CONFIG_ENTITY`].
+pub const LIFECYCLE_CONFIG_ENTITY: &str = "LifecycleConfig";
+
 /// How this service states a `StudioLifecycleConfigName` no record is stored under: the
 /// entity, then the ARN the requested name resolves to in the Region the request signed
-/// for IN SQUARE BRACKETS, then `does not exist` — the sentence the Studio family of
-/// resources words this fact with, as this service's nearest sibling of this kind states it
-/// ([`app_image_config_not_found`], the other Studio CONFIGURATION resource addressed by a
-/// name of its own), carrying no closing period.
+/// for IN SQUARE BRACKETS, then `does not exist.` — the sentence the Studio family of
+/// resources words this fact with ([`domain_not_found`], [`user_profile_not_found`]),
+/// closing period included.
 ///
 /// Stated once so the reader, the delete and the tag path that resolve the same name word
 /// the one fact the same way.
 pub fn studio_lifecycle_config_not_found(region: &str, name: &str) -> String {
     format!(
-        "{STUDIO_LIFECYCLE_CONFIG_ENTITY} [{}] does not exist",
+        "{LIFECYCLE_CONFIG_ENTITY} [{}] does not exist.",
         resource_arn(region, STUDIO_LIFECYCLE_CONFIG_ARN_KIND, name)
     )
 }
