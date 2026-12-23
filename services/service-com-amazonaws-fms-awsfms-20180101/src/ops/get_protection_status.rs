@@ -14,12 +14,13 @@
 //! administrator as the store holds it
 //! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::active_admin_account_at`]),
 //! and carries no member at all when the organisation holds none: there is then
-//! no administrator account to name. The attacks come from the store's attack
-//! inventory
-//! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::shield_attacks`]),
-//! filtered by the request's policy and time period and by the accounts the
-//! policy applies to — the named member account when the request names one, the
-//! policy's whole scope when it does not; nothing is invented and nothing is
+//! no administrator account to name. The attacks come from the service that OWNS
+//! the Shield Advanced attack log, read through the one shared engine and
+//! projected into this policy's inventory ([`crate::state::shield_attacks`]) —
+//! the attacks recorded against the resources this policy protects, filtered by
+//! the request's time period and by the accounts the policy applies to — the
+//! named member account when the request names one, the policy's whole scope
+//! when it does not; nothing is invented, nothing is copied and nothing is
 //! written.
 //!
 //! ## Shape of an operation
@@ -266,6 +267,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The accounts this policy reports about at all, resolved exactly as the
+        // refusal above resolves a named one: the policy's own scope. The whole
+        // page goes through the same resolution the named account does, so the
+        // two paths of this handler cannot disagree about one (policy, account)
+        // pair — the set is also the one `ListComplianceStatus` pages over.
+        let scope = store.policy_scope_accounts(&policy.policy, now);
+        // What the policy says it PROTECTS: the resource types it covers and the
+        // Region it was created in, which is what decides whether an attack
+        // Shield Advanced recorded was against a resource of this policy. Read
+        // out of the record here, with the guard held, so the attack log can then
+        // be read with no guard of this store held at all.
+        let resource_types = crate::state::policy_resource_types(&policy.policy);
+        let region = policy.region.clone();
+        // Everything this answer needs from THIS service's store is resolved, so
+        // the guard goes before the owning service's store is read: the
+        // cross-service read takes that store's lock and must hold no other (see
+        // [`crate::state::shield_attacks`]).
+        drop(store);
+
         // A token this service did not mint names no page boundary — and neither
         // does one it minted for ANOTHER selection of the inventory. This page is
         // SELECTED by FOUR request members, not by the policy alone: the policy
@@ -311,12 +331,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // The accounts this policy reports about at all, resolved exactly as the
-        // refusal above resolves a named one: the policy's own scope. The whole
-        // page goes through the same resolution the named account does, so the
-        // two paths of this handler cannot disagree about one (policy, account)
-        // pair — the set is also the one `ListComplianceStatus` pages over.
-        let scope = store.policy_scope_accounts(&policy.policy, now);
+        // The accounts this policy reports about at all were resolved above, from
+        // the same reading of the store and the clock the named account was
+        // resolved from.
+        //
+        // The attacks themselves come from the service that OWNS the attack log,
+        // read through the one shared engine and projected into this policy's
+        // inventory ([`crate::state::shield_attacks`]): the attacks Shield
+        // Advanced recorded against the resources this policy protects, keyed the
+        // way a page boundary of them is a key. Nothing is copied into this
+        // service's store, so an attack that service holds is reported here and
+        // one it does not hold is reported nowhere.
+        let inventory =
+            crate::state::shield_attacks(&*self.engine, &input.policy_id, &resource_types, &region);
 
         // The inventory is keyed by policy, then by the instant the attack
         // started, so this policy's attacks are a contiguous range in
@@ -324,8 +351,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // key at or after the token's, and stop at the first key outside this
         // policy's prefix.
         let lower = start.unwrap_or_else(|| prefix.clone());
-        let mut remaining = store
-            .shield_attacks
+        let mut remaining = inventory
             .range(lower..)
             .take_while(|(key, _)| key.starts_with(&prefix))
             .map(|(_, attack)| attack)

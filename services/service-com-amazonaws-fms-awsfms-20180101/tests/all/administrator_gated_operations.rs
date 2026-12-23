@@ -2088,20 +2088,17 @@ async fn own_lookup_fixture() -> (
         1,
         SystemTime::UNIX_EPOCH + Duration::from_secs(VIOLATION_DETECTED_SECS),
     );
-    with_store(&engine, |store| {
-        crate::protection_status::seed_attack(
-            store,
-            &shield_policy,
-            &crate::protection_status::Attack {
-                attack_id: "own-lookup-attack",
-                account: FIXTURE_SCOPED_ACCOUNTS[0],
-                start_secs: 0,
-                start_millis: 0,
-                duration_secs: Some(600),
-                vectors: &["UDP_TRAFFIC"],
-            },
-        );
-    });
+    crate::protection_status::seed_attack(
+        &engine,
+        &crate::protection_status::Attack {
+            attack_id: "own-lookup-attack",
+            account: FIXTURE_SCOPED_ACCOUNTS[0],
+            start_secs: 0,
+            start_millis: 0,
+            duration_secs: Some(600),
+            vectors: &["UDP_TRAFFIC"],
+        },
+    );
     (router, engine, compliance_policy, shield_policy, onboarded)
 }
 

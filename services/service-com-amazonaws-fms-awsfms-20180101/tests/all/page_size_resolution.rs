@@ -406,35 +406,34 @@ async fn seeded() -> (MultiServiceRouter, Vec<Paginated>) {
         store
             .third_party_firewall_policies
             .insert(decoy.key(), decoy);
-
-        // Shield Advanced detects attacks and this emulator stands in for no
-        // attack detector, so the attacks are seeded through the store too. They
-        // differ in start instant, duration, whether the attack is still ongoing
-        // and attack-vector count.
-        for (index, attack_id) in ATTACK_IDS.iter().enumerate() {
-            let index_u64 = u64::try_from(index).expect("a small index fits a u64");
-            seed_attack(
-                store,
-                &shield_policy_id,
-                &Attack {
-                    attack_id,
-                    account: "111111111111",
-                    start_secs: index_u64 * 600,
-                    start_millis: index_u64 * 100,
-                    duration_secs: if index % 2 == 0 {
-                        Some(60 + index_u64)
-                    } else {
-                        None
-                    },
-                    vectors: if index % 2 == 0 {
-                        &["REQUEST_FLOOD"]
-                    } else {
-                        &["SYN_FLOOD", "UDP_TRAFFIC"]
-                    },
-                },
-            );
-        }
     });
+
+    // Shield Advanced detects attacks and this emulator stands in for no attack
+    // detector, so the attacks are seeded in the log of the service that OWNS
+    // them, which Firewall Manager reports out of. They differ in start instant,
+    // duration, whether the attack is still ongoing and attack-vector count.
+    for (index, attack_id) in ATTACK_IDS.iter().enumerate() {
+        let index_u64 = u64::try_from(index).expect("a small index fits a u64");
+        seed_attack(
+            &engine,
+            &Attack {
+                attack_id,
+                account: "111111111111",
+                start_secs: index_u64 * 600,
+                start_millis: index_u64 * 100,
+                duration_secs: if index % 2 == 0 {
+                    Some(60 + index_u64)
+                } else {
+                    None
+                },
+                vectors: if index % 2 == 0 {
+                    &["REQUEST_FLOOD"]
+                } else {
+                    &["SYN_FLOOD", "UDP_TRAFFIC"]
+                },
+            },
+        );
+    }
 
     // Delegated administrators, each scoped to manage this account, so both
     // administrator enumerations have a collection to page.

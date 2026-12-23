@@ -55,7 +55,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // The wire harness, the store seam, the policy writer and the attack seeder live
 // in one place each for this test target, so no two suites can drift in how a
 // request is signed, the store is seeded or an attack is recorded.
-use crate::administrator_gated_operations::{associate_admin, with_store};
+use crate::administrator_gated_operations::associate_admin;
 use crate::policy_lifecycle::{call, emulator_with_engine, error_code};
 use crate::protection_status::{
     at, put_scoped_policy, seed_attack, stamp, Attack, BASE_SECS, SCOPED_ACCOUNTS,
@@ -269,11 +269,9 @@ async fn fixture() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, String) 
         None,
     )
     .await;
-    with_store(&engine, |store| {
-        for attack in &attacks() {
-            seed_attack(store, &policy_id, attack);
-        }
-    });
+    for attack in &attacks() {
+        seed_attack(&engine, attack);
+    }
     (router, engine, policy_id)
 }
 

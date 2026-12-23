@@ -16,16 +16,19 @@
 //!
 //! For a Firewall Manager policy, the objects held on its behalf are what its
 //! protections put in this store: the violations an evaluation of that policy
-//! recorded (reported by `ListComplianceStatus`) and the attacks recorded against
-//! the resources it protects (reported by `GetProtectionStatus`). Both
-//! inventories are seeded through the store, as the `compliance_status` and
+//! recorded (reported by `ListComplianceStatus`). The DDoS attacks Shield
+//! Advanced detected against the resources the policy protected (reported by
+//! `GetProtectionStatus`) are NOT such an object: that log belongs to Shield
+//! Advanced, so neither mode of the delete may remove anything from it, which
+//! this suite asserts too. The violations are seeded through the store and the
+//! attacks through the owning service's log, as the `compliance_status` and
 //! `protection_status` suites seed them: Firewall Manager learns a violation by
 //! evaluating member accounts and Shield Advanced detects the attacks, and this
 //! emulator stands in for neither, so the only honest source of such a record is
-//! one somebody put in the store. Each test asserts first, over the WIRE, that
-//! the seeded records are what the API reports for the policy — so what the
-//! cleanup removes is the state a reader could see, not bookkeeping nothing
-//! reaches.
+//! one somebody put in the store that owns it. Each test asserts first, over the
+//! WIRE, that the seeded records are what the API reports for the policy — so
+//! what the cleanup removes is the state a reader could see, not bookkeeping
+//! nothing reaches.
 //!
 //! The table in [`cases`] is the class the rule ranges over: the rows differ in
 //! how the selector arrives on the wire (absent — the member's modelled default
@@ -47,7 +50,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::administrator_gated_operations::{associate_admin, with_store};
 use crate::compliance_status::seed_violations;
 use crate::policy_lifecycle::{call, emulator_with_engine, error_code};
-use crate::protection_status::{seed_attack, Attack};
+use crate::protection_status::{logged_attack_ids, seed_attack, Attack};
 
 /// The `SecurityServiceType` whose policies `GetProtectionStatus` serves, so a
 /// row of this type can be read back over the wire.
@@ -62,19 +65,12 @@ const WAFV2: &str = "WAFV2";
 /// assertion can pass by matching one account id for another.
 const ACCOUNTS: &[&str] = &["111111111111", "222222222222", "333333333333"];
 
-/// Attack ids for the policy under test. Taken in order, so a row that records
-/// fewer attacks records a PREFIX of them.
+/// Attack ids for the attacks the owning service's log holds. Taken in order, so
+/// a row that seeds fewer attacks seeds a PREFIX of them.
 const SUBJECT_ATTACK_IDS: &[&str] = &["cleanup-a1", "cleanup-a2", "cleanup-a3"];
-
-/// Attack ids for the second policy, which no row ever deletes: its records must
-/// survive both modes of the delete.
-const DECOY_ATTACK_IDS: &[&str] = &["decoy-a1"];
 
 /// How many violations the second policy holds, in [`ACCOUNTS`]`[0]`.
 const DECOY_VIOLATIONS: usize = 2;
-
-/// How many attacks the second policy holds.
-const DECOY_ATTACKS: usize = 1;
 
 /// One row of the delete table.
 struct Case {
@@ -87,9 +83,9 @@ struct Case {
     /// The violations recorded against the policy: one entry per member account,
     /// with how many of that account's resources violate it.
     violations: &'static [(&'static str, usize)],
-    /// How many attacks are recorded against the policy. Only a Shield Advanced
-    /// policy protects resources Shield Advanced reports attacks on, so this is
-    /// zero for a row of any other type.
+    /// How many attacks the owning service's log holds against resources the
+    /// policies under test protect. Only a Shield Advanced policy reports
+    /// attacks at all, so this is zero for a row of any other type.
     attacks: usize,
 }
 
@@ -216,9 +212,9 @@ async fn put_policy(
     (policy_id, policy_arn)
 }
 
-/// `count` attacks recorded against one policy, their ids taken in order from
+/// `count` attacks the owning service's log holds, their ids taken in order from
 /// `ids`. The rows differ in account, start instant and whether the attack is
-/// still ongoing, so no two records of one policy are the same record twice.
+/// still ongoing, so no two records are the same record twice.
 fn attack_rows(ids: &'static [&'static str], count: usize) -> Vec<Attack> {
     assert!(
         count <= ids.len(),
@@ -237,25 +233,17 @@ fn attack_rows(ids: &'static [&'static str], count: usize) -> Vec<Attack> {
         .collect()
 }
 
-/// What the store still holds on `policy_id`'s behalf: how many violations and
-/// how many attacks are recorded against it.
+/// How many violations the store still holds on `policy_id`'s behalf.
 ///
 /// Each record names its own policy, so the count is read off the records rather
 /// than off the shape of the keys they are stored under.
-fn held(engine: &Arc<engine::InMemoryEngine>, policy_id: &str) -> (usize, usize) {
+fn held_violations(engine: &Arc<engine::InMemoryEngine>, policy_id: &str) -> usize {
     with_store(engine, |store| {
-        (
-            store
-                .policy_violations
-                .values()
-                .filter(|violation| violation.policy_id == policy_id)
-                .count(),
-            store
-                .shield_attacks
-                .values()
-                .filter(|attack| attack.policy_id == policy_id)
-                .count(),
-        )
+        store
+            .policy_violations
+            .values()
+            .filter(|violation| violation.policy_id == policy_id)
+            .count()
     })
 }
 
@@ -351,14 +339,9 @@ async fn seeded(case: &Case) -> Seeded {
         DECOY_VIOLATIONS,
         detected_at,
     );
-    with_store(&engine, |store| {
-        for attack in attack_rows(SUBJECT_ATTACK_IDS, case.attacks) {
-            seed_attack(store, &policy_id, &attack);
-        }
-        for attack in attack_rows(DECOY_ATTACK_IDS, DECOY_ATTACKS) {
-            seed_attack(store, &other_policy_id, &attack);
-        }
-    });
+    for attack in attack_rows(SUBJECT_ATTACK_IDS, case.attacks) {
+        seed_attack(&engine, &attack);
+    }
 
     Seeded {
         router,
@@ -408,26 +391,36 @@ async fn delete_policy_cleans_up_the_policys_own_records_only_when_asked() {
         );
 
         let expected = if case.cleanup_requested() {
-            (0, 0)
+            0
         } else {
-            (violations, case.attacks)
+            violations
         };
-        let actual = held(&seeded.engine, &seeded.policy_id);
+        let actual = held_violations(&seeded.engine, &seeded.policy_id);
         assert_eq!(
             actual, expected,
-            "case {name:?}: with DeleteAllPolicyResources={:?} the policy's own \
-             (violations, attacks) must be {expected:?}, got {actual:?}",
+            "case {name:?}: with DeleteAllPolicyResources={:?} the policy's own violations must \
+             be {expected}, got {actual}",
             case.delete_all
+        );
+
+        // The attack log belongs to Shield Advanced, which Firewall Manager only
+        // reports from: NEITHER mode of the delete may remove anything from it.
+        let logged = logged_attack_ids(&seeded.engine);
+        assert_eq!(
+            logged.len(),
+            case.attacks,
+            "case {name:?}: with DeleteAllPolicyResources={:?} the owning service's attack log \
+             must still hold its {} attacks, got {logged:?}",
+            case.delete_all,
+            case.attacks
         );
 
         // The cleanup is scoped to the deleted policy: every record of the other
         // policy is still held, and still reported.
-        let other = held(&seeded.engine, &seeded.other_policy_id);
+        let other = held_violations(&seeded.engine, &seeded.other_policy_id);
         assert_eq!(
-            other,
-            (DECOY_VIOLATIONS, DECOY_ATTACKS),
-            "case {name:?}: another policy's (violations, attacks) must be untouched, got \
-             {other:?}"
+            other, DECOY_VIOLATIONS,
+            "case {name:?}: another policy's violations must be untouched, got {other}"
         );
         assert_eq!(
             reported_violators(router, name, &seeded.other_policy_id).await,
@@ -436,8 +429,9 @@ async fn delete_policy_cleans_up_the_policys_own_records_only_when_asked() {
         );
         assert_eq!(
             reported_attacks(router, name, &seeded.other_policy_id).await,
-            DECOY_ATTACKS,
-            "case {name:?}: another policy's attacks must still be reported"
+            case.attacks,
+            "case {name:?}: another Shield Advanced policy over the same resources must still \
+             report every attack the owning service logged"
         );
     }
 }

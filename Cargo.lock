@@ -17236,6 +17236,7 @@ dependencies = [
  "service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10",
  "service-com-amazonaws-networkfirewall-networkfirewall-20201112",
  "service-com-amazonaws-organizations-awsorganizationsv20161128",
+ "service-com-amazonaws-shield-awsshield-20160616",
  "sha2 0.10.9",
  "tokio",
  "tracing",

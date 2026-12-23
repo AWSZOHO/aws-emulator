@@ -15,10 +15,14 @@
 //! association's account id and the policy's own `SecurityServiceType`; a
 //! policy of any other type is refused, and nothing is written.
 //!
-//! The attack inventory the operation reports is seeded through the store:
-//! Shield Advanced detects attacks and this emulator stands in for no attack
-//! detector, so the only honest source of an attack is one somebody put in the
-//! store.
+//! The attacks the operation reports are seeded in the SHIELD ADVANCED store,
+//! the service that OWNS the DDoS attack log: Firewall Manager keeps no attack
+//! log of its own, so this suite seeds the log the owning service's own readers
+//! (`DescribeAttack`, `ListAttacks`) answer from and asserts Firewall Manager
+//! reports out of THAT log, with no copy of it in this service's store. Shield
+//! Advanced detects attacks and this emulator stands in for no attack detector,
+//! so the only honest source of an attack is one somebody put in the owning
+//! service's log.
 //!
 //! The tables below are the class the rule ranges over: the attack rows differ
 //! in account, in start instant (including two within the same second), in
@@ -40,6 +44,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_fms_awsfms_20180101::ops::types::SECURITY_SERVICE_TYPE_VALUES;
 use service_com_amazonaws_fms_awsfms_20180101::state;
+use service_com_amazonaws_shield_awsshield_20160616::state as shield;
 use smithy_server_runtime::MultiServiceRouter;
 
 // The wire harness and the store helper live in one place for this test target,
@@ -192,8 +197,21 @@ const CHRONOLOGICAL: &[&str] = &[
 ];
 
 /// The attack seeded against a SECOND Shield Advanced policy: it must never
-/// appear in the first policy's page, whatever the query.
+/// appear in the first policy's page, whatever the query. It hit a CloudFront
+/// DISTRIBUTION, a resource type only the second policy covers, so the two
+/// policies report different attacks out of the one log the owning service
+/// holds.
 const DECOY_ATTACK_ID: &str = "decoy-of-the-other-policy";
+
+/// The resource type the policy under test covers, and the one the second policy
+/// covers: both are listed by the `Policy$ResourceType` documentation's "valid
+/// resource types for each Firewall Manager policy type" for a Shield Advanced
+/// policy.
+///
+/// `pub(crate)` so a sibling suite in this test target names the type its own
+/// policies cover through these constants.
+pub(crate) const ELBV2_LOAD_BALANCER: &str = "AWS::ElasticLoadBalancingV2::LoadBalancer";
+pub(crate) const CLOUDFRONT_DISTRIBUTION: &str = "AWS::CloudFront::Distribution";
 
 /// A resource type the model lists as valid for a policy of `service_type`, from
 /// the `Policy$ResourceType` documentation's "valid resource types for each
@@ -203,7 +221,7 @@ fn resource_type_for(service_type: &str) -> &'static str {
     match service_type {
         // WAF Classic (`WAF`), WAF (`WAFV2`) and Shield Advanced all list the
         // v2 load balancer.
-        "WAF" | "WAFV2" | "SHIELD_ADVANCED" => "AWS::ElasticLoadBalancingV2::LoadBalancer",
+        "WAF" | "WAFV2" | "SHIELD_ADVANCED" => ELBV2_LOAD_BALANCER,
         // "Network ACL"
         "NETWORK_ACL_COMMON" => "AWS::EC2::Subnet",
         // The security-group policies ("usage audit", "content audit", and the
@@ -236,10 +254,30 @@ pub(crate) fn policy_scoped(
     include: Option<Value>,
     exclude: Option<Value>,
 ) -> Value {
+    policy_scoped_for_type(
+        name,
+        service_type,
+        resource_type_for(service_type),
+        include,
+        exclude,
+    )
+}
+
+/// [`policy_scoped`] with the resource type named outright, for a policy that
+/// covers another of the types its security-service type is valid for: which
+/// resources a policy covers is what decides which of the attacks the owning
+/// service logged it reports.
+pub(crate) fn policy_scoped_for_type(
+    name: &str,
+    service_type: &str,
+    resource_type: &str,
+    include: Option<Value>,
+    exclude: Option<Value>,
+) -> Value {
     let mut policy = json!({
         "PolicyName": name,
         "SecurityServicePolicyData": { "Type": service_type },
-        "ResourceType": resource_type_for(service_type),
+        "ResourceType": resource_type,
         "ExcludeResourceTags": false,
         "RemediationEnabled": false
     });
@@ -263,6 +301,40 @@ async fn put_policy(router: &MultiServiceRouter, name: &str, service_type: &str)
         None,
     )
     .await
+}
+
+/// [`put_policy`] for a policy covering the resource type named outright.
+///
+/// `pub(crate)` so a sibling suite in this test target stores a policy over
+/// another covered resource type through this one writer.
+pub(crate) async fn put_typed_policy(
+    router: &MultiServiceRouter,
+    name: &str,
+    service_type: &str,
+    resource_type: &str,
+) -> String {
+    let (status, body) = call(
+        router,
+        "PutPolicy",
+        &json!({
+            "Policy": policy_scoped_for_type(
+                name,
+                service_type,
+                resource_type,
+                Some(json!({ "ACCOUNT": SCOPED_ACCOUNTS })),
+                None,
+            )
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: expected PutPolicy to answer 200, got {status} with {body}"
+    );
+    body["Policy"]["PolicyId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {name:?}: PutPolicy reported no PolicyId: {body}"))
+        .to_string()
 }
 
 /// Store one policy with the given scope maps and return the `PolicyId` the
@@ -293,60 +365,108 @@ pub(crate) async fn put_scoped_policy(
         .to_string()
 }
 
-/// Put one attack in the store's inventory, under the key the service derives
-/// from the record itself.
+/// The ARN of the v2 load balancer an attack row hit: a resource of the type the
+/// policy under test covers, in the Region that policy was created in, owned by
+/// the account the row names.
+///
+/// `pub(crate)` so a sibling suite in this test target names the attacked
+/// resource the one way this suite does.
+pub(crate) fn attacked_load_balancer(attack: &Attack) -> String {
+    format!(
+        "arn:aws:elasticloadbalancing:{REGION}:{}:loadbalancer/app/{}/1",
+        attack.account, attack.attack_id
+    )
+}
+
+/// Put one attack in the log of the service that OWNS it — Shield Advanced —
+/// against the v2 load balancer [`attacked_load_balancer`] names.
+///
+/// Firewall Manager keeps no attack log, so this writes the one the owning
+/// service's own readers answer from and nothing at all in the Firewall Manager
+/// store.
 ///
 /// `pub(crate)` so a sibling suite in this test target seeds an attack through
 /// this one helper rather than writing the record a second way.
-pub(crate) fn seed_attack(
-    store: &mut state::ComAmazonawsFmsAwsfms20180101State,
-    policy_id: &str,
+pub(crate) fn seed_attack(engine: &Arc<engine::InMemoryEngine>, attack: &Attack) {
+    seed_attack_on(engine, &attacked_load_balancer(attack), attack);
+}
+
+/// [`seed_attack`] against the resource `resource_arn` names, for a row whose
+/// attacked resource is of another type, Region or account.
+pub(crate) fn seed_attack_on(
+    engine: &Arc<engine::InMemoryEngine>,
+    resource_arn: &str,
     attack: &Attack,
 ) {
-    let record = state::ShieldAttackRecord {
-        policy_id: policy_id.to_string(),
+    let handle = shield::service_state(&**engine).expect("the Shield Advanced store");
+    let mut store = handle.lock();
+    store.attacks.push(shield::AttackRecord {
         attack_id: attack.attack_id.to_string(),
-        account_id: attack.account.to_string(),
-        resource_arn: format!(
-            "arn:aws:elasticloadbalancing:{REGION}:{}:loadbalancer/app/{}/1",
-            attack.account, attack.attack_id
-        ),
+        resource_arn: resource_arn.to_string(),
+        start_time: attack.started_at(),
+        end_time: attack.ended_at(),
+        max_bits_per_second: None,
+        max_packets_per_second: None,
+        max_requests_per_second: None,
         attack_vectors: attack.vectors.iter().map(|v| (*v).to_string()).collect(),
-        started_at: attack.started_at(),
-        ended_at: attack.ended_at(),
-    };
-    store.shield_attacks.insert(record.key(), record);
+    });
+}
+
+/// The ids of every attack the owning service's log holds, in the order it holds
+/// them.
+///
+/// `pub(crate)` so a sibling suite in this test target reads that log the one way
+/// this suite does.
+pub(crate) fn logged_attack_ids(engine: &Arc<engine::InMemoryEngine>) -> Vec<String> {
+    let handle = shield::service_state(&**engine).expect("the Shield Advanced store");
+    let store = handle.lock();
+    store
+        .attacks
+        .iter()
+        .map(|attack| attack.attack_id.clone())
+        .collect()
 }
 
 /// A fresh emulator with an administrator associated, two Shield Advanced
-/// policies stored, the attack table seeded against the first and a decoy attack
-/// against the second.
+/// policies covering DIFFERENT resource types, the attack table seeded against
+/// load balancers (which only the first policy covers) and a decoy attack
+/// against a CloudFront distribution (which only the second covers).
 ///
-/// Returns the router, the engine (so a test can read the store back) and the
+/// Returns the router, the engine (so a test can read the logs back) and the
 /// two `PolicyId`s.
 async fn seeded() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, String, String) {
     let (router, engine) = emulator_with_engine();
     associate_admin(&router).await;
     let policy_id = put_policy(&router, "shield-under-test", "SHIELD_ADVANCED").await;
-    let other_policy_id = put_policy(&router, "shield-other", "SHIELD_ADVANCED").await;
-    with_store(&engine, |store| {
-        for attack in &attacks() {
-            seed_attack(store, &policy_id, attack);
-        }
-        seed_attack(
-            store,
-            &other_policy_id,
-            &Attack {
-                attack_id: DECOY_ATTACK_ID,
-                account: "111111111111",
-                start_secs: 1_800,
-                start_millis: 0,
-                duration_secs: Some(60),
-                vectors: &["REQUEST_FLOOD"],
-            },
-        );
-    });
+    let other_policy_id = put_typed_policy(
+        &router,
+        "shield-other",
+        "SHIELD_ADVANCED",
+        CLOUDFRONT_DISTRIBUTION,
+    )
+    .await;
+    for attack in &attacks() {
+        seed_attack(&engine, attack);
+    }
+    let decoy = Attack {
+        attack_id: DECOY_ATTACK_ID,
+        account: "111111111111",
+        start_secs: 1_800,
+        start_millis: 0,
+        duration_secs: Some(60),
+        vectors: &["REQUEST_FLOOD"],
+    };
+    seed_attack_on(&engine, &attacked_distribution(&decoy), &decoy);
     (router, engine, policy_id, other_policy_id)
+}
+
+/// The ARN of the CloudFront distribution an attack row hit. CloudFront is
+/// global, so the ARN carries no Region at all and names the owning account.
+fn attacked_distribution(attack: &Attack) -> String {
+    format!(
+        "arn:aws:cloudfront::{}:distribution/{}",
+        attack.account, attack.attack_id
+    )
 }
 
 /// The `Data` member parsed as the JSON document it is documented to be.
@@ -559,13 +679,7 @@ async fn get_protection_status_projects_every_documented_member_of_an_attack() {
         );
         assert_eq!(
             entry["ResourceArn"].as_str(),
-            Some(
-                format!(
-                    "arn:aws:elasticloadbalancing:{REGION}:{}:loadbalancer/app/{case}/1",
-                    attack.account
-                )
-                .as_str()
-            ),
+            Some(attacked_load_balancer(&attack).as_str()),
             "case {case:?}: expected the attacked resource's ARN, got {entry}"
         );
         assert_eq!(
@@ -859,14 +973,12 @@ async fn get_protection_status_answers_from_its_own_lookup_without_an_administra
 }
 
 /// The read changes nothing a later caller sees: the same request answers the
-/// same page twice, and the store still holds exactly the attacks that were
-/// seeded.
+/// same page twice, and the owning service's attack log still holds exactly the
+/// attacks that were seeded.
 #[tokio::test]
 async fn get_protection_status_leaves_the_store_untouched() {
     let (router, engine, policy_id, _other) = seeded().await;
-    let seeded_keys = with_store(&engine, |store| {
-        store.shield_attacks.keys().cloned().collect::<Vec<String>>()
-    });
+    let seeded_attacks = logged_attack_ids(&engine);
 
     let mut answers: Vec<Value> = Vec::new();
     for attempt in 0..2 {
@@ -888,12 +1000,228 @@ async fn get_protection_status_leaves_the_store_untouched() {
         answers[0], answers[1]
     );
     assert_eq!(
-        with_store(&engine, |store| store
-            .shield_attacks
-            .keys()
-            .cloned()
-            .collect::<Vec<String>>()),
-        seeded_keys,
+        logged_attack_ids(&engine),
+        seeded_attacks,
         "the read must neither add nor drop an attack"
     );
+}
+
+/// The report comes OUT OF the log the service that owns it holds: an attack
+/// that service records is reported with no propagation step, and one it no
+/// longer holds stops being reported, because Firewall Manager keeps no copy of
+/// it.
+#[tokio::test]
+async fn get_protection_status_reports_out_of_the_owning_services_attack_log() {
+    let (router, engine) = emulator_with_engine();
+    associate_admin(&router).await;
+    let policy_id = put_policy(&router, "shield-cross-service", "SHIELD_ADVANCED").await;
+
+    let empty = |body: &Value, case: &str| {
+        assert!(
+            data_entries(case, body).is_empty(),
+            "case {case:?}: expected an empty Data document, got {body}"
+        );
+    };
+
+    let (status, body) = report(&router, "a log holding nothing", &policy_id).await;
+    assert_eq!(
+        status, 200,
+        "an empty attack log must still answer 200, got {status} with {body}"
+    );
+    empty(&body, "a log holding nothing");
+
+    let attack = Attack {
+        attack_id: "cross-service-a1",
+        account: SCOPED_ACCOUNTS[0],
+        start_secs: 0,
+        start_millis: 0,
+        duration_secs: Some(600),
+        vectors: &["UDP_TRAFFIC"],
+    };
+    seed_attack(&engine, &attack);
+    let (status, body) = report(&router, "an attack the owning service logged", &policy_id).await;
+    assert_eq!(
+        status, 200,
+        "expected 200 once the owning service holds an attack, got {status} with {body}"
+    );
+    assert_eq!(
+        reported_ids("an attack the owning service logged", &body),
+        vec![attack.attack_id.to_string()],
+        "an attack the owning service's log holds must be reported for a policy that protects \
+         the attacked resource, got {body}"
+    );
+
+    // The owning service stops holding it, with nothing told to Firewall
+    // Manager: a copy kept here would keep reporting it.
+    {
+        let handle = shield::service_state(&*engine).expect("the Shield Advanced store");
+        handle.lock().attacks.clear();
+    }
+    let (status, body) = report(&router, "a log the attack was removed from", &policy_id).await;
+    assert_eq!(
+        status, 200,
+        "expected 200 once the owning service holds no attack again, got {status} with {body}"
+    );
+    empty(&body, "a log the attack was removed from");
+}
+
+/// One `GetProtectionStatus` page of a policy, with no filter at all.
+async fn report(router: &MultiServiceRouter, case: &str, policy_id: &str) -> (u16, Value) {
+    let (status, body) = call(
+        router,
+        "GetProtectionStatus",
+        &json!({ "PolicyId": policy_id }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status} with {body}"
+    );
+    (status, body)
+}
+
+/// One row of the protected-resource table: an attacked resource, and which of
+/// two policies covering different resource types reports the attack on it.
+struct Attacked {
+    case: &'static str,
+    /// The ARN, or other URI, of the attacked resource as the owning service's
+    /// log holds it.
+    resource_arn: String,
+    /// Whether the policy covering `AWS::ElasticLoadBalancingV2::LoadBalancer`
+    /// reports the attack.
+    by_load_balancer_policy: bool,
+    /// Whether the policy covering `AWS::CloudFront::Distribution` reports it.
+    by_distribution_policy: bool,
+}
+
+/// Which attacks of the one log a policy reports is decided by the resources
+/// that policy PROTECTS: the type it covers, under the namespace of the service
+/// that owns that type, in the policy's Region, owned by an account in its
+/// scope.
+///
+/// The rows span what that rule generalises over: the resource's type, the
+/// service namespace its ARN carries, its Region (including a global service's
+/// ARN, which carries none), the account that owns it (in and out of the
+/// policy's scope), and a URI that is no ARN at all.
+#[tokio::test]
+async fn get_protection_status_reports_only_attacks_on_the_resources_the_policy_protects() {
+    let (router, engine) = emulator_with_engine();
+    associate_admin(&router).await;
+    let load_balancer_policy = put_typed_policy(
+        &router,
+        "shield-load-balancers",
+        "SHIELD_ADVANCED",
+        ELBV2_LOAD_BALANCER,
+    )
+    .await;
+    let distribution_policy = put_typed_policy(
+        &router,
+        "shield-distributions",
+        "SHIELD_ADVANCED",
+        CLOUDFRONT_DISTRIBUTION,
+    )
+    .await;
+
+    // An account no policy under test is scoped to, so the policies apply to
+    // none of its resources.
+    const UNSCOPED_ACCOUNT: &str = "555555555555";
+    let scoped = SCOPED_ACCOUNTS[0];
+    let rows = [
+        Attacked {
+            case: "a covered load balancer of a scoped account in the policy's Region",
+            resource_arn: format!(
+                "arn:aws:elasticloadbalancing:{REGION}:{scoped}:loadbalancer/app/covered/1"
+            ),
+            by_load_balancer_policy: true,
+            by_distribution_policy: false,
+        },
+        Attacked {
+            case: "the same type in another Region",
+            resource_arn: format!(
+                "arn:aws:elasticloadbalancing:{OTHER_REGION}:{scoped}:loadbalancer/app/far/1"
+            ),
+            by_load_balancer_policy: false,
+            by_distribution_policy: false,
+        },
+        Attacked {
+            // CloudFront is global: its ARN carries no Region, so the resource
+            // belongs to every Region and only the covering policy reports it.
+            case: "a global distribution, covered by the other policy only",
+            resource_arn: format!("arn:aws:cloudfront::{scoped}:distribution/E1GLOBAL"),
+            by_load_balancer_policy: false,
+            by_distribution_policy: true,
+        },
+        Attacked {
+            case: "a resource of a type neither policy covers",
+            resource_arn: format!("arn:aws:ec2:{REGION}:{scoped}:instance/i-0123456789abcdef0"),
+            by_load_balancer_policy: false,
+            by_distribution_policy: false,
+        },
+        Attacked {
+            // The resource field names the covered type, but under the
+            // namespace of a service that owns no resource of it.
+            case: "the covered type under another service's namespace",
+            resource_arn: format!("arn:aws:ec2:{REGION}:{scoped}:loadbalancer/app/forged/1"),
+            by_load_balancer_policy: false,
+            by_distribution_policy: false,
+        },
+        Attacked {
+            case: "a covered load balancer of an account outside every policy's scope",
+            resource_arn: format!(
+                "arn:aws:elasticloadbalancing:{REGION}:{UNSCOPED_ACCOUNT}:loadbalancer/app/out/1"
+            ),
+            by_load_balancer_policy: false,
+            by_distribution_policy: false,
+        },
+        Attacked {
+            case: "a URI that is no ARN at all",
+            resource_arn: "not-an-arn".to_string(),
+            by_load_balancer_policy: false,
+            by_distribution_policy: false,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        seed_attack_on(
+            &engine,
+            &row.resource_arn,
+            &Attack {
+                attack_id: row.case,
+                account: scoped,
+                // One second apart, so the log holds a total chronological order
+                // and every row is its own attack.
+                start_secs: index as u64,
+                start_millis: 0,
+                duration_secs: Some(60),
+                vectors: &["UDP_TRAFFIC"],
+            },
+        );
+    }
+
+    for (policy_name, policy_id, expected) in [
+        (
+            ELBV2_LOAD_BALANCER,
+            &load_balancer_policy,
+            rows.iter()
+                .filter(|row| row.by_load_balancer_policy)
+                .map(|row| row.case.to_string())
+                .collect::<Vec<String>>(),
+        ),
+        (
+            CLOUDFRONT_DISTRIBUTION,
+            &distribution_policy,
+            rows.iter()
+                .filter(|row| row.by_distribution_policy)
+                .map(|row| row.case.to_string())
+                .collect::<Vec<String>>(),
+        ),
+    ] {
+        let (_, body) = report(&router, policy_name, policy_id).await;
+        assert_eq!(
+            reported_ids(policy_name, &body),
+            expected,
+            "case {policy_name:?}: a policy reports exactly the attacks on the resources it \
+             protects, expected {expected:?}, got {body}"
+        );
+    }
 }

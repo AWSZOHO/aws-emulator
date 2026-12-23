@@ -48,10 +48,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // and the scope table live in one place each for this test target, so no two
 // suites can drift in how a request is signed, the store is seeded or a policy is
 // scoped.
-use crate::administrator_gated_operations::with_store;
 use crate::member_account_policy_scope::{rows, seeded, ScopeRow};
 use crate::policy_lifecycle::call;
-use crate::protection_status::{data_entries, seed_attack, Attack};
+use crate::protection_status::{data_entries, logged_attack_ids, seed_attack, Attack};
 
 /// The ids the seeded attacks are named by, in the order they are handed out —
 /// enough for one attack per account of the widest row plus the extra attack the
@@ -123,24 +122,21 @@ async fn seeded_row(
 ) {
     let (router, engine, policy_id) = seeded(row).await;
     let plan = plan(row);
-    with_store(&engine, |store| {
-        for (index, attack) in plan.iter().enumerate() {
-            seed_attack(
-                store,
-                &policy_id,
-                &Attack {
-                    attack_id: attack.attack_id,
-                    account: attack.account,
-                    // An offset from the instant the seeder places an attack
-                    // around, so the attacks start in the plan's own order.
-                    start_secs: (index as u64) * SPACING_SECS,
-                    start_millis: 0,
-                    duration_secs: Some(60),
-                    vectors: &["UDP_REFLECTION"],
-                },
-            );
-        }
-    });
+    for (index, attack) in plan.iter().enumerate() {
+        seed_attack(
+            &engine,
+            &Attack {
+                attack_id: attack.attack_id,
+                account: attack.account,
+                // An offset from the instant the seeder places an attack
+                // around, so the attacks start in the plan's own order.
+                start_secs: (index as u64) * SPACING_SECS,
+                start_millis: 0,
+                duration_secs: Some(60),
+                vectors: &["UDP_REFLECTION"],
+            },
+        );
+    }
     (router, engine, policy_id, plan)
 }
 
@@ -240,15 +236,14 @@ async fn get_protection_status_reports_only_accounts_the_policy_applies_to() {
             .map(|attack| attack.attack_id)
             .collect();
 
-        // Every seeded attack really is in the inventory, so an empty or narrowed
-        // page is the report's doing and not the seeding's.
-        let seeded_keys = with_store(&engine, |store| {
-            store.shield_attacks.keys().cloned().collect::<Vec<String>>()
-        });
+        // Every seeded attack really is in the owning service's log, so an empty
+        // or narrowed page is the report's doing and not the seeding's.
+        let seeded_attacks = logged_attack_ids(&engine);
         assert_eq!(
-            seeded_keys.len(),
+            seeded_attacks.len(),
             plan.len(),
-            "case {}: expected {} seeded attacks in the inventory, got {seeded_keys:?}",
+            "case {}: expected {} seeded attacks in the owning service's log, got \
+             {seeded_attacks:?}",
             row.name,
             plan.len()
         );
@@ -293,15 +288,11 @@ async fn get_protection_status_reports_only_accounts_the_policy_applies_to() {
             "case {case}: expected the page to name exactly {expected_accounts:?}, got {body}"
         );
 
-        // A reporting operation writes nothing: the inventory is as it was
-        // seeded.
+        // A reporting operation writes nothing: the owning service's log is as it
+        // was seeded.
         assert_eq!(
-            with_store(&engine, |store| store
-                .shield_attacks
-                .keys()
-                .cloned()
-                .collect::<Vec<String>>()),
-            seeded_keys,
+            logged_attack_ids(&engine),
+            seeded_attacks,
             "case {}: the read must neither add nor drop an attack",
             row.name
         );
@@ -312,7 +303,8 @@ async fn get_protection_status_reports_only_accounts_the_policy_applies_to() {
 /// account the policy applies to is reported with its OWN attacks when it is
 /// named and inside the policy-wide page, and an account the policy does not
 /// apply to is the modelled not-found when it is named and absent from that page
-/// — even though the inventory holds an attack filed under the policy for it.
+/// — even though the owning service's log holds an attack on a resource of that
+/// account.
 #[tokio::test]
 async fn a_named_account_and_the_policy_wide_page_agree() {
     for row in &rows() {

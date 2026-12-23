@@ -48,13 +48,13 @@ use serde_json::{json, Value};
 use service_com_amazonaws_fms_awsfms_20180101::state;
 use smithy_server_runtime::MultiServiceRouter;
 
-// The wire harness, the store seam, the organisation fixtures and the policy
-// document builder live in one place each for this test target, so no two suites
-// can drift in how a request is signed, the store is read or a policy is scoped.
-use crate::administrator_gated_operations::with_store;
+// The wire harness, the organisation fixtures, the policy document builder and
+// the attack-log reader live in one place each for this test target, so no two
+// suites can drift in how a request is signed, a store is read or a policy is
+// scoped.
 use crate::compliance_status::{associate, error_message, put_roster, ADMIN, ROSTER};
 use crate::policy_lifecycle::{call, emulator_with_engine, error_code};
-use crate::protection_status::{data_entries, put_scoped_policy};
+use crate::protection_status::{data_entries, logged_attack_ids, put_scoped_policy};
 
 // The administrative half of the same resolution, which this suite declares
 // because it narrows the set these rows resolve against: this crate roots its
@@ -286,11 +286,12 @@ async fn get_protection_status_resolves_the_member_account_against_the_policy_sc
         );
 
         // A reporting operation writes nothing: no refusal and no report put an
-        // attack in the inventory.
-        let attacks = with_store(&engine, |store| store.shield_attacks.len());
+        // attack in the log of the service that owns it.
+        let attacks = logged_attack_ids(&engine);
         assert_eq!(
-            attacks, 0,
-            "case {}: the read must record no attack, got {attacks}",
+            attacks,
+            Vec::<String>::new(),
+            "case {}: the read must record no attack, got {attacks:?}",
             row.name
         );
     }

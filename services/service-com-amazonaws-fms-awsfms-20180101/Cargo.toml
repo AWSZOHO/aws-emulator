@@ -38,6 +38,11 @@ service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { worksp
 service-com-amazonaws-cloudfront-cloudfront2020-05-31 = { workspace = true }
 service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
 service-com-amazonaws-networkfirewall-networkfirewall-20201112 = { workspace = true }
+# The Shield Advanced attack log: `GetProtectionStatus` reports the attacks Shield
+# Advanced detected against the resources a policy protects, and Shield Advanced is
+# the service that OWNS that log, so the report is READ from its store through the
+# shared engine (`state::shield_attacks`) rather than from a second copy here.
+service-com-amazonaws-shield-awsshield-20160616 = { workspace = true }
 # The organization's own records: the management account a Firewall Manager call
 # that only the organization's management account can perform is refused against
 # (`state::organization_management_account`) is read from the AWS Organizations

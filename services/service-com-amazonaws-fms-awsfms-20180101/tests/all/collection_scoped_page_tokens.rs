@@ -159,11 +159,9 @@ async fn fixture() -> (MultiServiceRouter, Vec<Paged>) {
         .expect("this suite stores at least one policy")
         .clone();
 
-    // The managed-list records and the attack inventory are seeded through the
-    // store the way the sibling suites seed them: a Firewall Manager MANAGED
-    // list is created by no API, a customer list with a CHOSEN id by none
-    // either, and Shield Advanced detects the attacks this emulator stands in
-    // for no detector of.
+    // The managed-list records are seeded through the store the way the sibling
+    // suites seed them: a Firewall Manager MANAGED list is created by no API, and
+    // a customer list with a CHOSEN id by none either.
     with_store(&engine, |store| {
         for (index, id) in APPS_LIST_IDS.iter().enumerate() {
             seed_apps_list(store, REGION, id, &format!("apps-{index}"), &[], false);
@@ -171,10 +169,16 @@ async fn fixture() -> (MultiServiceRouter, Vec<Paged>) {
         for (index, id) in PROTOCOLS_LIST_IDS.iter().enumerate() {
             seed_protocols_list(store, id, &format!("protocols-{index}"), &["tcp"], false);
         }
-        for attack in &seeded_attacks() {
-            seed_attack(store, &narrowing_policy, attack);
-        }
     });
+    // The attacks are seeded in the log of the service that OWNS it, the way the
+    // `protection_status` suite seeds them: Shield Advanced detects the attacks
+    // this emulator stands in for no detector of, and Firewall Manager reports
+    // out of that service's log rather than a copy of its own. Every row's
+    // attacked resource is of the type the policies under test cover, so this
+    // policy protects it.
+    for attack in &seeded_attacks() {
+        seed_attack(&engine, attack);
+    }
 
     // The resource sets the `ListResourceSets` row pages, created the way a
     // client creates them so their ids come from this service's own mint.
