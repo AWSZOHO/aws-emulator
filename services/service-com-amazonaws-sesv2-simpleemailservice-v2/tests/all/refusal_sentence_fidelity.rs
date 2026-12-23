@@ -537,7 +537,7 @@ async fn every_published_tls_policy_is_accepted_and_read_back() {
         );
         assert_eq!(
             ses.get_set(set).await.member("DeliveryOptions"),
-            json!({"TlsPolicy": policy, "SharedPoolDeliveryMode": "ACCOUNT"}),
+            json!({"TlsPolicy": policy}),
             "case {policy:?}: expected the written policy to be read back, got {:?}",
             ses.get_set(set).await.member("DeliveryOptions")
         );
@@ -648,8 +648,8 @@ async fn a_second_custom_verification_template_under_one_name_is_refused_without
 }
 
 /// One row of the delivery read-back table: the members a write carries, and the
-/// `DeliveryOptions` a read must report afterwards — those members, plus the shared-pool
-/// delivery mode a set that configured none is delivered under.
+/// `DeliveryOptions` a read must report afterwards — those members, and no member at all for a
+/// write that configured none.
 struct DeliveryCase {
     case: &'static str,
     set: &'static str,
@@ -667,7 +667,7 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             case: "the TLS policy alone",
             set: "delivery-tls",
             written: json!({"TlsPolicy": "OPTIONAL"}),
-            reported: json!({"TlsPolicy": "OPTIONAL", "SharedPoolDeliveryMode": "ACCOUNT"}),
+            reported: json!({"TlsPolicy": "OPTIONAL"}),
         },
         DeliveryCase {
             case: "the policy and the delivery window together",
@@ -676,7 +676,6 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             reported: json!({
                 "TlsPolicy": "REQUIRE",
                 "MaxDeliverySeconds": MIN_DELIVERY_SECONDS,
-                "SharedPoolDeliveryMode": "ACCOUNT",
             }),
         },
         DeliveryCase {
@@ -685,14 +684,13 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             written: json!({"MaxDeliverySeconds": MAX_DELIVERY_SECONDS}),
             reported: json!({
                 "MaxDeliverySeconds": MAX_DELIVERY_SECONDS,
-                "SharedPoolDeliveryMode": "ACCOUNT",
             }),
         },
         DeliveryCase {
             case: "no member at all",
             set: "delivery-none",
             written: json!({}),
-            reported: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            reported: Value::Null,
         },
     ];
 
@@ -705,12 +703,12 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             case.case
         );
         // Before any write of the delivery configuration the set carries nothing of its
-        // own, so the read reports the structure stating only the mode it delivers under.
+        // own, so the read reports NO such member.
         assert_eq!(
             ses.get_set(case.set).await.member("DeliveryOptions"),
-            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
-            "case {:?}: a set nobody configured delivery for must report only the mode it is \
-             delivered under, got {:?}",
+            Value::Null,
+            "case {:?}: a set nobody configured delivery for must report no member at all, \
+             got {:?}",
             case.case,
             ses.get_set(case.set).await.member("DeliveryOptions")
         );
@@ -727,7 +725,7 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
         );
         assert_eq!(
             ses.get_set(case.set).await.member("DeliveryOptions"),
-            json!({"TlsPolicy": "REQUIRE", "SharedPoolDeliveryMode": "ACCOUNT"}),
+            json!({"TlsPolicy": "REQUIRE"}),
             "case {:?}: expected the first write to be read back, got {:?}",
             case.case,
             ses.get_set(case.set).await.member("DeliveryOptions")

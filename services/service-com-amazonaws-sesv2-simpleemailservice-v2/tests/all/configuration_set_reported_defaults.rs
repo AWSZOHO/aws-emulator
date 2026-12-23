@@ -9,13 +9,13 @@
 //!
 //! The rules these cases pin:
 //!
-//! * `DeliveryOptions$SharedPoolDeliveryMode` is the one member of a set's delivery
-//!   configuration with a documented value for the absence of configuration — "If you don't
-//!   specify a value, the configuration set uses the shared pool delivery mode of your
-//!   account", which is what its `ACCOUNT` value means — so EVERY read of a set reports the
-//!   mode it is delivered from shared IP addresses under: the one last written to it, else
-//!   `ACCOUNT`. Every other member of the structure is reported only where a write
-//!   configured it.
+//! * A set's delivery configuration is reported ONLY where a write configured it: a set no
+//!   create and no `PutConfigurationSetDeliveryOptions` gave one carries no `DeliveryOptions`
+//!   member at all, as a set that configures no tracking, suppression, VDM or archiving
+//!   options carries none of those (recorded response), and once a write configures it the
+//!   read reports the members that write carried — `SharedPoolDeliveryMode` included, whose
+//!   `ACCOUNT` value a caller states to say the set is delivered under the account's own mode.
+//!   A write that states no member leaves the set with no delivery configuration again.
 //! * `ReputationOptions$LastFreshStart` states WHEN the set's reputation metrics were last
 //!   given a fresh start, which disabling sending for the set and later re-enabling it is
 //!   what does, so a set that has had none reports none and the member appears on the
@@ -29,7 +29,6 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::ops::types::SHARED_POOL_DELIVERY_MODE_VALUES;
-use service_com_amazonaws_sesv2_simpleemailservice_v2::state::SHARED_POOL_DELIVERY_MODE_ACCOUNT;
 
 use crate::configuration_sets::{Reply, Ses};
 
@@ -89,7 +88,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             set: "delivery-absent".to_string(),
             created_with: json!({"ConfigurationSetName": "delivery-absent"}),
             written: None,
-            reported: json!({"SharedPoolDeliveryMode": SHARED_POOL_DELIVERY_MODE_ACCOUNT}),
+            reported: Value::Null,
         },
         DeliveryCase {
             case: "a create whose delivery structure states nothing".to_string(),
@@ -99,7 +98,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
                 "DeliveryOptions": {},
             }),
             written: None,
-            reported: json!({"SharedPoolDeliveryMode": SHARED_POOL_DELIVERY_MODE_ACCOUNT}),
+            reported: Value::Null,
         },
         DeliveryCase {
             case: "another member configured, the mode left to the account".to_string(),
@@ -109,10 +108,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
                 "DeliveryOptions": {"TlsPolicy": "REQUIRE"},
             }),
             written: None,
-            reported: json!({
-                "TlsPolicy": "REQUIRE",
-                "SharedPoolDeliveryMode": SHARED_POOL_DELIVERY_MODE_ACCOUNT,
-            }),
+            reported: json!({"TlsPolicy": "REQUIRE"}),
         },
         DeliveryCase {
             case: "the delivery window configured, the mode left to the account".to_string(),
@@ -122,20 +118,17 @@ fn delivery_cases() -> Vec<DeliveryCase> {
                 "DeliveryOptions": {"MaxDeliverySeconds": 300},
             }),
             written: None,
-            reported: json!({
-                "MaxDeliverySeconds": 300,
-                "SharedPoolDeliveryMode": SHARED_POOL_DELIVERY_MODE_ACCOUNT,
-            }),
+            reported: json!({"MaxDeliverySeconds": 300}),
         },
         DeliveryCase {
-            case: "a later write that states no member resets the mode too".to_string(),
+            case: "a later write that states no member leaves the set with none".to_string(),
             set: "delivery-reset".to_string(),
             created_with: json!({
                 "ConfigurationSetName": "delivery-reset",
                 "DeliveryOptions": {"SharedPoolDeliveryMode": "REGIONAL", "TlsPolicy": "REQUIRE"},
             }),
             written: Some(json!({})),
-            reported: json!({"SharedPoolDeliveryMode": SHARED_POOL_DELIVERY_MODE_ACCOUNT}),
+            reported: Value::Null,
         },
     ];
     // One row per value the member's own enum declares
@@ -157,7 +150,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
 }
 
 #[tokio::test]
-async fn a_read_reports_the_shared_pool_delivery_mode_the_set_is_delivered_under() {
+async fn a_read_reports_the_delivery_options_a_write_configured_and_no_others() {
     let ses = Ses::new();
 
     for case in delivery_cases() {
@@ -184,8 +177,8 @@ async fn a_read_reports_the_shared_pool_delivery_mode_the_set_is_delivered_under
             read.member("DeliveryOptions")
         );
 
-        // The mode is REPORTED, not minted by the read: a second read answers the same, and
-        // so does one taken after another set was configured.
+        // The configuration is REPORTED, not minted by the read: a second read answers the
+        // same, and so does one taken after another set was configured.
         let again = ses.get_set(&case.set).await;
         assert_eq!(
             again.member("DeliveryOptions"),
@@ -196,8 +189,8 @@ async fn a_read_reports_the_shared_pool_delivery_mode_the_set_is_delivered_under
         );
     }
 
-    // And every set still reports its own configuration once the others were written: the
-    // default is each set's own answer, not one record shared between them.
+    // And every set still reports its own configuration once the others were written: what a
+    // read reports is each set's own, not one record shared between them.
     for case in delivery_cases() {
         let read = ses.get_set(&case.set).await;
         assert_eq!(

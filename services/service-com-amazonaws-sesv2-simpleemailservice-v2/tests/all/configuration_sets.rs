@@ -329,11 +329,9 @@ struct ConfigurationSetCase {
     case: &'static str,
     name: String,
     body: Value,
-    /// `DeliveryOptions` as the read must report it: the members the request carried,
-    /// plus the shared-pool delivery mode the set is delivered under — `ACCOUNT` where the
-    /// request stated none, which `SharedPoolDeliveryMode` documents as the mode of a set
-    /// that specifies no value ("the configuration set uses the shared pool delivery mode
-    /// of your account"). Every other member a request did not configure stays absent.
+    /// `DeliveryOptions` as the read must report it: `Value::Null` — no member at all — where
+    /// the request configured no delivery options, since an option object is reported only
+    /// where a write configured it, and otherwise exactly the members the request carried.
     delivery_options: Value,
     /// `ReputationOptions$ReputationMetricsEnabled`.
     /// What the request configured, or the state a set nobody configured starts in,
@@ -378,7 +376,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             case: "nothing configured, one-character name",
             name: "a".to_string(),
             body: json!({"ConfigurationSetName": "a"}),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -390,7 +388,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             case: "nothing configured, longest allowed name",
             name: longest_name.clone(),
             body: json!({"ConfigurationSetName": longest_name}),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -405,7 +403,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "tracking-only-set",
                 "TrackingOptions": {"CustomRedirectDomain": "click.example.com"},
             }),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: json!({"CustomRedirectDomain": "click.example.com"}),
@@ -425,7 +423,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "HttpsPolicy": "REQUIRE_OPEN_ONLY",
                 },
             }),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: json!({
@@ -448,7 +446,6 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             delivery_options: json!({
                 "TlsPolicy": "REQUIRE",
                 "MaxDeliverySeconds": 300,
-                "SharedPoolDeliveryMode": "ACCOUNT",
             }),
             reputation_metrics_enabled: true,
             sending_enabled: true,
@@ -468,7 +465,6 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             delivery_options: json!({
                 "TlsPolicy": "OPTIONAL",
                 "MaxDeliverySeconds": 50400,
-                "SharedPoolDeliveryMode": "ACCOUNT",
             }),
             reputation_metrics_enabled: true,
             sending_enabled: true,
@@ -485,7 +481,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ReputationOptions": {"ReputationMetricsEnabled": true},
                 "SendingOptions": {"SendingEnabled": false},
             }),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: true,
             sending_enabled: false,
             tracking_options: Value::Null,
@@ -500,7 +496,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                 "ConfigurationSetName": "reputation-off",
                 "ReputationOptions": {"ReputationMetricsEnabled": false},
             }),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: false,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -521,7 +517,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "SuppressionScope": "ACCOUNT",
                 },
             }),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -542,7 +538,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "SuppressionScope": "TENANT",
                 },
             }),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -565,7 +561,7 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
                     "GuardianOptions": {"OptimizedSharedDelivery": "DISABLED"},
                 },
             }),
-            delivery_options: json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            delivery_options: Value::Null,
             reputation_metrics_enabled: true,
             sending_enabled: true,
             tracking_options: Value::Null,
@@ -598,7 +594,6 @@ fn configuration_set_cases() -> Vec<ConfigurationSetCase> {
             delivery_options: json!({
                 "TlsPolicy": "REQUIRE",
                 "MaxDeliverySeconds": 1800,
-                "SharedPoolDeliveryMode": "ACCOUNT",
             }),
             reputation_metrics_enabled: true,
             sending_enabled: true,

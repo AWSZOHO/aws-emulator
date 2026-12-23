@@ -454,18 +454,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same lookup every other reader of that resource uses. What is RECORDED is the id
         // the lookup resolved, since that is what the output's `Id` members report — and a
         // refusal below names each level the same way: the id where the identifier resolved,
-        // the label the request spelled where it did not. The resource this call is
-        // ADDRESSED at is the ENVIRONMENT it deploys into, so a path that resolves no
-        // environment — because the application resolves to nothing, or because it holds no
-        // such environment — is refused as that environment, naming both ids.
+        // the label the request spelled where it did not. This call MINTS a deployment under
+        // `/applications/{ApplicationId}/environments/{EnvironmentId}/deployments` rather than
+        // addressing one that exists, so the path is resolved TOP-DOWN and the FIRST level
+        // that resolves nothing is what the refusal names — the same order every other mint
+        // under an application resolves its parents by (`create_environment`,
+        // `create_hosted_configuration_version`). The APPLICATION is that first level: an
+        // `ApplicationId` naming no application of this account is refused as the missing
+        // application, and the environment is only reported missing once the application
+        // resolved and does not hold it.
         let Some(application_id) = store.resolve_application_id(&input.application_id) else {
-            return Err(not_found(
-                crate::state::environment_not_found(
-                    &input.application_id,
-                    &input.environment_id,
-                ),
-                input.environment_id,
-            ));
+            let message = crate::state::application_not_found(&input.application_id);
+            return Err(not_found(message, input.application_id));
         };
         let Some(application) = store.application(&application_id) else {
             return Err(StartDeploymentErrorModeled::InternalServerException(

@@ -698,7 +698,7 @@ async fn an_unknown_sending_pool_is_refused_as_a_bad_request_parameter() {
         );
         assert_eq!(
             ses.get_set(set).await.member("DeliveryOptions"),
-            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            serde_json::Value::Null,
             "case {pool:?}: the refused write must store nothing, got {:?}",
             ses.get_set(set).await.member("DeliveryOptions")
         );
@@ -750,7 +750,7 @@ async fn an_unknown_sending_pool_is_refused_as_a_bad_request_parameter() {
     );
     assert_eq!(
         ses.get_set(set).await.member("DeliveryOptions"),
-        json!({"SendingPoolName": pool, "SharedPoolDeliveryMode": "ACCOUNT"}),
+        json!({"SendingPoolName": pool}),
         "the accepted association must be read back, got {:?}",
         ses.get_set(set).await.member("DeliveryOptions")
     );

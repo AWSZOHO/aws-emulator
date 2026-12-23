@@ -12,10 +12,8 @@
 //!
 //! * a read of a configuration set reports an option object ONLY where a write
 //!   configured it, and once a write configures it the read reports exactly the members
-//!   that write carried — with one exception the service makes: every set has delivery
-//!   options, so a set nobody configured delivery for still reports a `DeliveryOptions`
-//!   stating the shared-pool delivery mode such a set is delivered under (`ACCOUNT`), and
-//!   never the TLS policy a send would fall back to;
+//!   that write carried — a set nobody configured delivery for reporting no
+//!   `DeliveryOptions` member at all, and never the policy a send would fall back to;
 //! * each per-option write persists what it carried under the set it names, is refused
 //!   with the modelled `NotFoundException` for a name the account holds no set under (and
 //!   for a dedicated IP pool the account does not hold), and leaves every option it does
@@ -139,7 +137,8 @@ async fn read_set(ses: &Ses, name: &str) -> Reply {
 
 /// One row of the delivery-options table: the body the write carries, and the
 /// `DeliveryOptions` a read must report afterwards — the members the write carried, plus
-/// the shared-pool delivery mode a set that configured none is delivered under.
+/// the members that write carried, and no member at all for a set no write configured
+/// delivery for.
 struct DeliveryCase {
     case: &'static str,
     set: &'static str,
@@ -157,7 +156,6 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             body: json!({"MaxDeliverySeconds": MIN_DELIVERY_SECONDS}),
             reported: json!({
                 "MaxDeliverySeconds": MIN_DELIVERY_SECONDS,
-                "SharedPoolDeliveryMode": "ACCOUNT",
             }),
         },
         DeliveryCase {
@@ -166,7 +164,6 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             body: json!({"MaxDeliverySeconds": MAX_DELIVERY_SECONDS}),
             reported: json!({
                 "MaxDeliverySeconds": MAX_DELIVERY_SECONDS,
-                "SharedPoolDeliveryMode": "ACCOUNT",
             }),
         },
         DeliveryCase {
@@ -176,7 +173,6 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             reported: json!({
                 "TlsPolicy": "REQUIRE",
                 "MaxDeliverySeconds": 1800,
-                "SharedPoolDeliveryMode": "ACCOUNT",
             }),
         },
     ];
@@ -190,7 +186,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
                 _ => "delivery-tls-optional",
             },
             body: json!({"TlsPolicy": policy}),
-            reported: json!({"TlsPolicy": policy, "SharedPoolDeliveryMode": "ACCOUNT"}),
+            reported: json!({"TlsPolicy": policy}),
         });
     }
     cases
@@ -204,15 +200,14 @@ async fn delivery_options_are_reported_only_where_a_write_configured_them() {
         create_set(&ses, case.set).await;
 
         // Before any write of the delivery configuration the set carries nothing of its
-        // own, so the read reports the structure stating only the shared-pool delivery mode
-        // such a set is delivered under — not the TLS policy a send would fall back to, and
-        // not no member at all.
+        // own, so the read reports NO member — not the policy a send would fall back to,
+        // and not an empty structure either.
         let before = read_set(&ses, case.set).await;
         assert_eq!(
             before.member("DeliveryOptions"),
-            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
-            "case {:?}: a set nobody configured delivery for must report only the mode it is \
-             delivered under, got {:?}",
+            Value::Null,
+            "case {:?}: a set nobody configured delivery for must report no DeliveryOptions \
+             member at all, got {:?}",
             case.case,
             before.member("DeliveryOptions")
         );
@@ -281,7 +276,7 @@ async fn a_delivery_bound_outside_the_published_range_is_refused_and_stores_noth
         let read = read_set(&ses, set).await;
         assert_eq!(
             read.member("DeliveryOptions"),
-            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            Value::Null,
             "case {case:?}: a refused write must store nothing, got {:?}",
             read.member("DeliveryOptions")
         );
@@ -309,15 +304,13 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
         json!({
             "TlsPolicy": "REQUIRE",
             "MaxDeliverySeconds": 900,
-            "SharedPoolDeliveryMode": "ACCOUNT",
         }),
         "the written delivery configuration must be read back"
     );
 
     // The members are the whole state this write owns, so a write that states none of
-    // them RESETS the ones an earlier write stored — and the write is what gave the set
-    // its delivery options, so the set still carries them: the read reports the member,
-    // with nothing configured in it.
+    // them RESETS the ones an earlier write stored, leaving the set configured with no
+    // delivery options at all — which a read reports by carrying no such member.
     let cleared = ses.put_delivery_options(set, json!({})).await;
     assert_eq!(
         cleared.status,
@@ -328,12 +321,12 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
     );
     assert_eq!(
         read_set(&ses, set).await.member("DeliveryOptions"),
-        json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
-        "a write carrying no members must reset the members and keep the DeliveryOptions"
+        Value::Null,
+        "a write carrying no members must leave the set with no delivery options"
     );
 
     // The same reading on the create path: a set created with an option object that
-    // configures nothing carries delivery options with nothing configured in them.
+    // configures nothing configures no delivery options.
     let created = ses
         .create_set(json!({"ConfigurationSetName": "delivery-empty", "DeliveryOptions": {}}))
         .await;
@@ -346,9 +339,8 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
     );
     assert_eq!(
         read_set(&ses, "delivery-empty").await.member("DeliveryOptions"),
-        json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
-        "a create whose delivery object configures nothing must report only the mode such a set \
-         is delivered under"
+        Value::Null,
+        "a create whose delivery object configures nothing must report no DeliveryOptions"
     );
 }
 
@@ -380,7 +372,7 @@ async fn the_sending_pool_a_write_names_must_be_one_the_account_holds() {
     let read = read_set(&ses, set).await;
     assert_eq!(
         read.member("DeliveryOptions"),
-        json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+        Value::Null,
         "a refused association must store nothing, got {:?}",
         read.member("DeliveryOptions")
     );
@@ -407,7 +399,6 @@ async fn the_sending_pool_a_write_names_must_be_one_the_account_holds() {
         json!({
             "TlsPolicy": "REQUIRE",
             "SendingPoolName": pool,
-            "SharedPoolDeliveryMode": "ACCOUNT",
         }),
         "the association must be read back, got {:?}",
         read.member("DeliveryOptions")
@@ -646,7 +637,7 @@ async fn a_vdm_write_carrying_no_options_leaves_the_set_with_none() {
     );
     assert_eq!(
         read.member("DeliveryOptions"),
-        json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+        Value::Null,
         "the VDM write must configure no delivery options, got {:?}",
         read.member("DeliveryOptions")
     );
@@ -867,7 +858,7 @@ async fn a_write_to_a_name_the_account_does_not_hold_is_refused_as_not_found() {
         let read = read_set(&ses, "present-set").await;
         assert_eq!(
             read.member("DeliveryOptions"),
-            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            Value::Null,
             "a refused write must not configure another set, got {:?}",
             read.member("DeliveryOptions")
         );

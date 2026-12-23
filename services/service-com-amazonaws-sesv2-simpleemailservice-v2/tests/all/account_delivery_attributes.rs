@@ -234,9 +234,9 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let before = ses.get_set(&alone).await.member("DeliveryOptions");
         assert_eq!(
             before,
-            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
-            "case {alone:?}: a set nobody configured delivery for must report the mode such a \
-             set is delivered under and nothing else, got {before:?}"
+            Value::Null,
+            "case {alone:?}: a set nobody configured delivery for must report no DeliveryOptions \
+             member at all, got {before:?}"
         );
         let written = put_set_delivery(&ses, &alone, json!({"SharedPoolDeliveryMode": mode})).await;
         assert_eq!(
@@ -307,8 +307,8 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         );
 
         // A later write states no member at all, which resets the members an earlier
-        // write stored — the mode included — and leaves the set carrying the delivery
-        // options that write gave it, with nothing configured in them.
+        // write stored — the mode included — leaving the set configured with no delivery
+        // options, which is a read reporting no member at all.
         let cleared = put_set_delivery(&ses, &created, json!({})).await;
         assert_eq!(
             cleared.status,
@@ -320,9 +320,9 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let reported = ses.get_set(&created).await.member("DeliveryOptions");
         assert_eq!(
             reported,
-            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
-            "case {created:?}: expected a write carrying no members to reset every member and \
-             leave the set delivering under the account's own mode, got {reported:?}"
+            Value::Null,
+            "case {created:?}: expected a write carrying no members to leave the set with no \
+             delivery options, got {reported:?}"
         );
     }
 }

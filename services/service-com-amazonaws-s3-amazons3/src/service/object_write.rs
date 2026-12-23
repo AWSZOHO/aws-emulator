@@ -845,6 +845,21 @@ pub const OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS: [&str; 4] = [
 /// ([`state::acl_grants_from_header`]). A header whose value names no grantee still NAMES an
 /// ACL — the empty one, which leaves nobody in control of the object, so a bucket that admits
 /// only a bucket owner full control ACL refuses it too.
+///
+/// The ACL these headers describe lists its grants in the order S3 states the permissions they
+/// stand for: the read, the write, the read ACP and the write ACP grant — the order
+/// `PutObjectRequest$GrantFullControl` enumerates them in ("Allows grantee the read, write,
+/// read ACP, and write ACP permissions on the object") — and the FULL_CONTROL grant last, where
+/// the operation's own list of the headers names it ("the `x-amz-grant-read`,
+/// `x-amz-grant-read-acp`, `x-amz-grant-write-acp`, and `x-amz-grant-full-control` headers",
+/// `PutObject`'s and `PutObjectAcl`'s own documentation). That is the order an ACL READ reports
+/// the grants in afterwards, since a read reports them in the order the ACL names them.
+///
+/// `PutObject` and `PutObjectAcl` build their OWN header tables, because each pairs every header
+/// with the name it is refused under ("<header> names the grantee …"), which this parse has no
+/// use for — they state the same order as this one, and the suite
+/// `tests/all/object_acl_grant_header_order.rs` drives both of those operations and this parse's
+/// callers over one table, so an order that drifted in any of them fails.
 pub fn grants_from_headers(
     full_control: Option<&str>,
     read: Option<&str>,
@@ -854,10 +869,10 @@ pub fn grants_from_headers(
     let mut grants: Vec<state::AclGrant> = Vec::new();
     let mut named = false;
     for (value, permission) in [
-        (full_control, state::PERMISSION_FULL_CONTROL),
         (read, state::PERMISSION_READ),
         (read_acp, state::PERMISSION_READ_ACP),
         (write_acp, state::PERMISSION_WRITE_ACP),
+        (full_control, state::PERMISSION_FULL_CONTROL),
     ] {
         let Some(value) = value else { continue };
         named = true;
@@ -875,16 +890,20 @@ pub fn grants_from_headers(
 /// canned ACL or an equivalent form of this ACL expressed in the XML format … PUT requests that
 /// contain other ACLs … fail and return a 400 error with the error code
 /// `AccessControlListNotSupported`" (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says
-/// the same of a copy): what such a bucket admits is a request naming NO ACL and one naming the
-/// ACL that leaves the bucket owner in full control — and the sentence's "or an equivalent form
-/// of this ACL" is about the ACL the request DESCRIBES rather than the member it spelled it in,
-/// so the decision is made on the GRANTS ([`acl_leaves_the_owner_in_full_control`]), whichever
-/// of the member's forms carried them: the canned value, expanded through the one table every
-/// write expands it by ([`state::object_canned_acl_grants`]), or the explicit `x-amz-grant-*`
-/// headers. An ACL that gives any OTHER grantee anything, and one that leaves the owner less
-/// than `FULL_CONTROL`, is refused however little it grants. A canned value the member does not
+/// the same of a copy). So such a bucket admits exactly two things from a write: a request
+/// naming NO ACL, and one naming it as a CANNED value whose ACL leaves the bucket owner in full
+/// control — decided on the GRANTS that value stands for
+/// ([`acl_leaves_the_owner_in_full_control`]), expanded through the one table every write
+/// expands a canned value by ([`state::object_canned_acl_grants`]), so the decision is about
+/// the ACL the value describes and not about the spelling. A canned value the member does not
 /// publish describes no ACL at all and is refused for being outside that set, by the one place
 /// every write judges the value itself ([`crate::service::wire::rejected_canned_acl`]).
+///
+/// The sentence's third form — "an equivalent form of this ACL expressed in the XML format" —
+/// is a document, and an object WRITE carries none: its payload is the object's bytes, so the
+/// only other way such a write names an ACL is the explicit `x-amz-grant-*` headers, and a
+/// bucket whose ACLs are disabled accepts no ACL named that way, whatever those grants reach
+/// and however little they grant (recorded behaviour of a write naming them).
 ///
 /// The ONE place that gate lives for every write that can carry the member, so `PutObject`,
 /// `CopyObject` and `CreateMultipartUpload` admit and refuse exactly the same ACLs, and each
@@ -898,15 +917,16 @@ pub fn disabled_acl_refusal<E>(
     if !bucket.acls_disabled() {
         return None;
     }
-    let admitted = match canned {
+    let admitted = match (canned, grants) {
         // The canned value is expanded through the one table every write expands it by, so the
         // decision is about the ACL it names and not about the spelling. A value the member
         // does not publish names no ACL at all, which is the refusal the value itself earns.
-        Some(canned) => state::object_canned_acl_grants(canned)
+        (Some(canned), _) => state::object_canned_acl_grants(canned)
             .is_some_and(|grants| acl_leaves_the_owner_in_full_control(&grants)),
-        // A request naming no ACL at all is admitted, and one naming it through the explicit
-        // grant headers is judged by the same rule.
-        None => grants.is_none_or(acl_leaves_the_owner_in_full_control),
+        // A request naming no ACL at all is admitted …
+        (None, None) => true,
+        // … and the explicit grant headers are the form such a bucket admits none of.
+        (None, Some(_)) => false,
     };
     (!admitted).then(|| {
         crate::scaffolded::Scaffolded::unmodeled(
