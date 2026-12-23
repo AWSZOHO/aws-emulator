@@ -5,8 +5,9 @@
 //! The rules under test are the ones the model, the member documentation and the
 //! service's recorded behaviour state: `AlignedStartTime` sits on a period
 //! boundary at or before the requested `StartTime`, while `AlignedEndTime` is
-//! the latest period boundary the service HOLDS metrics through — its own clock
-//! floored to the period, never a boundary computed from the requested
+//! the latest period boundary the service reports metrics THROUGH — the end of
+//! the period its own clock is inside, never a boundary computed from the
+//! requested
 //! `EndTime` (the bound's own suite is `aligned_window_bounds.rs`); the period is
 //! one of the documented granularities, chosen from the window when the caller
 //! names none; the series a metric key carries is one data point per period from
@@ -18,8 +19,12 @@
 //! stored.
 
 use serde_json::{json, Value};
+use service_common::db_activity_samples::{ActivitySample, WaitEvent};
 
-use crate::pi_harness::{absent_then_forged_next_tokens, call, emulator};
+use crate::pi_harness::{
+    absent_then_forged_next_tokens, call, emulator, emulator_with_engine, record_activity,
+    register_data_source,
+};
 
 /// The granularities `PeriodInSeconds` documents: 1 (one second), 60 (one
 /// minute), 300 (five minutes), 3600 (one hour), 86400 (twenty-four hours).
@@ -72,11 +77,17 @@ fn past_start(span: i64) -> i64 {
     floor_to(unix_now() - span - PAST_MARGIN, ONE_DAY)
 }
 
+/// The end of the `period` the instant `seconds` falls in: the boundary the
+/// service reports metrics through.
+fn through(seconds: i64, period: i64) -> i64 {
+    floor_to(seconds, period) + period
+}
+
 /// The `AlignedEndTime` values a call made between `before` and `after` may
-/// report at `period`: the service's clock floored to the period, which is the
-/// one driver of that bound.
+/// report at `period`: the end of the period the service's clock was inside,
+/// which is the one driver of that bound.
 fn aligned_end_candidates(before: i64, after: i64, period: i64) -> Vec<i64> {
-    let mut candidates = vec![floor_to(before, period), floor_to(after, period)];
+    let mut candidates = vec![through(before, period), through(after, period)];
     candidates.dedup();
     candidates
 }
@@ -138,8 +149,8 @@ fn metric_keys(answer: &Value) -> Vec<&str> {
 }
 
 /// RULE: `AlignedStartTime` is the requested `StartTime` floored to the
-/// effective period, `AlignedEndTime` is the service's own clock floored to the
-/// same period, and the series for the requested metric spans the requested
+/// effective period, `AlignedEndTime` is the end of the period the service's own
+/// clock is inside, and the series for the requested metric spans the requested
 /// window at that granularity with no invented magnitudes.
 #[tokio::test]
 async fn the_window_is_reported_from_the_request_start_and_the_services_clock() {
@@ -208,18 +219,18 @@ async fn the_window_is_reported_from_the_request_start_and_the_services_clock() 
             "case {label}: expected AlignedStartTime at the {period}s boundary at or before \
              StartTime, got {aligned_start}"
         );
-        // The end bound is the latest boundary the service holds, i.e. its clock
-        // floored to the period — NOT the requested end rounded in either
-        // direction.
+        // The end bound is the latest boundary the service reports through, i.e.
+        // the end of the period its clock is inside — NOT the requested end
+        // rounded in either direction.
         let candidates = aligned_end_candidates(before, after, period);
         assert!(
             candidates.contains(&aligned_end),
-            "case {label}: expected AlignedEndTime to be the current time floored to the \
-             {period}s boundary ({candidates:?}), got {aligned_end}"
+            "case {label}: expected AlignedEndTime to be the end of the {period}s period the \
+             clock is inside ({candidates:?}), got {aligned_end}"
         );
 
         // The series spans the requested window at the effective period, and
-        // stops at the latest boundary the service holds.
+        // stops at the latest boundary the service reports through.
         let points = data_points(&answer.body, 0);
         let expected = (ceil_to(end, period).min(aligned_end) - aligned_start) / period;
         assert_eq!(
@@ -458,8 +469,9 @@ async fn the_whole_queried_series_set_is_answered_in_one_response() {
                     );
                 }
                 // `AlignedEndTime` is the latest period boundary the service
-                // HOLDS metrics through — its own clock floored to the period —
-                // so a later call may only carry it forward, never back.
+                // reports metrics through — the end of the period its own clock
+                // is inside — so a later call may only carry it forward, never
+                // back.
                 assert!(
                     answer.member("AlignedEndTime").as_i64()
                         >= unbounded.member("AlignedEndTime").as_i64(),
@@ -813,9 +825,9 @@ async fn one_metric_list_entry_per_query_keyed_by_its_metric() {
 
 /// RULE: the series is computed from the request and nothing else, so repeating
 /// a call answers the same series and the same start bound — and no entry
-/// carries an invented magnitude. The END bound is the service's clock floored
-/// to the period, so it is the one member a repeat may advance (never a value
-/// the request decided).
+/// carries an invented magnitude. The END bound is the end of the period the
+/// service's clock is inside, so it is the one member a repeat may advance
+/// (never a value the request decided).
 #[tokio::test]
 async fn repeating_the_same_request_answers_the_same_series() {
     let emulator = emulator();
@@ -986,15 +998,15 @@ async fn extreme_timestamps_are_refused_rather_than_overflowing() {
             floor_to(start, 3_600),
             "case {label}: expected the start floored to the 3600s boundary, got {aligned_start}"
         );
-        // A window the service's clock has already passed reports the latest
-        // boundary it holds; one that has not been reached yet holds NOTHING, so
-        // its reported window is empty and carries no point.
+        // A window the service's clock has already reached reports through the
+        // period that clock is inside; one that has not been reached yet holds
+        // NOTHING, so its reported window is empty and carries no point.
         let points = data_points(&answer.body, 0);
         if aligned_start <= floor_to(before, 3_600) {
             let candidates = aligned_end_candidates(before, after, 3_600);
             assert!(
                 candidates.contains(&aligned_end),
-                "case {label}: expected AlignedEndTime at the current 3600s boundary \
+                "case {label}: expected AlignedEndTime at the end of the current 3600s period \
                  ({candidates:?}), got {aligned_end}"
             );
             assert_eq!(
@@ -1029,59 +1041,239 @@ async fn extreme_timestamps_are_refused_rather_than_overflowing() {
     );
 }
 
-/// RULE: what the emulator cannot compute faithfully it refuses honestly.
-/// Dimension-grouped and filtered series are computed from individual DB
-/// sessions, which this emulator does not hold, so those queries answer 501
-/// instead of returning the ungrouped series under a grouped key.
+/// RULE: a query that names a dimension GROUP is answered with its own ungrouped
+/// total and one series per dimension key of that group, keyed by the group's own
+/// dimensions and valued from the recorded activity of the sessions that share
+/// the key; a query that names a group the addressed data source does not publish
+/// is refused with the modelled 400. What this emulator still cannot compute — a
+/// filtered series — it refuses honestly with 501 rather than returning the
+/// ungrouped series under a filtered key.
 #[tokio::test]
-async fn grouped_or_filtered_queries_answer_501_rather_than_fabricating() {
-    let emulator = emulator();
+async fn a_grouped_query_reports_a_series_per_dimension_key_of_its_group() {
+    let (emulator, engine) = emulator_with_engine();
+    register_data_source(&engine, GROUPED_IDENTIFIER, "RDS", "postgres", None);
 
-    let cases: Vec<(&str, Value)> = vec![
-        (
-            "GroupBy",
-            json!({"Metric": "db.load.avg", "GroupBy": {"Group": "db.sql"}}),
-        ),
-        (
-            "GroupBy with dimensions",
-            json!({
-                "Metric": "db.load.avg",
-                "GroupBy": {"Group": "db.sql", "Dimensions": ["db.sql.id"], "Limit": 5},
-            }),
-        ),
-        (
-            "Filter",
-            json!({"Metric": "db.load.avg", "Filter": {"db.user.name": "postgres"}}),
-        ),
+    // One window, with activity recorded inside it: two wait events of different
+    // weights, one of them the event a session sleeping on a timed wait is filed
+    // under, plus a second user's share of the heavier one.
+    let period = 60;
+    let t0 = past_start(20 * period);
+    let inside = (t0 + 2 * period) as f64;
+    for (user, wait_event, event_type, active) in [
+        ("db_user", "Timeout:PgSleep", "Timeout", 4.0),
+        ("db_user", "CPU", "CPU", 1.0),
+        ("reporting", "Timeout:PgSleep", "Timeout", 2.0),
+    ] {
+        record_activity(
+            &engine,
+            GROUPED_IDENTIFIER,
+            ActivitySample {
+                at_epoch_seconds: inside,
+                active_seconds: active,
+                wait_event: WaitEvent {
+                    name: wait_event.to_string(),
+                    event_type: event_type.to_string(),
+                },
+                session_id: 7,
+                user: user.to_string(),
+                host: "10.0.0.7".to_string(),
+                database: "postgres".to_string(),
+                application: String::new(),
+                statement: "SELECT pg_sleep(20)".to_string(),
+                statement_digest: "SELECT pg_sleep(?)".to_string(),
+            },
+        );
+    }
+
+    // The groups span what the rule generalises over: a group whose keys carry
+    // two dimensions, the neighbouring group that carries one, and a group whose
+    // dimension every sample fills differently.
+    let groups: &[(&str, &[&str], usize)] = &[
+        ("db.wait_event", &["db.wait_event.name", "db.wait_event.type"], 2),
+        ("db.wait_event_type", &["db.wait_event_type.name"], 2),
+        ("db.user", &["db.user.id", "db.user.name"], 2),
     ];
-
-    let t0 = past_start(3_600);
-    for (label, query) in cases {
-        let answer = call(
-            &emulator,
-            "GetResourceMetrics",
-            json!({
-                "ServiceType": "RDS",
-                "Identifier": IDENTIFIER,
-                "MetricQueries": [query],
-                "StartTime": t0,
-                "EndTime": t0 + 3_600,
-                "PeriodInSeconds": 300,
-            }),
-        )
-        .await;
+    for (group, dimensions, keys) in groups {
+        let mut input = metrics_input(
+            GROUPED_IDENTIFIER,
+            &["db.load.avg"],
+            t0,
+            t0 + 20 * period,
+            Some(period),
+            None,
+        );
+        input["MetricQueries"] =
+            json!([{"Metric": "db.load.avg", "GroupBy": {"Group": group, "Limit": 5}}]);
+        let answer = call(&emulator, "GetResourceMetrics", input).await;
         assert_eq!(
-            answer.status, 501,
-            "case {label}: expected 501 NotImplemented, got {} {:?}",
+            answer.status, 200,
+            "case the group {group}: expected 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        let list = answer
+            .member("MetricList")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            list.len(),
+            1 + keys,
+            "case the group {group}: expected the ungrouped total plus one series per key, \
+             got {list:?}"
+        );
+        // The first entry is the ungrouped total: the metric alone, no dimensions.
+        let total = &list[0];
+        assert_eq!(
+            total.get("Key"),
+            Some(&json!({"Metric": "db.load.avg"})),
+            "case the group {group}: expected the ungrouped total first, got {total:?}"
+        );
+        // Every later entry carries the group's own dimensions and a value of its own.
+        for entry in list.iter().skip(1) {
+            let mut reported: Vec<String> = entry
+                .get("Key")
+                .and_then(|key| key.get("Dimensions"))
+                .and_then(Value::as_object)
+                .map(|map| map.keys().cloned().collect())
+                .unwrap_or_default();
+            reported.sort();
+            assert_eq!(
+                reported,
+                dimensions.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "case the group {group}: expected a key of the group's dimensions, got \
+                 {entry:?}"
+            );
+            let points = entry
+                .get("DataPoints")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(
+                points.len(),
+                total
+                    .get("DataPoints")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or_default(),
+                "case the group {group}: a grouped series must carry the same grid as the \
+                 total, got {entry:?}"
+            );
+            let charged: f64 = points
+                .iter()
+                .filter_map(|point| point.get("Value").and_then(Value::as_f64))
+                .sum();
+            assert!(
+                charged > 0.0,
+                "case the group {group}: expected the key's own load, got {entry:?}"
+            );
+        }
+        // The heaviest key comes first — "the top N dimension keys for a metric" — and
+        // for the wait-event groups that is the event the sleeping sessions were filed
+        // under.
+        if group.starts_with("db.wait_event") {
+            let heaviest = list[1]
+                .get("Key")
+                .and_then(|key| key.get("Dimensions"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let name = match *group {
+                "db.wait_event" => heaviest.get("db.wait_event.name"),
+                _ => heaviest.get("db.wait_event_type.name"),
+            }
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+            let expected = match *group {
+                "db.wait_event" => "Timeout:PgSleep",
+                _ => "Timeout",
+            };
+            assert_eq!(
+                name, expected,
+                "case the group {group}: expected the heaviest key first, got {heaviest:?}"
+            );
+        }
+    }
+
+    // `GroupBy.Limit` is the most keys the answer carries.
+    let mut limited = metrics_input(
+        GROUPED_IDENTIFIER,
+        &["db.load.avg"],
+        t0,
+        t0 + 20 * period,
+        Some(period),
+        None,
+    );
+    limited["MetricQueries"] =
+        json!([{"Metric": "db.load.avg", "GroupBy": {"Group": "db.wait_event", "Limit": 1}}]);
+    let answer = call(&emulator, "GetResourceMetrics", limited).await;
+    let list = answer
+        .member("MetricList")
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        list.len(),
+        2,
+        "case Limit = 1: expected the total plus one key, got {list:?}"
+    );
+
+    // A group the addressed data source does not publish is refused: one the service has
+    // no group under, one it publishes for Amazon DocumentDB only, a dimension name
+    // presented as a group, and a group name with its prefix left off.
+    for group in [
+        "db.nonexistent_group",
+        "db.query",
+        "db.wait_state",
+        "db.wait_event.name",
+        "wait_event",
+    ] {
+        let mut input = metrics_input(
+            GROUPED_IDENTIFIER,
+            &["db.load.avg"],
+            t0,
+            t0 + 20 * period,
+            Some(period),
+            None,
+        );
+        input["MetricQueries"] = json!([{"Metric": "db.load.avg", "GroupBy": {"Group": group}}]);
+        let answer = call(&emulator, "GetResourceMetrics", input).await;
+        assert_eq!(
+            answer.status, 400,
+            "case the group {group}: expected 400, got {} {:?}",
             answer.status, answer.body
         );
         assert_eq!(
             answer.error_code(),
-            "NotImplemented",
-            "case {label}: expected NotImplemented, got {:?}",
+            "InvalidArgumentException",
+            "case the group {group}: expected InvalidArgumentException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            "The specified group is not a known group",
+            "case the group {group}: expected the service's own sentence, got {:?}",
             answer.body
         );
     }
+
+    // And a FILTERED query is still refused honestly rather than answered with the
+    // ungrouped series under a filtered key.
+    let mut filtered = metrics_input(
+        GROUPED_IDENTIFIER,
+        &["db.load.avg"],
+        t0,
+        t0 + 20 * period,
+        Some(period),
+        None,
+    );
+    filtered["MetricQueries"] =
+        json!([{"Metric": "db.load.avg", "Filter": {"db.user.name": "db_user"}}]);
+    let answer = call(&emulator, "GetResourceMetrics", filtered).await;
+    assert_eq!(
+        answer.status, 501,
+        "case a filtered query: expected 501 NotImplemented, got {} {:?}",
+        answer.status, answer.body
+    );
 
     // An empty filter map asks for nothing to be filtered, so it is served.
     let unfiltered = call(
@@ -1089,11 +1281,11 @@ async fn grouped_or_filtered_queries_answer_501_rather_than_fabricating() {
         "GetResourceMetrics",
         json!({
             "ServiceType": "RDS",
-            "Identifier": IDENTIFIER,
+            "Identifier": GROUPED_IDENTIFIER,
             "MetricQueries": [{"Metric": "db.load.avg", "Filter": {}}],
             "StartTime": t0,
-            "EndTime": t0 + 3_600,
-            "PeriodInSeconds": 300,
+            "EndTime": t0 + 20 * period,
+            "PeriodInSeconds": period,
         }),
     )
     .await;
@@ -1102,6 +1294,121 @@ async fn grouped_or_filtered_queries_answer_501_rather_than_fabricating() {
         "case an empty Filter: expected 200, got {} {:?}",
         unfiltered.status, unfiltered.body
     );
+}
+
+/// The data source the grouped series above are read for: its own id, so the
+/// activity this test records reaches no other suite's resource.
+const GROUPED_IDENTIFIER: &str = "db-GROUPEDSERIES01";
+
+/// RULE: a window that reaches the present reports through the period the
+/// service's clock is INSIDE, so activity its engines recorded a moment ago is in
+/// the series a client reads back — a client that drove load and then asked for
+/// it is not told the resource was idle until the next boundary passes.
+///
+/// The rows span what the rule generalises over: every documented granularity a
+/// live window is read at, each with activity recorded a second before the call,
+/// and one row whose activity is a whole period old so the rule holds for a
+/// completed period too. (`EndTime` "is exclusive", so a sample AT the requested
+/// end is outside the window by the member's own rule; what this pins is the
+/// activity before it.)
+#[tokio::test]
+async fn activity_recorded_inside_the_current_period_is_in_the_series() {
+    let (emulator, engine) = emulator_with_engine();
+
+    // (case, the period the window is read at, how long before the call the
+    // activity was recorded)
+    let rows: &[(&str, i64, i64)] = &[
+        ("one second", 1, 1),
+        ("one minute", 60, 1),
+        ("five minutes", 300, 1),
+        ("one hour", 3_600, 1),
+        ("one minute, activity a period old", 60, 60),
+    ];
+    for (case, period, recorded_ago) in rows {
+        let identifier = format!("db-LIVEWINDOW{period:09}");
+        register_data_source(&engine, &identifier, "RDS", "postgres", None);
+        let now = unix_now();
+        record_activity(
+            &engine,
+            &identifier,
+            ActivitySample {
+                at_epoch_seconds: (now - recorded_ago) as f64,
+                active_seconds: 4.0,
+                wait_event: WaitEvent {
+                    name: "Timeout:PgSleep".to_string(),
+                    event_type: "Timeout".to_string(),
+                },
+                session_id: 11,
+                user: "db_user".to_string(),
+                host: "10.0.0.11".to_string(),
+                database: "postgres".to_string(),
+                application: String::new(),
+                statement: "SELECT pg_sleep(4)".to_string(),
+                statement_digest: "SELECT pg_sleep(?)".to_string(),
+            },
+        );
+
+        let mut input = metrics_input(
+            &identifier,
+            &["db.load.avg"],
+            now - period * 10,
+            now,
+            Some(*period),
+            None,
+        );
+        input["MetricQueries"] = json!([{
+            "Metric": "db.load.avg",
+            "GroupBy": {"Group": "db.wait_event", "Limit": 5},
+        }]);
+        let answer = call(&emulator, "GetResourceMetrics", input).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case}: expected 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        // The ungrouped total carries the load in one of its points ...
+        let total: f64 = data_points(&answer.body, 0)
+            .iter()
+            .filter_map(|point| point.get("Value").and_then(Value::as_f64))
+            .sum();
+        assert!(
+            total > 0.0,
+            "case {case}: expected the recorded load in the series, got {:?}",
+            answer.body
+        );
+        // ... and so does the wait event it was recorded under, which is the key
+        // a client diagnosing the resource groups by.
+        let list = answer
+            .member("MetricList")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let sleeping = list.iter().find(|entry| {
+            entry
+                .get("Key")
+                .and_then(|key| key.get("Dimensions"))
+                .and_then(|dimensions| dimensions.get("db.wait_event.name"))
+                .and_then(Value::as_str)
+                == Some("Timeout:PgSleep")
+        });
+        let sleeping = sleeping.unwrap_or_else(|| {
+            panic!("case {case}: expected the wait event's own series, got {list:?}")
+        });
+        let charged: f64 = sleeping
+            .get("DataPoints")
+            .and_then(Value::as_array)
+            .map(|points| {
+                points
+                    .iter()
+                    .filter_map(|point| point.get("Value").and_then(Value::as_f64))
+                    .sum()
+            })
+            .unwrap_or_default();
+        assert!(
+            charged > 0.0,
+            "case {case}: expected the wait event's own load, got {sleeping:?}"
+        );
+    }
 }
 
 /// RULE: reading metrics changes nothing a later caller sees — the report store

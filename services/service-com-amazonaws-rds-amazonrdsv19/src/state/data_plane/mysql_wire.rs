@@ -309,7 +309,8 @@ async fn serve_session(
         data_source_id: facts.data_source_id.clone(),
         server_id: facts.server_id.clone(),
         activity: context.activity.clone(),
-        lock_wait: super::activity_samples::LockWaitClock::default(),
+        lock_wait: super::activity_samples::StatementWaitClock::default(),
+        timed_wait: super::activity_samples::StatementWaitClock::default(),
         // The zone this session reads the clock in, as the instance's own `time_zone`
         // parameter stands NOW; see the PostgreSQL wire, which captures it the same way.
         time_zone: SessionFacts::opening_time_zone(EngineWire::MySql, &facts.runtime),

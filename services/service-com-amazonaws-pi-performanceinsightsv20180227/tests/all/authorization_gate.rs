@@ -612,26 +612,30 @@ async fn argument_validity_is_decided_before_the_authorization_gate() {
     }
 }
 
-/// RULE: the gate answers before the emulator considers whether it could
-/// compute the series at all — a dimension-grouped or filtered query, which this
-/// emulator refuses with 501 for a data source it serves, is an authorization
-/// refusal for one it does not.
+/// RULE: the gate answers before the emulator considers what it could compute
+/// for the request at all — a dimension-grouped query, which this emulator
+/// answers from the recorded activity for a data source it serves, and a filtered
+/// one, which it refuses with 501, are both an authorization refusal for a data
+/// source it does not serve.
 #[tokio::test]
 async fn the_gate_precedes_what_the_emulator_cannot_compute() {
     let emulator = emulator();
 
-    let queries: Vec<(&str, Value)> = vec![
+    // (label, the query, the status a MONITORED data source is answered with)
+    let queries: Vec<(&str, Value, u16)> = vec![
         (
             "GroupBy",
             json!({"Metric": "db.load.avg", "GroupBy": {"Group": "db.sql"}}),
+            200,
         ),
         (
             "Filter",
             json!({"Metric": "db.load.avg", "Filter": {"db.user.name": "postgres"}}),
+            501,
         ),
     ];
 
-    for (label, query) in queries {
+    for (label, query, served_with) in queries {
         for (form, identifier) in UNMONITORED {
             let case = format!("{label} on {form} ({identifier:?})");
             let answer = call(
@@ -660,8 +664,8 @@ async fn the_gate_precedes_what_the_emulator_cannot_compute() {
             );
         }
 
-        // The same query on a monitored data source still answers 501: the gate
-        // replaced no honest refusal.
+        // The same query on a monitored data source is answered as that query
+        // deserves: the gate replaced neither the series nor the honest refusal.
         let monitored = call(
             &emulator,
             "GetResourceMetrics",
@@ -676,8 +680,8 @@ async fn the_gate_precedes_what_the_emulator_cannot_compute() {
         )
         .await;
         assert_eq!(
-            monitored.status, 501,
-            "case {label} on a monitored data source: expected 501, got {} {:?}",
+            monitored.status, served_with,
+            "case {label} on a monitored data source: expected {served_with}, got {} {:?}",
             monitored.status, monitored.body
         );
     }

@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The BUDGET every statement an engine endpoint runs is bounded by, and what a session can
-//! and cannot do to it.
+//! The BOUND every statement an engine endpoint runs is held to, and what a session can do
+//! to it.
 //!
 //! The rule under test: a statement on a DB instance's engine endpoint — and every wait
-//! inside it, the one in the predicate that identifies the rows it locks included — runs
-//! under this endpoint's own statement budget, narrowed by the session's `statement_timeout`
-//! only when that names a SHORTER one. A number a session supplies never widens that budget,
-//! and one no clock can carry as an instant narrows nothing: the endpoint's own budget
-//! stands, and the session is answered rather than left waiting on a parked engine.
+//! inside it, the one in the predicate that identifies the rows it locks included — runs to
+//! COMPLETION unless the session's own `statement_timeout` cancels it. That parameter is what
+//! ordinarily bounds it: the number a session supplies is honoured whether it is a fraction of
+//! a second or ten minutes, a session that sets none (the parameter's own default, "0 disables
+//! the timeout") is answered when its statement finishes, and a number no clock can carry as
+//! an instant leaves the session answered rather than waiting on a parked engine. Behind that
+//! the endpoint keeps a last-resort ceiling — the span the core holds a silent connection open
+//! for — so a statement that does not terminate on its own stays interruptible; every wait
+//! below is far inside it.
 //!
-//! The table spans what the rule generalises over: the timeout disabled, a timeout the
-//! statement finishes inside, a timeout the statement runs past, a timeout LONGER than the
-//! endpoint's budget, and the two session-supplied numbers at the top of the range a
-//! `statement_timeout` is carried in — each with a wait the engine really performs
+//! The table spans what the rule generalises over: the timeout disabled with a wait inside
+//! and a wait well past the span this endpoint used to stop a statement at, a timeout the
+//! statement finishes inside, a timeout the statement runs past, a timeout of minutes with a
+//! wait that outlasts that former budget, and the two session-supplied numbers at the top of
+//! the range a `statement_timeout` is carried in — each with a wait the engine really performs
 //! (`pg_sleep`), which is the one statement whose length the session itself chooses.
 //!
 //! Every client here is the wire client the sibling engine-endpoint suite drives
@@ -21,8 +26,6 @@
 //! stock driver speaks.
 
 use std::time::{Duration, Instant};
-
-use service_com_amazonaws_rds_amazonrdsv19::state::data_plane::sql_engine::STATEMENT_DEADLINE;
 
 use crate::db_instance_engine_endpoint::{
     available_instance, postgres_login, PostgresSession, Transport, DATABASE, MASTER_PASSWORD,
@@ -36,10 +39,11 @@ use crate::db_instances::emulator;
 /// documented to cancel with.
 const QUERY_CANCELED: &str = "57014";
 
-/// How much longer than a statement's budget an answer may take to come back before the
-/// endpoint is holding the session rather than bounding it: the budget is enforced between
-/// the engine's own operations, so an answer arrives after it rather than at it.
-const SLACK: Duration = Duration::from_secs(3);
+/// How long a row's statement may take BEYOND the wait it asked for before the endpoint is
+/// holding the session rather than serving it: a statement is answered when its own work is
+/// done, so the only slack an answer needs is the session's round trip and the engine's own
+/// steps.
+const SLACK: Duration = Duration::from_secs(5);
 
 /// One row: the `statement_timeout` the session sets, the wait the statement then asks the
 /// engine for, and whether the rule says that statement is cancelled.
@@ -54,14 +58,20 @@ struct Row {
     cancelled: bool,
 }
 
-/// The rows span the classes a `statement_timeout` falls in against the endpoint's own
-/// budget, and the two session-supplied numbers at the top of the range: `i64::MAX` and
+/// The rows span the classes a `statement_timeout` falls in against the wait a statement
+/// performs, and the two session-supplied numbers at the top of the range: `i64::MAX` and
 /// `u64::MAX` milliseconds, neither of which any clock can carry as an instant.
 const ROWS: &[Row] = &[
     Row {
-        case: "the timeout disabled, a wait inside the endpoint's budget",
+        case: "the timeout disabled, a wait of a fraction of a second",
         timeout_ms: "0",
         sleep_seconds: "0.2",
+        cancelled: false,
+    },
+    Row {
+        case: "the timeout disabled, a wait of several seconds",
+        timeout_ms: "0",
+        sleep_seconds: "7",
         cancelled: false,
     },
     Row {
@@ -77,16 +87,10 @@ const ROWS: &[Row] = &[
         cancelled: true,
     },
     Row {
-        case: "a timeout longer than the endpoint's own budget",
+        case: "a timeout of minutes, and a wait of several seconds inside it",
         timeout_ms: "600000",
-        sleep_seconds: "0.2",
+        sleep_seconds: "7",
         cancelled: false,
-    },
-    Row {
-        case: "a timeout longer than the endpoint's budget, and a wait past that budget",
-        timeout_ms: "600000",
-        sleep_seconds: "30",
-        cancelled: true,
     },
     Row {
         case: "a timeout no clock can carry as an instant",
@@ -119,7 +123,7 @@ async fn session(case: &str, address: &str, port: u16) -> PostgresSession {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sessions_statement_timeout_never_widens_the_endpoints_statement_budget() {
+async fn a_statement_is_bounded_by_its_sessions_statement_timeout_and_by_nothing_else() {
     let router = emulator();
     let (address, port) = available_instance(
         &router,
@@ -142,12 +146,25 @@ async fn a_sessions_statement_timeout_never_widens_the_endpoints_statement_budge
         );
 
         let statement = format!("SELECT pg_sleep({})", row.sleep_seconds);
+        let asked_for = Duration::from_secs_f64(
+            row.sleep_seconds
+                .parse()
+                .expect("every row writes its wait as a number"),
+        );
         let began = Instant::now();
         let answer = client.query(&statement).await;
         let took = began.elapsed();
 
         match (row.cancelled, &answer) {
-            (false, Ok(_)) => {}
+            (false, Ok(_)) => {
+                // A served statement waited for as long as it asked to: the wait was
+                // performed, not skipped.
+                assert!(
+                    took >= asked_for,
+                    "case {case:?}: {statement:?} must wait the {asked_for:?} it asked for, \
+                     came back after {took:?}"
+                );
+            }
             (true, Err(refusal)) => assert_eq!(
                 refusal.code.as_str(),
                 QUERY_CANCELED,
@@ -159,12 +176,12 @@ async fn a_sessions_statement_timeout_never_widens_the_endpoints_statement_budge
                  {got:?} after {took:?}"
             ),
         }
-        // However the row ends, it ends inside the budget this endpoint serves a statement
-        // under: a session's own number cannot hold the engine for longer than that.
+        // However the row ends, it ends once the statement's own work is over rather than at
+        // some later deadline of the endpoint's.
         assert!(
-            took <= STATEMENT_DEADLINE + SLACK,
-            "case {case:?}: {statement:?} must be answered inside the endpoint's budget, \
-             got {took:?}"
+            took <= asked_for + SLACK,
+            "case {case:?}: {statement:?} must be answered when its own wait is over, got \
+             {took:?}"
         );
         // And the session itself is still there: the statement was bounded, not the
         // connection.
@@ -183,7 +200,7 @@ const SEED: [&str; 2] = [
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_predicate_that_identifies_locked_rows_runs_under_the_statements_own_budget() {
+async fn the_predicate_that_identifies_locked_rows_runs_under_the_statements_own_timeout() {
     let case = "a locking statement whose predicate waits";
     let router = emulator();
     let (address, port) = available_instance(
@@ -223,18 +240,19 @@ async fn the_predicate_that_identifies_locked_rows_runs_under_the_statements_own
     );
     assert!(
         took < Duration::from_secs(2),
-        "case {case:?}: the predicate's wait must be bounded by the statement's own budget, \
+        "case {case:?}: the predicate's wait must be bounded by the statement's own timeout, \
          but the answer took {took:?}"
     );
 
     // With the timeout disabled the same shape of statement — a predicate the engine really
-    // waits in — is SERVED, under the endpoint's own budget.
+    // waits in, for longer than the span this endpoint used to stop one at — is SERVED, and
+    // it answers with the row it locked.
     let applied = client.query("SET statement_timeout = 0").await;
     assert!(
         applied.is_ok(),
         "case {case:?}: the timeout must be clearable, got {applied:?}"
     );
-    let statement = "SELECT n FROM budget_rows WHERE pg_sleep(0.2) IS NULL FOR UPDATE";
+    let statement = "SELECT n FROM budget_rows WHERE pg_sleep(7) IS NULL FOR UPDATE";
     let began = Instant::now();
     let answer = client.query(statement).await;
     let took = began.elapsed();

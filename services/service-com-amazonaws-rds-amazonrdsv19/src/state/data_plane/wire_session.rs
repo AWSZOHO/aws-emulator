@@ -1709,7 +1709,12 @@ pub struct SessionFacts {
     pub activity: Option<super::activity_samples::ActivityStore>,
     /// How long the statement running now has spent WAITING for a row another transaction
     /// held, which is the wait the sampler files under the engine's row-lock wait event.
-    pub lock_wait: super::activity_samples::LockWaitClock,
+    pub lock_wait: super::activity_samples::StatementWaitClock,
+    /// How long the statement running now has spent waiting for the CLOCK inside itself — a
+    /// `pg_sleep` call — which the sampler files under the wait event the engine publishes
+    /// for a sleeping backend ([`super::activity_samples`]). Written by the engine's own
+    /// function through the view the statement runs under ([`server_view`]).
+    pub timed_wait: super::activity_samples::StatementWaitClock,
     /// The TIME ZONE this session reads the clock in, as the resource's own time-zone
     /// parameter stood when the session OPENED ([`Self::time_zone`]).
     ///
@@ -2310,6 +2315,7 @@ pub fn run_statement(
     // is the time the engine spent running it.
     let started = ::std::time::Instant::now();
     facts.lock_wait.reset();
+    facts.timed_wait.reset();
     let answer = run_statement_at(
         database,
         facts,
@@ -2321,6 +2327,7 @@ pub fn run_statement(
         facts,
         sql,
         facts.lock_wait.waited(),
+        facts.timed_wait.waited(),
         started.elapsed(),
     );
     // What the server has to say about the statement it has just run: a refusal leaves its
@@ -2922,30 +2929,33 @@ fn take_the_rows_it_locks(
         .into_iter()
         .map(|rowid| (in_database.clone(), table.clone(), rowid))
         .collect();
-    let (statement_deadline, timeout_first) =
-        super::sql_engine::statement_deadline(&server_view(facts));
+    let statement_deadline = super::sql_engine::statement_deadline(&server_view(facts));
     // How long the statement may WAIT for a row, which is not how long it may RUN: each
     // engine bounds a row-lock wait by a parameter of its own
-    // ([`row_locks::lock_wait_limit`]), and a wait that outlasts the statement's own budget is
-    // bounded by that budget instead — this endpoint cannot hold a request open for the fifty
-    // seconds MySQL's own default would allow.
+    // ([`row_locks::lock_wait_limit`]), and a wait that would outlast the statement's own
+    // deadline is bounded by that deadline instead, because a cancelled statement is not
+    // waiting for anything any more.
     let waits_until = row_locks::lock_wait_limit(facts)
         .and_then(|limit| ::std::time::Instant::now().checked_add(limit))
-        .filter(|until| *until < statement_deadline);
-    let deadline = waits_until.unwrap_or(statement_deadline);
+        .filter(|until| *until < statement_deadline.at);
     // Taking the rows is where a statement WAITS: the time spent here is the time the
     // session was blocked on a row another transaction held, which the sampler files under
     // the engine's own row-lock wait event ([`super::activity_samples`]) — and for as long as
     // it lasts the lock table records the wait in its wait-for graph, which is what reports
     // the blocked session to another one (`LockTable::is_waiting`, read by
     // [`super::pg_server`]).
+    //
+    // With no lock-wait parameter in force — PostgreSQL's `lock_timeout`, where "a value of
+    // zero (the default) disables the timeout" — the statement waits for the row itself: the
+    // wait ends when the holder releases it, when the engine breaks a cycle the wait would
+    // close, or when the statement's own deadline cancels it.
     let asked_at = ::std::time::Instant::now();
     let outcome = database.locks().acquire(
         facts.connection_id,
         &rows,
         plan.mode,
         plan.policy,
-        deadline,
+        waits_until.unwrap_or(statement_deadline.at),
     );
     facts.lock_wait.add(asked_at.elapsed());
     match outcome {
@@ -2975,19 +2985,15 @@ fn take_the_rows_it_locks(
             Err(row_locks::the_cycle_was_broken(facts.wire))
         }
         // The wait ran out. Which condition that is depends on WHOSE limit ended it: the
-        // session's own wait for a row is that engine's lock-wait timeout, and a wait this
-        // endpoint cut short because the STATEMENT's budget ran out is the cancellation of the
-        // statement, worded by whichever budget came first.
+        // session's own wait for a row is that engine's lock-wait timeout, and a wait cut
+        // short because the STATEMENT's own deadline ran out is the cancellation of the
+        // statement, in the sentence that engine words the cause with.
         row_locks::LockOutcome::TimedOut if waits_until.is_some() => {
             Err(row_locks::the_wait_ran_out(facts.wire))
         }
         row_locks::LockOutcome::TimedOut => Err(EngineError::new(
             EngineErrorKind::Cancelled,
-            if timeout_first {
-                super::sql_engine::STATEMENT_TIMEOUT_CANCELLATION
-            } else {
-                super::sql_engine::ENDPOINT_DEADLINE_CANCELLATION
-            },
+            super::sql_engine::cancellation_sentence(Some(facts.wire), statement_deadline.by),
         )),
         row_locks::LockOutcome::TooMany => Err(EngineError::new(
             EngineErrorKind::LimitExceeded,
@@ -3118,6 +3124,10 @@ pub fn server_view(facts: &SessionFacts) -> super::sql_engine::ServerView {
         wire: Some(facts.wire),
         snapshot_per_statement: facts.snapshot_per_statement(),
         deadline: None,
+        // Where the engine's own timed-wait function adds the time it really waited, so the
+        // sampler can file it under that wait's own event rather than as time the engine
+        // spent working ([`super::activity_samples`]).
+        timed_wait: Some(facts.timed_wait.clone()),
         insert_id: Some(facts.insert_id.clone()),
         // The zone the session's own local-time functions are rendered in, which its
         // engine's time-zone setting names ([`SessionFacts::time_zone`]).

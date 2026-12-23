@@ -858,7 +858,11 @@ pub fn server_statement(
 /// Nothing shared is held while it waits (the engine's lock is not taken, because the wait is
 /// not engine work), so what this bounds is one session's own task; a session whose client has
 /// gone, or that another session has ended, stops waiting as soon as either happens.
-const MAX_SLEEP: ::std::time::Duration = ::std::time::Duration::from_secs(300);
+///
+/// `pub(super)` because it is the one span this endpoint clamps a caller-chosen WAIT to,
+/// whichever wire asked for it: the engine's own timed-wait function is held to the same
+/// value ([`super::sql_engine::MAX_TIMED_WAIT`]).
+pub(super) const MAX_SLEEP: ::std::time::Duration = ::std::time::Duration::from_secs(300);
 
 /// How often the wait looks again at whether it is to carry on: the slice the engine's own
 /// sleeping function waits in, so a wait that is to end ends promptly rather than at its due

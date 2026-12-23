@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let records: Vec<(&str, &DimensionGroupSpec)> = metric_types
             .iter()
             .flat_map(|metric| {
-                DIMENSION_GROUP_CATALOG
+                crate::state::dimension_groups::DIMENSION_GROUP_CATALOG
                     .iter()
                     .filter(|spec| spec.is_available_for(&input.service_type))
                     .map(move |spec| (*metric, spec))
@@ -319,182 +319,12 @@ const ONLY_DB_LOAD_IS_SUPPORTED_MESSAGE: &str = concat!(
     "Set Metrics to [\"db.load\"], and try again.",
 );
 
-/// Which `ServiceType` values a dimension group is available for.
-///
-/// The model documents availability per ENGINE; a request names only a
-/// `ServiceType`, and a `ServiceType` that does not own the addressed data source
-/// has already been refused by the time the catalog is filtered, so `RDS` means
-/// "available on some engine other than Amazon DocumentDB" and `DOCDB` means
-/// "available on Amazon DocumentDB".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Availability {
-    /// Documented for Amazon DocumentDB as well as for other engines, or
-    /// documented with no engine restriction at all.
-    EveryServiceType,
-    /// Documented as "all engines except Amazon DocumentDB", or for a named
-    /// Aurora/RDS engine.
-    RdsOnly,
-    /// Documented as "only Amazon DocumentDB".
-    DocDbOnly,
-}
-
-/// One dimension group of the published catalog, with the dimensions it holds.
-#[derive(Debug)]
-struct DimensionGroupSpec {
-    /// The group name, as `DimensionGroup.Group` documents it.
-    group: &'static str,
-    /// The engines, as a `ServiceType`, this group is documented for.
-    availability: Availability,
-    /// The group's dimensions, as `DimensionGroup.Dimensions` documents them,
-    /// in lexicographic order.
-    dimensions: &'static [&'static str],
-}
-
-impl DimensionGroupSpec {
-    /// Whether this group is available for a request's `ServiceType`. An
-    /// unmodelled service type reaches neither arm: the validation stage refuses
-    /// a value outside the `ServiceType` enum before this handler runs.
-    fn is_available_for(&self, service_type: &str) -> bool {
-        match self.availability {
-            Availability::EveryServiceType => true,
-            Availability::RdsOnly => service_type == "RDS",
-            Availability::DocDbOnly => service_type == "DOCDB",
-        }
-    }
-}
-
-/// The dimension groups Performance Insights publishes for a DB load metric, and
-/// the dimensions within each.
-///
-/// SOURCE: this service's own model documentation, both halves of it —
-///
-/// ```text
-/// smithy_query(query="doc",shape="DimensionGroup",member="Group")
-/// smithy_query(query="doc",shape="DimensionGroup",member="Dimensions")
-/// ```
-///
-/// — the first naming every group and the engines it is permitted on, the second
-/// naming every dimension. A group is listed here with the dimensions that
-/// documentation gives it, and with the availability its own entry states:
-/// "only Amazon DocumentDB" is [`Availability::DocDbOnly`], "all engines except
-/// Amazon DocumentDB" and an entry naming only Aurora/RDS engines is
-/// [`Availability::RdsOnly`], and an entry that names Amazon DocumentDB among
-/// others or restricts nothing ("all engines") is
-/// [`Availability::EveryServiceType`].
-///
-/// Two consequences of reading the documentation rather than guessing around it:
-///
-/// * `db.plans` is NOT here. The group is documented, but the `Dimensions` list
-///   gives it no dimension, so the emulator has nothing to report within it and
-///   says nothing about it rather than publishing an empty group.
-/// * `db.session_type` is `RDS`, from its group entry ("only Aurora PostgreSQL
-///   and RDS PostgreSQL"), even though its dimension entry
-///   (`db.session_type.name`) says "only Amazon DocumentDB". The two sentences
-///   disagree in AWS's own model; group availability is decided by the group's
-///   entry, which is what this operation reports.
-///
-/// Held in lexicographic order by group name, so a paged answer visits each
-/// (metric type, group) pair exactly once and a cursor's offset keeps its
-/// meaning across pages.
-const DIMENSION_GROUP_CATALOG: &[DimensionGroupSpec] = &[
-    DimensionGroupSpec {
-        group: "db",
-        availability: Availability::EveryServiceType,
-        dimensions: &["db.name"],
-    },
-    DimensionGroupSpec {
-        group: "db.application",
-        availability: Availability::EveryServiceType,
-        dimensions: &["db.application.name"],
-    },
-    DimensionGroupSpec {
-        group: "db.blocking_object",
-        availability: Availability::EveryServiceType,
-        dimensions: &[
-            "db.blocking_object.id",
-            "db.blocking_object.type",
-            "db.blocking_object.value",
-        ],
-    },
-    DimensionGroupSpec {
-        group: "db.blocking_session",
-        availability: Availability::EveryServiceType,
-        dimensions: &["db.blocking_session.id"],
-    },
-    DimensionGroupSpec {
-        group: "db.blocking_sql",
-        availability: Availability::EveryServiceType,
-        dimensions: &["db.blocking_sql.id", "db.blocking_sql.sql"],
-    },
-    DimensionGroupSpec {
-        group: "db.host",
-        availability: Availability::EveryServiceType,
-        dimensions: &["db.host.id", "db.host.name"],
-    },
-    DimensionGroupSpec {
-        group: "db.query",
-        availability: Availability::DocDbOnly,
-        dimensions: &[
-            "db.query.db_id",
-            "db.query.id",
-            "db.query.statement",
-            "db.query.tokenized_id",
-        ],
-    },
-    DimensionGroupSpec {
-        group: "db.query_tokenized",
-        availability: Availability::DocDbOnly,
-        dimensions: &[
-            "db.query.tokenized.db_id",
-            "db.query.tokenized.id",
-            "db.query.tokenized.statement",
-        ],
-    },
-    DimensionGroupSpec {
-        group: "db.session_type",
-        availability: Availability::RdsOnly,
-        dimensions: &["db.session_type.name"],
-    },
-    DimensionGroupSpec {
-        group: "db.sql",
-        availability: Availability::RdsOnly,
-        dimensions: &[
-            "db.sql.db_id",
-            "db.sql.id",
-            "db.sql.statement",
-            "db.sql.tokenized_id",
-        ],
-    },
-    DimensionGroupSpec {
-        group: "db.sql_tokenized",
-        availability: Availability::RdsOnly,
-        dimensions: &[
-            "db.sql_tokenized.db_id",
-            "db.sql_tokenized.id",
-            "db.sql_tokenized.statement",
-        ],
-    },
-    DimensionGroupSpec {
-        group: "db.user",
-        availability: Availability::RdsOnly,
-        dimensions: &["db.user.id", "db.user.name"],
-    },
-    DimensionGroupSpec {
-        group: "db.wait_event",
-        availability: Availability::RdsOnly,
-        dimensions: &["db.wait_event.name", "db.wait_event.type"],
-    },
-    DimensionGroupSpec {
-        group: "db.wait_event_type",
-        availability: Availability::RdsOnly,
-        dimensions: &["db.wait_event_type.name"],
-    },
-    DimensionGroupSpec {
-        group: "db.wait_state",
-        availability: Availability::DocDbOnly,
-        dimensions: &["db.wait_state.name"],
-    },
-];
+/// The catalog this operation enumerates, with the dimensions of each group and the
+/// `ServiceType` each is published for, lives in [`crate::state::dimension_groups`]: the
+/// operation that judges a `MetricQuery.GroupBy` against it (`GetResourceMetrics`) reads the
+/// SAME catalog, so the groups this one publishes and the groups that one admits cannot
+/// drift apart.
+use crate::state::dimension_groups::DimensionGroupSpec;
 
 /// `InvalidArgumentException` (HTTP 400), this operation's modelled refusal for a
 /// request whose values do not hold together.

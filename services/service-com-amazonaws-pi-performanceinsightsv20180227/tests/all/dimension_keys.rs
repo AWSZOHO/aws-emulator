@@ -10,7 +10,8 @@
 //! `InvalidArgumentException` (HTTP 400); a window that is gets the same granular
 //! alignment `GetResourceMetrics` reports (`AlignedStartTime` at or before the
 //! requested start, `AlignedEndTime` the latest period boundary the service
-//! holds — its own clock floored to the effective period — both on a boundary of
+//! reports through — the end of the period its own clock is inside — both on a
+//! boundary of
 //! that period); and the key list is what the window HOLDS — a dimension key is
 //! a group of the DB sessions sampled on the engine, so the keys of a window are
 //! the activity the data source's engine recorded inside it, grouped by the
@@ -51,6 +52,12 @@ fn unix_now() -> i64 {
 /// `seconds` floored to a `period` boundary measured from the Unix epoch.
 fn floor_to(seconds: i64, period: i64) -> i64 {
     seconds - seconds.rem_euclid(period)
+}
+
+/// The end of the `period` the instant `seconds` falls in, measured from the
+/// Unix epoch: the boundary the service reports metrics through.
+fn through(seconds: i64, period: i64) -> i64 {
+    floor_to(seconds, period) + period
 }
 
 /// A window start that leaves a `span`-second window entirely in the past, two
@@ -140,7 +147,8 @@ async fn a_window_whose_end_does_not_follow_its_start_is_refused() {
 
 /// RULE: a window whose end follows its start is answered with the aligned
 /// window — the requested start floored to the effective period, and the latest
-/// boundary the service holds (its clock floored to that period) — and with the
+/// boundary the service reports through (the end of the period its clock is
+/// inside) — and with the
 /// dimension keys it holds.
 #[tokio::test]
 async fn a_well_ordered_window_is_answered_with_the_aligned_window_and_its_keys() {
@@ -198,19 +206,20 @@ async fn a_well_ordered_window_is_answered_with_the_aligned_window_and_its_keys(
                 "case {case}: expected the start floored to the {period}s boundary, got \
                  {aligned_start}"
             );
-            // The end bound is the service's clock floored to the period — the
-            // latest boundary it holds — so the requested end does not drive it.
-            let candidates = [floor_to(before, period), floor_to(after, period)];
+            // The end bound is the end of the period the service's clock is
+            // inside — the latest boundary it reports through — so the requested
+            // end does not drive it.
+            let candidates = [through(before, period), through(after, period)];
             assert!(
                 candidates.contains(&aligned_end),
-                "case {case}: expected AlignedEndTime at the current {period}s boundary \
-                 ({candidates:?}), got {aligned_end}"
+                "case {case}: expected AlignedEndTime at the end of the current {period}s \
+                 period ({candidates:?}), got {aligned_end}"
             );
         } else {
             assert!(
-                aligned_start <= start && aligned_end <= after,
-                "case {case}: expected a start at or before {start} and an end at or before \
-                 the clock, got {aligned_start}..{aligned_end}"
+                aligned_start <= start && aligned_end <= after + ONE_DAY,
+                "case {case}: expected a start at or before {start} and an end no further out \
+                 than the period the clock is inside, got {aligned_start}..{aligned_end}"
             );
         }
 
@@ -360,9 +369,11 @@ async fn a_window_wider_than_the_data_point_budget_is_still_answered() {
         answer.body
     );
     assert!(
-        (before..=after).contains(&aligned_end),
-        "case a week at one-second granularity: expected the end bound at the current second \
-         ({before}..={after}), got {aligned_end}"
+        (before + 1..=after + 1).contains(&aligned_end),
+        "case a week at one-second granularity: expected the end bound at the end of the current \
+         second ({}..={}), got {aligned_end}",
+        before + 1,
+        after + 1
     );
     assert_eq!(
         answer.member("Keys").as_array().map(Vec::len),

@@ -7,15 +7,17 @@
 //! the requested `StartTime` floored to the effective period, as its own
 //! documentation states. `AlignedEndTime` is not a function of the requested
 //! `EndTime` at all: Performance Insights reports through the latest period
-//! boundary it HOLDS, which is the service's current time floored to that period
-//! (measured from the Unix epoch) — so it can land either side of the requested
-//! end, it is never raised past the server's clock, and no data point is
-//! reported for a period the clock has not reached.
+//! boundary it holds a measurement for, which is the END of the period the
+//! service's own clock is inside (measured from the Unix epoch) — so it can land
+//! either side of the requested end, it never reaches a period the clock has not
+//! entered, and no data point is reported for one either. The period the clock IS
+//! inside is reported, with what has been measured in it so far, which is what
+//! lets a client read back load its own session has just driven.
 //!
 //! The rows span what the rule generalises over: every documented
 //! `PeriodInSeconds`, and requested ends in the past, inside the current period,
 //! on a boundary and in the future — a window whose requested end rounds UP past
-//! the clock (the shape of the recorded unit: `PeriodInSeconds=300`,
+//! the clock's own period (the shape of the recorded unit: `PeriodInSeconds=300`,
 //! `StartTime=now-37min`, `EndTime=now-2min`) is ONE row among them. Both
 //! operations that report the window are checked, because the bound is the same
 //! claim in both.
@@ -57,10 +59,16 @@ fn ceil_to(seconds: i64, period: i64) -> i64 {
     }
 }
 
+/// The end of the `period` the instant `seconds` falls in, measured from the
+/// Unix epoch: the boundary the service reports metrics through.
+fn through(seconds: i64, period: i64) -> i64 {
+    floor_to(seconds, period) + period
+}
+
 /// The `AlignedEndTime` values a call made between `before` and `after` may
-/// report at `period`.
+/// report at `period`: the end of the period the service's clock was inside.
 fn end_candidates(before: i64, after: i64, period: i64) -> Vec<i64> {
-    let mut candidates = vec![floor_to(before, period), floor_to(after, period)];
+    let mut candidates = vec![through(before, period), through(after, period)];
     candidates.dedup();
     candidates
 }
@@ -136,11 +144,11 @@ const PLACEMENTS: &[Placement] = &[
     },
 ];
 
-/// RULE: `AlignedEndTime` is the service's clock floored to the effective
-/// period, whatever the request asked to stop at; `AlignedStartTime` is the
-/// requested start floored to the same period.
+/// RULE: `AlignedEndTime` is the end of the period the service's clock is inside,
+/// whatever the request asked to stop at; `AlignedStartTime` is the requested
+/// start floored to the same period.
 #[tokio::test]
-async fn the_end_bound_is_the_clock_floored_to_the_period_not_the_requested_end() {
+async fn the_end_bound_is_the_clocks_own_period_not_the_requested_end() {
     let emulator = emulator();
 
     for placement in PLACEMENTS {
@@ -180,25 +188,26 @@ async fn the_end_bound_is_the_clock_floored_to_the_period_not_the_requested_end(
             let candidates = end_candidates(before, after, period);
             assert!(
                 candidates.contains(&aligned_end),
-                "case {case}: expected AlignedEndTime to be the current time floored to the \
-                 {period}s boundary ({candidates:?}), got {aligned_end}; the requested EndTime \
+                "case {case}: expected AlignedEndTime to be the end of the {period}s period the \
+                 clock is inside ({candidates:?}), got {aligned_end}; the requested EndTime \
                  {end} is not the driver of this value"
             );
-            // Never a boundary the clock has not reached, however far ahead the
+            // Never a period the clock has not entered, however far ahead the
             // caller asked the window to stop.
             assert!(
-                aligned_end <= after,
-                "case {case}: expected an end bound at or before the clock {after}, got \
-                 {aligned_end}"
+                aligned_end <= through(after, period),
+                "case {case}: expected an end bound no further out than the period the clock \
+                 {after} is inside, got {aligned_end}"
             );
             // And never the requested end rounded UP, which is the defect this
             // row of the table is shaped to catch.
             let ceilinged = ceil_to(end, period);
-            if ceilinged > after {
+            if ceilinged > through(after, period) {
                 assert_ne!(
                     aligned_end, ceilinged,
                     "case {case}: expected the end bound NOT to be the requested EndTime \
-                     ceilinged to {ceilinged}, which is past the clock {after}"
+                     ceilinged to {ceilinged}, which is past the period the clock {after} is \
+                     inside"
                 );
             }
         }
@@ -249,19 +258,19 @@ async fn the_dimension_key_window_reports_the_same_end_bound() {
             let candidates = end_candidates(before, after, period);
             assert!(
                 candidates.contains(&aligned_end),
-                "case {case}: expected AlignedEndTime to be the current time floored to the \
-                 {period}s boundary ({candidates:?}), got {aligned_end}"
+                "case {case}: expected AlignedEndTime to be the end of the {period}s period the \
+                 clock is inside ({candidates:?}), got {aligned_end}"
             );
         }
     }
 }
 
-/// RULE: no data point is reported for a period the clock has not reached, so
-/// the series stops at the latest boundary the service holds — a caller that
-/// stitches successive windows is never handed buckets the service does not
+/// RULE: no data point is reported for a period the clock has not entered, so
+/// the series stops at the latest boundary the service reports through — a caller
+/// that stitches successive windows is never handed buckets the service does not
 /// claim to cover.
 #[tokio::test]
-async fn the_series_stops_at_the_latest_boundary_the_service_holds() {
+async fn the_series_stops_at_the_latest_boundary_the_service_reports_through() {
     let emulator = emulator();
 
     // The rows differ in how far past the clock the requested window reaches:
@@ -300,8 +309,8 @@ async fn the_series_stops_at_the_latest_boundary_the_service_holds() {
 
             // Every point is stamped at a period boundary of the window, in
             // order, and none of them past the latest boundary the service
-            // holds (the default `END_TIME` alignment stamps a point with its
-            // period's END, so the last stamp is that boundary itself).
+            // reports through (the default `END_TIME` alignment stamps a point
+            // with its period's END, so the last stamp is that boundary itself).
             for (index, stamp) in stamps.iter().enumerate() {
                 assert_eq!(
                     *stamp,
@@ -312,15 +321,15 @@ async fn the_series_stops_at_the_latest_boundary_the_service_holds() {
             }
             if let Some(last) = stamps.last() {
                 assert!(
-                    *last <= floor_to(after, period),
-                    "case {case}: expected the last point at or before the latest boundary the \
-                     service holds ({}), got {last}",
-                    floor_to(after, period)
+                    *last <= through(after, period),
+                    "case {case}: expected the last point no further out than the period the \
+                     clock is inside ({}), got {last}",
+                    through(after, period)
                 );
             }
             // The series covers the requested window up to that boundary, so
-            // nothing inside the held part of the window is dropped either.
-            let expected = (ceil_to(end, period).min(floor_to(before, period)) - aligned_start)
+            // nothing inside the reported part of the window is dropped either.
+            let expected = (ceil_to(end, period).min(through(before, period)) - aligned_start)
                 / period;
             assert!(
                 (stamps.len() as i64) >= expected,

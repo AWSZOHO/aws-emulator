@@ -5,12 +5,14 @@
 //!
 //! The rule under test: a statement this endpoint serves in more than one step — a locking
 //! `SELECT`, whose rows the endpoint identifies with a row query of its own before the
-//! statement itself runs — is bounded as a whole by that statement's deadline, and a
-//! statement that ran past it is answered with the engine's own CANCELLATION (SQLSTATE
-//! `57014`, in PostgreSQL's one sentence for the condition where the session's
-//! `statement_timeout` decided it), never with a limit of this endpoint (`54000`,
+//! statement itself runs — is bounded as a whole by that statement's own deadline, which is
+//! the session's `statement_timeout` and nothing else. A statement that ran past it is
+//! answered with the engine's own CANCELLATION (SQLSTATE `57014`, in PostgreSQL's one
+//! sentence for the condition), never with a limit of this endpoint (`54000`,
 //! `program_limit_exceeded`). The class is what a client branches on: a cancelled statement
 //! is retryable under a longer `statement_timeout`, a statement refused as a limit is not.
+//! A session that set no timeout at all has its locking statement SERVED, however long its
+//! predicate waits — the endpoint's own last-resort ceiling sits far above the waits here.
 //!
 //! The rows span the locking clauses a PostgreSQL `SELECT` may carry — the four row-level
 //! lock strengths and the two policies a clause may name for a row another transaction
@@ -40,32 +42,24 @@ use crate::db_instances::emulator;
 const STATEMENT_TIMEOUT_MS: u64 = 250;
 
 /// How long the predicate of each statement that must be cancelled asks to wait — far past
-/// both [`STATEMENT_TIMEOUT_MS`] and anything this endpoint serves one statement for, so a
-/// statement that served the wait cannot be mistaken for one a deadline cancelled.
+/// [`STATEMENT_TIMEOUT_MS`], so a statement that served the wait cannot be mistaken for one
+/// a timeout cancelled.
 const PREDICATE_WAIT: &str = "30";
+
+/// How long the predicate of the statement that must be SERVED asks to wait: longer than the
+/// span this endpoint used to stop a statement at, so a served answer is evidence the
+/// statement was allowed to finish, and short enough that the suite stays quick.
+const SERVED_PREDICATE_WAIT: &str = "7";
 
 /// The longest a statement cancelled on its own SESSION's timeout may take to come back:
 /// far under [`PREDICATE_WAIT`], far over [`STATEMENT_TIMEOUT_MS`].
 const CANCELLED_WITHIN: Duration = Duration::from_secs(4);
-
-/// The longest a statement cancelled on THIS ENDPOINT's budget may take to come back: far
-/// under [`PREDICATE_WAIT`], and generous room over a budget no session can lengthen.
-const ENDPOINT_CANCELLED_WITHIN: Duration = Duration::from_secs(25);
 
 /// What PostgreSQL answers a client whose statement its `statement_timeout` cancelled: the
 /// `query_canceled` SQLSTATE and the sentence that names the timeout.
 const TIMEOUT_CANCELLATION: (&str, &str) = (
     "57014",
     "canceling statement due to statement timeout",
-);
-
-/// What a client reads when no `statement_timeout` of its own was in force and this
-/// endpoint's own budget is what stopped the statement: the same cancellation SQLSTATE
-/// (`query_canceled`, as against `54000` — `program_limit_exceeded` — which is a limit of
-/// the server rather than a statement that was stopped), worded for that budget.
-const ENDPOINT_CANCELLATION: (&str, &str) = (
-    "57014",
-    "canceling statement: it ran longer than this endpoint serves",
 );
 
 /// The locking clauses a PostgreSQL `SELECT` may carry: `FOR UPDATE | NO KEY UPDATE | SHARE
@@ -91,9 +85,15 @@ fn served(clause: &str) -> String {
     format!("SELECT id FROM lock_waits WHERE id = 1 {clause}")
 }
 
-/// The same statement with a predicate that waits far past any budget it can run under.
+/// The same statement with a predicate that waits far past the timeout it runs under.
 fn waiting(clause: &str) -> String {
     format!("SELECT id FROM lock_waits WHERE pg_sleep({PREDICATE_WAIT}) IS NULL {clause}")
+}
+
+/// The same statement with a predicate that waits longer than any span this endpoint ever
+/// stopped a statement at, for the session that set no timeout of its own.
+fn waiting_without_a_timeout(clause: &str) -> String {
+    format!("SELECT id FROM lock_waits WHERE pg_sleep({SERVED_PREDICATE_WAIT}) IS NULL {clause}")
 }
 
 /// Whatever locking clause it carries, a statement whose predicate outruns the session's
@@ -181,11 +181,11 @@ async fn a_locking_statement_that_outruns_its_timeout_is_cancelled_rather_than_l
     }
 }
 
-/// A locking statement run by a session that set NO `statement_timeout` of its own is
-/// bounded by this endpoint's budget instead — and what it answers is still a cancellation
-/// (`57014`), not a limit of the endpoint.
+/// A locking statement run by a session that set NO `statement_timeout` of its own is bounded
+/// by nothing: its predicate's wait is served in full and the statement answers with the row
+/// it locked.
 #[tokio::test]
-async fn a_locking_statement_with_no_timeout_of_its_own_is_cancelled_on_the_endpoints_budget() {
+async fn a_locking_statement_with_no_timeout_of_its_own_runs_to_completion() {
     let router = emulator();
     let (address, port) = available_instance(
         &router,
@@ -198,31 +198,33 @@ async fn a_locking_statement_with_no_timeout_of_its_own_is_cancelled_on_the_endp
     let mut client = master_session(case, &address, port).await;
     must_run(case, &mut client, CREATE_TABLE).await;
     must_run(case, &mut client, SEED_ROWS).await;
-    // "0 disables the timeout", so the only budget left is this endpoint's own.
+    // "0 disables the timeout", so nothing is left to cut the statement short.
     must_run(case, &mut client, "SET statement_timeout = 0").await;
 
-    let statement = waiting("FOR UPDATE");
+    let statement = waiting_without_a_timeout("FOR UPDATE");
     let started = Instant::now();
     let answer = client.query(&statement).await;
     let elapsed = started.elapsed();
-    let refusal = answer.err().unwrap_or_else(|| {
+    let rows = answer.unwrap_or_else(|refusal| {
         panic!(
-            "case {case:?}: a statement waiting {PREDICATE_WAIT}s must be cancelled by this \
-             endpoint's own budget, but {statement:?} was served after {elapsed:?}"
+            "case {case:?}: with no timeout in force {statement:?} must run to completion, got \
+             {refusal:?} after {elapsed:?}"
         )
     });
-    // The class is the cancellation, and the sentence is the one for the deadline that
-    // stopped it: this session left only the endpoint's own budget in force.
     assert_eq!(
-        (refusal.code.as_str(), refusal.message.as_str()),
-        ENDPOINT_CANCELLATION,
-        "case {case:?}: expected the cancellation this endpoint's own budget words, got \
-         {refusal:?}"
+        rows.only(),
+        Some("1"),
+        "case {case:?}: {statement:?} must answer the row it locks, got {rows:?}"
+    );
+    // The wait was really performed rather than skipped.
+    let asked_for = Duration::from_secs(
+        SERVED_PREDICATE_WAIT
+            .parse()
+            .expect("the served wait is written as a whole number of seconds"),
     );
     assert!(
-        elapsed < ENDPOINT_CANCELLED_WITHIN,
-        "case {case:?}: the statement must stop at this endpoint's budget rather than after \
-         the {PREDICATE_WAIT}s its predicate asked for, got {elapsed:?}"
+        elapsed >= asked_for,
+        "case {case:?}: the predicate must wait the {asked_for:?} it asked for, got {elapsed:?}"
     );
 
     // And the endpoint goes on serving the session that ran it.

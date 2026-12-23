@@ -11,13 +11,15 @@
 //! those facts exist, and a window in the past can only be reported if the activity was
 //! recorded as it happened.
 //!
-//! So every statement this endpoint runs leaves one or two samples in the SHARED activity
+//! So every statement this endpoint runs leaves one or more samples in the SHARED activity
 //! store ([`::service_common::db_activity_samples`]), keyed by the IMMUTABLE resource id of
 //! the data source the session's endpoint belongs to — the same id the data-source directory
 //! keys a resource by, and the id a monitoring request names:
 //!
 //! * the time the statement spent WAITING for a row another transaction held
-//!   ([`super::row_locks`]), under the wait event the engine publishes for that wait; and
+//!   ([`super::row_locks`]), under the wait event the engine publishes for that wait;
+//! * the time it spent waiting for the CLOCK rather than for the engine — a `pg_sleep` call —
+//!   under the wait event the engine publishes for a sleeping backend; and
 //! * the rest of its time, which the engine spent running it, under the event both engines
 //!   report for a session that was waiting for nothing: `CPU`.
 //!
@@ -86,12 +88,19 @@ pub fn data_source_of(target: &SessionTarget) -> Option<&str> {
 }
 
 /// Record what one statement of `facts` cost: `elapsed` of session time, of which `waited`
-/// was spent waiting for a row another transaction held.
+/// was spent waiting for a row another transaction held and `slept` was spent waiting for
+/// the clock inside the statement itself.
 ///
 /// Called for every statement a session runs, whether it succeeded or was refused: a
 /// statement that failed still occupied the session while it ran, which is activity the
 /// engine had.
-pub fn record_statement(facts: &SessionFacts, sql: &str, waited: Duration, elapsed: Duration) {
+pub fn record_statement(
+    facts: &SessionFacts,
+    sql: &str,
+    waited: Duration,
+    slept: Duration,
+    elapsed: Duration,
+) {
     let Some(store) = &facts.activity else {
         return;
     };
@@ -101,13 +110,20 @@ pub fn record_statement(facts: &SessionFacts, sql: &str, waited: Duration, elaps
     let at = super::engine_time::now_epoch_seconds();
     let statement = truncated(sql);
     let digest = truncated(&tokenized(facts.wire, sql));
-    // The waiting half first: the time a statement spent blocked is the engine's own wait
-    // event, and the rest of its time is the time it was running.
+    // The WAITS first — each of them is the engine's own wait event — and the rest of the
+    // statement's time is the time it was running. No wait can be charged twice, so each is
+    // taken out of what is left of the elapsed time in turn.
     let waiting = waited.min(elapsed);
-    let running = elapsed.saturating_sub(waiting);
+    let sleeping = slept.min(elapsed.saturating_sub(waiting));
+    let running = elapsed.saturating_sub(waiting).saturating_sub(sleeping);
     let mut samples = Vec::new();
     if waiting > Duration::ZERO {
         samples.push((row_lock_wait_event(facts.wire), waiting));
+    }
+    if sleeping > Duration::ZERO {
+        if let Some(event) = timed_sleep_wait_event(facts.wire) {
+            samples.push((event, sleeping));
+        }
     }
     if running > Duration::ZERO {
         samples.push((WaitEvent::on_cpu(), running));
@@ -176,6 +192,34 @@ fn row_lock_wait_event(wire: EngineWire) -> WaitEvent {
     WaitEvent { name, event_type }
 }
 
+/// The wait event an engine publishes for a session waiting for the CLOCK inside a statement
+/// of its own — a `pg_sleep` call — or `None` for a wire whose engine publishes none.
+///
+/// SOURCE: PostgreSQL's own wait-event tables, which publish the `Timeout` type and, under
+/// it, the `PgSleep` event — the event a backend "waiting due to a call to `pg_sleep`" is
+/// reported in `pg_stat_activity` under. The pair is READ from the one place that states it
+/// ([`super::pg_server::TIMED_WAIT_EVENT_TYPE`] and its event), as the row-lock pair above
+/// is, and composed into the one `<type>:<event>` name Performance Insights reports.
+///
+/// `None` on the MySQL wire: that engine's own timed wait (`SLEEP()`) is served by the
+/// session's thread outside the engine ([`super::mysql_server`]) and the Performance Schema
+/// publishes no event of this kind for it, so its time is reported as the time the session
+/// was running rather than under an event this emulator would have had to invent.
+#[must_use]
+fn timed_sleep_wait_event(wire: EngineWire) -> Option<WaitEvent> {
+    match wire {
+        EngineWire::Postgres => Some(WaitEvent {
+            name: format!(
+                "{}:{}",
+                super::pg_server::TIMED_WAIT_EVENT_TYPE,
+                super::pg_server::TIMED_SLEEP_WAIT_EVENT
+            ),
+            event_type: super::pg_server::TIMED_WAIT_EVENT_TYPE.to_string(),
+        }),
+        EngineWire::MySql => None,
+    }
+}
+
 /// `sql` with its LITERAL values replaced by a placeholder: the digest form, which is what
 /// groups the statements that differ only in the values they were run with.
 ///
@@ -227,18 +271,19 @@ fn truncated(text: &str) -> String {
     text[..end].to_string()
 }
 
-/// How long a statement spent WAITING for a row another transaction held, kept on the
-/// session's facts so the statement path can report it to the sampler above without
-/// threading it back out of every step.
+/// How long a statement spent in ONE KIND of wait — waiting for a row another transaction
+/// held, or waiting for the clock inside the statement itself — kept on the session's facts
+/// so the statement path can report it to the sampler above without threading it back out of
+/// every step.
 ///
 /// Shared with the clones of the facts a statement runs under, and reset at the start of each
 /// statement, so what the sampler reads is this statement's own wait.
 #[derive(Debug, Clone, Default)]
-pub struct LockWaitClock {
+pub struct StatementWaitClock {
     micros: ::std::sync::Arc<::std::sync::atomic::AtomicU64>,
 }
 
-impl LockWaitClock {
+impl StatementWaitClock {
     /// Start a fresh statement: nothing has been waited for yet.
     pub fn reset(&self) {
         self.micros
@@ -327,7 +372,7 @@ mod tests {
 
     #[test]
     fn the_lock_wait_clock_counts_one_statements_waits() {
-        let clock = LockWaitClock::default();
+        let clock = StatementWaitClock::default();
         assert_eq!(
             clock.waited(),
             Duration::ZERO,

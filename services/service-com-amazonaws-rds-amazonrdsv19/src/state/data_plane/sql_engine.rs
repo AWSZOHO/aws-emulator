@@ -63,33 +63,99 @@ pub const MAX_STREAMED_ROWS: usize = 100_000;
 /// is refused instead of allocating it.
 pub const MAX_RESULT_BYTES: usize = 8 * 1024 * 1024;
 
-/// The wall-clock budget one statement gets. Enforced by the engine's own progress
-/// handler, which runs on the thread executing the statement — a timeout on the task
-/// could not interrupt a CPU-bound statement, and this can.
-pub const STATEMENT_DEADLINE: Duration = Duration::from_secs(5);
-
 /// What PostgreSQL tells a client whose statement its `statement_timeout` cancelled. The
 /// engine's own sentence for the cancellation, which is what the wire reports with
 /// SQLSTATE `57014`.
 pub const STATEMENT_TIMEOUT_CANCELLATION: &str =
     "canceling statement due to statement timeout";
 
-/// What this endpoint tells a client whose statement ran past [`STATEMENT_DEADLINE`] with
-/// no `statement_timeout` of its own in force.
-pub const ENDPOINT_DEADLINE_CANCELLATION: &str =
-    "canceling statement: it ran longer than this endpoint serves";
+/// What PostgreSQL tells a client whose statement was cancelled with no `statement_timeout`
+/// in force — the sentence a cancel request produces, which is the engine's own wording for a
+/// cancellation no configured timeout caused.
+pub const CANCEL_REQUEST_CANCELLATION: &str = "canceling statement due to user request";
 
-/// The wall-clock budget one BULK LOAD gets, in place of [`STATEMENT_DEADLINE`].
+/// What MySQL tells a client whose statement was interrupted, whichever bound interrupted it:
+/// the fixed text of `ER_QUERY_INTERRUPTED` ("Query execution was interrupted"), which is that
+/// engine's own sentence for the condition this one reports as a cancellation.
+pub const QUERY_INTERRUPTED: &str = "Query execution was interrupted";
+
+/// The LAST-RESORT instant this endpoint cancels a statement at when the session that sent it
+/// set no `statement_timeout` of its own.
 ///
-/// A bulk load is ONE statement carrying however many records a client streamed
-/// (`COPY <table> FROM STDIN`, an Amazon S3 import), so it is ordinary work of a size an
-/// interactive statement never has — which is why this endpoint gives it its own, wider
-/// bound rather than the one a query is held to. CHOSEN, like every other bound of this
-/// endpoint: what caps the WORK the budget admits is the bytes one load may carry
-/// ([`super::pg_copy::MAX_COPY_BYTES`]), and a session that set a `statement_timeout` is held
-/// to that instead whenever it is the earlier one ([`deadline_within`]), as PostgreSQL holds
-/// a `COPY` to the session's own timeout.
-pub const BULK_LOAD_DEADLINE: Duration = Duration::from_secs(30);
+/// It is not a serving budget and it is not what ordinarily ends a statement: a session's own
+/// `statement_timeout` is ([`statement_deadline`]), and a statement that finishes inside this
+/// span is answered when its own work is done, however long that takes. What this keeps is the
+/// one property the engine needs to stay interruptible — SQLite's progress handler, installed
+/// for every statement, is the only thing that can stop a statement that does not terminate on
+/// its own (a recursive query, a series over the whole of `i64`), and it needs an instant to
+/// compare against.
+///
+/// The span is the one the CORE already holds a silent connection open for (its listener's own
+/// idle timeout, 300 s: a statement makes no read or write progress while it runs, so a
+/// connection whose statement outlives that span is severed by the core whatever this engine
+/// does). Cancelling at the same instant therefore takes nothing from a client that the
+/// connection itself would have kept, and it lets the server answer with the engine's own
+/// cancellation rather than leaving the client on a severed connection.
+pub const ENDPOINT_CANCEL_CEILING: Duration =
+    Duration::from_secs(::emulator_server::listener_caps::IDLE_TIMEOUT_SECS);
+
+/// WHAT decided when the statement running now must be cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelledBy {
+    /// The session's own `statement_timeout`.
+    SessionTimeout,
+    /// Nothing the session set: this endpoint's last-resort ceiling
+    /// ([`ENDPOINT_CANCEL_CEILING`]).
+    EndpointCeiling,
+}
+
+/// When the statement running now must be cancelled, and what decided it.
+#[derive(Debug, Clone, Copy)]
+pub struct StatementDeadline {
+    /// The instant the statement is cancelled at.
+    pub at: Instant,
+    /// Which bound that instant came from, which is what the cancellation is worded by.
+    pub by: CancelledBy,
+}
+
+/// The sentence a statement of a session on `wire` is cancelled with, in the words the engine
+/// that wire speaks uses for the cause that ended it.
+///
+/// Each is that engine's own FIXED text: PostgreSQL words a `statement_timeout` cancellation
+/// and a cancellation nothing configured differently, and MySQL has one sentence for an
+/// interrupted query whichever bound interrupted it. Nothing of this endpoint's own
+/// composition is ever reported — the text is what a client branches, retries and logs on.
+#[must_use]
+pub fn cancellation_sentence(wire: Option<super::EngineWire>, by: CancelledBy) -> &'static str {
+    match (wire, by) {
+        (Some(super::EngineWire::MySql), _) => QUERY_INTERRUPTED,
+        (_, CancelledBy::SessionTimeout) => STATEMENT_TIMEOUT_CANCELLATION,
+        (_, CancelledBy::EndpointCeiling) => CANCEL_REQUEST_CANCELLATION,
+    }
+}
+
+/// The wall-clock budget one piece of the SERVER's OWN engine work gets: copying a database
+/// for a snapshot, a restore or a transaction's working copy ([`COPY_DEADLINE`]), and
+/// carrying a committing transaction's rows over into the shared database
+/// ([`COMMIT_DEADLINE`]).
+///
+/// It bounds no statement of a CLIENT: a statement runs to completion unless the session's
+/// own `statement_timeout` ends it ([`statement_deadline`]), as it does on the engines this
+/// endpoint stands in for. What this bounds is the bookkeeping this emulator does around a
+/// statement, which is work whose size the request does not choose.
+pub const SERVER_WORK_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The LONGEST one call of the engine's timed-wait function (`pg_sleep`) waits, however many
+/// seconds the statement asked it for.
+///
+/// A CLAMP applied before the wait rather than a cancellation: the number is the caller's,
+/// and the engine's lock is held for the duration, so this endpoint holds that wait to the
+/// same span the MySQL wire holds its own `SLEEP()` call to
+/// ([`super::mysql_server::MAX_SLEEP`]) — one bound for the one thing a statement can ask
+/// this endpoint to spend time on without doing any work. What bounds the TOTAL a statement
+/// waits, however many rows it calls the function for, is the statement's own deadline
+/// ([`statement_deadline`]), which every statement has.
+pub const MAX_TIMED_WAIT: Duration = super::mysql_server::MAX_SLEEP;
 
 /// How often the engine asks the progress handler whether to carry on.
 const PROGRESS_HANDLER_OPS: std::os::raw::c_int = 1_000;
@@ -136,11 +202,12 @@ const MIN_DATABASE_PAGES: i64 = 256;
 /// bounded request needs.
 const BACKUP_PAGES_PER_STEP: std::os::raw::c_int = 256;
 
-/// The wall-clock budget ONE copy of a database gets: the same budget one statement gets,
-/// because a copy is engine work of the same kind. Checked while waiting for each end of
-/// the copy and between its steps, so a copy always gives up rather than holding either
-/// database or spinning on a step that does not progress.
-pub const COPY_DEADLINE: Duration = STATEMENT_DEADLINE;
+/// The wall-clock budget ONE copy of a database gets: the budget every piece of the
+/// server's own engine work gets ([`SERVER_WORK_DEADLINE`]), because a copy is that kind of
+/// work. Checked while waiting for each end of the copy and between its steps, so a copy
+/// always gives up rather than holding either database or spinning on a step that does not
+/// progress.
+pub const COPY_DEADLINE: Duration = SERVER_WORK_DEADLINE;
 
 /// How long a copy waits before asking again for a database another thread is using.
 const COPY_LOCK_POLL: Duration = Duration::from_millis(10);
@@ -215,7 +282,8 @@ pub enum EngineErrorKind {
     /// `invalid_text_representation` (`22P02`), the condition a malformed literal of a type
     /// takes.
     InvalidTextRepresentation,
-    /// The statement ran past [`STATEMENT_DEADLINE`].
+    /// The statement was CANCELLED: its session's own `statement_timeout` ran out
+    /// ([`statement_deadline`]).
     Cancelled,
     /// The statement asked for more than this emulator's endpoint serves: a result set
     /// past its caps, or more session state than one session may hold.
@@ -524,8 +592,16 @@ pub struct ServerView {
     /// is part of that statement, not a statement of its own.
     pub snapshot_per_statement: bool,
     /// When the statement running now must be cancelled, which is what `pg_sleep` waits
-    /// against.
+    /// against. `None` where nothing cancels it — the session set no `statement_timeout`,
+    /// which is that parameter's own default — and the statement therefore runs to
+    /// completion.
     pub deadline: Option<Instant>,
+    /// Where the TIME a statement spends waiting for the clock rather than for the engine is
+    /// counted: what `pg_sleep` adds to, shared with the session running the statement so
+    /// the sampler can file that time under the wait event the engine publishes for it
+    /// ([`super::activity_samples`]). `None` for one of the server's own statements, which
+    /// runs under no session.
+    pub timed_wait: Option<super::activity_samples::StatementWaitClock>,
     /// The value `LAST_INSERT_ID()` answers with for the session running this statement,
     /// shared with that session so the one-argument form's write reaches it
     /// ([`super::mysql_insert_id`]). `None` for one of the server's own statements, which
@@ -560,11 +636,12 @@ pub struct ServerView {
 /// a refusal — a statement past it is answered by the engine exactly as one under it is.
 pub const MAX_LOCKED_ROWS: usize = MAX_RESULT_ROWS;
 
-/// The wall-clock budget ONE commit gets: the same budget one statement gets, because
-/// carrying a transaction's rows over into the shared database is engine work of the same
-/// kind. Checked between the rows and enforced inside each statement by the engine's own
-/// progress handler, so a commit always gives up rather than holding the engine.
-pub const COMMIT_DEADLINE: Duration = STATEMENT_DEADLINE;
+/// The wall-clock budget ONE commit gets: the budget every piece of the server's own engine
+/// work gets ([`SERVER_WORK_DEADLINE`]), because carrying a transaction's rows over into the
+/// shared database is that kind of work. Checked between the rows and enforced inside each
+/// statement by the engine's own progress handler, so a commit always gives up rather than
+/// holding the engine.
+pub const COMMIT_DEADLINE: Duration = SERVER_WORK_DEADLINE;
 
 /// The size of one page of the engine's databases, which is what the budget below is
 /// counted in: SQLite's own default page size.
@@ -808,8 +885,8 @@ impl InstanceDatabase {
     /// `database`, and answer with what the engine produced.
     ///
     /// Blocking, CPU-bound work: a wire handler calls it on a blocking task so a long
-    /// statement cannot starve the async runtime, and the statement itself is bounded by
-    /// [`STATEMENT_DEADLINE`] and by the result caps.
+    /// statement cannot starve the async runtime, and what it produces is bounded by the
+    /// result caps.
     ///
     /// This is the form the server's OWN statements use (the catalog rebuilds, the
     /// statements a server command runs for a session): it runs with no session view, so a
@@ -825,12 +902,13 @@ impl InstanceDatabase {
     }
 
     /// Run `sql` against `database` as the session `view` describes: the server functions
-    /// it calls answer from that session, and the statement is cancelled at the earlier of
-    /// this endpoint's own deadline and the session's `statement_timeout`.
+    /// it calls answer from that session, and the statement RUNS TO COMPLETION unless the
+    /// session's own `statement_timeout` cancels it ([`statement_deadline`]) — as it does on
+    /// the engines this endpoint stands in for, whose timeout is disabled by default.
     ///
-    /// The cancellation is reported the way the engine that cancelled it words it — a
-    /// `statement_timeout` cancellation is PostgreSQL's own sentence — because that is the
-    /// text a client branches on.
+    /// The cancellation is reported the way the engine that cancelled it words it —
+    /// PostgreSQL's own sentence for a `statement_timeout` — because that is the text a
+    /// client branches on.
     pub fn execute_as(
         &self,
         database: &str,
@@ -886,11 +964,11 @@ impl InstanceDatabase {
     /// records the client streamed. So it is run as one statement here as well: the engine's
     /// lock is taken once, the session's snapshot is taken once, the insert is PREPARED once
     /// and each record only binds its own values to it, and the whole load runs under ONE
-    /// budget ([`BULK_LOAD_DEADLINE`], or the session's own `statement_timeout` where it set
-    /// a shorter one — the timeout PostgreSQL holds a `COPY` to, since the copy is the
-    /// statement being timed). What a record costs is therefore a row's work and not a
-    /// statement's, which is what keeps a load of many records in proportion to the records
-    /// rather than to the statements it would otherwise have been.
+    /// deadline (the session's own `statement_timeout` where it set one — the timeout
+    /// PostgreSQL holds a `COPY` to, since the copy is the statement being timed). What a
+    /// record costs is therefore a row's work and not a statement's, which is what keeps a
+    /// load of many records in proportion to the records rather than to the statements it
+    /// would otherwise have been.
     ///
     /// `rows` is read LAZILY and each record is loaded as it is read, so a caller that reads
     /// its records out of the format the client streamed stops on the FIRST record either it
@@ -902,17 +980,17 @@ impl InstanceDatabase {
     /// commits or rolls it back, so a load that stops leaves no record behind.
     ///
     /// The engine's lock is therefore held for the whole load rather than for each record —
-    /// which is what makes the load one statement — and the budget above is what bounds that:
-    /// it is checked between records as well as inside the engine's own work, so the lock is
-    /// held for at most that budget however many records the client streamed, over at most
-    /// the bytes one load may carry ([`super::pg_copy::MAX_COPY_BYTES`]).
+    /// which is what makes the load one statement — and what bounds that is the bytes one
+    /// load may carry ([`super::pg_copy::MAX_COPY_BYTES`]): the records are read and loaded
+    /// as they come, so the lock is held for the work those bytes amount to and for the
+    /// session's own `statement_timeout` where it set one, which is checked between records
+    /// as well as inside the engine's own work.
     ///
     /// Holding it for the load is what a bulk load IS on this endpoint: the lock serialises
     /// the statements of every session on the instance, so a load that took it per record
     /// would interleave another session's statements into the middle of one statement of this
-    /// one. What the other sessions wait is therefore bounded by the two bounds above
-    /// together — the bytes one load may carry and the budget it has to carry them in — and
-    /// not by the records a client chooses to send.
+    /// one. What the other sessions wait is therefore bounded by the bytes one load may
+    /// carry, and not by the records a client chooses to send.
     pub fn load_for<R>(
         &self,
         session: u32,
@@ -924,13 +1002,9 @@ impl InstanceDatabase {
     where
         R: IntoIterator<Item = Result<Vec<Option<String>>, EngineError>>,
     {
-        self.in_one_statement(
-            Some(session),
-            database,
-            view,
-            BULK_LOAD_DEADLINE,
-            |conn, deadline| load_each_record(conn, sql, rows, deadline),
-        )
+        self.in_one_statement(Some(session), database, view, |conn, deadline| {
+            load_each_record(conn, sql, rows, deadline)
+        })
     }
 
     /// Run a statement of the SERVER's own for the session `session`: the catalog rebuilds
@@ -973,30 +1047,26 @@ impl InstanceDatabase {
         params: &[Option<String>],
         row_ceiling: usize,
     ) -> Result<ResultSet, EngineError> {
-        self.in_one_statement(session, database, view, STATEMENT_DEADLINE, |conn, _| {
+        self.in_one_statement(session, database, view, |conn, _| {
             run_statement(conn, view, sql, params, row_ceiling)
         })
     }
 
     /// The SCOPE one statement of this engine runs in, whatever that statement does: the one
-    /// place the engine's lock, the session's snapshots, the row recording, the budget and the
-    /// cancellation live, so no two kinds of statement can drift apart on any of them.
+    /// place the engine's lock, the session's snapshots, the row recording, the deadline and
+    /// the cancellation live, so no two kinds of statement can drift apart on any of them.
     ///
     /// `work` is handed the connection the statement runs on and the instant it must be done
-    /// by — the earlier of `endpoint_budget` from now and the session's own
-    /// `statement_timeout` ([`deadline_within`]) — which the engine's own progress handler
-    /// enforces inside the engine's work and which work that runs between engine calls (a bulk
-    /// load's reading of its records) checks for itself.
-    ///
-    /// `endpoint_budget` is this endpoint's own bound on that KIND of statement:
-    /// [`STATEMENT_DEADLINE`] for a statement a session sent, and [`BULK_LOAD_DEADLINE`] for a
-    /// bulk load, which is one statement carrying however many records a client streamed.
+    /// by — the session's own `statement_timeout`, or this endpoint's last-resort ceiling
+    /// where the session set none ([`statement_deadline`]). It is enforced inside the engine's
+    /// work by the engine's own progress handler, which is installed for EVERY statement so a
+    /// statement that does not terminate on its own stays interruptible, and work that runs
+    /// between engine calls (a bulk load's reading of its records) checks it for itself.
     fn in_one_statement<T>(
         &self,
         session: Option<u32>,
         database: &str,
         view: &ServerView,
-        endpoint_budget: Duration,
         work: impl FnOnce(&Connection, Instant) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
         let mut databases = self.lock();
@@ -1008,11 +1078,11 @@ impl InstanceDatabase {
             self.take_this_statements_snapshot(&mut databases, session, database)?;
         }
         self.transactions.recording_for(session);
-        let (deadline, timeout_first) = deadline_within(view, endpoint_budget);
+        let deadline = statement_deadline(view);
         {
             let mut current = self.view.lock().unwrap_or_else(PoisonError::into_inner);
             *current = view.clone();
-            current.deadline = Some(deadline);
+            current.deadline = Some(deadline.at);
             // The generators and the database every statement of this engine draws a sequence
             // value from, installed here so no caller has to carry them ([`ServerView`]).
             current.sequences = Some(Arc::clone(&self.sequences));
@@ -1027,24 +1097,24 @@ impl InstanceDatabase {
             session,
             database,
         )?;
-        conn.progress_handler(PROGRESS_HANDLER_OPS, Some(move || Instant::now() >= deadline))
+        // Installed for EVERY statement: the engine's own progress handler is the one thing
+        // that can stop a statement whose work does not end on its own, so the instant it
+        // compares against is the statement's deadline whichever bound decided that instant.
+        let cancel_at = deadline.at;
+        conn.progress_handler(PROGRESS_HANDLER_OPS, Some(move || Instant::now() >= cancel_at))
             .map_err(from_engine)?;
-        let answer = work(conn, deadline);
+        let answer = work(conn, deadline.at);
         // The bound is removed once the statement is over. The next statement installs its
         // own, so a failure to remove this one cannot leave anything running unbounded.
         let _ = conn.progress_handler(PROGRESS_HANDLER_OPS, None::<fn() -> bool>);
         self.transactions.recording_for(None);
         match answer {
-            // The statement did not finish inside its budget: whatever the engine said
-            // about the interruption, what happened is the cancellation, worded by
-            // whichever deadline came first.
-            Err(_) if Instant::now() >= deadline => Err(EngineError::new(
+            // The statement did not finish inside its deadline: whatever the engine said
+            // about the interruption, what happened is the cancellation, in the sentence the
+            // engine of this session's wire words the cause that ended it with.
+            Err(_) if Instant::now() >= deadline.at => Err(EngineError::new(
                 EngineErrorKind::Cancelled,
-                if timeout_first {
-                    STATEMENT_TIMEOUT_CANCELLATION
-                } else {
-                    ENDPOINT_DEADLINE_CANCELLATION
-                },
+                cancellation_sentence(view.wire, deadline.by),
             )),
             other => other,
         }
@@ -1465,13 +1535,12 @@ impl InstanceDatabase {
     ///
     /// The row query is the CALLER's predicate, so it is bounded exactly as the caller's own
     /// statement is: this session's view, carrying the same deadline [`Self::execute_as`]
-    /// gives a statement (this endpoint's budget, clamped by the session's
-    /// `statement_timeout`), is published on the engine BEFORE the scan runs, and the
-    /// engine's progress handler is installed with that deadline. The publication is what
+    /// gives a statement (the session's own `statement_timeout`, and none where it set
+    /// none), is published on the engine BEFORE the scan runs, and the engine's progress
+    /// handler is installed with that deadline where there is one. The publication is what
     /// bounds a server function the progress handler cannot reach into — one that waits —
-    /// because such a function reads its budget from the published view; the handler bounds
-    /// the scan itself. So the scan cannot hold this endpoint's engine for longer than one
-    /// statement may.
+    /// because such a function reads its deadline from the published view; the handler bounds
+    /// the scan itself. So the scan is held to exactly what the statement itself is held to.
     ///
     /// `sql` is the statement the ENGINE is to run, which is what the row query's
     /// placeholders are matched against: a locking clause has no engine grammar, so a caller
@@ -1479,7 +1548,7 @@ impl InstanceDatabase {
     /// ([`super::lock_plan::LockPlan::engine_sql`]).
     ///
     /// `None` where the rows cannot be identified: a row query the engine will not run or
-    /// could not finish inside that budget, a statement whose bound parameters cannot be
+    /// could not finish inside that deadline, a statement whose bound parameters cannot be
     /// matched to the row query by name, or more rows than [`MAX_LOCKED_ROWS`]. The caller
     /// then takes NO row locks rather than the wrong ones, and reports nothing of its own
     /// for the statement: whatever the engine answers for it is what the client reads.
@@ -1492,7 +1561,7 @@ impl InstanceDatabase {
         sql: &str,
         params: &[Option<String>],
     ) -> Option<Vec<i64>> {
-        let (deadline, _) = statement_deadline(view);
+        let deadline = statement_deadline(view).at;
         let mut databases = self.lock();
         // The rows the statement will lock are the rows the statement will SEE, so the
         // snapshot it reads them off is the one its own statement reads: a transaction that
@@ -1540,11 +1609,14 @@ impl InstanceDatabase {
     /// and the type it holds each undeclared value as is the type that column is described
     /// under. Nothing else changes: a statement that WRITES is never run to describe it, and
     /// a column the engine holds as text or as NULL keeps the type a client decodes text
-    /// with, which is what this described before. The row is read under this endpoint's own
-    /// statement budget, so describing cannot hold the engine for longer than running the
-    /// statement may. A session inside a transaction is described against its OWN copy of
-    /// the database, which is where its statements run, and a portal is described with the
-    /// values the client bound to it.
+    /// with, which is what this described before. The row is read under the budget the
+    /// server's own engine work runs under ([`SERVER_WORK_DEADLINE`]) rather than under the
+    /// client statement's own deadline: DESCRIBING is this server's probe and not the
+    /// client's statement, so a statement whose first row takes longer than that is
+    /// described from its declarations alone rather than holding the engine for the probe. A
+    /// session inside a transaction is described against its OWN copy of the database, which
+    /// is where its statements run, and a portal is described with the values the client
+    /// bound to it.
     pub fn describe(
         &self,
         session: u32,
@@ -1562,7 +1634,7 @@ impl InstanceDatabase {
             Some(session),
             database,
         )?;
-        let deadline = Instant::now() + STATEMENT_DEADLINE;
+        let deadline = Instant::now() + SERVER_WORK_DEADLINE;
         // The instant this describe runs under, published on the view as a statement's own is
         // ([`Self::run_for`]): a server function that waits reads its ceiling from there, so
         // describing is held to one budget however many times the statement calls one.
@@ -1971,6 +2043,13 @@ fn open_recorded_database(
 /// engine refuses keeps the ceiling it had rather than failing the statement, and the engine
 /// will not lower one below the pages a database has already allocated.
 fn hold_the_databases_to(databases: &mut Databases, pages: i64) {
+    // Clamped HERE as well as where the capacity is set
+    // ([`InstanceDatabase::set_capacity_bytes`]), so the two paths that install a page
+    // ceiling — opening a database ([`open_confined_database`]) and re-aiming the ones
+    // already open — share one bound rather than relying on the caller for it: a ceiling is
+    // the bound on what one database may grow to in this process's memory, so no figure that
+    // reaches this can be past it.
+    let pages = pages.clamp(MIN_DATABASE_PAGES, MAX_DATABASE_PAGES);
     if databases.installed_pages == pages {
         return;
     }
@@ -1992,39 +2071,41 @@ fn probe_the_engine_starts(view: &Arc<Mutex<ServerView>>) -> Result<(), EngineEr
     Ok(())
 }
 
-/// When a statement the session `view` describes must be cancelled, and whether it is the
-/// session's own `statement_timeout` that decides it rather than this endpoint's budget.
+/// When a statement the session `view` describes must be cancelled, and what decided it.
 ///
-/// The ONE reading of a statement's budget: a statement the engine runs, the row query that
+/// The session's own `statement_timeout` is what ordinarily decides: "the time in
+/// milliseconds after which a statement is aborted … a value of zero (the default) disables
+/// the timeout", and a managed server's default parameter group leaves it at zero. So a
+/// session that set none is answered when its statement finishes, however long that takes,
+/// exactly as it is on the engines this endpoint stands in for — the wait a statement
+/// performs for the clock is clamped where it is ASKED for ([`MAX_TIMED_WAIT`]) rather than
+/// by cancelling the statement that asked — and what it is cancelled at is the endpoint's
+/// LAST-RESORT ceiling ([`ENDPOINT_CANCEL_CEILING`]), which keeps a statement that does not
+/// terminate on its own interruptible.
+///
+/// The ONE reading of a statement's deadline: a statement the engine runs, the row query that
 /// identifies the rows it locks and the wait for a row another transaction holds are bounded
-/// by the same instant, so nothing a session asks for outlives the budget that session's
-/// statement has. It is also the one place the session's own number is read, so the instant
-/// is computed with a CHECKED addition: a timeout no clock can represent leaves this
-/// endpoint's own budget in force instead of failing the thread that is running the
-/// statement.
-pub fn statement_deadline(view: &ServerView) -> (Instant, bool) {
-    deadline_within(view, STATEMENT_DEADLINE)
-}
-
-/// [`statement_deadline`] under an endpoint budget of `endpoint_budget` rather than the
-/// interactive one, which is what a statement of ANOTHER kind is bounded by: a BULK LOAD
-/// ([`BULK_LOAD_DEADLINE`]).
-///
-/// The session's own `statement_timeout` is read here whichever budget the kind of statement
-/// carries, so a client that set one is held to it on a bulk load exactly as on a query —
-/// which is what PostgreSQL does, the `COPY` being the statement being timed.
-fn deadline_within(view: &ServerView, endpoint_budget: Duration) -> (Instant, bool) {
-    let endpoint_deadline = Instant::now() + endpoint_budget;
-    // `statement_timeout` is a value the SESSION sets over the wire, and
-    // `Instant + Duration` PANICS on overflow rather than saturating, so the addition is
-    // checked: a timeout too large to represent cannot be smaller than this endpoint's
-    // budget, so it loses the comparison below exactly as a representable large one does.
+/// by the same instant, so no part of a statement outlives the deadline its session has. It is
+/// also the one place the session's own number is read, so the instant is computed with a
+/// CHECKED addition: a timeout no clock can represent leaves this endpoint's own ceiling in
+/// force instead of failing the thread that is running the statement.
+pub fn statement_deadline(view: &ServerView) -> StatementDeadline {
     let timeout = (view.statement_timeout_ms > 0)
         .then(|| Instant::now().checked_add(Duration::from_millis(view.statement_timeout_ms)))
         .flatten();
+    let ceiling = Instant::now() + ENDPOINT_CANCEL_CEILING;
     match timeout {
-        Some(timeout) if timeout <= endpoint_deadline => (timeout, true),
-        _ => (endpoint_deadline, false),
+        // A session's own timeout decides only while it is the earlier instant: a number
+        // larger than the span a silent connection is held open for could not be observed
+        // anyway, because the core severs the connection at that span.
+        Some(timeout) if timeout <= ceiling => StatementDeadline {
+            at: timeout,
+            by: CancelledBy::SessionTimeout,
+        },
+        _ => StatementDeadline {
+            at: ceiling,
+            by: CancelledBy::EndpointCeiling,
+        },
     }
 }
 
@@ -2150,9 +2231,10 @@ fn open_confined_database(
     // series of values from start to stop with a step size of step", which a client writing
     // rows draws them from (`INSERT … SELECT … FROM generate_series(1, n)`). It is the engine's
     // OWN module rather than registered code of this crate's, it reads nothing outside the
-    // statement — the series is its three arguments — and a series longer than a statement's
-    // budget is cut off by that budget like any other long statement. Installed before the
-    // authorizer, which admits reading it as it admits reading a table.
+    // statement — the series is its three arguments — and a series longer than the statement's
+    // deadline is cut off by the engine's progress handler, which every statement installs
+    // ([`InstanceDatabase::in_one_statement`]), like any other long statement. Installed
+    // before the authorizer, which admits reading it as it admits reading a table.
     rusqlite::vtab::series::load_module(&conn).map_err(unavailable)?;
     // Installed LAST, so the settings above — themselves pragmas — are not refused
     // by it.
@@ -2449,38 +2531,48 @@ fn register_server_functions(
     .map_err(unavailable)?;
 
     // `pg_sleep(seconds)` — "Makes the current session's process sleep until the given
-    // number of seconds have elapsed". It really waits, and it stops waiting when the
-    // statement's deadline passes, which is what makes a `statement_timeout` observable
-    // through it. The wait is bounded three times over: by the deadline the statement runs
-    // under, by this endpoint's own budget, and by an hour for the argument itself, so the
-    // connection this holds, and the instance's engine lock with it, cannot be held by a
-    // caller's own number.
+    // number of seconds have elapsed". It really waits, for as long as it was asked to, and
+    // it stops waiting when the statement's deadline passes, which is what makes a
+    // `statement_timeout` observable through it. The wait is bounded twice over: by the
+    // CLAMP this endpoint puts on the number itself ([`MAX_TIMED_WAIT`]) and by the deadline
+    // the statement runs under, so neither one call nor a call per row of a result set can
+    // hold the connection — and the instance's engine lock with it — past that instant.
     //
-    // The ceiling is the STATEMENT's and not this CALL's: a statement that calls the function
-    // once and one that calls it in every row of a result set are held to the same instant.
-    // Every path that runs a statement publishes that instant on the view before the engine
-    // starts ([`InstanceDatabase::run_for`], [`InstanceDatabase::describe`]); a connection
-    // that has published none has one installed here, on the same view every later call of
-    // the statement reads, so the budget cannot be taken afresh per call.
+    // The deadline is the STATEMENT's and not this CALL's: a statement that calls the
+    // function once and one that calls it in every row are cancelled at the same instant,
+    // which is what bounds the TOTAL a statement may wait. Every path that runs a statement
+    // publishes that instant on the view before the engine starts
+    // ([`InstanceDatabase::run_for`], [`InstanceDatabase::describe`]), and every statement
+    // has one ([`statement_deadline`]).
+    //
+    // The time the wait really took is added to the session's own timed-wait clock, so the
+    // sampler files it under the wait event PostgreSQL publishes for a sleeping backend
+    // rather than as time the engine spent working ([`super::activity_samples`]).
     let sleeping = Arc::clone(view);
     conn.create_scalar_function("pg_sleep", 1, FunctionFlags::SQLITE_UTF8, move |context| {
         let seconds = context.get::<f64>(0).unwrap_or(0.0).max(0.0);
-        let ceiling = {
-            let mut view = sleeping.lock().unwrap_or_else(PoisonError::into_inner);
-            *view
-                .deadline
-                .get_or_insert_with(|| Instant::now() + STATEMENT_DEADLINE)
+        let (ceiling, clock) = {
+            let view = sleeping.lock().unwrap_or_else(PoisonError::into_inner);
+            (view.deadline, view.timed_wait.clone())
         };
         let entered = Instant::now();
-        let until = entered
-            .checked_add(Duration::from_secs_f64(seconds.min(3_600.0)))
-            .unwrap_or(ceiling);
+        let asked_for = Duration::from_secs_f64(seconds.min(MAX_TIMED_WAIT.as_secs_f64()));
+        let until = entered.checked_add(asked_for).unwrap_or(entered);
+        // Whatever ends the wait, the session waited for the clock for as long as it was
+        // here: a cancelled sleep is time the session spent sleeping too.
+        let waited = |clock: &Option<super::activity_samples::StatementWaitClock>| {
+            if let Some(clock) = clock {
+                clock.add(entered.elapsed());
+            }
+        };
         loop {
             let now = Instant::now();
             if now >= until {
+                waited(&clock);
                 return Ok(Option::<String>::None);
             }
-            if now >= ceiling {
+            if ceiling.is_some_and(|ceiling| now >= ceiling) {
+                waited(&clock);
                 return Err(rusqlite::Error::UserFunctionError(
                     STATEMENT_TIMEOUT_CANCELLATION.into(),
                 ));
@@ -2942,10 +3034,10 @@ fn run_statement(
 /// once and stepped once per record: see [`InstanceDatabase::load_for`], its only caller.
 ///
 /// The records are read as they are loaded, so the first one the caller's own reading or the
-/// engine refuses stops the load with that refusal and nothing after it is read. The budget
+/// engine refuses stops the load with that refusal and nothing after it is read. The deadline
 /// the caller installed is also checked BETWEEN records, because the engine's progress
 /// handler only runs while the engine itself is working: a load whose records are read by
-/// code outside the engine would otherwise have no bound between them.
+/// code outside the engine would otherwise not be cancelled between them.
 fn load_each_record<R>(
     conn: &Connection,
     sql: &str,
@@ -2979,7 +3071,7 @@ where
         if Instant::now() >= deadline {
             return Err(EngineError::new(
                 EngineErrorKind::Cancelled,
-                ENDPOINT_DEADLINE_CANCELLATION,
+                STATEMENT_TIMEOUT_CANCELLATION,
             ));
         }
     }
@@ -3243,7 +3335,9 @@ fn named_class(message: &str) -> Option<EngineErrorKind> {
         return Some(EngineErrorKind::LimitExceeded);
     }
     match message {
-        STATEMENT_TIMEOUT_CANCELLATION => Some(EngineErrorKind::Cancelled),
+        STATEMENT_TIMEOUT_CANCELLATION | CANCEL_REQUEST_CANCELLATION | QUERY_INTERRUPTED => {
+            Some(EngineErrorKind::Cancelled)
+        }
         NUMERIC_FIELD_OVERFLOW => Some(EngineErrorKind::NumericValueOutOfRange),
         DIVISION_BY_ZERO => Some(EngineErrorKind::DivisionByZero),
         INVALID_JSON_TEXT => Some(EngineErrorKind::InvalidTextRepresentation),
@@ -3393,24 +3487,37 @@ mod tests {
         }
     }
 
-    /// RULE: the statement's deadline is the session's `statement_timeout` where that is
-    /// shorter than this endpoint's own budget, and the endpoint's budget otherwise — for
-    /// EVERY number a session can put on the wire, the ones no clock can represent included.
+    /// RULE: a statement is cancelled by the SESSION's own `statement_timeout` where it set
+    /// one, and otherwise at this endpoint's last-resort ceiling — the span the core holds a
+    /// silent connection open for — so every statement has a deadline the engine's progress
+    /// handler can compare against, and no number a session supplies pushes it past that
+    /// ceiling.
+    ///
+    /// The rows span every class of number a session can put on the wire: the disabled
+    /// value, a value far inside any span a statement takes, values of seconds and minutes,
+    /// the largest the parameter admits, one past it, and the largest the wire can carry —
+    /// the last of which no clock can represent as an instant.
     #[test]
-    fn a_statement_deadline_is_never_past_the_endpoint_budget_whatever_the_session_asks() {
-        // (case, the session's statement_timeout_ms, whether the session's own value decides)
-        let rows: &[(&str, u64, bool)] = &[
-            ("no timeout at all, so the endpoint's budget decides", 0, false),
-            ("one millisecond, far inside the endpoint's budget", 1, true),
+    fn a_statement_is_cancelled_by_its_sessions_timeout_or_by_the_endpoints_ceiling() {
+        // (case, the session's statement_timeout_ms, what decides the deadline)
+        let rows: &[(&str, u64, CancelledBy)] = &[
             (
-                "a value comfortably inside the endpoint's budget",
-                STATEMENT_DEADLINE.as_millis() as u64 / 2,
-                true,
+                "no timeout at all, the parameter's own default",
+                0,
+                CancelledBy::EndpointCeiling,
+            ),
+            ("one millisecond", 1, CancelledBy::SessionTimeout),
+            ("a quarter of a second", 250, CancelledBy::SessionTimeout),
+            ("ten seconds", 10_000, CancelledBy::SessionTimeout),
+            (
+                "a minute, still inside the endpoint's ceiling",
+                60_000,
+                CancelledBy::SessionTimeout,
             ),
             (
-                "a value past the endpoint's budget",
-                STATEMENT_DEADLINE.as_millis() as u64 * 10,
-                false,
+                "a timeout past the endpoint's own ceiling",
+                ENDPOINT_CANCEL_CEILING.as_millis() as u64 * 2,
+                CancelledBy::EndpointCeiling,
             ),
             (
                 // PostgreSQL's own ceiling for this parameter: `statement_timeout` is an
@@ -3418,30 +3525,94 @@ mod tests {
                 // can set ("statement_timeout (integer)", client-connection defaults).
                 "the largest value the parameter admits",
                 2_147_483_647,
-                false,
+                CancelledBy::EndpointCeiling,
             ),
             (
                 "a value past what the parameter admits",
                 2_147_483_648,
-                false,
+                CancelledBy::EndpointCeiling,
             ),
-            ("the largest number the wire can carry", u64::MAX, false),
+            // No clock may be able to carry this as an instant, and a representable value
+            // this large is past the endpoint's ceiling either way.
+            (
+                "the largest number the wire can carry",
+                u64::MAX,
+                CancelledBy::EndpointCeiling,
+            ),
         ];
-        for (case, asked, session_decides) in rows {
-            let (deadline, timeout_first) = statement_deadline(&asking_for(*asked));
-            // Read AFTER the call, so the comparison needs no slack: the deadline was
-            // computed from an earlier instant than this one.
-            let ceiling = Instant::now() + STATEMENT_DEADLINE;
+        for (case, asked, decides) in rows {
+            let before = Instant::now();
+            let deadline = statement_deadline(&asking_for(*asked));
+            // Read AFTER the call, so the window the deadline must sit in needs no slack of
+            // its own: it was computed from an instant between these two.
+            let after = Instant::now();
             assert_eq!(
-                timeout_first, *session_decides,
-                "case {case:?}: expected the session's timeout to decide == {session_decides}, \
-                 got {timeout_first}"
+                deadline.by, *decides,
+                "case {case:?}: expected {decides:?} to decide, got {:?}",
+                deadline.by
             );
+            let span = match decides {
+                CancelledBy::SessionTimeout => Duration::from_millis(*asked),
+                CancelledBy::EndpointCeiling => ENDPOINT_CANCEL_CEILING,
+            };
             assert!(
-                deadline <= ceiling,
-                "case {case:?}: expected a deadline inside the endpoint's budget of \
-                 {STATEMENT_DEADLINE:?}, got one {:?} past it",
-                deadline.saturating_duration_since(ceiling)
+                deadline.at >= before + span && deadline.at <= after + span,
+                "case {case:?}: expected a deadline {span:?} from now, got one {:?} away \
+                 from it",
+                deadline.at.saturating_duration_since(before + span)
+            );
+        }
+    }
+
+    /// RULE: a cancellation is worded in the words of the ENGINE the session's wire speaks,
+    /// for the cause that ended the statement — never in a sentence of this endpoint's own
+    /// composition.
+    #[test]
+    fn a_cancellation_is_worded_by_the_engine_and_the_cause() {
+        // (case, the wire, the cause, the engine's own sentence)
+        let rows: &[(&str, Option<super::super::EngineWire>, CancelledBy, &str)] = &[
+            (
+                "a PostgreSQL session's own statement_timeout",
+                Some(super::super::EngineWire::Postgres),
+                CancelledBy::SessionTimeout,
+                "canceling statement due to statement timeout",
+            ),
+            (
+                "a PostgreSQL session with no timeout of its own",
+                Some(super::super::EngineWire::Postgres),
+                CancelledBy::EndpointCeiling,
+                "canceling statement due to user request",
+            ),
+            (
+                "a MySQL session's statement, whichever bound ended it",
+                Some(super::super::EngineWire::MySql),
+                CancelledBy::SessionTimeout,
+                "Query execution was interrupted",
+            ),
+            (
+                "a MySQL session with no timeout of its own",
+                Some(super::super::EngineWire::MySql),
+                CancelledBy::EndpointCeiling,
+                "Query execution was interrupted",
+            ),
+        ];
+        for (case, wire, by, expected) in rows {
+            let sentence = cancellation_sentence(*wire, *by);
+            assert_eq!(
+                sentence, *expected,
+                "case {case:?}: expected the engine's own sentence, got {sentence:?}"
+            );
+        }
+    }
+
+    /// RULE: the server's own engine work — copying a database, carrying a commit's rows
+    /// over — keeps a budget of its own, because its size is not a request's to choose.
+    #[test]
+    fn the_servers_own_engine_work_keeps_its_own_budget() {
+        for (case, budget) in [("a copy", COPY_DEADLINE), ("a commit", COMMIT_DEADLINE)] {
+            assert_eq!(
+                budget, SERVER_WORK_DEADLINE,
+                "case {case}: expected the server's own work budget, got {budget:?}"
             );
         }
     }

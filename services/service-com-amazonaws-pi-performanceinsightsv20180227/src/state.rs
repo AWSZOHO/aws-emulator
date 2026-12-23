@@ -48,6 +48,10 @@ pub mod activity;
 /// searches on the engine behind it, and which dimensions of each that engine publishes.
 pub mod dimension_vocabulary;
 
+/// The dimension GROUPS a resource's load can be aggregated by, which
+/// `ListAvailableResourceDimensions` enumerates and `MetricQuery.GroupBy` is judged against.
+pub mod dimension_groups;
+
 /// The ANALYSIS of a report's window: the insights the recorded activity of that window
 /// holds, and the recommendations each insight carries.
 pub mod insights;
@@ -920,13 +924,14 @@ pub struct AlignedWindow {
     /// the requested `StartTime`.
     pub start: i64,
     /// `AlignedEndTime` as epoch seconds: the latest period boundary the service
-    /// HOLDS metrics through — the current time floored to the period — never a
-    /// boundary derived from the requested `EndTime` (see [`aligned_window`]).
+    /// reports metrics THROUGH — the end of the period the clock is inside, which
+    /// is "greater than or equal to the value of the user-specified Endtime" for a
+    /// window that reaches the present — never a boundary derived from the
+    /// requested `EndTime` alone (see [`aligned_window`]).
     pub end: i64,
     /// The boundary the series over this window stops at: the requested window's
     /// own end, aligned up to a period boundary, but never past [`Self::end`],
-    /// because no period after the latest boundary the service holds has been
-    /// measured.
+    /// because no period the clock has not entered has been measured.
     pub series_end: i64,
 }
 
@@ -970,11 +975,16 @@ pub const PERIOD_ALIGNMENT_START_TIME: &str = "START_TIME";
 /// ("AlignedStartTime will be less than or equal to the value of the
 /// user-specified StartTime"). `AlignedEndTime` is NOT a function of the
 /// requested `EndTime`: Performance Insights reports through the latest period
-/// boundary it actually HOLDS, which is the service's own current time floored
-/// to that period — independently of how far in the past, or in the future, the
-/// caller asked it to stop. So the end bound can land either side of the
-/// requested `EndTime`, and it is never ceilinged: a boundary past the server's
-/// clock would claim periods nothing has measured yet.
+/// boundary it holds a measurement for, which is the END of the period the
+/// service's own clock is inside — independently of how far in the past, or in
+/// the future, the caller asked it to stop. So the end bound can land either side
+/// of the requested `EndTime`, and it is never past the period the clock has
+/// entered: a boundary further out would claim periods nothing has measured yet.
+/// The period the clock IS inside is reported, because the activity this
+/// service's engines recorded a second ago is activity it holds — which is also
+/// what `AlignedEndTime`'s own documentation states of a window reaching the
+/// present ("AlignedEndTime will be greater than or equal to the value of the
+/// user-specified Endtime").
 ///
 /// `now` is passed in rather than read here, so the arithmetic is one pure
 /// function of the request and the clock; a handler passes [`now`].
@@ -1017,15 +1027,27 @@ pub fn aligned_window(
     };
 
     let start = align_floor(start_time.secs(), period);
-    // The latest boundary the service holds metrics through. Clamped to the
-    // window's own start, so the reported window is never inverted: a request
-    // whose `StartTime` is in the future is answered with an EMPTY window rather
-    // than with an end bound before its start.
-    let end = align_floor(now.secs().clamp(-MAX_TIMESTAMP_MAGNITUDE, MAX_TIMESTAMP_MAGNITUDE), period).max(start);
+    // The latest boundary the service reports metrics THROUGH: the END of the
+    // period the clock is inside — the period `[floor(now), floor(now) + period)`
+    // that holds the current instant — which is "greater than or equal to the
+    // value of the user-specified Endtime" for a window reaching the present. A
+    // period the clock has entered is one the service holds a measurement for,
+    // because the activity its engines recorded a second ago is activity it holds;
+    // reporting through its end is what lets a client that drove load read it
+    // back, rather than waiting for the next boundary before the load exists.
+    // Clamped to the window's own start, so the reported window is never
+    // inverted: a request whose `StartTime` is in the future is answered with an
+    // EMPTY window rather than with an end bound before its start.
+    let end = (align_floor(
+        now.secs()
+            .clamp(-MAX_TIMESTAMP_MAGNITUDE, MAX_TIMESTAMP_MAGNITUDE),
+        period,
+    ) + period)
+        .max(start);
     // The series covers the requested window — its end aligned up to a boundary,
     // as `AlignedEndTime`'s documentation describes the alignment — and stops at
-    // the latest boundary the service holds, so no point is ever reported for a
-    // period the clock has not reached.
+    // the latest boundary the service reports through, so no point is ever reported
+    // for a period the clock has not entered.
     let requested_end = end_time.secs() + i64::from(end_time.subsec_nanos() > 0);
     let series_end = align_ceil(requested_end, period).min(end).max(start);
 

@@ -304,7 +304,8 @@ async fn serve_session(
         data_source_id: facts.data_source_id.clone(),
         server_id: facts.server_id.clone(),
         activity: context.activity.clone(),
-        lock_wait: super::activity_samples::LockWaitClock::default(),
+        lock_wait: super::activity_samples::StatementWaitClock::default(),
+        timed_wait: super::activity_samples::StatementWaitClock::default(),
         // The zone this session reads the clock in, as the instance's own time-zone
         // parameter stands NOW: it belongs to the session from here on, so a parameter group
         // changed under it leaves it reading this zone.

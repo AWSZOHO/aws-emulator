@@ -9,17 +9,17 @@
 //! The two bounds of the reported window have DIFFERENT drivers.
 //! `AlignedStartTime` is the requested `StartTime` floored to the effective
 //! period. `AlignedEndTime` is not a function of the requested `EndTime` at all:
-//! Performance Insights reports through the latest period boundary it HOLDS,
-//! which is the service's current time floored to that period (see
-//! [`crate::state::aligned_window`]), so it can land either side of the
-//! requested end and is never ceilinged past the server's clock.
+//! Performance Insights reports through the latest period boundary it holds a
+//! measurement for, which is the end of the period the service's own clock is
+//! inside (see [`crate::state::aligned_window`]), so it can land either side of
+//! the requested end and never claims a period the clock has not entered.
 //!
 //! The series it returns is the GRID the window holds: one `DataPoint` per
 //! period from `AlignedStartTime` up to the requested window's own aligned end,
-//! never past the latest boundary the service holds, stamped at that period's
-//! start or end as `PeriodAlignment` asks. `DataPoint$Value` is `@required` in
-//! the model, so a point cannot omit it, and WHAT a point values follows the
-//! metric it is a point of:
+//! never past the latest boundary the service reports through, stamped at that
+//! period's start or end as `PeriodAlignment` asks. `DataPoint$Value` is
+//! `@required` in the model, so a point cannot omit it, and WHAT a point values
+//! follows the metric it is a point of:
 //!
 //! * the Active Session History load series (`db.load`, `db.sampledload`) is
 //!   measured: the engines the database services in this emulator serve record
@@ -32,29 +32,36 @@
 //!   internals, which this emulator does not instrument, so its points are zero
 //!   — a report of absence, not a magnitude invented to look measured.
 //!
-//! A query that asks for dimension-grouped or filtered data
-//! (`MetricQuery.GroupBy` / `MetricQuery.Filter`) is still answered with the
-//! scaffold's 501: a grouped series is one series per dimension key, and the
-//! ungrouped series under a grouped key would be a different claim.
-//! `DescribeDimensionKeys` is the operation that reports the load per dimension
-//! key here.
+//! A query that asks for a DIMENSION-GROUPED series (`MetricQuery.GroupBy`) is
+//! answered with its own ungrouped total AND one series per dimension key of the
+//! group it named, keyed by that group's dimensions and valued from the same
+//! recorded activity — the sessions that share the key, period by period, in the
+//! order the keys accounted for the load and cut to `GroupBy.Limit`. The group
+//! itself must be one the addressed data source publishes
+//! ([`crate::state::dimension_groups`], the catalog
+//! `ListAvailableResourceDimensions` enumerates); a name outside it is refused
+//! with the modelled `InvalidArgumentException`. A FILTERED query
+//! (`MetricQuery.Filter`) is still answered with the scaffold's 501: a filter
+//! selects among sampled sessions, and the series under a filtered key would be a
+//! different claim. `DescribeDimensionKeys` is the operation that applies one.
 //!
 //! A metric a query names must carry its aggregate function (`.avg`, `.min`,
 //! `.max` or `.sum`), as `MetricQueries` documents; one that does not is
 //! refused with the modelled `InvalidArgumentException` before any window
 //! arithmetic runs.
 //!
-//! The answer carries one entry per `MetricQueries` element — the WHOLE queried
-//! set, in one response. Every series this operation reports is computed from
-//! the request and the clock rather than read a record at a time out of a store,
-//! so the request's own query list is the whole of the answer and there is never
-//! a remainder to continue onto: `MaxResults` does not truncate the series set,
-//! no `NextToken` is issued, and a `NextToken` presented here — which this
-//! operation never handed out — selects nothing, so the same request is answered
-//! with the same `Identifier`, the same aligned window and the same series with
-//! or without it. The operations that DO hand out a cursor are the ones paging a
-//! stored record set (`DescribeDimensionKeys`, the analysis-report listings),
-//! which refuse a cursor they did not issue
+//! The answer carries one entry per `MetricQueries` element, plus the grouped
+//! entries a query that named a `GroupBy` draws — the WHOLE queried set, in one
+//! response. Every series this operation reports is computed from the request,
+//! the clock and the recorded activity rather than read a record at a time out of
+//! a store, so the request's own query list is the whole of the answer and there
+//! is never a remainder to continue onto: `MaxResults` does not truncate the
+//! series set, no `NextToken` is issued, and a `NextToken` presented here — which
+//! this operation never handed out — selects nothing, so the same request is
+//! answered with the same `Identifier`, the same aligned window and the same
+//! series with or without it. The operations that DO hand out a cursor are the
+//! ones paging a stored record set (`DescribeDimensionKeys`, the analysis-report
+//! listings), which refuse a cursor they did not issue
 //! ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]).
 //!
 //! A request that addresses no data source this account may see is refused with
@@ -318,15 +325,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_authorized());
         }
 
-        // Dimension-grouped or filtered metrics are computed from individual DB
-        // sessions, which this emulator does not have. Answer them honestly
-        // rather than returning the ungrouped series under a grouped key.
+        // A `GroupBy` must name a dimension group the addressed data source
+        // publishes: the catalog `ListAvailableResourceDimensions` enumerates,
+        // scoped by the `ServiceType` resolved above
+        // ([`crate::state::dimension_groups`]). A name outside it — one the
+        // service has no group under, one it publishes only for the other
+        // service type, or a dimension name presented as a group — is refused
+        // with the modelled 400 rather than answered with an empty series under
+        // a key the real service would never return.
         for query in &input.metric_queries {
-            if query.group_by.is_some() {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "GetResourceMetrics with MetricQuery.GroupBy",
-                ));
+            if let Some(group_by) = &query.group_by {
+                if crate::state::dimension_groups::published_group(
+                    &input.service_type,
+                    &group_by.group,
+                )
+                .is_none()
+                {
+                    return Err(invalid_argument(
+                        crate::state::dimension_groups::UNKNOWN_GROUP_MESSAGE,
+                    ));
+                }
             }
+        }
+
+        // A FILTERED query is still answered with the scaffold's 501: a filter
+        // selects among the sampled sessions by the dimension values they had,
+        // and the series under a filtered key would be a different claim.
+        // `DescribeDimensionKeys` is the operation that applies a filter here.
+        for query in &input.metric_queries {
             if query.filter.as_ref().is_some_and(|f| !f.is_empty()) {
                 return Err(crate::scaffolded::Scaffolded::not_implemented(
                     "GetResourceMetrics with MetricQuery.Filter",
@@ -349,17 +375,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(invalid_argument)?;
 
-        // How many series the answer carries — one per metric query the request
-        // named, because the whole queried set is answered at once (see the
+        // How many series the answer carries: one per metric query the request
+        // named, plus — for a query that asks for a GROUPED series — up to
+        // `GroupBy.Limit` more, one per dimension key the window holds (see the
         // module docs on `MaxResults` and `NextToken`). The grid is the one part
         // of a response whose SIZE the caller chooses, so the whole response's
         // data-point budget is checked here, before a single point is
-        // allocated. The check is total: it refuses every window whose own
-        // period count is past the budget, whatever the key count (see
+        // allocated, against the most series the request could draw. The check
+        // is total: it refuses every window whose own period count is past the
+        // budget, whatever the key count (see
         // [`crate::state::data_point_budget_refusal`]).
-        if let Some(refusal) =
-            crate::state::data_point_budget_refusal(window, input.metric_queries.len())
-        {
+        let series: usize = input
+            .metric_queries
+            .iter()
+            .map(|query| 1 + grouped_series_ceiling(query))
+            .sum();
+        if let Some(refusal) = crate::state::data_point_budget_refusal(window, series) {
             return Err(invalid_argument(refusal));
         }
 
@@ -374,6 +405,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the figure `DescribeDimensionKeys` totals its keys by — so the two operations
         // cannot disagree about how busy a resource was. Every other metric is a counter
         // this emulator measures nothing for ([`UNMONITORED_PERIOD_VALUE`]).
+        //
+        // A query that asks for a GROUPED series is answered with that same ungrouped
+        // total AND one series per dimension key of its group, in the order the keys
+        // accounted for the load — "the top N dimension keys for a metric" — cut to
+        // `GroupBy.Limit`. Each grouped series is the load of the sessions that share
+        // that key, so the keys of one window add up to its total.
         let periods_end = window.start + window.period_count() * window.period;
         let samples = crate::state::activity::sampled_activity(
             &*self.engine,
@@ -382,22 +419,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             periods_end as f64,
         );
         let unmonitored = data_point_grid(window, input.period_alignment.as_deref())?;
-        let metric_list: Vec<MetricKeyDataPoints> = input
-            .metric_queries
-            .iter()
-            .map(|query| MetricKeyDataPoints {
+        let mut metric_list: Vec<MetricKeyDataPoints> = Vec::with_capacity(series);
+        for query in &input.metric_queries {
+            let measured = crate::state::activity::names_the_load_series(&query.metric);
+            metric_list.push(MetricKeyDataPoints {
                 key: Some(ResponseResourceMetricKey {
                     metric: query.metric.clone(),
                     dimensions: None,
                 }),
-                data_points: Some(
-                    match crate::state::activity::names_the_load_series(&query.metric) {
-                        true => load_grid(window, input.period_alignment.as_deref(), &samples),
-                        false => unmonitored.clone(),
-                    },
-                ),
-            })
-            .collect();
+                data_points: Some(match measured {
+                    true => load_grid(window, input.period_alignment.as_deref(), &samples),
+                    false => unmonitored.clone(),
+                }),
+            });
+            // Only the load series is broken down by dimension: the dimension groups this
+            // service publishes are published for `db.load`
+            // ([`crate::state::dimension_groups`]), and a counter of an engine's own
+            // internals is not a figure any session accounts for a share of. A counter
+            // query that names a group is therefore answered with its own series alone,
+            // rather than with per-key counters nothing measured.
+            let Some(group_by) = query.group_by.as_ref().filter(|_| measured) else {
+                continue;
+            };
+            let span = (periods_end - window.start) as f64;
+            let keys = crate::state::activity::dimension_keys(
+                &samples,
+                &group_by.group,
+                group_by.dimensions.as_deref(),
+                &[],
+                span,
+            );
+            for key in keys.into_iter().take(grouped_series_ceiling(query)) {
+                let inside: Vec<_> = samples
+                    .iter()
+                    .filter(|sample| {
+                        crate::state::activity::matches_dimensions(sample, &key.dimensions)
+                    })
+                    .cloned()
+                    .collect();
+                metric_list.push(MetricKeyDataPoints {
+                    key: Some(ResponseResourceMetricKey {
+                        metric: query.metric.clone(),
+                        dimensions: Some(key.dimensions.into_iter().collect()),
+                    }),
+                    data_points: Some(load_grid(
+                        window,
+                        input.period_alignment.as_deref(),
+                        &inside,
+                    )),
+                });
+            }
+        }
 
         Ok(GetResourceMetricsOutput {
             aligned_start_time: Some(::aws_smithy_types::DateTime::from_secs(window.start)),
@@ -409,6 +481,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token: None,
         })
     }
+}
+
+/// How many GROUPED series one metric query may draw, beside its own ungrouped
+/// total: none for a query that names no `GroupBy`, and otherwise the caller's
+/// `GroupBy.Limit` — "the maximum number of items to fetch for this dimension
+/// group" — held to the bound the model gives that member and the key listing
+/// applies ([`crate::state::activity::MAX_REPORTED_KEYS`]).
+///
+/// Read from the REQUEST alone, so the response's data-point budget can be taken
+/// before any series is computed: the window may hold fewer keys than this, and
+/// then fewer series are returned, but never more.
+fn grouped_series_ceiling(query: &MetricQuery) -> usize {
+    let Some(group_by) = &query.group_by else {
+        return 0;
+    };
+    group_by
+        .limit
+        .and_then(|limit| usize::try_from(limit).ok())
+        .unwrap_or(crate::state::activity::MAX_REPORTED_KEYS)
+        .min(crate::state::activity::MAX_REPORTED_KEYS)
 }
 
 /// The value every data point of a series carries for a metric this emulator
@@ -434,11 +526,13 @@ const UNMONITORED_PERIOD_VALUE: f64 = 0.0;
 ///
 /// Each point covers the period it is stamped for — `[start + i × period, start + (i+1) ×
 /// period)` — whatever end of it `PeriodAlignment` stamps the point with, so the value and
-/// the timestamp describe the same span. The grid itself is [`data_point_grid`]'s, so a load
-/// series and a counter series over one window carry the same timestamps and the same count
-/// of points — and it is built only after that function has taken the response's data-point
-/// budget ([`crate::state::data_point_budget_refusal`]), so the number of points here is
-/// already bounded by it rather than by the window a caller asked for.
+/// the timestamp describe the same span; the last point of a window that reaches the present
+/// covers the period the clock is inside, and values what has been measured in it so far. The
+/// grid itself is [`data_point_grid`]'s, so a load series and a counter series over one
+/// window carry the same timestamps and the same count of points — and it is built only after
+/// that function has taken the response's data-point budget
+/// ([`crate::state::data_point_budget_refusal`]), so the number of points here is already
+/// bounded by it rather than by the window a caller asked for.
 fn load_grid(
     window: crate::state::AlignedWindow,
     alignment: Option<&str>,
@@ -466,8 +560,8 @@ fn load_grid(
 
 /// The series an aligned window holds: one point per period from
 /// `AlignedStartTime` up to the window's series end (its requested end aligned
-/// to a boundary, never past the latest boundary the service holds), in time
-/// order.
+/// to a boundary, never past the latest boundary the service reports through), in
+/// time order.
 ///
 /// Built once per request and shared by every metric key in the answer, because
 /// the grid depends on the window and the alignment only — never on which

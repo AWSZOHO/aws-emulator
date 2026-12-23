@@ -1106,6 +1106,19 @@ pub(super) const ROW_LOCK_WAIT_EVENT_TYPE: &str = "Lock";
 /// The wait EVENT reported beside [`ROW_LOCK_WAIT_EVENT_TYPE`]; same source.
 pub(super) const ROW_LOCK_WAIT_EVENT: &str = "transactionid";
 
+/// The wait-event TYPE `pg_stat_activity` reports for a backend waiting for the CLOCK rather
+/// than for any resource: `Timeout`, the type PostgreSQL's wait-event tables group the waits
+/// a backend performs against a clock under.
+///
+/// `pub(super)` for the same reason the row-lock pair is: the monitoring surface composes the
+/// two into one `<type>:<event>` name ([`super::activity_samples`]), so the two readings are
+/// this one pair rather than two.
+pub(super) const TIMED_WAIT_EVENT_TYPE: &str = "Timeout";
+
+/// The wait EVENT reported beside [`TIMED_WAIT_EVENT_TYPE`] for a backend inside a `pg_sleep`
+/// call — "waiting due to a call to `pg_sleep`"; same source.
+pub(super) const TIMED_SLEEP_WAIT_EVENT: &str = "PgSleep";
+
 /// Replace `pg_stat_activity` with the sessions this endpoint holds open right now, which
 /// is what the endpoint's own session registry holds.
 fn refresh_activity(
