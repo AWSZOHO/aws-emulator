@@ -11,9 +11,10 @@
 //! resource the write addresses — `PutAccountDeliveryAttributes` replaces the account's,
 //! `PutConfigurationSetDeliveryOptions` and `CreateConfigurationSet` replace one
 //! configuration set's — so the read of that resource reports the mode last written to
-//! it, the two resources' modes are independent of each other, a read changes neither,
-//! and a value outside the member's own modelled value set is refused with
-//! `BadRequestException`, leaving the stored mode as it was.
+//! it (a configuration set no mode was written for reporting the `ACCOUNT` mode its own
+//! documentation names for the absence of one), the two resources' modes are independent of
+//! each other, a read changes neither, and a value outside the member's own modelled value
+//! set is refused with `BadRequestException`, leaving the stored mode as it was.
 //!
 //! The tables span what the rule generalises over: every value of each of the two value
 //! sets (the account's `AccountSharedPoolDeliveryMode` and the set's wider
@@ -233,9 +234,9 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let before = ses.get_set(&alone).await.member("DeliveryOptions");
         assert_eq!(
             before,
-            json!({}),
-            "case {alone:?}: a set nobody configured delivery for must report an empty \
-             DeliveryOptions, got {before:?}"
+            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
+            "case {alone:?}: a set nobody configured delivery for must report the mode such a \
+             set is delivered under and nothing else, got {before:?}"
         );
         let written = put_set_delivery(&ses, &alone, json!({"SharedPoolDeliveryMode": mode})).await;
         assert_eq!(
@@ -319,9 +320,9 @@ async fn a_configuration_set_reports_the_delivery_mode_it_was_configured_with() 
         let reported = ses.get_set(&created).await.member("DeliveryOptions");
         assert_eq!(
             reported,
-            json!({}),
+            json!({"SharedPoolDeliveryMode": "ACCOUNT"}),
             "case {created:?}: expected a write carrying no members to reset every member and \
-             keep the DeliveryOptions, got {reported:?}"
+             leave the set delivering under the account's own mode, got {reported:?}"
         );
     }
 }

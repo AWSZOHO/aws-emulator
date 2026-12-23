@@ -1237,9 +1237,11 @@ pub fn tenant_name_is_well_formed(tenant_name: &str) -> bool {
 /// SES states the rejected name between angle brackets and then the characters it admits:
 /// `Invalid <kind> name <<name>>: only alphanumeric ASCII characters, '_', and '-' are
 /// allowed.` The name as the REQUEST spelled it is the only variable part beside the kind,
-/// so a caller can read the value it sent back out from between the brackets. The member's
-/// documented LENGTH bound is part of the same check and is refused in the same sentence,
-/// since a name outside it is a name SES does not accept either.
+/// so a caller can read the value it sent back out from between the brackets. It reports
+/// the CHARACTER rule: where a resource's documented length ceiling is refused in a
+/// sentence of its own, that sentence is the kind's own (see
+/// [`configuration_set_name_too_long`]), and this one is reserved for a name that really
+/// does carry a character outside the admitted set.
 pub fn invalid_resource_name(kind: &str, name: &str) -> String {
     format!(
         "Invalid {kind} name <{name}>: only alphanumeric ASCII characters, '_', and '-' \
