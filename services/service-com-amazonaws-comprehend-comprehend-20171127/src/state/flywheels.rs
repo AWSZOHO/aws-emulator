@@ -11,7 +11,9 @@
 //! [`Flywheel::settle`] is the ONE place its clock-owed `FlywheelStatus` change is
 //! applied to a record, and
 //! [`super::ComAmazonawsComprehendComprehend20171127State::settle_flywheels`] the ONE
-//! place that sweep is applied to the store.
+//! place that sweep is applied to the store — including the removal a completed
+//! deletion owes, which takes the flywheel's iteration history
+//! ([`super::FlywheelIteration`]) with it.
 //!
 //! The record set is bounded by [`MAX_FLYWHEEL_RECORDS`], enforced by the ONE
 //! insertion path,
@@ -32,6 +34,14 @@ use super::*;
 /// still observes `CREATING` — the status Amazon Comprehend returns a new flywheel
 /// in — rather than only its settled status.
 pub const FLYWHEEL_CREATING_SPAN: Duration = LIFECYCLE_PHASE_SPAN;
+
+/// How long a flywheel a caller has deleted stays `DELETING` before the clock owes
+/// its removal from the store.
+///
+/// One [`LIFECYCLE_PHASE_SPAN`], so a caller that deletes a flywheel and reads it
+/// back still observes `DELETING` — the status the asynchronous deletion puts it in —
+/// before the flywheel stops resolving at all.
+pub const FLYWHEEL_DELETING_SPAN: Duration = LIFECYCLE_PHASE_SPAN;
 
 /// The most flywheel records this emulator retains.
 ///
@@ -118,6 +128,9 @@ pub struct Flywheel {
     pub last_modified_time: SystemTime,
     /// When the clock owes `CREATING` -> `ACTIVE`.
     pub active_due_at: SystemTime,
+    /// When the clock owes this record's removal, for a flywheel a caller has
+    /// deleted.
+    pub removal_due_at: Option<SystemTime>,
     /// The id of the most recent iteration `StartFlywheelIteration` ran, for a
     /// flywheel that has run one.
     pub latest_flywheel_iteration: Option<String>,
@@ -153,6 +166,7 @@ impl Flywheel {
             creation_time: created_at,
             last_modified_time: created_at,
             active_due_at: created_at + FLYWHEEL_CREATING_SPAN,
+            removal_due_at: None,
             latest_flywheel_iteration: None,
             tags: Vec::new(),
             client_request_token: None,
@@ -170,6 +184,16 @@ impl Flywheel {
             self.status = "ACTIVE".to_string();
             self.last_modified_time = self.active_due_at;
         }
+    }
+
+    /// Record that a caller asked for this flywheel to be deleted: it goes `DELETING`
+    /// now and the record is removed once the clock owes it, which
+    /// [`ComAmazonawsComprehendComprehend20171127State::settle_flywheels`]
+    /// materialises — the asynchronous deletion `DeleteFlywheel` performs.
+    pub fn request_deletion(&mut self, now: SystemTime) {
+        self.status = "DELETING".to_string();
+        self.last_modified_time = now;
+        self.removal_due_at = Some(now + FLYWHEEL_DELETING_SPAN);
     }
 
     /// Project this record into the modelled `FlywheelProperties` shape every
@@ -193,7 +217,9 @@ impl Flywheel {
 }
 
 impl ComAmazonawsComprehendComprehend20171127State {
-    /// Materialise every flywheel status change the clock already owed at `now`.
+    /// Materialise every flywheel change the clock already owed at `now`: each
+    /// record's own status transition, and the removal of a record whose `DELETING`
+    /// span has elapsed, together with the iteration history that belonged to it.
     ///
     /// The ONE place a flywheel's clock-owed change is applied to the STORE, so every
     /// reporting and mutating operation calls it first. The sweep is bounded by
@@ -201,6 +227,17 @@ impl ComAmazonawsComprehendComprehend20171127State {
     pub fn settle_flywheels(&mut self, now: SystemTime) {
         for flywheel in self.flywheels.values_mut() {
             flywheel.settle(now);
+        }
+        let removed: Vec<String> = self
+            .flywheels
+            .iter()
+            .filter(|(_, flywheel)| flywheel.removal_due_at.is_some_and(|due| now >= due))
+            .map(|(arn, _)| arn.clone())
+            .collect();
+        for arn in removed {
+            let dropped = self.flywheels.remove(&arn);
+            self.forget_flywheel_token(&arn, dropped);
+            self.forget_flywheel_iterations(&arn);
         }
     }
 
@@ -255,6 +292,7 @@ impl ComAmazonawsComprehendComprehend20171127State {
             let Some(oldest) = oldest else { break };
             let evicted = self.flywheels.remove(&oldest);
             self.forget_flywheel_token(&oldest, evicted);
+            self.forget_flywheel_iterations(&oldest);
         }
     }
 }

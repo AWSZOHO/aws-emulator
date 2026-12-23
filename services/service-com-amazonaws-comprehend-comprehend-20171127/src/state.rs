@@ -63,6 +63,14 @@
 //!   flywheel-reporting operation performs.
 //! * `flywheel_idempotency_tokens` — an entry is dropped together with the flywheel
 //!   it points at, so this index cannot outgrow `flywheels`.
+//! * `flywheel_iterations` — [`MAX_FLYWHEEL_ITERATION_RECORDS`], enforced by the ONE
+//!   insertion path,
+//!   [`ComAmazonawsComprehendComprehend20171127State::insert_flywheel_iteration`],
+//!   with oldest-first eviction; a record also leaves with the flywheel whose
+//!   history it belongs to. The bound caps the lock-held `settle` sweep and the
+//!   selection `ListFlywheelIterationHistory` performs.
+//! * `flywheel_iteration_idempotency_tokens` — an entry is dropped together with the
+//!   iteration it points at, so this index cannot outgrow `flywheel_iterations`.
 //!
 //! Every analysis-job `List*DetectionJobs` bounds the RESPONSE the same way, with
 //! [`DEFAULT_JOB_PAGE_SIZE`] and the modelled [`MAX_JOB_PAGE_SIZE`] ceiling, and
@@ -129,8 +137,10 @@ use regex::Regex;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
+mod flywheel_iterations;
 mod flywheels;
 
+pub use flywheel_iterations::*;
 pub use flywheels::*;
 
 use crate::ops::types::{
@@ -3286,6 +3296,19 @@ pub struct ComAmazonawsComprehendComprehend20171127State {
     /// Monotonic creation counter, the source of a flywheel's `seq` — the stable
     /// creation order of the records.
     pub flywheel_seq: u64,
+    /// Every persisted flywheel iteration, keyed by its flywheel's `FlywheelArn` and
+    /// its own `FlywheelIterationId`. Bounded by
+    /// [`MAX_FLYWHEEL_ITERATION_RECORDS`]: insert through
+    /// [`Self::insert_flywheel_iteration`], never directly.
+    pub flywheel_iterations: BTreeMap<(String, String), FlywheelIteration>,
+    /// The first iteration a `ClientRequestToken` started, so a retried
+    /// `StartFlywheelIteration` resolves to the iteration it already started rather
+    /// than starting a second one. An entry is dropped with the iteration it points
+    /// at.
+    pub flywheel_iteration_idempotency_tokens: HashMap<String, (String, String)>,
+    /// Monotonic start counter, the source of an iteration's `seq` — the stable order
+    /// `ListFlywheelIterationHistory` pages on.
+    pub flywheel_iteration_seq: u64,
 }
 
 impl ComAmazonawsComprehendComprehend20171127State {
