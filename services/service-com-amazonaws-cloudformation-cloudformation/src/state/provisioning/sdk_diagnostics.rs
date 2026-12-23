@@ -3857,4 +3857,138 @@ mod tests {
             );
         }
     }
+
+    /// A provider that LOGS what the called service answered states that answer's OWN body
+    /// between the service's sentence and the SDK's diagnostic: the fixed lead, the members
+    /// that provider writes out in its own order — each one the answer did not carry written
+    /// as JSON `null` — and then the diagnostic shape that provider words, with no further
+    /// segment. A call whose provider logs no body carries the sentence and the diagnostic
+    /// alone, whatever the answer held: the segment is the PROVIDER's, not the answer's.
+    ///
+    /// The rows differ along what the rule generalises over: which of the logged members the
+    /// refused answer carried, whether it carried one the provider does not log, and the status
+    /// and error code of the refusal — which the diagnostic's own frame states. The values are
+    /// this test's own: what is pinned is the FRAME, which is fixed text, and the places the
+    /// answer's own values are read into. The request id is per call, so it is checked for
+    /// presence rather than for a value.
+    #[test]
+    fn a_provider_that_logs_the_answer_states_its_body_before_its_diagnostic() {
+        // The call whose provider logs the body ([`SDK_RESPONSE_BODY_CALLS`]), read off the
+        // table so the rows cannot pin a call it does not carry.
+        const SIGNING_NAME: &str = "backup";
+        const LOGGED_CALL: &str = "CreateLegalHold";
+        assert!(
+            SDK_RESPONSE_BODY_CALLS.contains(&(SIGNING_NAME, LOGGED_CALL)),
+            "expected the table to carry {SIGNING_NAME:?}/{LOGGED_CALL:?}, it carries \
+             {SDK_RESPONSE_BODY_CALLS:?}"
+        );
+        let sentence = "the service's own sentence.";
+        // (the case, the refusal as the called service answered it, the status, the code, the
+        // body the provider logs for that answer).
+        let cases: Vec<(&str, Value, u16, &str, &str)> = vec![
+            (
+                "an answer carrying every member the provider logs",
+                ::serde_json::json!({
+                    "Code": "ERROR_9001",
+                    "Context": "the declared window",
+                    "Type": "USER",
+                }),
+                400,
+                "InvalidParameterValueException",
+                r#"{"Code":"ERROR_9001","Context":"the declared window","Type":"USER"}"#,
+            ),
+            (
+                "an answer carrying only the error's own code",
+                ::serde_json::json!({ "Code": "ERROR_9001" }),
+                400,
+                "InvalidParameterValueException",
+                r#"{"Code":"ERROR_9001","Context":null,"Type":null}"#,
+            ),
+            (
+                "an answer carrying none of them",
+                ::serde_json::json!({}),
+                400,
+                "InvalidParameterValueException",
+                r#"{"Code":null,"Context":null,"Type":null}"#,
+            ),
+            (
+                "an answer carrying a member the provider does not log",
+                ::serde_json::json!({
+                    "Code": "ERROR_9001",
+                    "Context": "the declared window",
+                    "Type": null,
+                    "Message": "the service's own sentence.",
+                }),
+                400,
+                "InvalidParameterValueException",
+                r#"{"Code":"ERROR_9001","Context":"the declared window","Type":null}"#,
+            ),
+            (
+                "a refusal of another status and class",
+                ::serde_json::json!({ "Code": "ERROR_2103", "Context": "the named hold" }),
+                404,
+                "ResourceNotFoundException",
+                r#"{"Code":"ERROR_2103","Context":"the named hold","Type":null}"#,
+            ),
+        ];
+        for (case, document, status, code, body) in &cases {
+            let reported = sdk_message_with_body(
+                SIGNING_NAME,
+                Some(LOGGED_CALL),
+                None,
+                *status,
+                code,
+                sentence,
+                document,
+            );
+            let opening = format!(
+                "{sentence} {RESPONSE_BODY_LEAD}{body} (Service: Backup; Operation: \
+                 {LOGGED_CALL}; Status Code: {status}; Error Code: {code}; Request ID: "
+            );
+            assert!(
+                reported.starts_with(&opening),
+                "case {case:?}: expected the report to open {opening:?}, got {reported:?}"
+            );
+            let request_id = reported
+                .strip_prefix(opening.as_str())
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or_default();
+            assert!(
+                !request_id.is_empty() && !request_id.contains(' '),
+                "case {case:?}: expected the frame to close on this call's own request id, got \
+                 {reported:?}"
+            );
+            assert!(
+                !reported.contains("SDK Attempt Count"),
+                "case {case:?}: expected no attempt count on this provider's shape, got \
+                 {reported:?}"
+            );
+        }
+        // The same answer, on calls whose provider logs no body at all: one more call of the
+        // same provider's shape, and one wording the shape that service's own entry carries.
+        for (case, operation) in [
+            ("another call of the same provider's shape", "GetLegalHold"),
+            ("a call wording the service's own shape", "CreateBackupPlan"),
+        ] {
+            let reported = sdk_message_with_body(
+                SIGNING_NAME,
+                Some(operation),
+                None,
+                400,
+                "InvalidParameterValueException",
+                sentence,
+                &cases[0].1,
+            );
+            assert!(
+                !reported.contains(RESPONSE_BODY_LEAD),
+                "case {case:?}: expected no logged body for a call whose provider states none, \
+                 got {reported:?}"
+            );
+            let opening = format!("{sentence} (Service: Backup");
+            assert!(
+                reported.starts_with(&opening),
+                "case {case:?}: expected the sentence and the diagnostic alone, got {reported:?}"
+            );
+        }
+    }
 }
