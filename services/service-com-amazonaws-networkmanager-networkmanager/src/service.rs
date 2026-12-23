@@ -93,16 +93,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             // The listings whose page size this service reads other than as the model's own
-            // bound on the member: the SSE-connect surface, which reads it off the request
+            // bound on the member: the listing of SSE connects, which reads it off the request
             // line and pages by a cap below the modelled maximum, and the network-scope
-            // surface, whose refusal carries the field list a caller reads it through
+            // listings, whose refusal carries the field list a caller reads it through
             // (`crate::state::caps_page_size` / `crate::state::states_page_size_range`).
-            // Every other listing keeps the constraint walk's own clause, which
-            // `override_refusal` below already words as AWS words it.
+            // Every other listing — the rest of the SSE-connect slice included — keeps the
+            // constraint walk's own clause over the modelled range, which `override_refusal`
+            // below already words as AWS words it.
             page_size_front: page_size_front![
                 crate::ops::list_sse_connects::ListSseConnects<Eng>,
-                crate::ops::list_sse_connect_transit_gateway_attachments::ListSseConnectTransitGatewayAttachments<Eng>,
-                crate::ops::list_sse_regions::ListSSERegions<Eng>,
                 crate::ops::list_network_scopes::ListNetworkScopes<Eng>,
                 crate::ops::list_network_scope_principals::ListNetworkScopePrincipals<Eng>,
             ],
