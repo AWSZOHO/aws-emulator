@@ -126,7 +126,7 @@ pub(crate) async fn test_function(
 
 /// Create the function `name` with `code` and answer the version token of its `DEVELOPMENT`
 /// stage, which is the version a test of that stage is checked against.
-async fn create_one(router: &MultiServiceRouter, name: &str, code: &str) -> String {
+pub(crate) async fn create_one(router: &MultiServiceRouter, name: &str, code: &str) -> String {
     let create = function(name, code);
     let answer = create_function(router, &create.xml()).await;
     assert_eq!(
