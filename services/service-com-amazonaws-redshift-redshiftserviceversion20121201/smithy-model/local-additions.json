@@ -111,6 +111,36 @@
         "DeprecatedBucketPolicy": { "target": "com.amazonaws.redshift#Boolean" }
       }
     },
+    "com.amazonaws.redshift#DataShare": {
+      "type": "structure",
+      "members": {
+        "DataShareArn": { "target": "com.amazonaws.redshift#String" },
+        "ProducerArn": { "target": "com.amazonaws.redshift#String" },
+        "AllowPubliclyAccessibleConsumers": { "target": "com.amazonaws.redshift#Boolean" },
+        "DataShareAssociations": {
+          "target": "com.amazonaws.redshift#DataShareAssociationList"
+        },
+        "ManagedBy": { "target": "com.amazonaws.redshift#String" },
+        "DataShareType": { "target": "com.amazonaws.redshift#DataShareType" },
+        "DataShareId": { "target": "com.amazonaws.redshift#String" },
+        "ProducerNamespaceArn": { "target": "com.amazonaws.redshift#String" },
+        "DataShareInternalType": { "target": "com.amazonaws.redshift#String" }
+      }
+    },
+    "com.amazonaws.redshift#DataShareAssociationList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.redshift#DataShareAssociation" }
+    },
+    "com.amazonaws.redshift#DataShareAssociation": { "type": "structure", "members": {} },
+    "com.amazonaws.redshift#DataShareType": {
+      "type": "enum",
+      "members": {
+        "INTERNAL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "INTERNAL" }
+        }
+      }
+    },
     "com.amazonaws.redshift#S3KeyPrefixValue": {
       "type": "string",
       "traits": {

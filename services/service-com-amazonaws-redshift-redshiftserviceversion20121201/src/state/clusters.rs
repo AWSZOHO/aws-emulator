@@ -709,6 +709,27 @@ pub fn report_deleted_snapshot(snapshot: &mut Snapshot) {
     snapshot.tags = Some(Vec::new());
 }
 
+/// The FULL engine version `cluster` is RUNNING, or `None` for a record that
+/// reports no engine version or no database revision — there is no build to
+/// report for it.
+///
+/// The two facts a cluster reports about its engine are the two-part version it
+/// runs (`Cluster$ClusterVersion`) and the revision its database is on
+/// (`Cluster$ClusterRevisionNumber`), and the full version is the first patched
+/// to the second ([`engine_full_version`]). Read here off the cluster's own
+/// record, so every member of this service that reports the build a cluster is
+/// running — the `Snapshot$EngineFullVersion` of a snapshot taken of it
+/// ([`snapshot_of`]) and the build the cluster's own engine names in the
+/// sentence it answers `version()` with — reports the same one, and a cluster a
+/// `ModifyClusterDbRevision` moved onto another revision reports the build of
+/// that revision through both.
+pub fn cluster_engine_full_version(cluster: &Cluster) -> Option<String> {
+    Some(engine_full_version(
+        cluster.cluster_version.as_deref()?,
+        cluster.cluster_revision_number.as_deref()?,
+    ))
+}
+
 /// Build the snapshot record a manual snapshot of `cluster` reports.
 ///
 /// Every identifying attribute is COPIED off the stored cluster — node type,
@@ -748,6 +769,12 @@ pub fn snapshot_of(
         cluster_create_time: cluster.cluster_create_time,
         master_username: cluster.master_username.clone(),
         cluster_version: cluster.cluster_version.clone(),
+        // The FULL engine version that cluster was running: its two-part engine
+        // version patched to the database revision it is on, both taken off the
+        // cluster's own record ([`cluster_engine_full_version`]), so what the
+        // snapshot reports is the build of the cluster it was taken OF — and a
+        // cluster later moved onto another revision does not rewrite it.
+        engine_full_version: cluster_engine_full_version(cluster),
         snapshot_type: Some(SNAPSHOT_TYPE_MANUAL.to_string()),
         node_type: cluster.node_type.clone(),
         number_of_nodes: cluster.number_of_nodes,
@@ -772,12 +799,12 @@ pub fn snapshot_of(
         ..Default::default()
     };
     apply_manual_retention(&mut snapshot, manual_retention_period, created_at);
-    // The members the record DERIVES from the shape it copied — the engine build
-    // the cluster ran and the node types the snapshot restores into — and the
-    // accounting of the backup this call has just begun: nothing transferred
-    // yet, and no estimate of what is left. The clock finishes that backup
-    // through [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`],
-    // which reports the volume the stored copy of the databases really holds.
+    // The member the record DERIVES from the shape it copied — the node types the
+    // snapshot restores into — and the accounting of the backup this call has
+    // just begun: nothing transferred yet, and no estimate of what is left. The
+    // clock finishes that backup through
+    // [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`], which
+    // reports the volume the stored copy of the databases really holds.
     refresh_snapshot_shape(&mut snapshot);
     backup_in_progress(&mut snapshot, created_at);
     snapshot

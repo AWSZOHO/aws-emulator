@@ -9,6 +9,9 @@
 //!   the overlay model beside the snapshot because Amazon Redshift answers with
 //!   three members the snapshot does not declare
 //!   (`smithy-model/LOCAL-ADDITIONS.md`);
+//! * `types/data_share_projections.rs` — the five `DataShare` projections of this
+//!   crate, declared from that same overlay because Amazon Redshift answers with
+//!   three members the snapshot does not declare; and
 //! * `types/cluster_db_revision_types.rs` — the one `ClusterDbRevision` type of
 //!   this crate, declared from that same overlay because Amazon Redshift answers
 //!   with a member the snapshot does not declare; and
@@ -45,6 +48,12 @@ pub mod cluster_types;
 #[path = "../types/cluster_db_revision_types.rs"]
 pub mod cluster_db_revision_types;
 
+/// The five `DataShare` projections every datashare read and write answers with,
+/// declared from the overlay model so the members the snapshot omits reach the
+/// wire.
+#[path = "../types/data_share_projections.rs"]
+pub mod data_share_projections;
+
 /// `DescribeStorage`'s input and output shapes.
 #[path = "../types/describe_storage_types.rs"]
 pub mod describe_storage_types;
@@ -58,6 +67,8 @@ pub mod logging_status_types;
 pub use cluster_db_revision_types::*;
 #[allow(unused_imports)]
 pub use cluster_types::*;
+#[allow(unused_imports)]
+pub use data_share_projections::*;
 #[allow(unused_imports)]
 pub use describe_storage_types::*;
 #[allow(unused_imports)]

@@ -140,6 +140,53 @@ pins this overlay against the snapshot the same way.
 table of bucket-policy forms and destinations, and pins this overlay against the
 snapshot the same way.
 
+## `DataShare$DataShareId`, `DataShare$ProducerNamespaceArn` and `DataShare$DataShareInternalType`
+
+- **What AWS does**: every answer that carries a `DataShare` —
+  `DescribeDataShares`, `DescribeDataSharesForProducer`,
+  `DescribeDataSharesForConsumer` and the five datashare writes — reports these
+  three beside the members the snapshot declares. Recorded in the
+  `simparity-wire-aws-v1` wire fixture
+  `redshift-cluster-audit-logging-and-catalog-registration` (step `task#12`),
+  where the producer read of a namespace registered with the Glue Data Catalog
+  reports the identifier the service assigned the share, the ARN of the producing
+  namespace, and the internal kind of share the registration created.
+  - `DataShareId` is the identifier the service assigns the share itself, which a
+    consumer flow passes on; it is reported for every datashare the service
+    holds.
+  - `ProducerNamespaceArn` is the ARN of the namespace that produces the share —
+    `arn:aws:redshift:<region>:<account>:namespace:<namespace>` — reported beside
+    the `ProducerArn` the snapshot declares.
+  - `DataShareInternalType` is the internal kind of a share the SERVICE created
+    rather than a database `CREATE DATASHARE`, so only a share the service minted
+    carries one.
+- **What the snapshot declares**: `com.amazonaws.redshift#DataShare` with six
+  members — `DataShareArn`, `ProducerArn`, `AllowPubliclyAccessibleConsumers`,
+  `DataShareAssociations`, `ManagedBy` and `DataShareType` — and nothing of any
+  of those three names anywhere.
+- **Where they are declared**: `src/ops/types/data_share_projections.rs`, whose
+  five structures are the projections of that one shape this crate answers a
+  datashare with — the record it stores and the three reads list, and one per
+  datashare write. They are generated from `local-additions.json` the same way
+  `Cluster` is and declared from `src/ops/types_local/mod.rs`; the generated
+  `shared_types.rs`, `authorize_data_share_types.rs`,
+  `deauthorize_data_share_types.rs`,
+  `disassociate_data_share_consumer_types.rs` and `reject_data_share_types.rs`
+  re-export each type and its schema, so every module rendered against the
+  snapshot resolves them as before.
+- **What else is in the overlay**: only the shapes those members target, and only
+  as much of each as codegen reads — `DataShareType` with its value,
+  `DataShareAssociationList` with its item target, and `DataShareAssociation` as
+  a structure whose members are resolved through the Rust field's type.
+- **Where the values come from**: `crate::state::open_namespace_data_share`, the
+  one path of this control plane that creates a datashare, which assigns the
+  identifier and records the producing namespace and the internal kind on the
+  stored record — so every read and write of that share reports the same three.
+
+`tests/all/data_share_published_members.rs` pins the members on the wire, over a
+table of namespaces, consumers and the operations that answer a datashare, and
+pins this overlay against the snapshot the same way.
+
 ## `ScheduledActionTypeValues`' wider value set
 
 - **What AWS does**: `DescribeScheduledActions` admits seven values at

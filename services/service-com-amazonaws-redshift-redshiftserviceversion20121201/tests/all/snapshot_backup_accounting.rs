@@ -93,14 +93,15 @@ fn member(case: &str, answer: &Answer, name: &str) -> String {
     })
 }
 
-/// The engine build a cluster running engine version `version` is on: the full
-/// version this service publishes for it, which is what a snapshot of such a
-/// cluster reports as its `EngineFullVersion` (the rule itself is pinned by the
-/// `snapshot_engine_build` suite).
-fn published_engine_build(version: &str) -> String {
-    state::engine_full_version_of(version)
-        .unwrap_or_else(|| panic!("case {version}: expected a published engine build"))
-        .to_string()
+/// The engine build the cluster `created` answered with is RUNNING: the two-part
+/// engine version it reports patched to the database revision it is on, which is
+/// what a snapshot of that cluster reports as its `EngineFullVersion` (the rule
+/// itself is pinned by the `snapshot_engine_build` suite).
+fn cluster_engine_build(case: &str, created: &Answer) -> String {
+    state::engine_full_version(
+        &member(case, created, "ClusterVersion"),
+        &member(case, created, "ClusterRevisionNumber"),
+    )
 }
 
 /// One row of the shape table: the case, the cluster's identifier, the members it
@@ -151,12 +152,6 @@ async fn a_backup_just_begun_reports_every_counter_at_its_initial_value() {
         },
     ];
 
-    let build = published_engine_build(state::DEFAULT_CLUSTER_VERSION);
-    assert!(
-        !build.is_empty(),
-        "case the version catalog: expected a published engine build, got {build:?}"
-    );
-
     for row in rows {
         let mut params: Vec<(&str, &str)> = vec![
             ("ClusterIdentifier", row.identifier),
@@ -172,6 +167,10 @@ async fn a_backup_just_begun_reports_every_counter_at_its_initial_value() {
         );
 
         let snapshot = format!("{}-snap", row.identifier);
+        // The build the cluster this snapshot is taken of is running, read off
+        // the create's own answer: the build is a fact OF that cluster, so each
+        // row has its own.
+        let build = cluster_engine_build(row.case, &created);
         let taken = take_snapshot(&emulator, row.identifier, &snapshot, &[]).await;
         assert_eq!(
             taken.status, 200,
@@ -209,12 +208,12 @@ async fn a_backup_just_begun_reports_every_counter_at_its_initial_value() {
             );
         }
 
-        // The engine build the SOURCE cluster was RUNNING, which is the full
-        // version this service publishes for the engine version it runs.
+        // The engine build the SOURCE cluster was RUNNING: its engine version
+        // patched to the database revision that cluster is on.
         assert_eq!(
             member(row.case, &taken, "EngineFullVersion"),
             build,
-            "case {}: expected the published engine build of the cluster's version",
+            "case {}: expected the build the source cluster is running {build:?}",
             row.case
         );
         // The shape the snapshot restores into is the shape it was taken of.

@@ -49,6 +49,19 @@ pub fn data_catalog_consumer(consumer_account: &str) -> String {
 /// ([`crate::ops::types::DATA_SHARE_TYPE_VALUES`]).
 pub const DATA_SHARE_TYPE_INTERNAL: &str = "INTERNAL";
 
+/// `DataShare$DataShareInternalType` of a datashare a registration created: WHICH
+/// internal datashare of the service this is.
+///
+/// The member is one the published model snapshot does not declare (see
+/// `smithy-model/LOCAL-ADDITIONS.md`), so its value is recorded behaviour: a
+/// namespace registered with the Amazon Web Services Glue Data Catalog is
+/// registered with the SageMaker Lakehouse — the integration
+/// `ModifyLakehouseConfiguration` configures for a cluster ([`super::lakehouse`])
+/// — and the share that registration creates is reported as a share of that
+/// integration. A datashare created on a producer's DATABASE is no share of the
+/// service's own, so it carries no internal type at all.
+pub const REGISTRATION_DATA_SHARE_INTERNAL_TYPE: &str = "SageMakerLakehouse";
+
 /// `DataShareAssociation$Status` while the authorization of a registration's
 /// datashare is still being made.
 ///
@@ -115,10 +128,11 @@ fn namespace_token(namespace_arn: &str) -> &str {
 /// The name the datashare a registration creates carries in its ARN.
 ///
 /// A datashare ARN names the producer namespace and the datashare's own name
-/// (`arn:aws:redshift:<region>:<account>:datashare:<namespace>/<name>`). Amazon
-/// Redshift publishes no naming rule for the datashare a registration mints, so
-/// the name is the emulator's own and says what the share is: the one that
-/// registers this namespace with a Data Catalog.
+/// (`arn:aws:redshift:<region>:<account>:datashare:<namespace>/<name>`). A share
+/// created on a producer's DATABASE is named by the `CREATE DATASHARE` that
+/// created it; Amazon Redshift publishes no naming rule for the one a
+/// registration mints, so the name is the emulator's own and says what the share
+/// is: the one that registers this namespace with a Data Catalog.
 const REGISTRATION_DATA_SHARE_NAME: &str = "datacatalog";
 
 /// The ARN of the datashare the registration of the namespace `producer_arn`
@@ -213,6 +227,17 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
                     data_share_associations: Some(Vec::new()),
                     managed_by: None,
                     data_share_type: Some(DATA_SHARE_TYPE_INTERNAL.to_string()),
+                    // The identifier the service assigns the share, drawn once
+                    // here and held on the record, so every later read and write
+                    // of this datashare reports the same one.
+                    data_share_id: Some(new_data_share_id()),
+                    // The namespace that PRODUCES the share is the one being
+                    // registered: the same ARN the producer member names, which
+                    // is a namespace ARN of the control plane that owns it.
+                    producer_namespace_arn: Some(producer_arn.to_string()),
+                    data_share_internal_type: Some(
+                        REGISTRATION_DATA_SHARE_INTERNAL_TYPE.to_string(),
+                    ),
                 });
                 self.data_shares
                     .last_mut()

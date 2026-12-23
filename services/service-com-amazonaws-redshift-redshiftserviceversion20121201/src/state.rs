@@ -560,11 +560,12 @@ pub fn published_parameter_group_families() -> Vec<String> {
 /// account and stable across reads, never a per-run value.
 ///
 /// It is a DIFFERENT published value from the engine build a provisioned cluster
-/// of that version actually RUNS ([`PUBLISHED_ENGINE_FULL_VERSION`]) and from the
-/// cluster release a maintenance track applies ([`PUBLISHED_TRACK_RELEASES`]):
-/// the service publishes the catalog entry of a VERSION, the full version a
-/// CLUSTER runs and the release of a TRACK independently, so none of the three
-/// is derived from another.
+/// of that version actually RUNS ([`engine_full_version`], which carries the
+/// database revision that cluster is on) and from the cluster release a
+/// maintenance track applies ([`PUBLISHED_TRACK_RELEASES`]): the service
+/// publishes the catalog entry of a VERSION, reports the full version a CLUSTER
+/// runs off that cluster's own revision, and publishes the release of a TRACK
+/// independently, so none of the three is derived from another.
 pub const PUBLISHED_ENGINE_BUILD: &str = "1.0.49795";
 
 /// Every engine version this service offers, paired with the engine BUILD that
@@ -577,34 +578,31 @@ pub const PUBLISHED_ENGINE_BUILD: &str = "1.0.49795";
 pub const PUBLISHED_ENGINE_BUILDS: [(&str, &str); 1] =
     [(DEFAULT_CLUSTER_VERSION, PUBLISHED_ENGINE_BUILD)];
 
-/// The engine build a provisioned cluster of the engine version this service
-/// offers is RUNNING — the FULL version of that engine version.
+/// The FULL engine version a cluster is RUNNING: the two-part `ClusterVersion`
+/// it reports, patched to the database revision it is on.
 ///
 /// `Snapshot$EngineFullVersion` is "The cluster version of the cluster used to
 /// create the snapshot. For example, 1.0.15503" (`smithy_query(query="shape",
 /// shape="Snapshot")`), i.e. the three-part build behind the two-part
-/// `ClusterVersion` a cluster reports, and the service publishes one such build
-/// per engine version it offers. A running build moves with each maintenance
-/// release the service certifies, so the digits are release-dependent catalog
-/// data: the same for every account, stable across reads and identical in every
-/// envelope that carries the resource, never a per-run value.
+/// `ClusterVersion` a cluster reports — and the trailing component of that build
+/// is the revision the cluster's database is on, which the cluster itself
+/// reports as `Cluster$ClusterRevisionNumber` ("The specific revision number of
+/// the database in the cluster") and `DescribeClusterDbRevisions` reports as its
+/// `CurrentDatabaseRevision`. So a cluster's full version is not a datum of its
+/// own: a cluster of engine version `1.0` whose database is on revision `<n>` is
+/// running `1.0.<n>`.
 ///
-/// The build a cluster RUNS is not the build the VERSION CATALOG entry names
-/// ([`PUBLISHED_ENGINE_BUILD`], which keeps naming the build the version was
-/// published as): Amazon Redshift answers a snapshot of a version-1.0 cluster
-/// with a build later than the one its `DescribeClusterVersions` entry names, so
-/// this emulator publishes each from its own datum rather than deriving one from
-/// the other.
-pub const PUBLISHED_ENGINE_FULL_VERSION: &str = "1.0.670567";
-
-/// Every engine version this service offers, paired with the engine build a
-/// cluster of that version RUNS.
+/// Reporting it from the cluster's own revision is what keeps the three members
+/// in step: two clusters of one engine version that are on different revisions
+/// are running different builds, and a cluster a `ModifyClusterDbRevision` moved
+/// onto another revision is running the build of THAT revision from then on.
 ///
-/// The version list is [`PUBLISHED_ENGINE_BUILDS`]' own, so the versions the
-/// catalog publishes and the versions a cluster can be running cannot disagree;
-/// the build is [`PUBLISHED_ENGINE_FULL_VERSION`].
-pub const PUBLISHED_ENGINE_FULL_VERSIONS: [(&str, &str); 1] =
-    [(PUBLISHED_ENGINE_BUILDS[0].0, PUBLISHED_ENGINE_FULL_VERSION)];
+/// The build a cluster RUNS is therefore not the build the VERSION CATALOG entry
+/// names ([`PUBLISHED_ENGINE_BUILD`], which keeps naming the build the version
+/// was published as), which is why the two are reported from their own sources.
+pub fn engine_full_version(cluster_version: &str, database_revision: &str) -> String {
+    format!("{cluster_version}.{database_revision}")
+}
 
 /// `ClusterVersion$Description` for an engine build: the Amazon Redshift engine
 /// (ParAccel Analytic DataBase) build string, `PADB <build>`.
@@ -616,22 +614,6 @@ pub fn engine_build_description(build: &str) -> String {
     format!("PADB {build}")
 }
 
-/// The build one of the tables above publishes for the engine version
-/// `cluster_version`, or `None` for a version that table does not offer.
-///
-/// Both published builds are read through this one lookup, so a version the
-/// service does not offer resolves to no build at all whichever build is asked
-/// for.
-fn published_build_of(
-    published: &[(&'static str, &'static str)],
-    cluster_version: &str,
-) -> Option<&'static str> {
-    published
-        .iter()
-        .find(|(version, _)| *version == cluster_version)
-        .map(|(_, build)| *build)
-}
-
 /// The engine BUILD this service's VERSION CATALOG names for the engine version
 /// `cluster_version`, or `None` for a version it does not offer.
 ///
@@ -639,21 +621,13 @@ fn published_build_of(
 /// a version's CATALOG build resolves against — the `ClusterVersion$Description`
 /// a version read reports, and the patch revision a cluster's database revision
 /// record carries ([`engine_patch_revision`]). The build a cluster of that
-/// version is RUNNING is [`engine_full_version_of`].
+/// version is RUNNING is [`engine_full_version`], read off that cluster's own
+/// database revision.
 pub fn engine_build_of(cluster_version: &str) -> Option<&'static str> {
-    published_build_of(&PUBLISHED_ENGINE_BUILDS, cluster_version)
-}
-
-/// The engine build a cluster running `cluster_version` IS ON — its FULL engine
-/// version — and `None` for a version this service does not offer.
-///
-/// Read off [`PUBLISHED_ENGINE_FULL_VERSIONS`], the one table every member that
-/// reports the build a RUNNING cluster is on resolves against: the
-/// `Snapshot$EngineFullVersion` a snapshot of such a cluster reports
-/// ([`snapshot_engine_full_version`]) and the build the cluster's own engine
-/// names in the sentence it answers `version()` with.
-pub fn engine_full_version_of(cluster_version: &str) -> Option<&'static str> {
-    published_build_of(&PUBLISHED_ENGINE_FULL_VERSIONS, cluster_version)
+    PUBLISHED_ENGINE_BUILDS
+        .iter()
+        .find(|(version, _)| *version == cluster_version)
+        .map(|(_, build)| *build)
 }
 
 /// The PATCH revision of the engine build the version catalog publishes
@@ -801,10 +775,12 @@ pub const TRACK_SWITCH_OPERATIONS: [&str; 2] = ["restore-from-cluster-snapshot",
 ///
 /// First, the releases of two tracks are certified separately — `current` applies
 /// "the most recently certified maintenance release" and `trailing` "the
-/// previously certified" one — so a track's release identifies that track's
-/// release and is not a number a reader may ORDER against another track's. What
-/// the catalog has to keep is that the two tracks apply DIFFERENT releases, so a
-/// client can tell them apart and diff them.
+/// previously certified" one — so each track carries the release certified for
+/// IT. Because the two are the latest and the one before it of ONE stream of
+/// certifications, they are different releases AND they are ordered: the release
+/// `current` applies is strictly NEWER than the one `trailing` applies, which is
+/// what a client comparing the two tracks before moving a cluster onto
+/// [`TRAILING_MAINTENANCE_TRACK`] reads off them.
 ///
 /// Second, the release a track applies is not the engine BUILD a version reports
 /// as its `ClusterVersion$Description` ([`PUBLISHED_ENGINE_BUILD`]): the service
@@ -815,9 +791,26 @@ pub const TRACK_SWITCH_OPERATIONS: [&str; 2] = ["restore-from-cluster-snapshot",
 /// catalog data — the same for every account and stable across reads, never a
 /// per-run value.
 pub const PUBLISHED_TRACK_RELEASES: [(&str, &str); 2] = [
-    (DEFAULT_MAINTENANCE_TRACK, "1.0.434008"),
-    (TRAILING_MAINTENANCE_TRACK, "1.0.436211"),
+    (DEFAULT_MAINTENANCE_TRACK, "1.0.608249"),
+    (TRAILING_MAINTENANCE_TRACK, "1.0.585772"),
 ];
+
+/// The patch component of a cluster release of the 1.0 stream — the number that
+/// ORDERS two releases of it — or `None` for a release outside that stream.
+///
+/// A release is the engine version it patches plus the certification itself
+/// (`1.0.<patch>`, see [`PUBLISHED_TRACK_RELEASES`]), so two releases of one
+/// stream are ordered by that trailing component and by nothing else. Held here
+/// beside the table it orders, so the catalog's own invariant — `current`
+/// strictly newer than `trailing` — is checkable from the one place the releases
+/// are published.
+#[must_use]
+pub fn cluster_release_patch(release: &str) -> Option<u64> {
+    release
+        .strip_prefix(DEFAULT_CLUSTER_VERSION)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .and_then(|patch| patch.parse().ok())
+}
 
 /// `MaintenanceTrack$DatabaseVersion` — "The version number for the cluster
 /// release" — of one published track, or `None` for a name the catalog does not

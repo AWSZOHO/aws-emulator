@@ -19,14 +19,15 @@ pub struct AuthorizeDataShareInput {
     pub allow_writes: Option<bool>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshift#DataShare")]
-#[derive(Debug, Clone, Default)]
-pub struct AuthorizeDataShareOutput {
-    pub data_share_arn: Option<String>,
-    pub producer_arn: Option<String>,
-    pub allow_publicly_accessible_consumers: Option<bool>,
-    pub data_share_associations: Option<Vec<DataShareAssociation>>,
-    pub managed_by: Option<String>,
-    pub data_share_type: Option<String>,
-}
+// `AuthorizeDataShareOutput` is NOT declared here: Amazon Redshift answers with
+// three members the model snapshot does not declare, so the five projections of
+// the `DataShare` shape are generated from this crate's own overlay model
+// instead (`smithy-model/LOCAL-ADDITIONS.md`). The declaration lives in
+// `src/ops/types/data_share_projections.rs`, declared from
+// `src/ops/types_local/mod.rs`; it is re-exported here so every module rendered
+// against the snapshot — and `super::AUTHORIZE_DATA_SHARE_OUTPUT_SCHEMA` —
+// resolves it exactly as before.
+pub use crate::service::types_local::data_share_projections::{
+    AuthorizeDataShareOutput, AUTHORIZE_DATA_SHARE_OUTPUT_SCHEMA,
+};
 

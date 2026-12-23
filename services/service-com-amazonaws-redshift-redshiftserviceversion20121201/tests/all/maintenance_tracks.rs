@@ -239,6 +239,90 @@ async fn the_published_track_catalog_is_what_a_read_reports() {
     );
 }
 
+/// The two tracks apply the latest and the previous certification of ONE stream
+/// of cluster releases, so their releases are ORDERED: `current` (the most
+/// recently certified maintenance release) is strictly NEWER than `trailing`
+/// (the previously certified one), which is what a client comparing the two
+/// before moving a cluster onto the trailing track reads off them.
+///
+/// Asserted over every place a release reaches the wire — the track's own
+/// `DatabaseVersion`, and the `DatabaseVersion` of the `UpdateTarget` the OTHER
+/// track carries for it — and both as the catalog publishes them and as a read
+/// filtered to one track reports them, so no path can publish the pair the other
+/// way round.
+#[tokio::test]
+async fn the_current_track_applies_a_newer_release_than_the_trailing_track() {
+    let emulator = Emulator::new();
+
+    // A cluster release of the 1.0 stream is ordered by the certification in its
+    // last component (`state::cluster_release_patch`), which is the number a
+    // client compares.
+    let release_of = |case: &str, track: &str, release: Option<String>| -> u64 {
+        let release = release
+            .unwrap_or_else(|| panic!("case {case}: expected a release for the {track} track"));
+        state::cluster_release_patch(&release).unwrap_or_else(|| {
+            panic!(
+                "case {case}: expected the {track} track to apply a release of the \
+                 {} cluster-release stream, got {release:?}",
+                state::DEFAULT_CLUSTER_VERSION
+            )
+        })
+    };
+
+    // The rows differ along how the catalog is read: the whole catalog, and each
+    // track selected on its own — every one of which has to publish the same
+    // pair.
+    let mut reads: Vec<(String, Vec<Track>)> = Vec::new();
+    let whole = emulator.call("DescribeClusterTracks", &[]).await;
+    assert_eq!(
+        whole.status, 200,
+        "case the whole catalog: expected 200, got {} with body {}",
+        whole.status, whole.body
+    );
+    reads.push(("the whole catalog".to_string(), listed_tracks(&whole.body)));
+    for track in PUBLISHED_TRACKS {
+        let selected = emulator
+            .call("DescribeClusterTracks", &[("MaintenanceTrackName", track)])
+            .await;
+        assert_eq!(
+            selected.status, 200,
+            "case {track} selected on its own: expected 200, got {} with body {}",
+            selected.status, selected.body
+        );
+        reads.push((
+            format!("{track} selected on its own"),
+            listed_tracks(&selected.body),
+        ));
+    }
+
+    for (case, listed) in reads {
+        for track in &listed {
+            let name = track.name.clone().unwrap_or_default();
+            let own = release_of(&case, &name, track.database_version.clone());
+            // Each track's update target names the OTHER track and THAT track's
+            // release, so one entry carries both releases of the pair.
+            for target in &track.update_targets {
+                let target_name = target.name.clone().unwrap_or_default();
+                let other = release_of(&case, &target_name, target.database_version.clone());
+                let (newer, older) = if name == state::DEFAULT_MAINTENANCE_TRACK {
+                    ((name.as_str(), own), (target_name.as_str(), other))
+                } else {
+                    ((target_name.as_str(), other), (name.as_str(), own))
+                };
+                assert!(
+                    newer.1 > older.1,
+                    "case {case}: expected the {} track's release to be strictly newer than the \
+                     {} track's, got {} against {}",
+                    newer.0,
+                    older.0,
+                    newer.1,
+                    older.1
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_track_name_selects_that_track_and_an_unpublished_one_is_refused() {
     let emulator = Emulator::new();

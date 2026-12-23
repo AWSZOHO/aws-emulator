@@ -136,16 +136,15 @@ const MAX_TEMPORARY_RELATIONS: usize = 64;
 /// `version()` reports that PostgreSQL version, the platform it was built on and
 /// then the Amazon Redshift engine build. The PostgreSQL version is the one the
 /// endpoint publishes as `server_version`
-/// ([`super::CLUSTER_SERVER_VERSION`]) and the build is the engine build a
-/// cluster of its engine version is RUNNING
-/// ([`crate::state::PUBLISHED_ENGINE_FULL_VERSION`] — the same build a snapshot
-/// of such a cluster reports as its `EngineFullVersion`), so the sentence cannot
+/// ([`super::CLUSTER_SERVER_VERSION`]) and `engine_build` is the build the
+/// CLUSTER behind this endpoint is running
+/// ([`crate::state::cluster_engine_full_version`] — the same build a snapshot of
+/// that cluster reports as its `EngineFullVersion`), so the sentence cannot
 /// disagree with either.
-fn redshift_version_sentence(server_version: &str) -> String {
+fn redshift_version_sentence(server_version: &str, engine_build: &str) -> String {
     format!(
         "PostgreSQL {server_version} on i686-pc-linux-gnu, compiled by GCC gcc (GCC) 3.4.2 \
-         20041017 (Red Hat 3.4.2-6.fc3), Redshift {}",
-        crate::state::PUBLISHED_ENGINE_FULL_VERSION
+         20041017 (Red Hat 3.4.2-6.fc3), Redshift {engine_build}"
     )
 }
 
@@ -955,8 +954,15 @@ impl SqlDialect for ClusterSql {
         }
     }
 
+    /// The sentence names the build the CLUSTER behind this endpoint is running,
+    /// read off that cluster's own record — so a session reads the same build a
+    /// snapshot of its cluster reports. A dialect standing on its own belongs to
+    /// no cluster and names no build, which leaves the wire its own banner.
     fn version_sentence(&self, server_version: &str) -> Option<String> {
-        Some(redshift_version_sentence(server_version))
+        let build = self.cluster.as_ref()?.with_cluster(|stored| {
+            crate::state::cluster_engine_full_version(&stored.cluster)
+        })??;
+        Some(redshift_version_sentence(server_version, &build))
     }
 
     /// Amazon Redshift reports a row it REFUSED in the internal-error class
@@ -1636,26 +1642,41 @@ mod tests {
     use super::*;
 
     /// The sentence `version()` answers names the PostgreSQL version the
-    /// endpoint publishes AND Amazon Redshift's own engine build, which is what
-    /// a client reads to know which warehouse it is connected to.
+    /// endpoint publishes AND the Amazon Redshift engine build the cluster is
+    /// running, which is what a client reads to know which warehouse it is
+    /// connected to.
+    ///
+    /// The build it names is composed the one way this service composes a
+    /// cluster's full engine version ([`crate::state::engine_full_version`]): the
+    /// engine version the cluster runs patched to the database revision it is
+    /// on. The rows differ along both parts, so a sentence that named a build of
+    /// its own rather than the cluster's fails here.
     #[test]
-    fn the_version_sentence_names_redshift_and_the_published_build() {
-        let sentence = redshift_version_sentence(super::super::CLUSTER_SERVER_VERSION);
-        assert!(
-            sentence.contains("Redshift"),
-            "case the version sentence: it must name Redshift, got {sentence:?}"
-        );
-        assert!(
-            sentence.contains(crate::state::PUBLISHED_ENGINE_FULL_VERSION),
-            "case the version sentence: it must carry the engine build a cluster runs {:?}, got \
-             {sentence:?}",
-            crate::state::PUBLISHED_ENGINE_FULL_VERSION
-        );
-        assert!(
-            sentence.starts_with(&format!("PostgreSQL {}", super::super::CLUSTER_SERVER_VERSION)),
-            "case the version sentence: it must open with the PostgreSQL version the endpoint \
-             publishes, got {sentence:?}"
-        );
+    fn the_version_sentence_names_redshift_and_the_clusters_build() {
+        for (case, cluster_version, database_revision) in [
+            ("a cluster on the published engine version", "1.0", "157587"),
+            ("another cluster of that version, another revision", "1.0", "432109"),
+            ("a cluster of a later engine version", "2.0", "100000"),
+        ] {
+            let build = crate::state::engine_full_version(cluster_version, database_revision);
+            let sentence =
+                redshift_version_sentence(super::super::CLUSTER_SERVER_VERSION, &build);
+            assert!(
+                sentence.contains("Redshift"),
+                "case {case}: the sentence must name Redshift, got {sentence:?}"
+            );
+            assert!(
+                sentence.ends_with(&format!("Redshift {cluster_version}.{database_revision}")),
+                "case {case}: the sentence must carry the build the cluster is running \
+                 {build:?}, got {sentence:?}"
+            );
+            assert!(
+                sentence
+                    .starts_with(&format!("PostgreSQL {}", super::super::CLUSTER_SERVER_VERSION)),
+                "case {case}: the sentence must open with the PostgreSQL version the endpoint \
+                 publishes, got {sentence:?}"
+            );
+        }
     }
 
     /// A refused row is reported as Amazon Redshift reports it — its own

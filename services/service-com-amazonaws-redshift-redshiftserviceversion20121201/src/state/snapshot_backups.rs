@@ -144,24 +144,6 @@ pub fn refresh_backup_accounting(
     }
 }
 
-/// `Snapshot$EngineFullVersion` — "the cluster version of the cluster used to
-/// create the snapshot. For example, 1.0.15503" — of a snapshot whose source
-/// cluster ran the engine version `cluster_version`.
-///
-/// The engine version a cluster runs is a two-part number
-/// ([`DEFAULT_CLUSTER_VERSION`]); the FULL version is the three-part BUILD of
-/// that version the cluster is RUNNING, which this service publishes per version
-/// in [`PUBLISHED_ENGINE_FULL_VERSIONS`]. So the snapshot's full version is read
-/// off that one table rather than being a second number for the same thing, and
-/// `None` for a record carrying a version the service does not offer — there is
-/// no build to report for it. It is NOT the build the version CATALOG names as
-/// that version's `ClusterVersion$Description` ([`engine_build_of`]), which the
-/// service publishes separately.
-pub fn snapshot_engine_full_version(cluster_version: Option<&str>) -> Option<String> {
-    let cluster_version = cluster_version?;
-    engine_full_version_of(cluster_version).map(str::to_string)
-}
-
 /// `Snapshot$RestorableNodeTypes` — "the list of node types that this cluster
 /// snapshot is able to restore into".
 ///
@@ -181,16 +163,19 @@ pub fn restorable_node_types(node_type: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Recompute every member a snapshot derives from the SHAPE of the cluster it
-/// was taken of: the engine build that cluster ran, and the node types the
-/// snapshot restores into.
+/// Recompute the member a snapshot derives from the SHAPE of the cluster it was
+/// taken of: the node types the snapshot restores into.
 ///
-/// Both are read off the snapshot's own record, so a record minted by a create, a
-/// copy or a final snapshot reports them the same way, and re-running it changes
-/// nothing: [`snapshot_of`] applies it when the record is minted and
+/// Read off the snapshot's own record, so a record minted by a create, a copy or
+/// a final snapshot reports it the same way, and re-running it changes nothing:
+/// [`snapshot_of`] applies it when the record is minted and
 /// [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`] keeps it
 /// in step with the record as it stands.
+///
+/// The engine build the cluster ran is NOT recomputed here: it is a fact of the
+/// cluster as it stood when the snapshot was taken
+/// ([`cluster_engine_full_version`]), copied onto the record beside the engine
+/// version itself, and the record carries no revision to recompose it from.
 pub fn refresh_snapshot_shape(snapshot: &mut Snapshot) {
-    snapshot.engine_full_version = snapshot_engine_full_version(snapshot.cluster_version.as_deref());
     snapshot.restorable_node_types = Some(restorable_node_types(snapshot.node_type.as_deref()));
 }

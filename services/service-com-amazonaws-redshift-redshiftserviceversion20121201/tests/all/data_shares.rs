@@ -363,6 +363,11 @@ fn seed_data_share(emulator: &Emulator, data_share_arn: &str, producer_arn: &str
         data_share_associations: None,
         managed_by: None,
         data_share_type: Some("INTERNAL".to_string()),
+        // A datashare created on the producer's DATABASE is no share the SERVICE
+        // minted, so it carries neither an identifier of the service's own nor an
+        // internal type; the producing namespace is the one the ARN names.
+        producer_namespace_arn: Some(producer_arn.to_string()),
+        ..state::StoredDataShare::default()
     });
 }
 

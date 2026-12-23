@@ -38,6 +38,38 @@ use super::*;
 /// stored record by accident.
 pub type StoredDataShare = crate::ops::types::AssociateDataShareConsumerOutput;
 
+/// A fresh `DataShareId`.
+///
+/// Amazon Redshift identifies a datashare by a NUMERIC identifier of its own
+/// beside the ARN that names it — the member the published model snapshot does
+/// not declare (see `smithy-model/LOCAL-ADDITIONS.md`) — assigned by the service
+/// when the share is created. It carries nothing from the request, so it is drawn
+/// per datashare and STORED on the record, which is what makes every later read
+/// and write of that share report the same one.
+///
+/// Drawn from the generator this crate already mints its other wire-visible
+/// identifiers with (the awsQuery envelope's `<RequestId>`, which
+/// [`new_usage_limit_id`] draws a `UsageLimitId` from): its leading hex digits,
+/// read as the unsigned 32-bit number a catalog object identifier is, so two
+/// datashares created in the same nanosecond still get different ids and no new
+/// dependency is needed.
+#[must_use]
+pub fn new_data_share_id() -> String {
+    let minted = crate::service::query_error_envelope::new_request_id();
+    let leading: String = minted
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(8)
+        .collect();
+    // An identifier is a positive number: the generator's form is fixed, so the
+    // parse cannot fail, and the floor only keeps the one draw in four billion
+    // whose leading digits are all zero from reading as no identifier at all.
+    u32::from_str_radix(&leading, 16)
+        .unwrap_or_default()
+        .max(1)
+        .to_string()
+}
+
 /// Why a request naming a `DataShareArn` this account holds no datashare under is
 /// refused by the operations that ACT on the datashare — `AuthorizeDataShare`,
 /// `DeauthorizeDataShare`, `AssociateDataShareConsumer`,
@@ -429,6 +461,9 @@ pub fn authorize_view(held: &StoredDataShare) -> crate::ops::types::AuthorizeDat
         data_share_associations: held.data_share_associations.clone(),
         managed_by: held.managed_by.clone(),
         data_share_type: held.data_share_type.clone(),
+        data_share_id: held.data_share_id.clone(),
+        producer_namespace_arn: held.producer_namespace_arn.clone(),
+        data_share_internal_type: held.data_share_internal_type.clone(),
     }
 }
 
@@ -442,6 +477,9 @@ pub fn deauthorize_view(held: &StoredDataShare) -> crate::ops::types::Deauthoriz
         data_share_associations: held.data_share_associations.clone(),
         managed_by: held.managed_by.clone(),
         data_share_type: held.data_share_type.clone(),
+        data_share_id: held.data_share_id.clone(),
+        producer_namespace_arn: held.producer_namespace_arn.clone(),
+        data_share_internal_type: held.data_share_internal_type.clone(),
     }
 }
 
@@ -457,6 +495,9 @@ pub fn disassociate_view(
         data_share_associations: held.data_share_associations.clone(),
         managed_by: held.managed_by.clone(),
         data_share_type: held.data_share_type.clone(),
+        data_share_id: held.data_share_id.clone(),
+        producer_namespace_arn: held.producer_namespace_arn.clone(),
+        data_share_internal_type: held.data_share_internal_type.clone(),
     }
 }
 
@@ -469,5 +510,8 @@ pub fn reject_view(held: &StoredDataShare) -> crate::ops::types::RejectDataShare
         data_share_associations: held.data_share_associations.clone(),
         managed_by: held.managed_by.clone(),
         data_share_type: held.data_share_type.clone(),
+        data_share_id: held.data_share_id.clone(),
+        producer_namespace_arn: held.producer_namespace_arn.clone(),
+        data_share_internal_type: held.data_share_internal_type.clone(),
     }
 }

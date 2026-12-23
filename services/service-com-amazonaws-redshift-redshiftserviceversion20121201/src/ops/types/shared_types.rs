@@ -112,16 +112,18 @@ pub struct UnauthorizedPartnerIntegrationFault {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshift#DataShare")]
-#[derive(Debug, Clone, Default)]
-pub struct AssociateDataShareConsumerOutput {
-    pub data_share_arn: Option<String>,
-    pub producer_arn: Option<String>,
-    pub allow_publicly_accessible_consumers: Option<bool>,
-    pub data_share_associations: Option<Vec<DataShareAssociation>>,
-    pub managed_by: Option<String>,
-    pub data_share_type: Option<String>,
-}
+// `AssociateDataShareConsumerOutput` is NOT declared here: Amazon Redshift
+// answers with three members the model snapshot does not declare, and the derive
+// admits only members the model it is given declares. The five projections of
+// the `DataShare` shape are declared instead in
+// `crate::service::types_local::data_share_projections`, from the overlay model
+// beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and this one is
+// re-exported here — with its schema, which `super::ASSOCIATE_DATA_SHARE_CONSUMER_OUTPUT_SCHEMA`
+// resolves — so every module rendered against the snapshot resolves it exactly
+// as it resolves a shape declared here.
+pub use crate::service::types_local::data_share_projections::{
+    AssociateDataShareConsumerOutput, ASSOCIATE_DATA_SHARE_CONSUMER_OUTPUT_SCHEMA,
+};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#DataShareAssociation")]
 #[derive(Debug, Clone, Default)]

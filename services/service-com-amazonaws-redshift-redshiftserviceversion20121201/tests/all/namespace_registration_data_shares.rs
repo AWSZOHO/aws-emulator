@@ -41,8 +41,9 @@ const CONSUMERS: [&str; 3] = ["111122223333", "444455556666", "000000000000"];
 /// a datashare of that namespace is produced under.
 ///
 /// Advancing the clock also STOPS it, so every case that follows reads a
-/// transient status in the span its own call opened.
-async fn available_namespace(emulator: &Emulator, cluster_identifier: &str) -> String {
+/// transient status in the span its own call opened. `pub(crate)` so the suite
+/// about the members a datashare publishes seeds its producers the same way.
+pub(crate) async fn available_namespace(emulator: &Emulator, cluster_identifier: &str) -> String {
     let created = emulator.create_minimal(cluster_identifier).await;
     assert_eq!(
         created.status, 200,
@@ -66,7 +67,10 @@ async fn available_namespace(emulator: &Emulator, cluster_identifier: &str) -> S
 /// of its associations is a `<member>` of `<DataShareAssociations>`, so matching
 /// the first `</member>` would cut a datashare short. The entries are matched by
 /// counting the open and close tags instead.
-fn members(list: &str) -> Vec<String> {
+///
+/// `pub(crate)` so a sibling suite reading the same nested list uses this scanner
+/// rather than keeping a second copy.
+pub(crate) fn members(list: &str) -> Vec<String> {
     const OPEN: &str = "<member";
     const CLOSE: &str = "</member>";
     let mut blocks = Vec::new();
@@ -100,8 +104,8 @@ fn members(list: &str) -> Vec<String> {
 }
 
 /// The per-datashare blocks one datashare read answered, in the order it reported
-/// them.
-fn shares(answer: &Answer) -> Vec<String> {
+/// them. `pub(crate)` for the same reason as [`members`].
+pub(crate) fn shares(answer: &Answer) -> Vec<String> {
     element_blocks(&answer.body, "DataShares")
         .first()
         .map(|list| members(list))
@@ -127,7 +131,8 @@ async fn for_producer(emulator: &Emulator, producer_arn: &str, extra: &[(&str, &
 }
 
 /// The one value of `tag` inside `block`, or `None` when the member is absent.
-fn value(block: &str, tag: &str) -> Option<String> {
+/// `pub(crate)` for the same reason as [`members`].
+pub(crate) fn value(block: &str, tag: &str) -> Option<String> {
     all_text(block, tag).into_iter().next()
 }
 

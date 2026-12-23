@@ -11,14 +11,16 @@
 //! The RULE these cases assert, over a table rather than over one recorded
 //! request: a snapshot reports as its `Snapshot$EngineFullVersion` ("The cluster
 //! version of the cluster used to create the snapshot. For example, 1.0.15503")
-//! the engine build the source cluster was RUNNING — the full, three-part
-//! version this service publishes for that cluster's two-part `ClusterVersion` —
-//! identically in EVERY envelope that carries the record (the create, the read,
-//! the retention change and the delete), whatever the shape of the cluster and
-//! whatever the retention the record carries. That running build is a published
-//! datum of its own: it is NOT the build the VERSION CATALOG names as a
-//! version's `ClusterVersion$Description`, which `DescribeClusterVersions` keeps
-//! reporting unchanged.
+//! the FULL engine version the source cluster was RUNNING — the two-part
+//! `ClusterVersion` that cluster reports patched to the database revision it is
+//! on (`Cluster$ClusterRevisionNumber`, the revision
+//! `DescribeClusterDbRevisions` reports as current) — identically in EVERY
+//! envelope that carries the record (the create, the read, the retention change
+//! and the delete), whatever the shape of the cluster and whatever the retention
+//! the record carries. Two clusters on different revisions are therefore running
+//! different builds, and that build is NOT the build the VERSION CATALOG names
+//! as a version's `ClusterVersion$Description`, which `DescribeClusterVersions`
+//! keeps reporting unchanged.
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
@@ -68,8 +70,10 @@ fn member(case: &str, answer: &Answer, name: &str) -> String {
     })
 }
 
-/// Create the cluster `row` describes.
-async fn create_cluster(emulator: &Emulator, row: &Row) {
+/// Create the cluster `row` describes, and answer the FULL engine version it
+/// reports it is running: the two-part version and the database revision it is
+/// on, composed the one way this service composes a build.
+async fn create_cluster(emulator: &Emulator, row: &Row) -> String {
     let mut params: Vec<(&str, &str)> = vec![
         ("ClusterIdentifier", row.identifier),
         ("MasterUsername", "admin"),
@@ -82,6 +86,10 @@ async fn create_cluster(emulator: &Emulator, row: &Row) {
         "case {}: CreateCluster expected 200, got {} with body {}",
         row.case, created.status, created.body
     );
+    state::engine_full_version(
+        &member(row.case, &created, "ClusterVersion"),
+        &member(row.case, &created, "ClusterRevisionNumber"),
+    )
 }
 
 /// Every envelope that carries a snapshot reports the engine build the source
@@ -91,18 +99,13 @@ async fn create_cluster(emulator: &Emulator, row: &Row) {
 async fn every_snapshot_envelope_reports_the_build_its_cluster_ran() {
     let emulator = Emulator::new();
 
-    // The build a cluster of the published engine version is on, which is what
-    // every envelope below has to carry.
-    let published = state::engine_full_version_of(state::DEFAULT_CLUSTER_VERSION)
-        .unwrap_or_else(|| {
-            panic!(
-                "case the published catalog: expected a build for engine version {}",
-                state::DEFAULT_CLUSTER_VERSION
-            )
-        });
-
+    let mut builds: Vec<String> = Vec::new();
     for row in &ROWS {
-        create_cluster(&emulator, row).await;
+        // The build THIS cluster is running, read off its own create answer:
+        // every envelope below has to carry that one.
+        let published = create_cluster(&emulator, row).await;
+        builds.push(published.clone());
+        let published = published.as_str();
         let snapshot = format!("{}-snap", row.identifier);
 
         // The CREATE envelope.
@@ -200,28 +203,53 @@ async fn every_snapshot_envelope_reports_the_build_its_cluster_ran() {
             deleted.text("EngineFullVersion")
         );
     }
+
+    // Each cluster reports its OWN build: the rows are different clusters, each
+    // on its own database revision, so a value that did not come from the
+    // cluster would be the same for every one of them.
+    let mut distinct = builds.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        builds.len(),
+        "case the builds of every cluster: expected one build per cluster, got {builds:?}"
+    );
 }
 
 /// The build a cluster RUNS and the build the VERSION CATALOG names for its
-/// version are two published values, each reported where it belongs.
+/// engine version are two values, each reported where it belongs.
 #[tokio::test]
-async fn the_running_build_is_published_apart_from_the_version_catalogs() {
+async fn the_running_build_is_reported_apart_from_the_version_catalogs() {
     let emulator = Emulator::new();
 
-    let running = state::engine_full_version_of(state::DEFAULT_CLUSTER_VERSION)
-        .expect("the published engine version carries a running build");
-    let catalog = state::engine_build_of(state::DEFAULT_CLUSTER_VERSION)
+    // A cluster, and the build IT is running: its engine version patched to the
+    // database revision it is on, both read off its own answer.
+    let created = emulator.create_minimal("engine-build-catalog").await;
+    assert_eq!(
+        created.status, 200,
+        "case seed a cluster: expected 200, got {} with body {}",
+        created.status, created.body
+    );
+    let cluster_version = member("seed a cluster", &created, "ClusterVersion");
+    let running = state::engine_full_version(
+        &cluster_version,
+        &member("seed a cluster", &created, "ClusterRevisionNumber"),
+    );
+    let catalog = state::engine_build_of(&cluster_version)
         .expect("the published engine version carries a catalog build");
 
     // Both are three-part builds OF the engine version they belong to: a
     // `<major>.<minor>.<build>` number whose first two components are the
     // version itself, as `Snapshot$EngineFullVersion`'s own example (1.0.15503)
     // and `ClusterVersion$Description`'s `PADB <build>` are.
-    for (what, build) in [("the running build", running), ("the catalog build", catalog)] {
+    for (what, build) in [
+        ("the running build", running.as_str()),
+        ("the catalog build", catalog),
+    ] {
         assert!(
-            build.starts_with(&format!("{}.", state::DEFAULT_CLUSTER_VERSION)),
-            "case {what}: expected a build of engine version {}, got {build:?}",
-            state::DEFAULT_CLUSTER_VERSION
+            build.starts_with(&format!("{cluster_version}.")),
+            "case {what}: expected a build of engine version {cluster_version}, got {build:?}"
         );
         assert_eq!(
             build.split('.').count(),
@@ -234,24 +262,20 @@ async fn the_running_build_is_published_apart_from_the_version_catalogs() {
         );
     }
 
-    // They are TWO published data, not one seeded twice: Amazon Redshift answers
-    // a snapshot of a version-1.0 cluster with a build later than the one its
-    // version catalog entry names, so a store that collapsed either into the
-    // other — the defect every case of this suite guards — fails here, however
-    // the plumbing below resolves.
+    // They are TWO values, not one seeded twice: the build a cluster runs
+    // carries that cluster's own database revision, while the catalog entry keeps
+    // naming the build its version was published as — so a store that collapsed
+    // either into the other fails here, however the plumbing below resolves.
     assert_ne!(
         running, catalog,
-        "case the two published builds: expected the build a cluster runs and the build the \
-         version catalog names to be the two values they are, got {running:?} for both"
+        "case the two builds: expected the build this cluster runs and the build the version \
+         catalog names to be the two values they are, got {running:?} for both"
     );
 
     // The version catalog keeps naming ITS build, which the snapshot path does
     // not publish: one datum does not stand in for the other.
     let versions = emulator
-        .call(
-            "DescribeClusterVersions",
-            &[("ClusterVersion", state::DEFAULT_CLUSTER_VERSION)],
-        )
+        .call("DescribeClusterVersions", &[("ClusterVersion", &cluster_version)])
         .await;
     assert_eq!(
         versions.status, 200,
@@ -265,13 +289,7 @@ async fn the_running_build_is_published_apart_from_the_version_catalogs() {
         all_text(&versions.body, "Description")
     );
 
-    // And a snapshot of a cluster of that version reports the RUNNING build.
-    let created = emulator.create_minimal("engine-build-catalog").await;
-    assert_eq!(
-        created.status, 200,
-        "case seed a cluster: expected 200, got {} with body {}",
-        created.status, created.body
-    );
+    // And a snapshot of that cluster reports the RUNNING build.
     let taken = emulator
         .call(
             "CreateClusterSnapshot",
@@ -294,51 +312,60 @@ async fn the_running_build_is_published_apart_from_the_version_catalogs() {
     );
 }
 
-/// The full version is read off the published table: every version the service
-/// offers resolves to the build a cluster of it runs, and a version it does not
-/// offer resolves to nothing — there is no build to report for it.
+/// The build a cluster is running is COMPOSED of the two facts the cluster
+/// reports about its engine: the two-part version it runs and the revision its
+/// database is on. Nothing else enters it, and a record missing either part
+/// reports no build at all — there is none to report for it.
 #[test]
-fn only_a_published_engine_version_resolves_to_a_build() {
-    // Every version this service offers, from the one table the catalog is built
-    // from (`state::PUBLISHED_ENGINE_BUILDS`).
-    for (version, _catalog_build) in state::PUBLISHED_ENGINE_BUILDS {
-        let resolved = state::engine_full_version_of(version);
+fn a_clusters_build_is_its_engine_version_patched_to_its_database_revision() {
+    use service_com_amazonaws_redshift_redshiftserviceversion20121201::ops::types::Cluster;
+
+    // The rows differ along BOTH parts: the engine version (the one the service
+    // offers and a later one) and the revision (the floor and the ceiling of the
+    // six-digit revisions this service mints, and one between them).
+    for (case, cluster_version, database_revision) in [
+        ("the offered engine version, a revision between the bounds", state::DEFAULT_CLUSTER_VERSION, "157587"),
+        ("the offered engine version, the lowest revision", state::DEFAULT_CLUSTER_VERSION, "100000"),
+        ("the offered engine version, the highest revision", state::DEFAULT_CLUSTER_VERSION, "999999"),
+        ("a later engine version", "2.0", "345678"),
+    ] {
+        let expected = format!("{cluster_version}.{database_revision}");
         assert_eq!(
-            resolved,
-            Some(state::PUBLISHED_ENGINE_FULL_VERSION),
-            "case version {version}: expected the published running build, got {resolved:?}"
+            state::engine_full_version(cluster_version, database_revision),
+            expected,
+            "case {case}: expected the version patched to the revision"
         );
+        let cluster = Cluster {
+            cluster_version: Some(cluster_version.to_string()),
+            cluster_revision_number: Some(database_revision.to_string()),
+            ..Cluster::default()
+        };
         assert_eq!(
-            state::snapshot_engine_full_version(Some(version)),
-            Some(state::PUBLISHED_ENGINE_FULL_VERSION.to_string()),
-            "case version {version}: expected a snapshot of such a cluster to report it, got {:?}",
-            state::snapshot_engine_full_version(Some(version))
+            state::cluster_engine_full_version(&cluster),
+            Some(expected.clone()),
+            "case {case}: expected a cluster on that version and revision to report {expected:?}, \
+             got {:?}",
+            state::cluster_engine_full_version(&cluster)
         );
     }
 
-    // The rows differ along HOW a version misses the published set: a later
-    // major, a later minor, a prefix of the published one, the full build in
-    // place of the version, and the empty string.
-    for version in ["2.0", "1.1", "1", "1.0.670567", ""] {
+    // The rows differ along WHICH part a record is missing: each on its own, and
+    // both.
+    for (case, cluster_version, database_revision) in [
+        ("no engine version", None, Some("157587")),
+        ("no database revision", Some(state::DEFAULT_CLUSTER_VERSION), None),
+        ("neither", None, None),
+    ] {
+        let cluster = Cluster {
+            cluster_version: cluster_version.map(str::to_string),
+            cluster_revision_number: database_revision.map(str::to_string),
+            ..Cluster::default()
+        };
         assert_eq!(
-            state::engine_full_version_of(version),
+            state::cluster_engine_full_version(&cluster),
             None,
-            "case version {version:?}: a version the service does not offer has no build, got {:?}",
-            state::engine_full_version_of(version)
-        );
-        assert_eq!(
-            state::snapshot_engine_full_version(Some(version)),
-            None,
-            "case version {version:?}: expected no build on a record carrying it, got {:?}",
-            state::snapshot_engine_full_version(Some(version))
+            "case {case}: a record missing a part of the build reports none, got {:?}",
+            state::cluster_engine_full_version(&cluster)
         );
     }
-
-    // A record carrying no engine version at all names no build either.
-    assert_eq!(
-        state::snapshot_engine_full_version(None),
-        None,
-        "case no engine version: expected no build, got {:?}",
-        state::snapshot_engine_full_version(None)
-    );
 }

@@ -20,14 +20,13 @@ pub struct DisassociateDataShareConsumerInput {
     pub consumer_region: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshift#DataShare")]
-#[derive(Debug, Clone, Default)]
-pub struct DisassociateDataShareConsumerOutput {
-    pub data_share_arn: Option<String>,
-    pub producer_arn: Option<String>,
-    pub allow_publicly_accessible_consumers: Option<bool>,
-    pub data_share_associations: Option<Vec<DataShareAssociation>>,
-    pub managed_by: Option<String>,
-    pub data_share_type: Option<String>,
-}
+// `DisassociateDataShareConsumerOutput` is NOT declared here, for the reason
+// stated in `src/ops/types/data_share_projections.rs`: the five projections of
+// the `DataShare` shape are generated from this crate's own overlay model
+// (`smithy-model/LOCAL-ADDITIONS.md`) and declared from
+// `src/ops/types_local/mod.rs`. Re-exported here, with its schema, so every
+// module rendered against the snapshot resolves it as before.
+pub use crate::service::types_local::data_share_projections::{
+    DisassociateDataShareConsumerOutput, DISASSOCIATE_DATA_SHARE_CONSUMER_OUTPUT_SCHEMA,
+};
 
