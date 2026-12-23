@@ -1447,6 +1447,12 @@ pub mod payment_connectors;
 /// only then is the record gone. Re-exported, so a handler names `crate::state::…`
 /// for it exactly as it does for the connector the deletion is accepted for.
 pub mod payment_connector_deletion;
+/// What a payment manager's own customer managed key lets a READ of its payment
+/// connectors report: whether the key's policy denies the manager's execution role
+/// the unwrap, and the mask a read puts in place of a member it could not decrypt.
+/// Re-exported, so a handler names `crate::state::…` for it exactly as it does for
+/// the connector the read is of.
+pub mod payment_manager_key_access;
 /// The API key credential providers of this account's token vault: the record a
 /// create persists, the ARNs it mints and the Secrets Manager secret the API key
 /// itself lives in. Re-exported, so a handler names `crate::state::…` for it
@@ -1690,6 +1696,7 @@ pub use payment_connector_deletion::*;
 pub use payment_connectors::*;
 pub use payment_credential_providers::*;
 pub use payment_manager_deletion::*;
+pub use payment_manager_key_access::*;
 pub use payment_managers::*;
 pub use policies::*;
 pub use policy_generations::*;
