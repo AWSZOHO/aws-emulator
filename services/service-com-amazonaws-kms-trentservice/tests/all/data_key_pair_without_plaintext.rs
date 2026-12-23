@@ -31,6 +31,7 @@ use aws_lc_rs::signature::{
 };
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_kms_trentservice::ops::types::DATA_KEY_PAIR_SPEC_VALUES;
+use service_com_amazonaws_kms_trentservice::state::generates_key_pair;
 use smithy_server_runtime::MultiServiceRouter;
 use sm2::pkcs8::{DecodePrivateKey, EncodePublicKey};
 
@@ -88,6 +89,11 @@ enum Pair {
     /// `-1024` of the NIST Computer Security Objects Register, under the
     /// `2.16.840.1.101.3.4.4` arc.
     MlKem(&'static Algorithm<AlgorithmId>, &'static str),
+    /// A key pair no library reachable from here produces, so the service answers the
+    /// scaffold's "not implemented" for it rather than bytes that are not a pair of that
+    /// spec (`service_com_amazonaws_kms_trentservice::state::generates_key_pair` is the
+    /// service's own statement of which specs those are).
+    NotGenerated,
 }
 
 /// One row: a `DataKeyPairSpec` value and the kind of pair it names.
@@ -98,7 +104,8 @@ struct SpecCase {
 
 /// EVERY `DataKeyPairSpec` value (`smithy_query(query="shape",shape="DataKeyPairSpec")`:
 /// `ECC_NIST_EDWARDS25519`, `ECC_NIST_P256`, `ECC_NIST_P384`, `ECC_NIST_P521`,
-/// `ECC_SECG_P256K1`, `ML_KEM_512`, `ML_KEM_768`, `ML_KEM_1024`, `RSA_2048`, `RSA_3072`,
+/// `ECC_SECG_P256K1`, `ML_DSA_44`, `ML_DSA_65`, `ML_DSA_87`, `ML_KEM_512`, `ML_KEM_768`,
+/// `ML_KEM_1024`, `RSA_2048`, `RSA_3072`,
 /// `RSA_4096`, `SM2`), each with the kind of key pair it names — "Use the KeyPairSpec
 /// parameter to choose an RSA or Elliptic Curve (ECC) data key pair. In China Regions, you
 /// can also choose an SM2 data key pair"
@@ -152,6 +159,18 @@ const SPEC_CASES: &[SpecCase] = &[
         spec: "ML_KEM_1024",
         pair: Pair::MlKem(&ML_KEM_1024, "2.16.840.1.101.3.4.4.3"),
     },
+    SpecCase {
+        spec: "ML_DSA_44",
+        pair: Pair::NotGenerated,
+    },
+    SpecCase {
+        spec: "ML_DSA_65",
+        pair: Pair::NotGenerated,
+    },
+    SpecCase {
+        spec: "ML_DSA_87",
+        pair: Pair::NotGenerated,
+    },
 ];
 
 /// The spec a case that is about the ciphertext rather than about the pair uses: the
@@ -173,6 +192,58 @@ fn the_rows_are_every_modelled_data_key_pair_spec() {
         "case the spec table: the rows must be exactly the modelled DataKeyPairSpec \
          values {modelled:?}, got {tabled:?}"
     );
+
+    // And each row says whether a pair of its spec is generated, which is the service's
+    // own statement of it rather than a second list kept here.
+    for row in SPEC_CASES {
+        let generated = generates_key_pair(row.spec);
+        assert_eq!(
+            generated,
+            !matches!(row.pair, Pair::NotGenerated),
+            "case {}: the row must agree with the service about whether a pair of this \
+             spec is generated, which it says is {generated}",
+            row.spec
+        );
+    }
+}
+
+/// A `KeyPairSpec` the model declares and no library reachable from here produces a pair
+/// of answers the scaffold's 501 — never a fabricated pair, and never a modelled refusal
+/// that would claim the request was wrong — which is the same answer `Sign` and
+/// `GetPublicKey` give for a key of that spec.
+#[tokio::test]
+async fn a_spec_whose_pair_is_not_generated_is_not_implemented() {
+    let router = router();
+
+    let rows: Vec<&SpecCase> = SPEC_CASES
+        .iter()
+        .filter(|row| matches!(row.pair, Pair::NotGenerated))
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "case the spec table: this suite is about the specs with no pair to generate"
+    );
+
+    for row in rows {
+        let case = row.spec;
+        let region = data_key_pair_region(row.spec);
+        let key_id = sealing_key_in(&router, region, "pairs that are not generated").await;
+        let (status, payload) =
+            call(&router, region, OPERATION, &request(row.spec, &key_id, None)).await;
+        assert_eq!(
+            status, 501,
+            "case {case}: expected HTTP 501, got {status} with {payload}"
+        );
+        assert_eq!(
+            error_code(&payload),
+            "NotImplemented",
+            "case {case}: expected NotImplemented, got {payload}"
+        );
+        assert!(
+            payload["PrivateKeyCiphertextBlob"].is_null() && payload["PublicKey"].is_null(),
+            "case {case}: a request nothing generated answers no pair, got {payload}"
+        );
+    }
 }
 
 /// The public key that belongs to the PKCS#8 private key `private`, as a DER-encoded
@@ -217,6 +288,9 @@ fn derived_public_key(case: &str, pair: &Pair, private: &[u8]) -> Vec<u8> {
         }
         Pair::MlKem(algorithm, object_identifier) => {
             ml_kem_public_key_spki(case, algorithm, object_identifier, private)
+        }
+        Pair::NotGenerated => {
+            panic!("case {case}: no pair of this spec is generated, so none is derived")
         }
     }
 }
@@ -323,6 +397,11 @@ async fn a_pair_of_the_requested_spec_comes_back_with_its_private_key_only_seale
     let router = router();
 
     for row in SPEC_CASES {
+        if matches!(row.pair, Pair::NotGenerated) {
+            // A spec with no pair to generate answers no pair at all; what it answers
+            // instead is [`a_spec_whose_pair_is_not_generated_is_not_implemented`]'s.
+            continue;
+        }
         let case = row.spec;
         let region = data_key_pair_region(row.spec);
         let key_id = sealing_key_in(&router, region, "data key pairs").await;
@@ -638,10 +717,10 @@ async fn a_request_that_cannot_be_served_is_refused_with_its_own_error() {
             "ValidationException",
         ),
         (
-            // A KMS key spec that is not a DATA key pair spec: `ML_DSA_65` is a
-            // `KeySpec` a KMS key can have, and no `DataKeyPairSpec`.
+            // A KMS key spec that is not a DATA key pair spec: `HMAC_256` is a `KeySpec`
+            // a KMS key can have, and no `DataKeyPairSpec`.
             "a KeySpec that is not a DataKeyPairSpec value",
-            json!({"KeyId": enabled_id, "KeyPairSpec": "ML_DSA_65"}),
+            json!({"KeyId": enabled_id, "KeyPairSpec": "HMAC_256"}),
             "ValidationException",
         ),
         (

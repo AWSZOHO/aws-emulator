@@ -25,6 +25,10 @@
 //! data key pair" (the operation doc below) — is refused in every Region outside it with
 //! the modelled `UnsupportedOperationException`, the rule and the sentence being
 //! [`crate::state::regional_availability`]'s; every other spec is offered in every Region.
+//! A spec whose key pair no library reachable from here produces — the post-quantum
+//! SIGNING specs, whose scheme nothing in this workspace implements
+//! ([`crate::state::generates_key_pair`]) — is answered as not implemented rather than
+//! with bytes that are not a key pair of that spec.
 //!
 //! The pair is NOT persisted: a data key pair is "for use outside of KMS", so nothing
 //! about it is kept beyond the answer — the private key is dropped when `handle`
@@ -470,6 +474,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // A `KeyPairSpec` whose key pair no library reachable from here produces
+        // (`crate::state::generates_key_pair`) has no pair to hand back: the caller is
+        // told the capability is not written yet rather than handed bytes that are not a
+        // key pair of the spec it asked for. A KMS key of such a spec holds no private
+        // half either, which is what `GetPublicKey` and `Sign` report for it.
+        if !crate::state::generates_key_pair(&input.key_pair_spec) {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                "GenerateDataKeyPair with a KeyPairSpec of {}",
+                input.key_pair_spec
+            )));
         }
 
         // "GenerateDataKeyPair returns a unique data key pair for each request. The

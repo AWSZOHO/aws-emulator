@@ -112,7 +112,7 @@ const WRAPPING_ALGORITHM_LISTING: &[&str] = &[
 ///
 /// Read by `super::message_type_value_set_order` too, which is about the ORDER this one
 /// listing is stated in, so the values are written once.
-pub(crate) const MESSAGE_TYPE_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
+pub(crate) const MESSAGE_TYPE_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU", "PRE_HASH"];
 
 /// One row: a request carrying one value outside an enumerated member's set, and the whole
 /// message the refusal states.

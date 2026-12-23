@@ -9,7 +9,7 @@
 //! composition, because `Verify` signs nothing but judges the same schemes.
 //!
 //! The message is hashed with the hash the requested `SigningAlgorithm` names, unless
-//! the caller says the message IS that hash (`MessageType: DIGEST`), in which case it
+//! the caller's `MessageType` says the message already IS that hash, in which case it
 //! is signed as it stands. The signing itself is done by the library that implements
 //! the algorithm, over the private key this store holds for that KMS key
 //! (`crate::state::sign_message`), so the signature verifies under the public half
@@ -115,15 +115,20 @@
 //!   digest to sign. Messages can be 0-4096 bytes. To sign a larger message, provide a
 //!   message digest. If you provide a message digest, use the DIGEST value of MessageType to
 //!   prevent the digest from being hashed again while signing.
-//! * `MessageType` (MessageType, one of: DIGEST | EXTERNAL_MU | RAW) — Tells KMS whether the
+//! * `MessageType` (MessageType, one of: DIGEST | EXTERNAL_MU | PRE_HASH | RAW) — Tells KMS
+//!   whether the
 //!   value of the Message parameter should be hashed as part of the signing algorithm. Use
 //!   RAW for unhashed messages; use DIGEST for message digests, which are already hashed; use
 //!   EXTERNAL_MU for 64-byte representative μ used in ML-DSA signing as defined in NIST FIPS
-//!   204 Section 6.2. When the value of MessageType is RAW, KMS uses the standard signing
+//!   204 Section 6.2; use PRE_HASH for the 64-byte SHA-512 digest of a message used in
+//!   ED25519_PH_SHA_512 (HashEdDSA) signing as defined in NIST FIPS 186-5 Section 7.8. When
+//!   the value of MessageType is RAW, KMS uses the standard signing
 //!   algorithm, which begins with a hash function. When the value is DIGEST, KMS skips the
 //!   hashing step in the signing algorithm. When the value is EXTERNAL_MU KMS skips the
 //!   concatenated hashing of the public key hash and the message done in the ML-DSA signing
-//!   algorithm. Use the DIGEST or EXTERNAL_MU value only when the value of the …
+//!   algorithm. When the value is PRE_HASH, KMS skips the SHA-512 hash of the message done in
+//!   the HashEdDSA signing algorithm. Use the DIGEST, EXTERNAL_MU, or PRE_HASH value only
+//!   when the value of the …
 //! * `SigningAlgorithm` (SigningAlgorithmSpec, one of: ECDSA_SHA_256 | ECDSA_SHA_384 |
 //!   ECDSA_SHA_512 | ED25519_PH_SHA_512 | ED25519_SHA_512 | ML_DSA_SHAKE_256 |
 //!   RSASSA_PKCS1_V1_5_SHA_256 | RSASSA_PKCS1_V1_5_SHA_384 | RSASSA_PKCS1_V1_5_SHA_512 |
@@ -428,10 +433,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| crate::state::MESSAGE_TYPE_RAW.to_string());
         if !crate::state::signs_message_type(&input.signing_algorithm, &message_type) {
-            // A message type the algorithm does not sign — the one message type each
-            // Edwards25519 algorithm does not take, or the external μ of ML-DSA named
-            // for an algorithm that is not ML-DSA — is refused as that pairing being
-            // incompatible, which is the class of refusal it is.
+            // A message type the algorithm does not sign — the message type pure
+            // Edwards25519 does not take, the prehash of the HashEdDSA algorithm named
+            // for another algorithm, or the external μ of ML-DSA named for an algorithm
+            // that is not ML-DSA — is refused as that pairing being incompatible, which
+            // is the class of refusal it is.
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::incompatible_message_type_message(
                     &message_type,
@@ -439,19 +445,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ));
         }
-        // "When the value of MessageType is DIGEST, the length of the Message value
-        // must match the length of hashed messages for the specified signing algorithm"
-        // (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`), so a
-        // message that is not that many bytes is not the digest it says it is.
-        if message_type == crate::state::MESSAGE_TYPE_DIGEST {
-            let hashed_len = crate::state::signing_hash(&input.signing_algorithm)
-                .map(::aws_lc_rs::digest::Algorithm::output_len);
-            if hashed_len.is_some_and(|len| len != input.message.len()) {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "Digest is invalid length for algorithm {}.",
-                    input.signing_algorithm
-                )));
-            }
+        // A message that STATES it is a hash must be as many bytes as that hash
+        // produces, or it is not the digest it says it is
+        // (`crate::state::stated_hash_len` is that rule, for either operation).
+        if crate::state::stated_hash_len(&input.signing_algorithm, &message_type)
+            .is_some_and(|len| len != input.message.len())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "Digest is invalid length for algorithm {}.",
+                input.signing_algorithm
+            )));
         }
 
         // A dry run checks the request and then always fails, so it is answered AFTER

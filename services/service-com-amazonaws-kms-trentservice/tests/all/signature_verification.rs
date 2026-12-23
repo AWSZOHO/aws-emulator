@@ -36,7 +36,7 @@ use super::harness::{
     alias_arn, b64, call, create_alias, create_key, describe, error_code, ok, refused, router,
     text, tracked_last_usage, unb64, REGION,
 };
-use super::signatures::{hash_of, message_of, DIGEST, RAW};
+use super::signatures::{hash_of, message_of, DIGEST, PRE_HASH, RAW};
 
 /// One row of the verification table: a key spec, an algorithm that spec supports, the
 /// `MessageType` the signature was produced under, the one the verification names, and
@@ -847,14 +847,27 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         expected: "ValidationException",
     },
     RefusalCase {
-        case: "prehashed Ed25519 over a whole message",
+        case: "a prehash for an algorithm that is not the HashEdDSA one",
+        key: Some(("ECC_NIST_P256", "SIGN_VERIFY")),
+        signs_first: false,
+        before: None,
+        names: None,
+        signing_algorithm: "ECDSA_SHA_256",
+        message_type: Some(PRE_HASH),
+        message_len: 64,
+        grant_token: None,
+        dry_run: false,
+        expected: "ValidationException",
+    },
+    RefusalCase {
+        case: "a prehash for the HashEdDSA algorithm that is not 64 bytes",
         key: Some(("ECC_NIST_EDWARDS25519", "SIGN_VERIFY")),
         signs_first: false,
         before: None,
         names: None,
         signing_algorithm: "ED25519_PH_SHA_512",
-        message_type: Some(RAW),
-        message_len: 64,
+        message_type: Some(PRE_HASH),
+        message_len: 65,
         grant_token: None,
         dry_run: false,
         expected: "ValidationException",

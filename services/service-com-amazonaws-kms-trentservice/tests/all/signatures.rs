@@ -203,6 +203,10 @@ const SIGN_CASES: &[SignCase] = &[
 pub(crate) const RAW: &str = "RAW";
 /// See [`RAW`].
 pub(crate) const DIGEST: &str = "DIGEST";
+/// The `MessageType` of "the 64-byte SHA-512 digest of a message used in
+/// ED25519_PH_SHA_512 (HashEdDSA) signing"
+/// (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`). See [`RAW`].
+pub(crate) const PRE_HASH: &str = "PRE_HASH";
 
 /// The hash each `SigningAlgorithmSpec` hashes its message with:
 /// "signing algorithms that end in SHA_256 use the SHA_256 hashing algorithm", and the
@@ -433,9 +437,10 @@ struct RefusalCase {
 /// (`smithy_query(query="doc",shape="InvalidKeyUsageException")`). The message-type and
 /// digest-length rows are the request rules the same member's documentation states:
 /// "the length of the Message value must match the length of hashed messages for the
-/// specified signing algorithm", "ED25519_SHA_512 signing algorithm requires KMS
-/// MessageType:RAW", "ED25519_PH_SHA_512 signing algorithm requires KMS
-/// MessageType:DIGEST", and an external μ is "used in ML-DSA signing"
+/// specified signing algorithm", "the ED25519_SHA_512 signing algorithm requires
+/// MessageType:RAW", "when the value of MessageType is PRE_HASH, the signing algorithm
+/// must be ED25519_PH_SHA_512 and the length of the Message value must be 64 bytes", and
+/// an external μ is "used in ML-DSA signing"
 /// (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
 const REFUSAL_CASES: &[RefusalCase] = &[
     RefusalCase {
@@ -631,13 +636,25 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         expected_status: 400,
     },
     RefusalCase {
-        case: "prehashed Ed25519 over a whole message",
+        case: "a prehash for an algorithm that is not the HashEdDSA one",
+        key: Some(("ECC_NIST_P256", "SIGN_VERIFY")),
+        before: None,
+        names: None,
+        signing_algorithm: "ECDSA_SHA_256",
+        message_type: Some(PRE_HASH),
+        message_len: 64,
+        dry_run: false,
+        expected: "ValidationException",
+        expected_status: 400,
+    },
+    RefusalCase {
+        case: "a prehash for the HashEdDSA algorithm that is not 64 bytes",
         key: Some(("ECC_NIST_EDWARDS25519", "SIGN_VERIFY")),
         before: None,
         names: None,
         signing_algorithm: "ED25519_PH_SHA_512",
-        message_type: Some(RAW),
-        message_len: 64,
+        message_type: Some(PRE_HASH),
+        message_len: 63,
         dry_run: false,
         expected: "ValidationException",
         expected_status: 400,

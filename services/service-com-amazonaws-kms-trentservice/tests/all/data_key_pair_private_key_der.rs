@@ -23,6 +23,7 @@ use pkcs8::PrivateKeyInfoRef;
 use sec1::{EcParameters, EcPrivateKey};
 use serde_json::{json, Value};
 use service_com_amazonaws_kms_trentservice::ops::types::DATA_KEY_PAIR_SPEC_VALUES;
+use service_com_amazonaws_kms_trentservice::state::generates_key_pair;
 use spki::der::{asn1::ObjectIdentifier, Decode, Encode};
 use spki::SubjectPublicKeyInfoRef;
 
@@ -162,6 +163,12 @@ async fn an_elliptic_curve_private_key_carries_its_curve_and_its_public_point() 
     let router = router();
 
     for spec in DATA_KEY_PAIR_SPEC_VALUES {
+        // A spec whose key pair no library reachable from here produces answers no
+        // private key at all (the service's own statement of which those are), so there
+        // is no DER to read; `data_key_pair.rs` pins what such a request answers.
+        if !generates_key_pair(spec) {
+            continue;
+        }
         let region = data_key_pair_region(spec);
         let key_id = super::harness::sealing_key_in(&router, region, "private key DER").await;
         let answer = ok_in(&router, region, OPERATION, &request(spec, &key_id)).await;

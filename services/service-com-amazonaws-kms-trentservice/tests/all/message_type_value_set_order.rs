@@ -7,8 +7,8 @@
 //! publishes for the member's enumerated type, listed in the one order that layer states for
 //! the TYPE, with nothing taken from the request. For the message-type enum that order is the
 //! order the model declares its values in (`smithy_query(query="shape", shape="MessageType")`
-//! — `RAW`, `DIGEST`, `EXTERNAL_MU`), which is neither the values sorted nor the order the
-//! service's own set of them holds, so the listing cannot be read off an unordered
+//! — `RAW`, `DIGEST`, `EXTERNAL_MU`, `PRE_HASH`), which is neither the values sorted nor the
+//! order the service's own set of them holds, so the listing cannot be read off an unordered
 //! collection.
 //!
 //! The table differs along what the rule generalises over: the operation and member the type

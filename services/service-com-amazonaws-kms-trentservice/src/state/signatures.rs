@@ -24,15 +24,23 @@ pub const MESSAGE_TYPE_DIGEST: &str = "DIGEST";
 /// a message type the ML-DSA signing algorithm alone takes. See [`MESSAGE_TYPE_RAW`].
 pub const MESSAGE_TYPE_EXTERNAL_MU: &str = "EXTERNAL_MU";
 
+/// The `MessageType` of "the 64-byte SHA-512 digest of a message used in
+/// ED25519_PH_SHA_512 (HashEdDSA) signing as defined in NIST FIPS 186-5 Section 7.8",
+/// for which "KMS skips the SHA-512 hash of the message done in the HashEdDSA signing
+/// algorithm" (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`),
+/// and is therefore a message type the prehashed Edwards25519 algorithm alone takes.
+/// See [`MESSAGE_TYPE_RAW`].
+pub const MESSAGE_TYPE_PRE_HASH: &str = "PRE_HASH";
+
 /// The `SigningAlgorithmSpec` of pure Ed25519 (`smithy_query(shape="SigningAlgorithmSpec")`),
 /// which hashes the message inside the signature scheme itself (RFC 8032) and so
-/// "requires KMS MessageType:RAW"
+/// "requires MessageType:RAW"
 /// (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
 pub const SIGNING_ALGORITHM_ED25519_SHA_512: &str = "ED25519_SHA_512";
 
-/// The `SigningAlgorithmSpec` of prehashed Ed25519, which "requires KMS
-/// MessageType:DIGEST" (the same documentation). See
-/// [`SIGNING_ALGORITHM_ED25519_SHA_512`].
+/// The `SigningAlgorithmSpec` of prehashed Ed25519, which "accepts MessageType:RAW for a
+/// full message and MessageType:PRE_HASH for the 64-byte SHA-512 digest of a message"
+/// (the same documentation). See [`SIGNING_ALGORITHM_ED25519_SHA_512`].
 pub const SIGNING_ALGORITHM_ED25519_PH_SHA_512: &str = "ED25519_PH_SHA_512";
 
 /// The `SigningAlgorithmSpec` of ML-DSA, the one algorithm whose message may be an
@@ -60,44 +68,80 @@ pub fn signing_hash(signing_algorithm: &str) -> Option<&'static ::aws_lc_rs::dig
     .find_map(|(suffix, hash)| signing_algorithm.ends_with(suffix).then_some(hash))
 }
 
-/// Whether `signing_algorithm` signs a message of `message_type` at all.
-///
-/// An external μ is "used in ML-DSA signing", so ML-DSA is the only algorithm that
-/// takes one; each Edwards25519 algorithm takes exactly one message type
-/// ("ED25519_SHA_512 signing algorithm requires KMS MessageType:RAW",
-/// "ED25519_PH_SHA_512 signing algorithm requires KMS MessageType:DIGEST"); and every
-/// other algorithm signs either the message or its digest, since it "begins with a
-/// hash function" that `DIGEST` skips (all quoted from
-/// `smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
+/// Whether `signing_algorithm` signs a message of `message_type` at all
+/// ([`signed_message_types`] is the set it judges against).
 pub fn signs_message_type(signing_algorithm: &str, message_type: &str) -> bool {
-    if let Some(required) = required_message_type(signing_algorithm) {
-        return message_type == required;
-    }
-    if signing_algorithm == SIGNING_ALGORITHM_ML_DSA_SHAKE_256 {
-        return [
+    signed_message_types(signing_algorithm).contains(&message_type)
+}
+
+/// The `MessageType` values `signing_algorithm` takes, which is the set
+/// [`signs_message_type`] judges a request against, so the predicate and the message
+/// types an algorithm takes cannot disagree.
+///
+/// Pure Ed25519 hashes the message inside the scheme, so "the ED25519_SHA_512 signing
+/// algorithm requires MessageType:RAW"; the prehashed one "accepts MessageType:RAW for a
+/// full message and MessageType:PRE_HASH for the 64-byte SHA-512 digest of a message",
+/// and takes `DIGEST` as well, where "KMS still performs the SHA-512 prehash" so that
+/// "the input is hashed twice"; an external μ is "used in ML-DSA signing", so ML-DSA is
+/// the only algorithm that takes one; and every other algorithm signs either the message
+/// or its digest, since it "begins with a hash function" that `DIGEST` skips. A
+/// `PRE_HASH` message is the prehashed algorithm's alone: "when the value of MessageType
+/// is PRE_HASH, the signing algorithm must be ED25519_PH_SHA_512" (all quoted from
+/// `smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
+pub fn signed_message_types(signing_algorithm: &str) -> &'static [&'static str] {
+    match signing_algorithm {
+        SIGNING_ALGORITHM_ED25519_SHA_512 => &[MESSAGE_TYPE_RAW],
+        SIGNING_ALGORITHM_ED25519_PH_SHA_512 => &[
+            MESSAGE_TYPE_RAW,
+            MESSAGE_TYPE_DIGEST,
+            MESSAGE_TYPE_PRE_HASH,
+        ],
+        SIGNING_ALGORITHM_ML_DSA_SHAKE_256 => &[
             MESSAGE_TYPE_RAW,
             MESSAGE_TYPE_DIGEST,
             MESSAGE_TYPE_EXTERNAL_MU,
-        ]
-        .contains(&message_type);
+        ],
+        _ => &[MESSAGE_TYPE_RAW, MESSAGE_TYPE_DIGEST],
     }
-    [MESSAGE_TYPE_RAW, MESSAGE_TYPE_DIGEST].contains(&message_type)
 }
 
-/// The one `MessageType` a signing algorithm requires, for an algorithm that takes
-/// exactly one: "ED25519_SHA_512 signing algorithm requires KMS MessageType:RAW" and
-/// "ED25519_PH_SHA_512 signing algorithm requires KMS MessageType:DIGEST"
-/// (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`). `None` for
-/// an algorithm that signs either the message or its digest, which is every other one.
+/// Whether the `Message` of a request IS the digest the signature is produced or checked
+/// over, so the message is taken as it stands instead of being hashed.
 ///
-/// It is the table [`signs_message_type`] judges a request against, so the predicate and
-/// the one message type an algorithm takes cannot disagree.
-pub fn required_message_type(signing_algorithm: &str) -> Option<&'static str> {
-    match signing_algorithm {
-        SIGNING_ALGORITHM_ED25519_SHA_512 => Some(MESSAGE_TYPE_RAW),
-        SIGNING_ALGORITHM_ED25519_PH_SHA_512 => Some(MESSAGE_TYPE_DIGEST),
-        _ => None,
+/// A `PRE_HASH` message is "the 64-byte SHA-512 digest of a message" whose "SHA-512 hash
+/// of the message done in the HashEdDSA signing algorithm" KMS skips, and a `DIGEST`
+/// message is one "already hashed", for which "KMS skips the hashing step in the signing
+/// algorithm" — except under the prehashed Edwards25519 algorithm, where "KMS still
+/// performs the SHA-512 prehash", so "the input is hashed twice: once by you and once by
+/// KMS" and a caller that wants the digest signed as it stands asks for `PRE_HASH`
+/// instead (all quoted from
+/// `smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
+pub fn message_is_the_digest(signing_algorithm: &str, message_type: &str) -> bool {
+    match message_type {
+        MESSAGE_TYPE_PRE_HASH => true,
+        MESSAGE_TYPE_DIGEST => signing_algorithm != SIGNING_ALGORITHM_ED25519_PH_SHA_512,
+        _ => false,
     }
+}
+
+/// How many bytes a `Message` that STATES it is a hash must carry under
+/// `signing_algorithm`: "when the value of MessageType is DIGEST, the length of the
+/// Message value must match the length of hashed messages for the specified signing
+/// algorithm", and a `PRE_HASH` message "must be 64 bytes" — which is the length of the
+/// SHA-512 that the one algorithm taking a `PRE_HASH` message hashes with
+/// (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
+///
+/// `None` where no length is fixed: a `RAW` message, which is a whole message of any
+/// length, and an algorithm whose hash is not one [`signing_hash`] names.
+///
+/// ONE function for every operation that signs or verifies a message, so a message that
+/// is not the hash it says it is cannot be judged one way by one of them and another way
+/// by the other.
+pub fn stated_hash_len(signing_algorithm: &str, message_type: &str) -> Option<usize> {
+    if ![MESSAGE_TYPE_DIGEST, MESSAGE_TYPE_PRE_HASH].contains(&message_type) {
+        return None;
+    }
+    signing_hash(signing_algorithm).map(::aws_lc_rs::digest::Algorithm::output_len)
 }
 
 /// The message a request is refused with when the `MessageType` it names is not one
@@ -129,9 +173,8 @@ pub enum SignatureRefusal {
 ///
 /// `message_type` says what `message` is: [`MESSAGE_TYPE_RAW`] is the message, which
 /// is hashed with the algorithm's own hash ([`signing_hash`]) before it is signed, and
-/// [`MESSAGE_TYPE_DIGEST`] is that hash already computed, which is signed as it
-/// stands — "when the value is DIGEST, KMS skips the hashing step in the signing
-/// algorithm" (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
+/// a message type that says the message already IS that hash
+/// ([`message_is_the_digest`]) is signed as it stands.
 ///
 /// The bytes are the encoding the algorithm is defined to produce, which is what the
 /// `Signature` member carries: "the encoding of this value is defined by PKCS #1 in
@@ -185,10 +228,11 @@ pub fn sign_message(
                 Ed25519KeyPair::from_pkcs8(private_key).map_err(|_| SignatureRefusal::Failed)?;
             Ok(pair.sign(message).as_ref().to_vec())
         }
-        // Prehashed Ed25519 signs the SHA-512 digest of the message — the digest the
-        // caller computed and submitted — under the prehash flag of RFC 8032 Section
-        // 5.1, which is why its signature over a message is not the pure Ed25519
-        // signature over that same message.
+        // Prehashed Ed25519 signs the SHA-512 digest of the message under the prehash
+        // flag of RFC 8032 Section 5.1 — the digest the caller submitted as a
+        // `PRE_HASH` message, or the one KMS computes for it from a whole message —
+        // which is why its signature over a message is not the pure Ed25519 signature
+        // over that same message.
         KeyPairKind::Ed25519 if signing_algorithm == SIGNING_ALGORITHM_ED25519_PH_SHA_512 => {
             let digest = signed_digest(signing_algorithm, message_type, message)?;
             super::ed25519ph::sign_prehash(private_key, digest.as_ref())
@@ -211,7 +255,7 @@ fn signed_digest(
     use ::aws_lc_rs::digest::{digest, Digest};
 
     let hash = signing_hash(signing_algorithm).ok_or(SignatureRefusal::Unsupported)?;
-    if message_type == MESSAGE_TYPE_DIGEST {
+    if message_is_the_digest(signing_algorithm, message_type) {
         // The caller's bytes ARE the digest, so the only thing to check is that they
         // are as many bytes as that hash produces — which the caller checked before
         // reaching here, and the library checks again.
@@ -253,11 +297,11 @@ fn rsa_signing_encoding(
 /// a signature verifies here exactly when it verifies outside KMS, and a signature of
 /// another message, under another key or with another algorithm does not verify.
 ///
-/// `message_type` says what `message` is, as it does for [`sign_message`]: a message of
-/// [`MESSAGE_TYPE_RAW`] is hashed by the scheme itself, and one of
-/// [`MESSAGE_TYPE_DIGEST`] is the hash already computed, so the signature is checked
-/// over that digest with the hashing step skipped — "a message and its hash digest are
-/// considered to be the same message"
+/// `message_type` says what `message` is, as it does for [`sign_message`]: a message a
+/// message type reports as a whole message is hashed by the scheme itself, and one that
+/// already IS the hash ([`message_is_the_digest`]) is checked over that digest with the
+/// hashing step skipped — "a message and its hash digest are considered to be the same
+/// message"
 /// (`smithy_query(query="doc",shape="VerifyRequest",member="Message")`).
 ///
 /// The errors mean what they mean for [`sign_message`]: `Unsupported` when no library
@@ -295,7 +339,7 @@ pub fn signature_matches(
         public_key_spki(&key.key_spec, private_key).ok_or(SignatureRefusal::Failed)?;
     let parsed = ::aws_lc_rs::signature::ParsedPublicKey::new(algorithm, &public_key)
         .map_err(|_| SignatureRefusal::Failed)?;
-    if message_type == MESSAGE_TYPE_DIGEST {
+    if message_is_the_digest(signing_algorithm, message_type) {
         let digest = signed_digest(signing_algorithm, message_type, message)?;
         return Ok(parsed.verify_digest_sig(&digest, signature).is_ok());
     }

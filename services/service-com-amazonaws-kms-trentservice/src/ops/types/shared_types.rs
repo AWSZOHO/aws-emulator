@@ -342,7 +342,7 @@ pub const CUSTOMER_MASTER_KEY_SPEC_VALUES: &[&str] = &["ECC_NIST_P256", "ECC_NIS
 
 
 /// The values `DataKeyPairSpec` accepts on the wire.
-pub const DATA_KEY_PAIR_SPEC_VALUES: &[&str] = &["ECC_NIST_EDWARDS25519", "ECC_NIST_P256", "ECC_NIST_P384", "ECC_NIST_P521", "ECC_SECG_P256K1", "ML_KEM_1024", "ML_KEM_512", "ML_KEM_768", "RSA_2048", "RSA_3072", "RSA_4096", "SM2"];
+pub const DATA_KEY_PAIR_SPEC_VALUES: &[&str] = &["ECC_NIST_EDWARDS25519", "ECC_NIST_P256", "ECC_NIST_P384", "ECC_NIST_P521", "ECC_SECG_P256K1", "ML_DSA_44", "ML_DSA_65", "ML_DSA_87", "ML_KEM_1024", "ML_KEM_512", "ML_KEM_768", "RSA_2048", "RSA_3072", "RSA_4096", "SM2"];
 
 
 /// The values `DataKeySpec` accepts on the wire.
@@ -418,7 +418,7 @@ pub const MAC_ALGORITHM_SPEC_VALUES: &[&str] = &["HMAC_SHA_224", "HMAC_SHA_256",
 
 
 /// The values `MessageType` accepts on the wire.
-pub const MESSAGE_TYPE_VALUES: &[&str] = &["DIGEST", "EXTERNAL_MU", "RAW"];
+pub const MESSAGE_TYPE_VALUES: &[&str] = &["DIGEST", "EXTERNAL_MU", "PRE_HASH", "RAW"];
 
 
 /// The values `MultiRegionKeyType` accepts on the wire.

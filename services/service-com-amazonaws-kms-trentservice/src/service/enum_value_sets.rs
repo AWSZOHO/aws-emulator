@@ -70,8 +70,8 @@ use crate::ops::types::shared_types;
 ///
 /// A data key PAIR's spec is validated against this set rather than against the member's
 /// target shape: it holds every spec `KeySpec` declares except the symmetric ones — those
-/// with no key pair to generate, `SYMMETRIC_DEFAULT` and the `HMAC_*` specs — so it carries
-/// the three `ML_DSA_*` specs the model's `DataKeyPairSpec` does not declare. The order is
+/// with no key pair to generate, `SYMMETRIC_DEFAULT` and the `HMAC_*` specs — which is the
+/// membership the model's `DataKeyPairSpec` declares as well. The order is
 /// the order `KeySpec` itself declares those values in (`smithy_query(query="shape",
 /// shape="KeySpec")`), which is the order the set was pushed in; only the relative order of
 /// values that share a bucket is observable in a listing, and three of this set's buckets
@@ -158,8 +158,9 @@ const WRAPPING_ALGORITHM_PUBLISHED_LISTING: &[&str] = &[
 ///
 /// Published outright for the same reason as the listings above: this member's set is
 /// listed as the model WROTE it rather than through the table the other types are walked
-/// from.
-const MESSAGE_TYPE_PUBLISHED_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU"];
+/// from. The MEMBERSHIP is the model's own, so a value the type gains is listed where the
+/// model declares it, after the ones declared before it.
+const MESSAGE_TYPE_PUBLISHED_LISTING: &[&str] = &["RAW", "DIGEST", "EXTERNAL_MU", "PRE_HASH"];
 
 /// The wrapping key specs as the front door publishes them for an import's
 /// `WrappingKeySpec`: the order the model declares `WrappingKeySpec` in
@@ -258,8 +259,8 @@ mod tests {
 
     /// The listing a refusal of a data key PAIR's spec states
     /// (`kms-generate-data-key-pair-key-pair-spec-values#task#3`): the table order of the
-    /// asymmetric set above, which holds three values this model's `DataKeyPairSpec` does
-    /// not declare.
+    /// asymmetric set above, which is the membership this model's `DataKeyPairSpec`
+    /// declares, held in the order `KeySpec` declares those values in.
     const KEY_PAIR_SPEC_LISTING: [&str; 15] = [
         "RSA_2048",
         "ECC_NIST_P384",
@@ -364,11 +365,12 @@ mod tests {
                 modelled_membership: true,
             },
             Recorded {
-                case: "a data key pair's spec, whose published set is wider than the shape",
+                case: "a data key pair's spec, listed in the order the key-spec catalogue \
+                       declares it",
                 member: "keyPairSpec",
                 declared: shared_types::DATA_KEY_PAIR_SPEC_VALUES.to_vec(),
                 listing: KEY_PAIR_SPEC_LISTING.to_vec(),
-                modelled_membership: false,
+                modelled_membership: true,
             },
             Recorded {
                 case: "a data key's spec, validated against the whole key-spec catalogue",
@@ -626,7 +628,6 @@ mod tests {
         declared: &'static [&'static str],
     ) -> &'static [&'static str] {
         match name {
-            "DataKeyPairSpec" => ASYMMETRIC_KEY_SPEC_SET_ORDER,
             "DataKeySpec" => DATA_KEY_SPEC_PUBLISHED_LISTING,
             "AlgorithmSpec" => WRAPPING_ALGORITHM_PUBLISHED_LISTING,
             "WrappingKeySpec" => WRAPPING_KEY_SPEC_PUBLISHED_LISTING,
