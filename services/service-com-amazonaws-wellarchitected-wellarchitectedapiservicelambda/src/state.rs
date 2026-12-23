@@ -636,7 +636,7 @@ impl FrameworkQuestion {
     ///
     /// `lens` is the catalog row this question belongs to: a lens serves the documents for
     /// one of its questions under its own content release
-    /// ([`official_lenses::lens_question_document_url`]), so the question-level
+    /// ([`official_lenses::lens_question_document_path`]), so the question-level
     /// helpful-resource and improvement-plan URLs are that lens's published documents and
     /// are absent for a question whose content this emulator authored, which publishes none.
     pub fn to_review_question(&self, lens: &official_lenses::OfficialLens) -> ReviewQuestion {
