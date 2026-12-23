@@ -73,14 +73,18 @@
 //!
 //! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
 //!   wasn't found: the refusal for a well-formed `ResourceARN` of a kind this service names
-//!   that the store holds no record under, asked only once the tag rules the entry below
-//!   states admit the request. Answered at HTTP 400 — not the 404 the shape declares — with
-//!   the `ErrorCode`
+//!   that it reports no record under AT THE INSTANT the request is answered, asked only once
+//!   the tag rules the entry below states admit the request — an ARN nothing was ever stored
+//!   under, and also an ARN naming a virtual machine this store DOES hold a record under
+//!   whose discovering metadata sync has not fallen due yet
+//!   ([`crate::state::StoredVirtualMachine::discovered_as_of`], the one clock gate in this
+//!   resolution), which is the instant `ListVirtualMachines` starts reporting it. Answered at
+//!   HTTP 400 — not the 404 the shape declares — with the `ErrorCode`
 //!   naming the kind the ARN itself named, [`crate::state::GATEWAY_NOT_FOUND`],
 //!   [`crate::state::HYPERVISOR_NOT_FOUND`] or
 //!   [`crate::state::VIRTUAL_MACHINE_NOT_FOUND`], and that kind's fixed sentence: all three
 //!   parts are read off [`crate::state::MissingResource`], the one place this service
-//!   chooses how it refuses an ARN it holds no record under.
+//!   chooses how it refuses an ARN it reports no record under.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal: the two tag
 //!   PAIR rules and the per-resource tag ceiling ([`crate::state::validate_tags`],
 //!   [`crate::state::merged_tags`]), answered with no `ErrorCode` member at all because the
