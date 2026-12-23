@@ -15,6 +15,14 @@
 //! EC2 answered, and it asks EC2 to delete that endpoint when the attachment holding it goes
 //! away.
 //!
+//! What a deleted firewall takes with it is every endpoint EC2 holds for THAT firewall's
+//! endpoint service ([`removable`]), not only the ids this service's attachments named: every
+//! firewall endpoint of a firewall is an endpoint to the one endpoint service that firewall is
+//! reached through, so the service name identifies them in EC2 without this service having to
+//! have recorded each id — and an endpoint whose id never reached the record (see the
+//! unanswered-ask paragraph below) would otherwise be named by nothing again and keep holding
+//! the VPC the firewall filtered in.
+//!
 //! The ask goes over the in-process callback
 //! ([`smithy_server_runtime::OperationContext::callback`]), the seam every service of this
 //! emulator reaches another one through: this crate names no other service's crate, no
@@ -682,6 +690,97 @@ pub fn still_routed_message(endpoint_ids: &[String]) -> String {
          in route table(s): [{endpoints}]",
         endpoints = endpoint_ids.join(", "),
     )
+}
+
+/// The firewall endpoints Amazon EC2 HOLDS for one firewall: the VPC endpoints to that
+/// firewall's own endpoint service `service_name` ([`endpoint_service_name`]).
+///
+/// Every firewall endpoint of a firewall is an endpoint to the one endpoint service that
+/// firewall is reached through, so the service name identifies that firewall's endpoints in
+/// EC2 without this service having to remember an id: EC2 answers which endpoints it holds for
+/// the service (`service-name`, one of the filters `DescribeVpcEndpoints` documents).
+///
+/// A READ of the peer, bounded like every other ask here: EC2 answering nothing names no
+/// endpoint, which takes nothing away — the same discipline the module docs state.
+pub async fn held_for_service(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    service_name: &str,
+) -> Vec<String> {
+    let Some(client) = ec2_client(ctx, region) else {
+        unheld("there is no Amazon EC2 in this process to ask");
+        return Vec::new();
+    };
+    let filter = ::aws_sdk_ec2::types::Filter::builder()
+        .name(ENDPOINT_SERVICE_FILTER)
+        .values(service_name)
+        .build();
+    let answer = super::peer_answers::answered(
+        "the firewall endpoints Amazon EC2 holds for a firewall",
+        client.describe_vpc_endpoints().filters(filter).send(),
+    )
+    .await;
+    let Some(answer) = answer else {
+        unheld("Amazon EC2 did not answer within the bound");
+        return Vec::new();
+    };
+    let endpoints = match answer {
+        Ok(output) => output.vpc_endpoints,
+        Err(error) => {
+            unheld(&::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string());
+            return Vec::new();
+        }
+    };
+    endpoints
+        .iter()
+        .flatten()
+        .filter_map(|endpoint| endpoint.vpc_endpoint_id().map(str::to_string))
+        .collect()
+}
+
+/// The `service-name` filter of `DescribeVpcEndpoints` ("the name of the service"), which is
+/// what names ONE firewall's endpoints in Amazon EC2.
+const ENDPOINT_SERVICE_FILTER: &str = "service-name";
+
+/// Trace firewall endpoints Amazon EC2 answered nothing about, which names none to delete (see
+/// the module docs). `why` is this service's own text or what the SDK reported.
+fn unheld(why: &str) {
+    ::tracing::warn!(
+        why = %why,
+        "the firewall endpoints Amazon EC2 holds for a firewall were not read"
+    );
+}
+
+/// Every firewall endpoint to delete as a firewall goes away: the ids this service RECORDED
+/// for its attachments, together with the ones Amazon EC2 itself still holds for that
+/// firewall's endpoint service ([`held_for_service`]).
+///
+/// The record is not the only source, because it can be missing one: an endpoint EC2 created
+/// whose answer never reached this service leaves its attachment carrying a minted id (see the
+/// module docs), and an endpoint nothing names is never deleted — it would keep holding the VPC
+/// the firewall filtered in, so that VPC could never be deleted. Asking EC2 what it holds
+/// closes that gap: what goes away with the firewall is what the OWNER of these endpoints says
+/// is there.
+pub async fn removable(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    service_name: &str,
+    recorded: Vec<String>,
+) -> Vec<String> {
+    let mut endpoint_ids = recorded;
+    for held in held_for_service(ctx, region, service_name).await {
+        // The list is bounded the way every other list of endpoint ids here is — one per
+        // Availability Zone a firewall can span ([`crate::state::MAX_AVAILABILITY_ZONES`]) —
+        // so an answer naming more endpoints than a firewall can have asks for no more work
+        // than one naming exactly that many.
+        if endpoint_ids.len() >= crate::state::MAX_AVAILABILITY_ZONES {
+            break;
+        }
+        if !endpoint_ids.contains(&held) {
+            endpoint_ids.push(held);
+        }
+    }
+    endpoint_ids
 }
 
 /// Ask Amazon EC2 to delete the firewall endpoints `endpoint_ids` names, as the attachment
