@@ -269,9 +269,11 @@ pub fn pending(
         members,
     );
     // A custom sender SENDS the message; it does not amend the outcome of the operation that
-    // issued it, so the event it is handed carries no response half to fill in.
+    // issued it, so the event it is handed carries no response half to fill in — named here
+    // by the one constant that names it where an answer is read out of it
+    // (`super::RESPONSE_HALF`).
     if let Value::Object(members) = &mut event {
-        members.remove("response");
+        members.remove(super::RESPONSE_HALF);
     }
     Some(Pending {
         dispatch: super::dispatch(pool, function_arn, sender.trigger(), event),

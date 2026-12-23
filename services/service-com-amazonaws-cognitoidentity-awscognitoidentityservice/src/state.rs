@@ -2518,18 +2518,20 @@ impl IdentityAccessRefusal {
 /// which forgets the oldest issuances to stay inside it.
 pub const MAX_OUTSTANDING_OPEN_ID_TOKENS: usize = 10_000;
 
-/// The issuer AWS DOCUMENTS for the OpenID Connect tokens this service mints.
+/// The issuer AWS DOCUMENTS for the OpenID Connect tokens this service mints, and the one
+/// every token minted here names in its `iss` claim.
 /// Amazon Cognito Identity's OIDC tokens are issued by
 /// `https://cognito-identity.amazonaws.com`, which is also the principal an IAM role's
 /// trust policy names to let an identity pool's users assume it
 /// (`AssumeRoleWithWebIdentity$RoleArn`: "The trust policies of these roles must accept
 /// the cognito-identity.amazonaws.com service principal").
 ///
-/// A host of this form resolves nowhere near this process, and a token's `iss` is the address
-/// its holder DEREFERENCES the issuer's documents at, so a minted token names the endpoint of
-/// this emulator the mint was served at instead ([`published_token_issuer`]); this value is
-/// the issuer such a caller is answered where it reached no endpoint of this emulator's own,
-/// and both spellings name this one issuer ([`is_published_token_issuer`]).
+/// It is the name every consumer matches such a token by — the `Logins` entry it is redeemed
+/// under, that trust policy's principal, and the `Provider` the Security Token Service reports
+/// — so it is what the mint stamps into the token. WHERE a holder dereferences this issuer's
+/// documents is the other half: this emulator serves them at the well-known paths under every
+/// address it answers on ([`issuer_addressed_at`]), and a value naming either spelling is read
+/// as this service's own ([`is_published_token_issuer`]).
 pub const OIDC_TOKEN_ISSUER: &str = "https://cognito-identity.amazonaws.com";
 
 /// The Cognito Identity service principal, which an issued token names among the
@@ -3918,9 +3920,9 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 /// names the issuing call presented).
 ///
 /// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
-/// carries and NOTHING ELSE: `issuer` as `iss` — the issuer this service publishes to the
-/// caller of the mint ([`published_token_issuer`]), which is where that caller dereferences
-/// the discovery document and the key set the token's signature is checked against — the
+/// carries and NOTHING ELSE: `issuer` as `iss` — the issuer AWS documents for this service
+/// ([`OIDC_TOKEN_ISSUER`]), under which this emulator serves the discovery document and the key
+/// set the token's signature is checked against — the
 /// identity pool as the audience, the identity as the subject, the `amr` authentication-methods
 /// reference ([`authentication_methods`]) and the validity window (`iat`, `exp`).
 ///
@@ -4898,7 +4900,8 @@ pub fn record_issued_web_identity<Eng: Send + Sync + 'static>(
             // service's own name rather than an address of this process
             // ([`OIDC_TOKEN_ISSUER`], the service principal a role's trust policy grants the
             // assume to). WHERE a verifier dereferences the issuer's documents is the other
-            // half, and it is the token's own `iss` ([`published_token_issuer`]).
+            // half, and it is served under both spellings of this issuer
+            // ([`issuer_addressed_at`]).
             issuer: OIDC_TOKEN_ISSUER.to_string(),
             audience: issued.identity_pool_id.clone(),
             subject: issued.identity_id.clone(),

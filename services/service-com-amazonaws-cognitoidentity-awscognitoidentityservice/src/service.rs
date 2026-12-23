@@ -262,9 +262,10 @@ pub fn emulated_service(
 /// path.
 ///
 /// The issuer this service publishes is a BARE issuer URL
-/// ([`crate::state::published_token_issuer`]) — this emulator's own endpoint, with no path of
-/// its own — so its documents are published at the well-known paths directly under that
-/// endpoint, which is where a verifier holding one of this service's tokens looks for them.
+/// ([`crate::state::OIDC_TOKEN_ISSUER`]) — an `https` origin with no path of
+/// its own — so its documents are published at the well-known paths directly under the
+/// address a request reached this emulator at, which is where a verifier holding one of this
+/// service's tokens looks for them.
 /// The paths themselves, and the reading of a request target that may arrive in either form,
 /// are the shared ones every OIDC issuer this emulator serves uses
 /// ([`::service_common::openid_discovery`]).
@@ -311,8 +312,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             || unsigned_target_names_shape(parts, self.entry.identity().shape_id())
             // The two documents this service's TOKEN ISSUER publishes are fetched by whatever
             // relying party holds a token it minted: anonymously, with no credential scope and
-            // no `X-Amz-Target` to name this service by, at the endpoint the token's own `iss`
-            // claim announces ([`crate::state::published_token_issuer`]). A GET of exactly
+            // no `X-Amz-Target` to name this service by, under the issuer the token's own `iss`
+            // claim announces ([`crate::state::OIDC_TOKEN_ISSUER`]) or under the address of
+            // this emulator the holder dialled. A GET of exactly
             // those paths is therefore claimed here, so each document resolves where a minted
             // token says it is instead of reaching no service at all.
             || (parts.method == http::Method::GET
