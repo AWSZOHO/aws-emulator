@@ -23,6 +23,7 @@
 //! `CreateEventSubscription`,
 //! `DescribeEventSubscriptions`, `AddSourceIdentifierToSubscription`,
 //! `CreateGlobalCluster`, `DescribeGlobalClusters`,
+//! `CreateDBClusterGroup`, `DescribeDBClusterGroups`,
 //! `CreateDBSecurityGroup` and `DescribeDBSecurityGroups` all
 //! project the same records.
 //!
@@ -71,6 +72,10 @@
 //! at most `MAX_REGIONS * DB_SECURITY_GROUP_QUOTA_PER_REGION` DB security groups — each
 //! carrying at most [`MAX_AUTHORIZATIONS_PER_DB_SECURITY_GROUP`] ingress rules and the
 //! same bounded tag list —
+//! at most `MAX_REGIONS * DB_CLUSTER_GROUP_QUOTA_PER_REGION` DB cluster groups — each
+//! carrying the same bounded tag list, at most [`MAX_SUBNETS_PER_DB_SUBNET_GROUP`] routing
+//! subnets and at most [`MAX_ROUTING_ENDPOINT_PARAMETERS`] routing parameters (see
+//! [`db_cluster_groups`]) —
 //! and at most one CA certificate override per region,
 //! and at most `MAX_REGIONS * MAX_EVENTS_PER_REGION` recorded lifecycle events —
 //! the log `DescribeEvents` reports, a ring per region (see [`events`]) —
@@ -88,7 +93,8 @@ use crate::ops::types::{
     ClusterPendingModifiedValues,
     CreateDBClusterEndpointOutput, CreateDBShardGroupOutput,
     DBCapacityReservation, DBCapacityReservationCommitmentInfo,
-    DBCluster, DBClusterAutomatedBackup, DBClusterMember, DBClusterOptionGroupStatus,
+    DBCluster, DBClusterAutomatedBackup, DBClusterGroup, DBClusterGroupMember, DBClusterMember,
+    DBClusterOptionGroupStatus,
     DBClusterParameterGroup, DBClusterRole, DBClusterSnapshot, DBClusterSnapshotAttribute,
     DBClusterSnapshotAttributesResult, DBInstance, DBInstanceAutomatedBackup,
     DBInstanceAutomatedBackupsReplication, DBInstanceRole,
@@ -103,6 +109,7 @@ use crate::ops::types::{
     OptionGroupMembership,
     OptionSetting, Outpost, Parameter,
     PendingCloudwatchLogsExports, PendingModifiedValues, RestoreWindow,
+    RoutingEndpointConfigurationInfo,
     ScalingConfigurationInfo,
     ServerlessV2ScalingConfigurationInfo, SourceNotFoundFault, Subnet, Tag,
     VpcSecurityGroupMembership,
@@ -159,6 +166,10 @@ pub mod domain_join;
 // account's default-bus view of the same records `DescribeEvents` reports.
 pub mod bus_events;
 pub mod blue_green;
+// The DB CLUSTER GROUP a set of Aurora DB clusters is backed up, restored and upgraded
+// together as: its record, the routing endpoint it may publish, and the sentences its faults
+// carry.
+pub mod db_cluster_groups;
 pub mod custom_engine_versions;
 pub mod db_proxies;
 pub mod engine_log;
@@ -232,6 +243,7 @@ mod tenant_database_modification;
 mod sns_topics;
 
 pub use associated_roles::*;
+pub use db_cluster_groups::*;
 pub use domain_join::*;
 pub use certificates::*;
 pub use cluster_endpoints::*;
@@ -795,6 +807,14 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// [`DB_SHARD_GROUP_QUOTA_PER_REGION`] per region and by [`MAX_REGIONS`] regions — and
     /// `DescribeDBShardGroups` reports what is here.
     pub db_shard_groups: BTreeMap<RegionalKey, DbShardGroupRecord>,
+    /// DB cluster groups by `(region, db_cluster_group_key)` — the identifier folded by
+    /// [`db_cluster_group_key`], because `DBClusterGroupIdentifier` "is stored as a lowercase
+    /// string". Ordered, so `DescribeDBClusterGroups` pages deterministically within a region.
+    ///
+    /// `CreateDBClusterGroup` inserts here — bounded by
+    /// [`DB_CLUSTER_GROUP_QUOTA_PER_REGION`] per region and by [`MAX_REGIONS`] regions — and
+    /// `DescribeDBClusterGroups` reports what is here.
+    pub db_cluster_groups: BTreeMap<RegionalKey, DbClusterGroupRecord>,
     /// DB capacity reservations by `(region, DBCapacityReservationIdentifier)` — the
     /// `dbcr-` identifier this service MINTED, so a caller cannot choose a key; the NAME it
     /// chose is resolved against the same region's range
@@ -1216,6 +1236,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         for key in gone.drain(..) {
             self.db_shard_groups.remove(&key);
         }
+        // The DB cluster groups of this region, which settle in their own walk
+        // ([`Self::settle_db_cluster_groups`]): a group's routing endpoint reaches its own
+        // status with the group, so the two are settled together.
+        self.settle_db_cluster_groups(region, now);
         // A DB capacity reservation settles against two clocks: the state the create owed
         // it, and the expiry its own `EndDate` makes due. Neither removes the record, so
         // this walk collects no keys.
@@ -2460,6 +2484,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         note_regional_keys(&mut known, &self.db_subnet_groups);
         note_regional_keys(&mut known, &self.db_security_groups);
         note_regional_keys(&mut known, &self.db_shard_groups);
+        note_regional_keys(&mut known, &self.db_cluster_groups);
         note_regional_keys(&mut known, &self.db_capacity_reservations);
         note_regional_keys(&mut known, &self.reserved_db_instances);
         note_regional_keys(&mut known, &self.blue_green_deployments);
