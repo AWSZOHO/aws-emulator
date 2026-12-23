@@ -318,6 +318,19 @@ pub fn managed_secret_arns(
     arns
 }
 
+/// The client a provider authenticates to its vendor's authorization server AS, as that
+/// vendor's own configuration records it: every vendor models one
+/// `clientAuthenticationConfiguration`, and that is where the provider's `clientId` is.
+///
+/// Read out of the stored configuration, so whatever names the provider's client — this
+/// service's own reads, or the data plane obtaining a token from it — names the one the
+/// create or the update stored.
+pub fn vendor_client_authentication(
+    vendor: &crate::ops::types::OAuthVendorConfigurationOutput,
+) -> Option<&crate::ops::types::ClientAuthenticationConfigurationOutput> {
+    vendor_secret_holders(vendor).0
+}
+
 /// Where one OAuth vendor's configuration keeps its client secrets: the client the
 /// provider authenticates as, and the on-behalf-of exchange, which a vendor has
 /// only when its own configuration models one.
