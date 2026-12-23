@@ -240,6 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             space,
             "memoryStrategies",
             input.memory_strategies.as_deref(),
+            memories::DECLARE_BEFORE_SEARCHING,
         )
         .map_err(refused)?;
 

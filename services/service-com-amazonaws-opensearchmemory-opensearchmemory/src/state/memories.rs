@@ -15,8 +15,8 @@ use std::time::SystemTime;
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
-    CreateMemoryDetail, Memory, MemorySearchSummary, MemoryStrategy, ResourceNotFoundException,
-    StrategySelector, SystemMetadata, ValidationException,
+    CreateMemoryDetail, Memory, MemoryListSummary, MemorySearchSummary, MemoryStrategy,
+    ResourceNotFoundException, StrategySelector, SystemMetadata, ValidationException,
 };
 
 use super::{epoch_millis_of, invalid_field, push_field, Space, SpaceStatus};
@@ -104,6 +104,21 @@ impl StoredMemory {
             created_at: Some(DateTime::from_millis(self.created_at_millis)),
             updated_at: Some(DateTime::from_millis(self.updated_at_millis)),
         }
+    }
+
+    /// Where this memory falls in the order a time-ordered listing of memories puts it in:
+    /// the instant the request asks to sort by, then the memory's place in its space's
+    /// creation order, which breaks the tie when two memories carry the same instant.
+    ///
+    /// The instant is `MemorySortField`'s own: `CREATED_AT` reads
+    /// `systemMetadata.createdAt` and `UPDATED_AT` reads `systemMetadata.updatedAt`.
+    pub fn list_sort_key(&self, by_updated_at: bool) -> (i64, u64) {
+        let at = if by_updated_at {
+            self.updated_at_millis
+        } else {
+            self.created_at_millis
+        };
+        (at, self.seq)
     }
 
     /// The `CreateMemoryDetail` `CreateMemory` answers: the stored record's identifiers.
@@ -234,6 +249,71 @@ impl Space {
             source_event_ids: None,
         }
     }
+
+    /// The `MemoryListSummary` a listing renders for this record: "its ID, type,
+    /// provenance, and tags. It doesn't include `content`."
+    ///
+    /// `strategyName` follows the same rule every memory projection does — present only
+    /// while this space still declares the strategy the memory was written to.
+    pub fn memory_list_summary(&self, memory: &StoredMemory) -> MemoryListSummary {
+        MemoryListSummary {
+            memory_id: memory.memory_id.clone(),
+            memory_type: memory.memory_type.clone(),
+            strategy_name: self
+                .declared_strategy(&memory.strategy_name)
+                .map(|_| memory.strategy_name.clone()),
+            system_metadata: memory.system_metadata(),
+            metadata: memory.metadata_map(),
+        }
+    }
+}
+
+/// The collection a `ListMemories` cursor is issued FOR: a token minted for one space, one
+/// set of selected strategies, one actor and session filter and one sort names a position
+/// in THAT listing and in no other.
+///
+/// The parts are length-delimited and then digested, so the token the position goes into
+/// stays well inside `PaginationToken`'s modelled `length {min: 1, max: 2048}` however many
+/// actors, sessions and strategies a request named.
+pub fn list_memories_scope(
+    space_id: &str,
+    selected: Option<&BTreeSet<String>>,
+    actor_ids: Option<&[String]>,
+    session_ids: Option<&[String]>,
+    sort_by: &str,
+    sort_order: &str,
+) -> String {
+    let mut scope = String::new();
+    push_field(&mut scope, "spaceId", space_id);
+    match selected {
+        None => push_field(&mut scope, "strategies", "*"),
+        Some(names) => {
+            for name in names {
+                push_field(&mut scope, "strategy", name);
+            }
+        }
+    }
+    push_filter(&mut scope, "actorId", actor_ids);
+    push_filter(&mut scope, "sessionId", session_ids);
+    push_field(&mut scope, "sortBy", sort_by);
+    push_field(&mut scope, "sortOrder", sort_order);
+    ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(scope.as_bytes()))
+}
+
+/// Append one id filter to a listing's scope.
+///
+/// The ids go in sorted and deduplicated, because the filter is a SET: "A memory ... matches
+/// when it belongs to any of them", so two requests that name the same ids in different
+/// orders are the same listing and one's cursor resumes the other.
+fn push_filter(out: &mut String, name: &str, ids: Option<&[String]>) {
+    match ids {
+        None => push_field(out, name, "*"),
+        Some(ids) => {
+            for id in ids.iter().collect::<BTreeSet<_>>() {
+                push_field(out, name, id);
+            }
+        }
+    }
 }
 
 /// The strategy names a `memoryStrategies` selector list narrows a search or a listing of
@@ -244,10 +324,15 @@ impl Space {
 /// specific strategy names of that type. A space can hold several strategies of the same
 /// type. A selector without `memoryStrategyNames` searches every strategy of its type ... A
 /// name that is not a declared strategy of that type fails with `ValidationException`."
+///
+/// `remediation` is the clause the refusal ends in, which is what the caller must do on the
+/// operation it reached this through ([`DECLARE_BEFORE_LISTING`],
+/// [`DECLARE_BEFORE_SEARCHING`]).
 pub fn selected_strategies(
     space: &Space,
     field: &str,
     selectors: Option<&[StrategySelector]>,
+    remediation: &str,
 ) -> Result<Option<BTreeSet<String>>, ValidationException> {
     let Some(selectors) = selectors else {
         return Ok(None);
@@ -261,11 +346,11 @@ pub fn selected_strategies(
                         .declared_strategy(name)
                         .is_none_or(|strategy| strategy.r#type != selector.memory_type)
                     {
-                        return Err(undeclared_strategy_of_type(
+                        return Err(undeclared_strategy(
                             field,
                             &space.space_id,
                             name,
-                            &selector.memory_type,
+                            remediation,
                         ));
                     }
                     selected.insert(name.clone());
@@ -401,36 +486,42 @@ pub fn check_strategy_name(field: &str, name: &str) -> Result<(), ValidationExce
     ))
 }
 
+/// What the undeclared-strategy refusal tells the caller to do when the name was submitted
+/// to WRITE a memory to the strategy.
+pub const DECLARE_BEFORE_WRITING: &str =
+    "declare the strategy before submitting a pre-formed memory to it";
+
+/// The same clause when the name was submitted to LIST the strategy's memories.
+pub const DECLARE_BEFORE_LISTING: &str = "declare the strategy before listing its memories";
+
+/// The same clause when the name was submitted to SEARCH the strategy's memories.
+pub const DECLARE_BEFORE_SEARCHING: &str = "declare the strategy before searching its memories";
+
 /// The refusal a strategy name the space does not declare earns.
 ///
-/// One wording wherever an operation names a strategy of a space, because the request is
-/// wrong in exactly one way: the space declares no strategy under that name. The
-/// `memoryStrategies` doc states the answer — "A name that is not a declared strategy of
-/// that type fails with `ValidationException`" — and `CreateMemory`'s `name` doc states
-/// the requirement, "The space must already declare the strategy".
-pub fn undeclared_strategy(field: &str, space_id: &str, name: &str) -> ValidationException {
-    invalid_field(
-        field,
-        format!("Space {space_id} doesn't declare a memory strategy named {name}."),
-        "fieldValidationFailed",
-    )
-}
-
-/// The refusal a strategy name a SELECTOR names earns when the space declares no strategy
-/// of that type under it — whether it declares none at all or declares one of another type.
+/// One sentence wherever an operation names a strategy of a space, because the request is
+/// wrong in exactly one way however it was reached — the space declares no strategy of that
+/// name, whether it declares none at all or declares one of another type. It names the
+/// member the name was read from, quotes the name, names the space, and then tells the
+/// caller what to do about it: `<field> '<name>' does not match any strategy declared on
+/// space <spaceId>; <remediation>`. Everything outside the quoted name, the space id and
+/// the remediation clause is fixed text.
 ///
-/// A selector always names the type together with the names, and the `memoryStrategies` doc
-/// states the answer for exactly that pair: "A name that is not a declared strategy of that
-/// type fails with `ValidationException`."
-pub fn undeclared_strategy_of_type(
+/// The `memoryStrategies` doc states the answer — "A name that is not a declared strategy
+/// of that type fails with `ValidationException`" — and `CreateMemory`'s `name` doc states
+/// the requirement, "The space must already declare the strategy".
+pub fn undeclared_strategy(
     field: &str,
     space_id: &str,
     name: &str,
-    memory_type: &str,
+    remediation: &str,
 ) -> ValidationException {
     invalid_field(
         field,
-        format!("Space {space_id} doesn't declare a {memory_type} memory strategy named {name}."),
+        format!(
+            "{field} '{name}' does not match any strategy declared on space \
+             {space_id}; {remediation}"
+        ),
         "fieldValidationFailed",
     )
 }

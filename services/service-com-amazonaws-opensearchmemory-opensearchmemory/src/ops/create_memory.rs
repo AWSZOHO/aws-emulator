@@ -307,7 +307,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|strategy| strategy.r#type.clone())
         else {
             return Err(CreateMemoryErrorModeled::ValidationException(
-                memories::undeclared_strategy("name", &space.space_id, &input.name),
+                memories::undeclared_strategy(
+                    "name",
+                    &space.space_id,
+                    &input.name,
+                    memories::DECLARE_BEFORE_WRITING,
+                ),
             )
             .into());
         };
