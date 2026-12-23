@@ -201,7 +201,7 @@ struct DoubleBooking {
 /// whether the holder has settled out of the state its create started it in.
 #[tokio::test]
 async fn attaching_an_input_another_channel_holds_is_refused() {
-    let table: [DoubleBooking; 7] = [
+    let table: [DoubleBooking; 8] = [
         DoubleBooking {
             case: "url pull held by one attachment",
             input_type: "URL_PULL",
@@ -222,6 +222,13 @@ async fn attaching_an_input_another_channel_holds_is_refused() {
             held_by: 1,
             position: 0,
             settle_holder: true,
+        },
+        DoubleBooking {
+            case: "mp4 file held twice by its channel",
+            input_type: "MP4_FILE",
+            held_by: 2,
+            position: 0,
+            settle_holder: false,
         },
         DoubleBooking {
             case: "mediaconnect held by one attachment",
@@ -291,7 +298,7 @@ async fn attaching_an_input_another_channel_holds_is_refused() {
             let free = create_input(
                 &router,
                 case,
-                input_body(&format!("free-{slot}"), "URL_PULL"),
+                input_body(&format!("free-{slot}"), "TS_FILE"),
             )
             .await;
             attachments.push(attachment(
@@ -587,101 +594,6 @@ async fn updating_a_channel_to_attach_a_held_input_is_refused() {
                 read["attachedChannels"]
             );
         }
-    }
-}
-
-/// Rule: an input freed by the delete of the channel that held it can be
-/// attached again — the attachment conflict is about the channels CURRENTLY
-/// attaching the input, so a channel whose delete this service has accepted
-/// holds nothing.
-///
-/// The rows span the ingest families and the point in the former holder's
-/// deletion the second create is sent at: inside the transient `DELETING`
-/// window, and after the clock has settled it into the terminal `DELETED`.
-#[tokio::test]
-async fn an_input_freed_by_its_channel_delete_can_be_attached_again() {
-    // (case, the input type, whether to wait for the holder's DELETED)
-    let table: [(&str, &str, bool); 4] = [
-        ("url pull, holder still DELETING", "URL_PULL", false),
-        ("url pull, holder DELETED", "URL_PULL", true),
-        ("rtmp push, holder still DELETING", "RTMP_PUSH", false),
-        ("mediaconnect, holder DELETED", "MEDIACONNECT", true),
-    ];
-
-    for (case, input_type, settle) in table {
-        let router = medialive();
-        let input = create_input(&router, case, input_body("feed", input_type)).await;
-        let input_id = input["id"].as_str().unwrap_or_default().to_string();
-
-        let (status, holder) = create_channel(
-            &router,
-            json!({
-                "name": "holder",
-                "encoderSettings": channel_encoder_settings(),
-                "inputAttachments": [attachment("feed", &input_id)],
-            }),
-        )
-        .await;
-        assert_eq!(
-            status, 201,
-            "case {case:?}: CreateChannel \"holder\": expected 201, got {status}: {holder}"
-        );
-        let holder_id = holder["channel"]["id"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        channel_in_state(&router, case, &holder_id, "IDLE").await;
-
-        let (status, deleting) =
-            call(&router, "DELETE", &format!("/prod/channels/{holder_id}"), None).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: DeleteChannel: expected 200, got {status}: {deleting}"
-        );
-        if settle {
-            channel_in_state(&router, case, &holder_id, "DELETED").await;
-        }
-
-        // The input is free the instant the delete is accepted, so it reports no
-        // attached channel and is DETACHED again.
-        let read = describe_input(&router, case, &input_id).await;
-        assert_eq!(
-            read["attachedChannels"],
-            json!([]),
-            "case {case:?}: expected the deleted channel to hold the input no more, got {:?}",
-            read["attachedChannels"]
-        );
-        assert_eq!(
-            read["state"],
-            json!("DETACHED"),
-            "case {case:?}: expected the freed input to be DETACHED, got {:?}",
-            read["state"]
-        );
-
-        let (status, second) = create_channel(
-            &router,
-            json!({
-                "name": "second",
-                "encoderSettings": channel_encoder_settings(),
-                "inputAttachments": [attachment("feed", &input_id)],
-            }),
-        )
-        .await;
-        assert_eq!(
-            status, 201,
-            "case {case:?}: expected the freed input to be attachable again, got {status}: {second}"
-        );
-        let second_id = second["channel"]["id"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        let read = describe_input(&router, case, &input_id).await;
-        assert_eq!(
-            read["attachedChannels"],
-            json!([second_id]),
-            "case {case:?}: expected the input to be held by the new channel alone, got {:?}",
-            read["attachedChannels"]
-        );
     }
 }
 

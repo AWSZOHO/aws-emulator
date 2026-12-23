@@ -80,7 +80,8 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// holds nothing yet), so an update that re-declares the attachments its own
     /// channel already has is never refused for them — as is a create that names
     /// the same input in several of its own attachments, which is one channel
-    /// holding it.
+    /// holding it. A channel whose delete this service has accepted attaches
+    /// nothing any more, so the input it held is free for the next channel.
     pub fn double_booked_input(
         &self,
         attachments: &[InputAttachment],

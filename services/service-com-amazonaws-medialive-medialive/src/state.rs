@@ -297,10 +297,9 @@ pub mod channel_defaults;
 pub use channel_defaults::{apply_channel_configuration_defaults, DEFAULT_LOG_LEVEL};
 
 /// The IN-USE slice: the one rule a write that would hand a resource to a second
-/// holder, or take one out from under its holder, is refused by — an input whose
-/// ingest this service dedicates to one channel is attached to at most one
-/// channel at a time, and an input security group is not deleted while inputs
-/// still use it — plus the messages those refusals carry.
+/// holder, or take one out from under its holder, is refused by — an input is
+/// attached to at most one channel at a time, and an input security group is not
+/// deleted while inputs still use it — plus the messages those refusals carry.
 pub mod in_use_conflicts;
 
 pub use in_use_conflicts::{input_already_attached_message, input_security_group_in_use_message};
