@@ -20,6 +20,14 @@
 //! id it was handed. Reporting on one named stream is `DescribeStream`'s job, and its
 //! message is the one that names the stream asked for.
 //!
+//! The `ShardIteratorType` decides which member names the start point, and the request
+//! has to carry that member and no other position: `SequenceNumber` is read only by
+//! `AT_SEQUENCE_NUMBER` and `AFTER_SEQUENCE_NUMBER`, and one sent with any other type is
+//! refused (`ValidationException`) instead of being dropped, which would place the reader
+//! at a position it never asked for. `AT_TIMESTAMP` reads `Timestamp`, so a request of
+//! that type without one names no position and is refused in the sentence that states
+//! the rule rather than a generic null-member complaint.
+//!
 //! An `AT_TIMESTAMP` start point may name only an instant that has already happened:
 //! "If the timestamp is in the future, the request returns a ValidationException"
 //! (`GetShardIteratorInput$Timestamp`). A timestamp older than the trim horizon is NOT
@@ -158,6 +166,41 @@ const SHARD_NOT_FOUND_MESSAGE: &str = "Requested resource not found: Shard does 
 const TIMESTAMP_IN_FUTURE_MESSAGE: &str = "One or more parameter values were invalid: \
      Timestamp parameter cannot be greater than the current timestamp";
 
+/// The iterator types that read their start point from `SequenceNumber`:
+/// "AT_SEQUENCE_NUMBER - Start reading exactly from the position denoted by a specific
+/// sequence number" and "AFTER_SEQUENCE_NUMBER - Start reading right after the position
+/// denoted by a specific sequence number" (`GetShardIteratorInput$ShardIteratorType`).
+/// Every other type names its position by itself or by `Timestamp`, so for those the
+/// member supplies nothing.
+const SEQUENCE_NUMBER_ITERATOR_TYPES: [&str; 2] = ["AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER"];
+
+/// The refusal a request that carries a `SequenceNumber` its iterator type does not read
+/// draws. The member names a position only for the two sequence-anchored types, so with
+/// any other it asks for a start point that type cannot honour — and dropping it would
+/// place the reader at the trim horizon or the tip of the shard while the caller believes
+/// it resumed from its checkpoint.
+///
+/// Wholly fixed text: the clause names the member and the mismatch, and interpolates
+/// neither the number sent nor the type it was sent with.
+const SEQUENCE_NUMBER_NOT_FOR_THIS_TYPE_MESSAGE: &str = "One or more parameter values were \
+     invalid: SequenceNumber should not be passed for this iterator type";
+
+/// The refusal an `AT_TIMESTAMP` request that carries no `Timestamp` draws: that type
+/// starts "from the position denoted by a specific timestamp, provided in the parameter
+/// Timestamp" (`GetShardIteratorInput$ShardIteratorType`), so without one the request
+/// names no position at all.
+///
+/// Wholly fixed text, naming the rule rather than the member's emptiness: the clause after
+/// the shared prefix is all a consumer has to tell this fault from any other parameter
+/// fault of this operation.
+const TIMESTAMP_REQUIRED_MESSAGE: &str = "One or more parameter values were invalid: \
+     Valid timestamp must be provided when the iterator type is AT_TIMESTAMP";
+
+/// The refusal a sequence-anchored request that carries no `SequenceNumber` draws: the
+/// type reads its start point from that member, so the request names no position.
+const SEQUENCE_NUMBER_REQUIRED_MESSAGE: &str =
+    "One or more parameter values were invalid: SequenceNumber cannot be null";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -248,6 +291,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the DynamoDB Streams store is unavailable".to_string()),
             })
         })?;
+        // Which member names the start point belongs to the ITERATOR TYPE, which
+        // documents the one it reads: a `SequenceNumber` sent with a type that reads
+        // none names a position this call cannot honour, so the request is refused
+        // rather than served from the position the type names by itself — a reader
+        // resuming from a checkpoint would otherwise be placed at the trim horizon or
+        // at the tip of the shard with nothing to attribute the replay or the gap to.
+        if input.sequence_number.is_some()
+            && !SEQUENCE_NUMBER_ITERATOR_TYPES.contains(&input.shard_iterator_type.as_str())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                SEQUENCE_NUMBER_NOT_FOR_THIS_TYPE_MESSAGE,
+            ));
+        }
         // The bound the service enforces on this request's parameters, which the
         // model does not express: an `AT_TIMESTAMP` start point may name a past or
         // present instant only, because no record can exist at one that has not
@@ -300,7 +356,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "LATEST" => shard.appended(),
                 kind @ ("AT_SEQUENCE_NUMBER" | "AFTER_SEQUENCE_NUMBER") => {
                     let Some(sequence_number) = input.sequence_number.as_deref() else {
-                        return Err(missing_member("SequenceNumber"));
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            SEQUENCE_NUMBER_REQUIRED_MESSAGE,
+                        ));
                     };
                     if !crate::state::is_sequence_number(sequence_number) {
                         return Err(crate::scaffolded::Scaffolded::validation(
@@ -339,7 +397,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "Start reading from the position denoted by a specific timestamp."
                 "AT_TIMESTAMP" => {
                     let Some(timestamp) = input.timestamp else {
-                        return Err(missing_member("Timestamp"));
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            TIMESTAMP_REQUIRED_MESSAGE,
+                        ));
                     };
                     let target_millis = timestamp_millis(&timestamp);
                     shard
@@ -397,16 +457,6 @@ fn timestamp_millis(timestamp: &::aws_smithy_types::DateTime) -> i64 {
         .secs()
         .saturating_mul(1000)
         .saturating_add(i64::from(timestamp.subsec_nanos() / 1_000_000))
-}
-
-/// The refusal a request that leaves out the member its `ShardIteratorType` needs
-/// draws: the type decides which member is required (`SequenceNumber` for the two
-/// sequence-number positions, `Timestamp` for `AT_TIMESTAMP`), and the member the
-/// request omitted is the only variable part of the wording.
-fn missing_member(member: &str) -> GetShardIteratorError {
-    crate::scaffolded::Scaffolded::validation(format!(
-        "One or more parameter values were invalid: {member} cannot be null"
-    ))
 }
 
 /// Where a well-formed sequence number lands in the addressed shard.

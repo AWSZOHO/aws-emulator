@@ -16,6 +16,12 @@
 //!   limit is 100."
 //! * `GetShardIteratorInput$Timestamp` — "If the timestamp is in the future, the
 //!   request returns a ValidationException."
+//! * `GetShardIteratorInput$SequenceNumber` — read only by the two iterator types that
+//!   name a sequence-number position, so one sent with any other type is refused.
+//! * `GetShardIteratorInput$Timestamp` again — `AT_TIMESTAMP` starts "from the position
+//!   denoted by a specific timestamp, provided in the parameter Timestamp"
+//!   (`$ShardIteratorType`), so a request of that type without one is refused in the
+//!   sentence stating that rule.
 //!
 //! Each `Limit` row set spans the class rather than one value: the smallest the
 //! declared range allows, a value inside the bound, the published bound itself, one
@@ -671,6 +677,291 @@ async fn a_future_timestamp_is_refused_only_where_the_iterator_type_reads_it() {
         page["Records"].as_array().map(Vec::len),
         Some(3),
         "an iterator at the trim horizon must deliver every retained record, got {page}"
+    );
+}
+
+/// The whole refusal a `SequenceNumber` sent with an iterator type that reads none
+/// draws.
+const SEQUENCE_NUMBER_NOT_FOR_THIS_TYPE: &str = "One or more parameter values were invalid: \
+     SequenceNumber should not be passed for this iterator type";
+
+/// The whole refusal an `AT_TIMESTAMP` request carrying no `Timestamp` draws.
+const TIMESTAMP_REQUIRED_REFUSAL: &str = "One or more parameter values were invalid: \
+     Valid timestamp must be provided when the iterator type is AT_TIMESTAMP";
+
+/// The modelled `@length` ceiling on `GetShardIteratorInput$SequenceNumber`, from
+/// `smithy_query(query="operation", operation="GetShardIterator")`: 21..40.
+const SEQUENCE_NUMBER_CEILING: usize = 40;
+
+/// The iterator types that read NO `SequenceNumber`, from the modelled
+/// `ShardIteratorType` value set: each names its start point by itself (`TRIM_HORIZON`,
+/// `LATEST`) or by `Timestamp` (`AT_TIMESTAMP`).
+const TYPES_READING_NO_SEQUENCE_NUMBER: [&str; 3] = ["TRIM_HORIZON", "LATEST", "AT_TIMESTAMP"];
+
+/// The iterator types that DO read it: "AT_SEQUENCE_NUMBER - Start reading exactly from
+/// the position denoted by a specific sequence number", and `AFTER_SEQUENCE_NUMBER` right
+/// after that position (`GetShardIteratorInput$ShardIteratorType`).
+const TYPES_READING_A_SEQUENCE_NUMBER: [&str; 2] = ["AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER"];
+
+/// The iterator `GetShardIterator` mints for `body`, which the row requires to be served.
+async fn minted_iterator(
+    router: &MultiServiceRouter,
+    case: &str,
+    body: serde_json::Value,
+) -> String {
+    let (status, answered) = call(router, "GetShardIterator", body).await;
+    assert_eq!(
+        status, 200,
+        "case {case}: the request must be served, got {status} and {answered}"
+    );
+    answered["ShardIterator"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: no ShardIterator in {answered}"))
+        .to_string()
+}
+
+/// The `SequenceNumber` of every record `iterator` delivers, oldest first.
+async fn delivered_from(router: &MultiServiceRouter, case: &str, iterator: &str) -> Vec<String> {
+    let (status, page) = call(
+        router,
+        "GetRecords",
+        serde_json::json!({ "ShardIterator": iterator }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: GetRecords answered {status}: {page}"
+    );
+    page["Records"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case}: no Records in {page}"))
+        .iter()
+        .map(|record| {
+            record["dynamodb"]["SequenceNumber"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The `StartingSequenceNumber` the stream's first shard advertises.
+async fn starting_sequence_number(router: &MultiServiceRouter, stream_arn: &str) -> String {
+    let (status, body) = call(
+        router,
+        "DescribeStream",
+        serde_json::json!({ "StreamArn": stream_arn }),
+    )
+    .await;
+    assert_eq!(status, 200, "DescribeStream answered {status}: {body}");
+    body["StreamDescription"]["Shards"][0]["SequenceNumberRange"]["StartingSequenceNumber"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no StartingSequenceNumber in {body}"))
+        .to_string()
+}
+
+/// A `SequenceNumber` names a start point only for the iterator types that READ one, so a
+/// request carrying it with any other type is refused rather than served from the position
+/// that type names by itself.
+///
+/// The rows span what the rule generalises over: which type the number was sent with
+/// (every modelled one that reads none), and which number it was (the oldest record's, the
+/// newest record's, the shard's own advertised start, and a well-formed value nothing ever
+/// minted, at the modelled ceiling) — so the refusal cannot be a judgement on the value.
+/// Against the neighbouring classes the rule must not swallow: the same numbers with the
+/// two types that DO read one are served and position where they name, and the same
+/// positional requests WITHOUT a number are served.
+#[tokio::test]
+async fn get_shard_iterator_refuses_a_sequence_number_the_iterator_type_does_not_read() {
+    let (engine, router) = build();
+    let base = seconds_ago(3_600);
+    let stream_arn = register(&engine, "ledger", base);
+    let appended: Vec<String> = (0..3_u64)
+        .map(|index| {
+            append(
+                &engine,
+                &stream_arn,
+                &format!("item-{index}"),
+                base + Duration::from_secs(index * 60),
+            )
+        })
+        .collect();
+    let shard_id = all_shard_ids(&router, &stream_arn)
+        .await
+        .first()
+        .cloned()
+        .expect("the stream serves a shard");
+    let advertised = starting_sequence_number(&router, &stream_arn).await;
+    // A past instant, so an AT_TIMESTAMP row is never refused for the clock.
+    let past = i64::try_from(epoch_secs(base)).unwrap_or(i64::MAX) - 10;
+
+    let numbers: [(&str, String); 4] = [
+        ("the oldest record's number", appended[0].clone()),
+        ("the newest record's number", appended[2].clone()),
+        ("the shard's advertised start", advertised),
+        (
+            "a well-formed number nothing minted, at the modelled ceiling",
+            "9".repeat(SEQUENCE_NUMBER_CEILING),
+        ),
+    ];
+
+    for iterator_type in TYPES_READING_NO_SEQUENCE_NUMBER {
+        for (how, number) in &numbers {
+            let case = format!("{iterator_type} with {how}");
+            let mut body = serde_json::json!({
+                "StreamArn": stream_arn,
+                "ShardId": shard_id,
+                "ShardIteratorType": iterator_type,
+                "SequenceNumber": number,
+            });
+            if iterator_type == "AT_TIMESTAMP" {
+                body["Timestamp"] = serde_json::json!(past);
+            }
+            let (status, answered) = call(&router, "GetShardIterator", body).await;
+            assert_refused(&case, status, &answered, SEQUENCE_NUMBER_NOT_FOR_THIS_TYPE);
+            assert!(
+                !message(&answered).contains(number.as_str()),
+                "case {case}: the clause must echo no submitted value, got {:?}",
+                message(&answered)
+            );
+        }
+    }
+
+    // The first neighbouring class: a type that READS a sequence number still takes one,
+    // and the iterator it mints positions where the number names.
+    for iterator_type in TYPES_READING_A_SEQUENCE_NUMBER {
+        for (index, number) in appended.iter().enumerate() {
+            let case = format!("{iterator_type} at record {index}");
+            let iterator = minted_iterator(
+                &router,
+                &case,
+                serde_json::json!({
+                    "StreamArn": stream_arn,
+                    "ShardId": shard_id,
+                    "ShardIteratorType": iterator_type,
+                    "SequenceNumber": number,
+                }),
+            )
+            .await;
+            let from = if iterator_type == "AT_SEQUENCE_NUMBER" {
+                index
+            } else {
+                index + 1
+            };
+            let read = delivered_from(&router, &case, &iterator).await;
+            assert_eq!(
+                read,
+                appended[from..].to_vec(),
+                "case {case}: expected the records from {from} on, got {read:?}"
+            );
+        }
+    }
+
+    // The second: the same positional requests WITHOUT a sequence number are served, so
+    // the refusal above is about the member and not about the type.
+    for iterator_type in TYPES_READING_NO_SEQUENCE_NUMBER {
+        let case = format!("{iterator_type} with no SequenceNumber");
+        let mut body = serde_json::json!({
+            "StreamArn": stream_arn,
+            "ShardId": shard_id,
+            "ShardIteratorType": iterator_type,
+        });
+        if iterator_type == "AT_TIMESTAMP" {
+            body["Timestamp"] = serde_json::json!(past);
+        }
+        let iterator = minted_iterator(&router, &case, body).await;
+        let read = delivered_from(&router, &case, &iterator).await;
+        let expected: Vec<String> = if iterator_type == "LATEST" {
+            Vec::new()
+        } else {
+            appended.clone()
+        };
+        assert_eq!(
+            read, expected,
+            "case {case}: expected {expected:?}, got {read:?}"
+        );
+    }
+}
+
+/// An `AT_TIMESTAMP` request that carries no `Timestamp` names no position, and the
+/// refusal states THAT RULE — the clause after the shared parameter-fault prefix is all a
+/// consumer has to tell this fault from any other, so it says a valid timestamp must be
+/// provided for this iterator type rather than that a member was null.
+///
+/// The rows span what the rule generalises over: which shard of which stream the request
+/// addresses — a closed shard holding records, the open child holding none, and another
+/// stream's shard — since the sentence interpolates nothing from the request or the store.
+/// Against the neighbouring class: the identical request carrying a past `Timestamp` is
+/// served and its iterator reads the shard.
+#[tokio::test]
+async fn at_timestamp_without_a_timestamp_states_the_rule_it_broke() {
+    let (engine, router) = build();
+    let base = seconds_ago(3_600);
+    let stream_arn = register(&engine, "ledger", base);
+    let appended: Vec<String> = (0..3_u64)
+        .map(|index| {
+            append(
+                &engine,
+                &stream_arn,
+                &format!("item-{index}"),
+                base + Duration::from_secs(index * 60),
+            )
+        })
+        .collect();
+    // Close the shard holding those records and open a child, so one row addresses a
+    // closed shard with records and another an open shard with none.
+    roll_shard(&engine, &stream_arn, base + Duration::from_secs(300));
+    let shards = all_shard_ids(&router, &stream_arn).await;
+    assert_eq!(
+        shards.len(),
+        2,
+        "the fixture must serve the closed parent and its open child, got {shards:?}"
+    );
+    let other_arn = register(&engine, "registry", base);
+    let other_shard = all_shard_ids(&router, &other_arn)
+        .await
+        .first()
+        .cloned()
+        .expect("the second stream serves a shard");
+
+    let rows: [(&str, &str, &str); 3] = [
+        ("the closed shard holding records", &stream_arn, &shards[0]),
+        ("the open shard holding none", &stream_arn, &shards[1]),
+        ("another stream's shard", &other_arn, &other_shard),
+    ];
+
+    for (case, arn, shard) in rows {
+        let (status, answered) = call(
+            &router,
+            "GetShardIterator",
+            serde_json::json!({
+                "StreamArn": arn,
+                "ShardId": shard,
+                "ShardIteratorType": "AT_TIMESTAMP",
+            }),
+        )
+        .await;
+        assert_refused(case, status, &answered, TIMESTAMP_REQUIRED_REFUSAL);
+    }
+
+    // The neighbouring class: the identical request with a past Timestamp is served and
+    // the iterator it mints reads the shard it addressed.
+    let case = "the closed shard with a past Timestamp";
+    let iterator = minted_iterator(
+        &router,
+        case,
+        serde_json::json!({
+            "StreamArn": stream_arn,
+            "ShardId": shards[0],
+            "ShardIteratorType": "AT_TIMESTAMP",
+            "Timestamp": i64::try_from(epoch_secs(base)).unwrap_or(i64::MAX) - 10,
+        }),
+    )
+    .await;
+    let read = delivered_from(&router, case, &iterator).await;
+    assert_eq!(
+        read, appended,
+        "case {case}: the iterator must read the shard's records, got {read:?}"
     );
 }
 
