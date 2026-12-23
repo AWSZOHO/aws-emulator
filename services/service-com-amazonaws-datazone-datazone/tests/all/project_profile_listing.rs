@@ -21,13 +21,22 @@
 //!    another case.
 //! 4. A domain this emulator serves none of, a domain a delete has taken, and a
 //!    `nextToken` this service never issued are each refused as the operation models it.
+//! 5. Every summary the listing reports attributes its profile to NO user: the required
+//!    `createdBy` member is serialized carrying the value the service reports for it, which
+//!    is no principal at all — never the caller behind the request, whichever caller lists
+//!    the profiles and under whichever page, order or filter the summary is reported.
+//! 6. The listing reports the profiles the domain STILL HOLDS: each delete drops exactly
+//!    the profile it addressed from every page, order and filter, and once the last of them
+//!    is deleted the answer is an EMPTY `items` list rather than a listing that keeps
+//!    serving profiles a delete has taken.
 
-use crate::harness::{park_domain_unavailable, Emulator};
+use crate::harness::{park_domain_unavailable, Emulator, DEFAULT_ACCESS_KEY_ID};
 use serde_json::{json, Value};
 // The service's own constants, so a drift between them and the values on the wire fails
 // here.
 use service_com_amazonaws_datazone_datazone::state::{
-    PROJECT_PROFILE_CREATED_BY, PROJECT_PROFILE_STATUS_DISABLED, PROJECT_PROFILE_STATUS_ENABLED,
+    caller_user_id, PROJECT_PROFILE_CREATED_BY, PROJECT_PROFILE_STATUS_DISABLED,
+    PROJECT_PROFILE_STATUS_ENABLED,
 };
 
 /// One project profile to create: its `name` is what the `name` filter and the `NAME`
@@ -232,6 +241,121 @@ async fn list_all(dz: &Emulator, domain: &str, query: &str) -> crate::harness::A
         answer.body
     );
     answer
+}
+
+/// One listing query, as the query parameters alone, with which total order it reports a
+/// set of profiles in.
+///
+/// The rows below span the two sort members the operation declares (`sortBy` is NAME only,
+/// `sortOrder` is ASCENDING | DESCENDING — SOURCE: `smithy_query(query="shape",
+/// shape="SortFieldProject,SortOrder")`), plus the request that names neither, which is
+/// answered in the profiles' own id order.
+struct ListingQuery {
+    params: &'static str,
+    by_name: bool,
+    descending: bool,
+}
+
+fn listing_queries() -> Vec<ListingQuery> {
+    [
+        ("", false, false),
+        ("sortOrder=ASCENDING", false, false),
+        ("sortOrder=DESCENDING", false, true),
+        ("sortBy=NAME", true, false),
+        ("sortBy=NAME&sortOrder=ASCENDING", true, false),
+        ("sortBy=NAME&sortOrder=DESCENDING", true, true),
+    ]
+    .into_iter()
+    .map(|(params, by_name, descending)| ListingQuery {
+        params,
+        by_name,
+        descending,
+    })
+    .collect()
+}
+
+impl ListingQuery {
+    /// `profiles` in the order this query must report them.
+    fn expected(&self, profiles: &[StoredProfile]) -> Vec<StoredProfile> {
+        let mut ordered = if self.by_name {
+            in_name_order(profiles.to_vec())
+        } else {
+            in_id_order(profiles.to_vec())
+        };
+        if self.descending {
+            ordered.reverse();
+        }
+        ordered
+    }
+
+    /// This query as the whole query string of a listing URI.
+    fn only(&self) -> String {
+        if self.params.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", self.params)
+        }
+    }
+
+    /// This query appended to a URI that already carries `maxResults`.
+    fn appended(&self) -> String {
+        if self.params.is_empty() {
+            String::new()
+        } else {
+            format!("&{}", self.params)
+        }
+    }
+}
+
+/// Every summary one listing query reports to the caller behind `access_key_id`, across
+/// every page of it.
+///
+/// `expected_len` bounds the walk, so a listing that never stops owing a token fails here
+/// rather than looping.
+async fn summaries_as(
+    dz: &Emulator,
+    access_key_id: &str,
+    domain: &str,
+    query: &ListingQuery,
+    page_size: usize,
+    expected_len: usize,
+) -> Vec<Value> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut uri = format!(
+            "/v2/domains/{domain}/project-profiles?maxResults={page_size}{}",
+            query.appended()
+        );
+        if let Some(ref next) = token {
+            uri.push_str(&format!("&nextToken={}", encode(next)));
+        }
+        let answer = dz.call_as(access_key_id, "GET", &uri, None).await;
+        assert_eq!(
+            answer.status, 200,
+            "caller {access_key_id:?}, case {:?}/{page_size}: expected 200, got {} {:?}",
+            query.params, answer.status, answer.body
+        );
+        items.extend(
+            answer
+                .body
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        assert!(
+            items.len() <= expected_len,
+            "caller {access_key_id:?}, case {:?}/{page_size}: the walk must report at most \
+             {expected_len} summaries, got {items:?}",
+            query.params
+        );
+        match answer.body.get("nextToken").and_then(Value::as_str) {
+            Some(next) => token = Some(next.to_string()),
+            None => break,
+        }
+    }
+    items
 }
 
 #[tokio::test]
@@ -546,5 +670,196 @@ async fn an_unserved_domain_or_a_token_this_service_never_issued_is_refused() {
         "a domain a delete has taken must refuse the listing, got {} {:?}",
         gone.status,
         gone.body
+    );
+}
+
+#[tokio::test]
+async fn every_listed_summary_attributes_its_profile_to_no_user() {
+    let dz = Emulator::new();
+    let domain = dz.available_v2_domain("profile-attribution-domain").await;
+    let stored = create_profiles(&dz, &domain).await;
+
+    // The callers the rule generalises over: the key id these suites present by default
+    // and two other well-formed key ids, so the value a summary carries under `createdBy`
+    // is shown not to be derived from the principal behind the request. Every caller this
+    // emulator authenticates is the one DataZone user it publishes, whose id is what a
+    // handler that projected a caller identity would report.
+    let principal = caller_user_id();
+    for access_key_id in [DEFAULT_ACCESS_KEY_ID, "AKIASECONDTESTKEY", "AKIATHIRDTESTKEY"] {
+        // ... under every order the listing answers, and both the smallest page the
+        // modelled range admits and a page that holds every profile, so the projection is
+        // asserted on every page rather than only on the first summary of the first page.
+        for query in listing_queries() {
+            for page_size in [1_usize, 50] {
+                let items =
+                    summaries_as(&dz, access_key_id, &domain, &query, page_size, stored.len())
+                        .await;
+                assert_eq!(
+                    items.len(),
+                    stored.len(),
+                    "caller {access_key_id:?}, case {:?}/{page_size}: expected every stored \
+                     profile to be reported, got {items:?}",
+                    query.params
+                );
+                for item in &items {
+                    let id = item.get("id").and_then(Value::as_str).unwrap_or("<absent>");
+                    // `createdBy` is a REQUIRED member of `ProjectProfileSummary` (SOURCE:
+                    // smithy_query(query="shape", shape="ProjectProfileSummary")), so it is
+                    // serialized — carrying the value the service reports for it, which
+                    // names no user.
+                    assert_eq!(
+                        item.get("createdBy"),
+                        Some(&json!(PROJECT_PROFILE_CREATED_BY)),
+                        "caller {access_key_id:?}, case {:?}/{page_size}, profile {id:?}: the \
+                         summary must serialize createdBy as the service reports it, got {:?}",
+                        query.params,
+                        item.get("createdBy")
+                    );
+                    let created_by = item
+                        .get("createdBy")
+                        .and_then(Value::as_str)
+                        .unwrap_or("<absent>");
+                    assert_ne!(
+                        created_by,
+                        principal.as_str(),
+                        "caller {access_key_id:?}, case {:?}/{page_size}, profile {id:?}: no \
+                         caller principal may be projected into createdBy, got {created_by:?}",
+                        query.params
+                    );
+                    assert_ne!(
+                        created_by, access_key_id,
+                        "caller {access_key_id:?}, case {:?}/{page_size}, profile {id:?}: the \
+                         credential behind the request may not appear in createdBy, got \
+                         {created_by:?}",
+                        query.params
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn deleting_the_profiles_drains_the_listing_to_an_empty_items_list() {
+    let dz = Emulator::new();
+    let domain = dz.available_v2_domain("profile-drain-domain").await;
+    let elsewhere = dz.available_v2_domain("profile-drain-elsewhere").await;
+    let stored = create_profiles(&dz, &domain).await;
+    // The same names in another domain, which nothing here deletes: a delete is scoped to
+    // the domain that holds the profile.
+    let untouched = create_profiles(&dz, &elsewhere).await;
+
+    // Deleted in NAME order, which is neither the order they were created in nor the id
+    // order the listing reports them in by default, so no case can pass by dropping
+    // profiles from one end of the reported sequence.
+    let mut remaining = stored.clone();
+    for doomed in in_name_order(stored.clone()) {
+        let deleted = dz
+            .call(
+                "DELETE",
+                &format!("/v2/domains/{domain}/project-profiles/{}", doomed.id),
+                None,
+            )
+            .await;
+        assert_eq!(
+            deleted.status, 204,
+            "deleting profile {:?}: expected 204, got {} {:?}",
+            doomed.name, deleted.status, deleted.body
+        );
+        remaining.retain(|profile| profile.id != doomed.id);
+
+        for query in listing_queries() {
+            let expected = query.expected(&remaining);
+            // The whole listing in one call, ...
+            let listed = reported(&list_all(&dz, &domain, &query.only()).await);
+            assert_eq!(
+                listed, expected,
+                "case {:?} after deleting {:?}: the listing must report exactly the profiles \
+                 the domain still holds",
+                query.params, doomed.name
+            );
+            // ... and the same sequence walked one profile per page, so a deleted profile
+            // cannot survive in a later page either.
+            let walked = page_walk(&dz, &domain, &query.appended(), 1, expected.len()).await;
+            assert_eq!(
+                walked, expected,
+                "case {:?} after deleting {:?}, one profile per page: the walk must visit \
+                 exactly the profiles the domain still holds",
+                query.params, doomed.name
+            );
+        }
+        // The name the deleted profile held selects nothing: the filter reads the same
+        // store the listing does.
+        assert_eq!(
+            reported(&list_all(&dz, &domain, &format!("?name={}", encode(&doomed.name))).await),
+            Vec::new(),
+            "case name={:?}: a deleted profile must not be selectable by its name",
+            doomed.name
+        );
+        // And the profile itself is gone, under the miss the read models.
+        let read = dz
+            .call(
+                "GET",
+                &format!("/v2/domains/{domain}/project-profiles/{}", doomed.id),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (read.status, read.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "profile {:?}: expected the deleted profile to be gone, got {} {:?}",
+            doomed.name,
+            read.status,
+            read.body
+        );
+    }
+
+    // Every profile the domain held is deleted, so the listing answers an EMPTY `items`
+    // list — the member is serialized, carrying nothing — and owes no pagination token,
+    // under every order and both page sizes.
+    for query in listing_queries() {
+        let emptied = list_all(&dz, &domain, &query.only()).await;
+        assert_eq!(
+            emptied.body.get("items"),
+            Some(&json!([])),
+            "case {:?}: a domain whose project profiles were all deleted must report an \
+             empty listing, got {:?}",
+            query.params,
+            emptied.body
+        );
+        for page_size in [1_usize, 50] {
+            let paged = dz
+                .call(
+                    "GET",
+                    &format!(
+                        "/v2/domains/{domain}/project-profiles?maxResults={page_size}{}",
+                        query.appended()
+                    ),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                (paged.status, paged.body.get("items")),
+                (200, Some(&json!([]))),
+                "case {:?}/{page_size}: expected 200 with an empty items list, got {} {:?}",
+                query.params,
+                paged.status,
+                paged.body
+            );
+            assert!(
+                paged.body.get("nextToken").is_none(),
+                "case {:?}/{page_size}: an empty listing owes no pagination token, got {:?}",
+                query.params,
+                paged.body
+            );
+        }
+    }
+
+    // Nothing of the other domain went with them.
+    assert_eq!(
+        reported(&list_all(&dz, &elsewhere, "").await),
+        in_id_order(untouched),
+        "a delete is scoped to the domain that holds the profile, so another domain's \
+         profiles must still be reported"
     );
 }
