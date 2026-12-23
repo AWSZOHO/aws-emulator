@@ -124,6 +124,11 @@ pub mod template_rendering;
 /// the token the template listing pages it with.
 pub mod templates;
 mod constraint_refusals;
+/// The rules a CloudWatch event destination's dimension configurations are held to — how
+/// many dimensions one destination may declare, and the character set and the ceiling each
+/// dimension's name and default value are held to — and the wording a destination outside
+/// them is refused with.
+mod cloud_watch_dimensions;
 /// The contact attributes SCHEMA of a contact list: what it declares its contacts' attribute
 /// data may carry, when an attribute's indexing falls due, and what the schema makes of the
 /// document a contact write supplies.
@@ -145,6 +150,7 @@ mod email_identities;
 /// says, the change Amazon SES proposes for it, the history it carries and the account
 /// health derived from the whole set.
 mod recommendations;
+pub use cloud_watch_dimensions::*;
 pub use constraint_refusals::*;
 pub use contact_attributes::*;
 pub use contact_attribute_filter::*;
@@ -1423,12 +1429,11 @@ pub const MAX_CONFIGURATION_SET_NAME_LEN: usize = 64;
 
 /// Event destinations one configuration set may hold.
 ///
-/// A CHOSEN bound, not an AWS one: a destination is created by a request, so a
-/// long-lived emulator must not grow without limit while serving them. It is far
-/// above what a client publishing a set's events to its destinations needs, and
+/// Amazon SES allows a configuration set ten of them, and
 /// `CreateConfigurationSetEventDestination` refuses past it with the
-/// `LimitExceededException` its model binds.
-pub const MAX_EVENT_DESTINATIONS_PER_SET: usize = 1_000;
+/// `LimitExceededException` its model binds ("There are too many instances of the
+/// specified resource type") rather than growing the set without end.
+pub const MAX_EVENT_DESTINATIONS_PER_SET: usize = 10;
 
 /// Dedicated IP pools the account may hold: SES's documented quota is 50 dedicated IP
 /// pools per account per Region, and `CreateDedicatedIpPool` refuses past it with the

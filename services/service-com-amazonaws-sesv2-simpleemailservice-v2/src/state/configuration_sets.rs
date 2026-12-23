@@ -1001,8 +1001,10 @@ pub fn configuration_set_vdm_options(
 }
 
 /// `definition` once every enum-valued member in it carries one of the model's own
-/// values for that member, and every destination object it carries names a resource this
-/// service can publish to at all, and the message naming the offending member otherwise.
+/// values for that member, every destination object it carries names a resource this
+/// service can publish to at all, and the dimensions a CloudWatch destination declares are
+/// ones it could publish under ([`super::checked_cloud_watch_dimensions`]), and the message
+/// naming the offending member otherwise.
 ///
 /// One check for every operation that takes an `EventDestinationDefinition`, so the
 /// create of a destination and an update of the same destination cannot accept
@@ -1039,22 +1041,30 @@ pub fn checked_event_destination_definition(
         None => None,
     };
     let cloud_watch_destination = match definition.cloud_watch_destination {
-        Some(destination) => Some(crate::ops::types::CloudWatchDestination {
-            dimension_configurations: destination
-                .dimension_configurations
-                .into_iter()
-                .map(|dimension| {
-                    Ok(crate::ops::types::CloudWatchDimensionConfiguration {
-                        dimension_value_source: modelled_enum_value(
-                            "CloudWatchDestination.DimensionConfigurations.DimensionValueSource",
-                            dimension.dimension_value_source,
-                            crate::ops::types::DIMENSION_VALUE_SOURCE_VALUES,
-                        )?,
-                        ..dimension
+        Some(destination) => {
+            // A CloudWatch destination publishes its events under exactly the dimensions
+            // it DECLARES, so a declaration outside the rules those dimensions are held
+            // to — how many there may be, and what each one's name and default value may
+            // hold ([`super::cloud_watch_dimensions`]) — is one no event could ever be
+            // published under, and the request is refused before anything is stored.
+            super::checked_cloud_watch_dimensions(&destination.dimension_configurations)?;
+            Some(crate::ops::types::CloudWatchDestination {
+                dimension_configurations: destination
+                    .dimension_configurations
+                    .into_iter()
+                    .map(|dimension| {
+                        Ok(crate::ops::types::CloudWatchDimensionConfiguration {
+                            dimension_value_source: modelled_enum_value(
+                                "CloudWatchDestination.DimensionConfigurations.DimensionValueSource",
+                                dimension.dimension_value_source,
+                                crate::ops::types::DIMENSION_VALUE_SOURCE_VALUES,
+                            )?,
+                            ..dimension
+                        })
                     })
-                })
-                .collect::<Result<Vec<_>, String>>()?,
-        }),
+                    .collect::<Result<Vec<_>, String>>()?,
+            })
+        }
         None => None,
     };
     Ok(crate::ops::types::EventDestinationDefinition {

@@ -246,7 +246,7 @@ fn store_refusal(
         return Some(already_exists(set_name, destination_name));
     }
     if set.event_destinations.len() >= crate::state::MAX_EVENT_DESTINATIONS_PER_SET {
-        return Some(limit_exceeded(set_name));
+        return Some(limit_exceeded());
     }
     None
 }
@@ -287,14 +287,13 @@ fn already_exists(
 
 /// Refuse the request with the modelled error for a set already holding as many
 /// destinations as it may.
-fn limit_exceeded(set_name: &str) -> CreateConfigurationSetEventDestinationError {
+///
+/// The sentence AWS answers for it is entirely fixed text: it names neither the set the
+/// request addressed nor the ceiling it met.
+fn limit_exceeded() -> CreateConfigurationSetEventDestinationError {
     CreateConfigurationSetEventDestinationErrorModeled::LimitExceededException(
         LimitExceededException {
-            message: Some(format!(
-                "Configuration set {set_name} already holds the maximum of {} event \
-                 destinations.",
-                crate::state::MAX_EVENT_DESTINATIONS_PER_SET
-            )),
+            message: Some("Configuration set event destination limit exceeded.".to_string()),
         },
     )
     .into()

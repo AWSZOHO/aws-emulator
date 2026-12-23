@@ -163,11 +163,13 @@ async fn a_create_is_refused_only_past_the_sets_ceiling() {
         refused.error_code(),
         refused.message()
     );
+    // The sentence AWS answers for a set already holding as many destinations as it may
+    // is entirely fixed text: it names neither the set nor the ceiling.
     let message = refused.message();
-    assert!(
-        message.contains(set) && message.contains(&MAX_EVENT_DESTINATIONS_PER_SET.to_string()),
-        "case one past the ceiling: the refusal must name the set it is about and the bound \
-         it met, both taken from the request and the store; got {message:?}"
+    assert_eq!(
+        message, "Configuration set event destination limit exceeded.",
+        "case one past the ceiling: expected the refusal AWS words for a set at its ceiling, \
+         got {message:?}"
     );
 
     // The refused create stored nothing, and the accepted ones are all still there.
