@@ -1084,6 +1084,25 @@ fn carries_notification_document(input_schema: &Schema) -> bool {
         == Some(NOTIFICATION_CONFIGURATION_MEMBER)
 }
 
+/// Whether the input's XML document payload is an `ObjectLockConfiguration` — the one document
+/// whose RETENTION PERIODS `PutObjectLockConfiguration` is the place that refuses, so the
+/// rewrite of a period stating no number is scoped to it by the member the codec would bind
+/// rather than by anything the document happens to spell (every other document of this service
+/// that carries a `Days` element means something else by it).
+fn carries_object_lock_document(input_schema: &Schema) -> bool {
+    input_schema
+        .members()
+        .iter()
+        .find(|member| is_xml_document_payload(member))
+        .and_then(|payload| payload.member_name())
+        == Some(OBJECT_LOCK_CONFIGURATION_MEMBER)
+}
+
+/// The input member `PutObjectLockConfiguration` binds its document as
+/// (`smithy_query(query="operation",operation="PutObjectLockConfiguration")` reports
+/// `ObjectLockConfiguration` as the `@httpPayload`).
+const OBJECT_LOCK_CONFIGURATION_MEMBER: &str = "ObjectLockConfiguration";
+
 /// The input member `PutBucketNotificationConfiguration` binds its document as
 /// (`smithy_query(query="operation",operation="PutBucketNotificationConfiguration")` reports
 /// `NotificationConfiguration` as the `@httpPayload`).
@@ -2020,9 +2039,37 @@ pub(crate) fn rejected_boolean_header(
             return None;
         }
         let header = member.http_header()?.value();
+        if reads_a_boolean_as_an_ask(header) {
+            return None;
+        }
         let value = parts.headers.get(header).and_then(|sent| sent.to_str().ok())?;
         (!crate::state::states_a_boolean(value)).then(|| header.to_string())
     })
+}
+
+/// The request headers bound to a BOOLEAN member that only ASK S3 to do something for this one
+/// request, whose value naming NEITHER state asks for nothing rather than refusing the call.
+///
+/// One entry. `x-amz-skip-destination-validation` asks a notification write to skip the check
+/// S3 otherwise makes on the destinations the configuration names
+/// (`smithy_query(query="operation",operation="PutBucketNotificationConfiguration")` reports
+/// `SkipDestinationValidation: {httpHeader: "x-amz-skip-destination-validation",
+/// type: boolean}`): recorded behaviour is that S3 stores the configuration and answers the
+/// write whatever text the header carried, so text naming no state leaves the check made —
+/// the reading the header's own absence has — where refusing it would leave a bucket AWS
+/// configures unconfigured.
+///
+/// Every OTHER boolean header keeps the refusal that states the two forms a boolean takes
+/// ([`crate::scaffolded::Scaffolded::invalid_boolean_header`]), recorded for the SSE bucket-key
+/// header of the object writes: those values are SETTINGS the answer reports back, so a value
+/// S3 cannot read is one the caller has to re-spell.
+const BOOLEAN_HEADERS_READ_AS_AN_ASK: [&str; 1] = ["x-amz-skip-destination-validation"];
+
+/// Whether `name` is one of [`BOOLEAN_HEADERS_READ_AS_AN_ASK`].
+fn reads_a_boolean_as_an_ask(name: &str) -> bool {
+    BOOLEAN_HEADERS_READ_AS_AN_ASK
+        .iter()
+        .any(|ask| ask.eq_ignore_ascii_case(name))
 }
 
 /// The header of [`HEADER_VALUES_READ_BY_THE_HANDLER`] `parts` carried with a value the member
@@ -2153,12 +2200,36 @@ pub(crate) fn rejected_max_annotation_results(
     parts: &::http::request::Parts,
     input_schema: &Schema,
 ) -> Option<String> {
-    let value = bound_query_value(
-        parts.uri.query().unwrap_or_default(),
+    rejected_integer_argument(
+        parts,
         input_schema,
         crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
-    )?;
-    (!value.is_empty() && crate::state::withholds_max_annotation_results(&value)).then_some(value)
+    )
+}
+
+/// The text `parts` stated the INTEGER ARGUMENT `argument` with that states no integer at all,
+/// as the request spelled it — or `None` for a request whose text states one, for one carrying
+/// none, for one stating the parameter with no text at all, and for an operation that binds no
+/// such parameter.
+///
+/// The ONE reader every count and position this service takes as an integer argument is read
+/// through, for the reason the page bounds above are read from the request's own query: S3's
+/// refusal of such text names the parameter and echoes it as sent in members only a handler's
+/// envelope can carry, and text the codec cannot read as the member's type is text it can only
+/// report as a parse failure, so it is withheld from the codec
+/// ([`QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER`]) through the one reading of which text that is
+/// ([`crate::state::withholds_integer_argument`]) — the same reading this asks, so the
+/// boundary that withholds a value and the handler that refuses it cannot disagree. The
+/// parameter stated with NO text bounds no page and names no position, so it is served, which
+/// is why it is withheld and NOT refused; an integer binds, and the bounds the argument is
+/// taken within are what the operation judges it by.
+pub(crate) fn rejected_integer_argument(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+    argument: &str,
+) -> Option<String> {
+    let value = bound_query_value(parts.uri.query().unwrap_or_default(), input_schema, argument)?;
+    (!value.is_empty() && crate::state::withholds_integer_argument(&value)).then_some(value)
 }
 
 /// The `bucket-region` value `parts` carried that names no AWS Region, or `None` for a
@@ -2426,12 +2497,21 @@ type WithholdsValue = fn(&str) -> bool;
 ///
 /// So the value is kept from the codec, exactly as the two headers an operation judges are
 /// ([`HEADERS_JUDGED_BY_THE_HANDLER`]), and the operation reads it from the request's own
-/// query ([`rejected_max_buckets`], [`rejected_max_keys`], [`response_expires_as_sent`]).
+/// query ([`rejected_max_buckets`], [`rejected_max_keys`], [`rejected_integer_argument`],
+/// [`response_expires_as_sent`]).
 /// Each rule is still enforced, in that one place.
-const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 8] = [
+const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 10] = [
     (
         crate::state::MAX_BUCKETS_ARGUMENT,
         crate::state::withholds_max_buckets,
+    ),
+    (
+        crate::state::MAX_PARTS_ARGUMENT,
+        crate::state::withholds_integer_argument,
+    ),
+    (
+        crate::state::MAX_UPLOADS_ARGUMENT,
+        crate::state::withholds_integer_argument,
     ),
     (
         crate::state::MAX_DIRECTORY_BUCKETS_ARGUMENT,
@@ -2482,13 +2562,24 @@ const MODE_QUERY_VALUES: &[(&str, &[&str])] = &[(
     crate::ops::types::ENCODING_TYPE_VALUES,
 )];
 
-/// One `name=value` pair of a query string re-spelled with its MODE value in the spelling the
-/// model gives that mode — `None` when `parameter` carries no value, when it names no
-/// [`MODE_QUERY_VALUES`] parameter, when the operation binds no such parameter, and when the
-/// value is already spelled the way the model spells it.
+/// One `name=value` pair of a query string re-spelled with its value in the spelling the
+/// model gives that value — `None` when `parameter` carries no value, when the operation binds
+/// no member to it, when nothing about its value is re-spelled, and when the value is already
+/// spelled the way the model spells it.
+///
+/// Two kinds of value are folded, both of them the NAME OF A STATE rather than a
+/// case-sensitive identifier: a parameter bound to a BOOLEAN member, read the one way this
+/// service reads a boolean ([`crate::state::boolean_spelling`]), and a MODE value
+/// ([`MODE_QUERY_VALUES`]).
 fn folded_query_parameter(parameter: &str, input_schema: &Schema) -> Option<String> {
     let (name, value) = parameter.split_once('=')?;
     let spelled = super::sigv4::percent_decoded(value);
+    if query_member(input_schema, name)
+        .is_some_and(|member| matches!(member.shape_type(), ShapeType::Boolean))
+    {
+        let form = crate::state::boolean_spelling(&spelled)?;
+        return (form != spelled).then(|| format!("{name}={form}"));
+    }
     let modelled = MODE_QUERY_VALUES
         .iter()
         .filter(|(published, _)| *published == name)
@@ -2500,7 +2591,7 @@ fn folded_query_parameter(parameter: &str, input_schema: &Schema) -> Option<Stri
 }
 
 /// `query` as the codec behind this protocol is given it, or `None` when nothing about it
-/// changes — which is every request that needs neither rule below.
+/// changes — which is every request that needs none of the rules below.
 ///
 /// Both rules are driven off `input_schema`, so each applies only to a parameter the operation
 /// being served really binds, and each is about a value the framework's own codec would
@@ -2508,23 +2599,35 @@ fn folded_query_parameter(parameter: &str, input_schema: &Schema) -> Option<Stri
 ///
 /// * a value the OPERATION judges is withheld
 ///   ([`QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER`]);
-/// * a MODE value spelled in another case is folded to the model's spelling
+/// * a BOOLEAN parameter whose text names NEITHER state is withheld, which asks for nothing
+///   ([`unreadable_boolean_parameters`]);
+/// * a MODE value, and a boolean spelled in another case, are folded to the model's spelling
 ///   ([`folded_query_parameter`]).
+///
+/// Whichever values were withheld are recorded for this request
+/// ([`remember_withheld_query_values`]), so a refusal of a parameter the model makes REQUIRED
+/// can still echo the text the caller sent for it.
 fn normalized_query(query: &str, input_schema: &Schema) -> Option<String> {
+    let judged: Vec<(String, String)> = QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER
+        .iter()
+        .filter_map(|(name, withholds)| {
+            let value = bound_query_value(query, input_schema, name)?;
+            withholds(&value).then(|| ((*name).to_string(), value))
+        })
+        .collect();
+    remember_withheld_query_values(judged.clone());
     if query.is_empty() {
         return None;
     }
-    let withheld: Vec<&str> = QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER
-        .iter()
-        .filter(|(name, withholds)| {
-            bound_query_value(query, input_schema, name).is_some_and(|value| withholds(&value))
-        })
-        .map(|(name, _)| *name)
-        .collect();
+    let mut withheld: Vec<String> = judged.into_iter().map(|(name, _)| name).collect();
+    withheld.extend(unreadable_boolean_parameters(query, input_schema));
     let mut changed = !withheld.is_empty();
     let mut kept: Vec<String> = Vec::new();
     for parameter in query.split('&') {
-        if withheld.contains(&parameter.split('=').next().unwrap_or(parameter)) {
+        if withheld
+            .iter()
+            .any(|dropped| dropped == parameter.split('=').next().unwrap_or(parameter))
+        {
             continue;
         }
         match folded_query_parameter(parameter, input_schema) {
@@ -2536,6 +2639,34 @@ fn normalized_query(query: &str, input_schema: &Schema) -> Option<String> {
         }
     }
     changed.then(|| kept.join("&"))
+}
+
+/// The QUERY PARAMETERS of `input_schema` bound to a BOOLEAN member that `query` states with
+/// text naming NEITHER state — the parameters as the model binds them.
+///
+/// Such a parameter only ASKS S3 for something: "if you want to return the owner field with
+/// each key in the result, then set the `FetchOwner` field to `true`"
+/// (`ListObjectsV2Request$FetchOwner`, the one boolean parameter this service binds), so text
+/// that names no state asks for nothing — the reading the parameter's own absence has — and
+/// S3 serves the request rather than refusing it (recorded behaviour). It is withheld from the
+/// codec because the codec reads only the two lexical forms and could report such text no
+/// other way than as a parse failure, in a sentence about Rust types under a code no S3 client
+/// models. Text that names a state in ANOTHER CASE is not withheld: it is folded onto the
+/// spelling the codec reads ([`folded_query_parameter`]), so the ask the request made is the
+/// ask that is served.
+fn unreadable_boolean_parameters(query: &str, input_schema: &Schema) -> Vec<String> {
+    input_schema
+        .members()
+        .iter()
+        .filter_map(|member| {
+            if !matches!(member.shape_type(), ShapeType::Boolean) {
+                return None;
+            }
+            let name = member.http_query()?.value();
+            let value = super::sigv4::query_parameter(query, name)?;
+            (!crate::state::states_a_boolean(&value)).then(|| name.to_string())
+        })
+        .collect()
 }
 
 /// The member a create's configuration names the Region the bucket is to be created in, as
@@ -2696,6 +2827,29 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
                     return false;
                 }
                 None => {}
+            }
+        } else if matches!(member.shape_type(), ShapeType::Boolean) {
+            // A header bound to a BOOLEAN member carries the NAME OF A STATE, which S3 reads
+            // case-insensitively: the form the value states is folded onto the spelling the
+            // codec reads ([`crate::state::boolean_header_spelling`]), so a request that
+            // spelled a state in another case is served rather than refused for a value it
+            // did state. Text naming NEITHER state is withheld from the codec, whose own
+            // report of it is a sentence about Rust types, and the operation that binds the
+            // header answers S3's own refusal of it ([`rejected_boolean_header`]) — except
+            // where the header only ASKS S3 for something, in which case text naming no state
+            // asks for nothing ([`BOOLEAN_HEADERS_READ_AS_AN_ASK`]) and is dropped the same
+            // way, leaving the request served with the ask unmade.
+            match crate::state::boolean_spelling(value) {
+                Some(spelled) => {
+                    if spelled != value.as_str() {
+                        *value = spelled.to_string();
+                        changed = true;
+                    }
+                }
+                None => {
+                    changed = true;
+                    return false;
+                }
             }
         } else if ((HEADERS_JUDGED_BY_THE_HANDLER
             .iter()
@@ -3462,6 +3616,42 @@ fn with_attribute_members(mut response: Response) -> Response {
     /// see [`bound_header`].
     static BOUND_HEADERS: ::std::cell::RefCell<Vec<(String, String)>> =
         const { ::std::cell::RefCell::new(Vec::new()) };
+    /// The QUERY PARAMETERS withheld from the codec for the request this thread is serving,
+    /// each with the text that request stated it with — see [`withheld_query_value`].
+    static WITHHELD_QUERY_VALUES: ::std::cell::RefCell<Vec<(String, String)>> =
+        const { ::std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record the query parameters withheld from the codec for the request being read, each with
+/// the text it carried.
+///
+/// Called for EVERY request this service reads, under the same discipline as
+/// [`remember_bound_headers`]: the list overwrites whatever the previous request on this
+/// thread recorded, so no refusal can read another request's query.
+///
+/// What a refusal needs it for: a parameter the model makes REQUIRED and the boundary withheld
+/// binds no member at all, so the refusal is worded for a member that is MISSING and the
+/// violation carries no value to echo — where S3's document for such a parameter names it and
+/// echoes the text the caller sent (`crate::service::refused_argument`). The request's own
+/// query is the only place that text survives.
+fn remember_withheld_query_values(withheld: Vec<(String, String)>) {
+    WITHHELD_QUERY_VALUES.with(|note| {
+        *note.borrow_mut() = withheld;
+    });
+}
+
+/// The text the request this thread is serving stated the WITHHELD query parameter
+/// `parameter` with, or `None` when that parameter was not withheld from the codec.
+///
+/// Read under the same discipline as [`spelled_in_request`]: the refusal that reads it is
+/// worded in the same stretch of the one dispatch that recorded it.
+pub fn withheld_query_value(parameter: &str) -> Option<String> {
+    WITHHELD_QUERY_VALUES.with(|note| {
+        note.borrow()
+            .iter()
+            .find(|(withheld, _)| withheld == parameter)
+            .map(|(_, value)| value.clone())
+    })
 }
 
 /// Record which HEADER each `@httpHeader` member of the operation being served binds its
@@ -4341,6 +4531,23 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                 .any(|element| holds(current, format!("<{element}").as_bytes()))
             {
                 if let Some(document) = document_timestamps_folded(current) {
+                    normalized = Some(document);
+                }
+            }
+            // And a TWELFTH, for a RETENTION PERIOD the one document that states one opened and
+            // closed around nothing: such an element states a period of none, which that
+            // operation refuses for what it is — no positive period, named with the element and
+            // the text as submitted — rather than as a document the codec could read nothing
+            // from ([`unstated_retention_periods_as_zero`]). Scoped to that document
+            // ([`carries_object_lock_document`]), and the byte scan comes first, so only a
+            // document that carries such an element at all is walked.
+            let current: &[u8] = normalized.as_deref().unwrap_or(body);
+            if carries_object_lock_document(input_schema)
+                && XML_RETENTION_PERIOD_DOCUMENT_ELEMENTS
+                    .iter()
+                    .any(|element| holds(current, format!("<{element}").as_bytes()))
+            {
+                if let Some(document) = unstated_retention_periods_as_zero(current) {
                     normalized = Some(document);
                 }
             }

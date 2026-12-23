@@ -440,7 +440,7 @@ pub const MAX_ANNOTATION_RESULTS_BOUNDS: ::std::ops::RangeInclusive<i32> = 1..=1
 /// this one: an integer binds and is judged against the range the member publishes
 /// ([`MAX_ANNOTATION_RESULTS_BOUNDS`]) by the boundary itself.
 pub fn withholds_max_annotation_results(value: &str) -> bool {
-    value.is_empty() || value.parse::<i32>().is_err()
+    withholds_integer_argument(value)
 }
 
 /// The request field a refused page bound of DIRECTORY buckets is reported against — the query
@@ -507,16 +507,47 @@ pub fn invalid_header_value_message(header: &str) -> String {
     format!("Value for {header} header is invalid.")
 }
 
+/// The `<Message>` the PART-SCOPED read sends — with [`INVALID_ARGUMENT_CODE`] rather than
+/// [`INVALID_REQUEST_CODE`] — for a request HEADER whose value it cannot use at all.
+///
+/// The same sentence as [`invalid_header_value_message`] with the noun left out, naming the
+/// header the caller has to change and nothing else, and carried in the envelope that names
+/// the header and the value as sent in its `<ArgumentName>` / `<ArgumentValue>` pair.
+/// Recorded behaviour for `GetPart`'s own `x-amz-checksum-mode`, where the OBJECT reads word
+/// the same refusal of the same header the other way round; neither sentence states the value,
+/// which is what the envelope's own member carries.
+pub fn invalid_header_argument_message(header: &str) -> String {
+    format!("Value for {header} is invalid.")
+}
+
 /// The two forms a request HEADER bound to a BOOLEAN member may carry, as the HTTP bindings
 /// spell a boolean: the lexical forms the codec behind this service reads, and the only two
 /// S3's own refusal of such a value names ([`BOOLEAN_ARGUMENT_MESSAGE`]).
 pub const BOOLEAN_HEADER_VALUES: [&str; 2] = ["true", "false"];
 
+/// The form of [`BOOLEAN_HEADER_VALUES`] that `value` states, in the spelling the model gives
+/// it — or `None` for text that states neither form.
+///
+/// The CASE is folded: a field bound to a boolean carries the NAME of a state rather than a
+/// case-sensitive identifier, and S3 reads `TRUE` as the `true` it spells (recorded
+/// behaviour), where refusing it would answer `InvalidArgument` for a request S3 carries out.
+/// The same reading the MODE-valued headers and parameters of this service are read under
+/// (`crate::service::wire`'s own folds), over the two forms a boolean takes.
+///
+/// The ONE reading of such a value, so the boundary that folds it onto the spelling the codec
+/// reads, the boundary that withholds text naming neither form, and the operation that
+/// refuses that text can never disagree.
+pub fn boolean_spelling(value: &str) -> Option<&'static str> {
+    BOOLEAN_HEADER_VALUES
+        .into_iter()
+        .find(|form| form.eq_ignore_ascii_case(value))
+}
+
 /// Whether `value` states one of [`BOOLEAN_HEADER_VALUES`] — the reading that decides both
 /// whether the codec is handed the value a request stated a boolean-valued header with and
 /// whether the operation refuses it, so the two can never disagree.
 pub fn states_a_boolean(value: &str) -> bool {
-    BOOLEAN_HEADER_VALUES.contains(&value)
+    boolean_spelling(value).is_some()
 }
 
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a request HEADER bound to a
@@ -605,6 +636,22 @@ pub const MAX_PARTS_ARGUMENT: &str = "max-parts";
 /// `PartNumberMarker: {httpQuery: "part-number-marker"}`; `GetObjectAttributes` binds the same
 /// position from the `x-amz-part-number-marker` header).
 pub const PART_NUMBER_MARKER_ARGUMENT: &str = "part-number-marker";
+
+/// Whether the codec must not be handed the text a request stated an INTEGER ARGUMENT with:
+/// text that is no integer of the member's own `integer` type at all, which the codec can
+/// only report as a parse failure in a sentence about Rust types where S3 states the rule the
+/// text broke ([`not_an_integer_argument_message`]) and names the parameter in members of its
+/// own — and the parameter stated with NO text, which states no count and no position, so S3
+/// serves such a request exactly as one that left the parameter out.
+///
+/// The same reading [`withholds_max_buckets`] and [`withholds_max_keys`] state for the page
+/// bounds whose own range the model publishes, over every other count and position this
+/// service takes as an integer argument: an integer binds, and the bounds that argument is
+/// taken within ([`NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS`]) are what the operation judges it
+/// by, through the one reading of an integer argument's text ([`integer_argument`]).
+pub fn withholds_integer_argument(value: &str) -> bool {
+    value.is_empty() || value.parse::<i32>().is_err()
+}
 
 /// Why an INTEGER ARGUMENT's text cannot be read as the count or the position it states.
 ///

@@ -1153,6 +1153,15 @@ impl DefaultRetentionPeriod {
         }
     }
 
+    /// The COUNT the period is stated in, whichever of the two units states it — the figure
+    /// S3's refusal of a period it cannot use echoes as the value the element carried.
+    pub fn count(self) -> i32 {
+        match self {
+            Self::Days(days) => days,
+            Self::Years(years) => years,
+        }
+    }
+
     /// How many days the period runs for — a year counted as [`DAYS_PER_RETENTION_YEAR`] of
     /// them — or `None` when that product leaves the range this type can hold.
     pub(super) fn days(self) -> Option<i64> {

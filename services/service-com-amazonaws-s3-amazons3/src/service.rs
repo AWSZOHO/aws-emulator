@@ -2085,10 +2085,57 @@ fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDet
             crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
             violation.value.clone().unwrap_or_default(),
         ),
+        // A REQUIRED query parameter whose text the boundary WITHHELD from the codec, which is
+        // reported as the member being missing: the parameter and the text it carried, read
+        // through the one place that pair is built ([`withheld_parameter_argument`]), so the
+        // refusal names the same parameter whichever layer reports it.
+        member if withheld_parameter_argument(member).is_some() => {
+            return withheld_parameter_argument(member)
+        }
         _ => return None,
     };
     Some(crate::scaffolded::ErrorDetail::Argument {
         name: name.to_string(),
+        value: Some(value),
+    })
+}
+
+/// The REQUIRED query parameters of this service whose text the boundary may WITHHOLD from the
+/// codec, as `(the input member a violation path names, the parameter S3's document names it
+/// by)`.
+///
+/// One row. `partNumber` is the only parameter this service withholds text for that the model
+/// also makes `@required` — on the part WRITE and the part READ
+/// (`smithy_query(query="operation",operation="UploadPart,GetPart")` reports
+/// `PartNumber: {httpQuery: "partNumber", required: true}`) — so it is the only one whose
+/// refusal reaches a client as a member that is MISSING rather than as a value that was
+/// refused. Every other withheld parameter is optional, and the operation that binds it answers
+/// the refusal itself with the text in hand.
+const WITHHELD_REQUIRED_PARAMETERS: [(&str, &str); 1] =
+    [("partNumber", crate::state::PART_NUMBER_ARGUMENT)];
+
+/// The `<ArgumentName>` / `<ArgumentValue>` pair S3's document names a REQUIRED query parameter
+/// the boundary WITHHELD from the codec by, or `None` for a member that really was absent.
+///
+/// A parameter whose text the boundary kept from the codec
+/// ([`wire::QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER`] states which and why) binds no member at
+/// all, so an operation the model makes it `@required` on is refused for a member that is
+/// missing — and a missing member carries no value for the document to echo. The text survives
+/// on the request's own query, recorded as it was withheld
+/// ([`wire::withheld_query_value`]), which is what the `<ArgumentValue>` carries beside the
+/// `<ArgumentName>` naming the parameter: the same pair the handler's own refusal of such a
+/// value names it by ([`crate::scaffolded::Scaffolded::invalid_part_number_argument`]), so one
+/// refused value is named one way whichever layer refused it.
+///
+/// `member` is the input member as a violation path spells it (lowerCamel).
+fn withheld_parameter_argument(member: &str) -> Option<crate::scaffolded::ErrorDetail> {
+    let parameter = WITHHELD_REQUIRED_PARAMETERS
+        .into_iter()
+        .find(|(bound, _)| *bound == member)
+        .map(|(_, parameter)| parameter)?;
+    let value = wire::withheld_query_value(parameter)?;
+    Some(crate::scaffolded::ErrorDetail::Argument {
+        name: parameter.to_string(),
         value: Some(value),
     })
 }
@@ -4010,6 +4057,25 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for EmulatedService<Eng
         if let ProtocolError::Unauthenticated { code, .. } = &error {
             if let Some(response) = self.authentication_refusal_response(code) {
                 return response;
+            }
+        }
+        // A refusal of a REQUIRED query parameter whose text the boundary WITHHELD from the
+        // codec reaches this renderer as a member that is MISSING — the codec's own report of
+        // a parameter it was handed none of — so the pair S3's document names that parameter by
+        // is built from the text the request stated it with
+        // ([`withheld_parameter_argument`]), the wording staying exactly the one
+        // `override_refusal` already chose for it. Every other missing member keeps the
+        // entry's rendering of the code and message alone.
+        if let ProtocolError::Serde(::aws_smithy_schema::serde::SerdeError::MissingMember {
+            member_name,
+        }) = &error
+        {
+            if let Some(refused) = &chosen {
+                if let Some(detail) = withheld_parameter_argument(member_name) {
+                    if let Some(response) = self.detailed_refusal(refused, detail) {
+                        return response;
+                    }
+                }
             }
         }
         // A refusal a FRONT DOOR worded ([`front_door`]) reaches this renderer with the

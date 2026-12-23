@@ -270,9 +270,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A listing needs nothing from the request beyond its deserialized input.
-        let _ = ctx;
-
         // `RequestPayer` only "confirms that the requester knows that they will be charged
         // for the request", which "bucket owners need not specify"
         // (`ListMultipartUploadsRequest$RequestPayer`): it selects nothing about the listing,
@@ -317,7 +314,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // response body" (`ListMultipartUploadsRequest$MaxUploads`), bounded by what one
         // page may carry: "The ListMultipartUploads operation returns a maximum of 1,000
         // multipart uploads in the response. The limit of 1,000 multipart uploads is also
-        // the default value" (this operation's own documentation). A negative value is not
+        // the default value" (this operation's own documentation). TEXT that states no
+        // integer of that member's own type states no count at all, which S3 refuses naming
+        // the parameter and the rule the text broke
+        // ([`crate::state::not_an_integer_argument_message`]) with the text as sent beside it
+        // — read off the request's own query, that text being withheld from the codec whose
+        // own report of it is a sentence about Rust types
+        // (`crate::service::wire::rejected_integer_argument` states the rule).
+        if let Some(value) = crate::service::wire::rejected_integer_argument(
+            ctx.parts(),
+            super::types::LIST_MULTIPART_UPLOADS_INPUT_SCHEMA,
+            crate::state::MAX_UPLOADS_ARGUMENT,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::MAX_UPLOADS_ARGUMENT,
+                Some(&value),
+                crate::state::not_an_integer_argument_message(crate::state::MAX_UPLOADS_ARGUMENT),
+            ));
+        }
+
+        // A negative value is not
         // a count at all, which is `InvalidArgument` (400) — the code every other listing
         // here answers an out-of-range page size with, under the sentence this service states
         // for every integer argument outside its published bounds
