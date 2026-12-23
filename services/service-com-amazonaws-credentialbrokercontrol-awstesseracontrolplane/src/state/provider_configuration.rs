@@ -351,6 +351,30 @@ fn provider_encryption(
     }
 }
 
+/// Re-point `configuration` at `pool_encryption` where it INHERITS the pool's
+/// encryption, and leave it alone where the provider overrode the pool.
+///
+/// `UpdateCredentialProviderPool$encryptionConfiguration` "changes how cached tokens
+/// are encrypted at rest for the providers in this pool … Providers that override the
+/// pool with a key of their own are unaffected", so what a provider reports follows
+/// the pool it inherits from for the whole life of the provider, rather than being a
+/// copy of what the pool happened to use when the provider was created.
+///
+/// An `API_KEY` provider's stored configuration carries no encryption members at all
+/// (`ApiKeyCredentialProviderConfigurationOutput` has only the secret), so there is
+/// nothing on it to re-point.
+pub fn follow_pool_encryption(
+    configuration: &mut CredentialProviderConfigurationOutput,
+    pool_encryption: &EncryptionConfiguration,
+) {
+    let CredentialProviderConfigurationOutput::oauthConfiguration(oauth) = configuration else {
+        return;
+    };
+    if oauth.encryption_source.as_deref() == Some(ENCRYPTION_SOURCE_INHERITED) {
+        oauth.encryption_configuration = Some(pool_encryption.clone());
+    }
+}
+
 /// Where the provider's API key ends up, and how a read reports it.
 async fn resolve_api_key_secret(
     ctx: &::smithy_server_runtime::OperationContext<'_>,

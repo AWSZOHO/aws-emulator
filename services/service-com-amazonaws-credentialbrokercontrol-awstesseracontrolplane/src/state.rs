@@ -1112,6 +1112,19 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
         }
         if let Some(encryption_configuration) = update.encryption_configuration {
             pool.encryption_configuration = encryption_configuration;
+            // "Changes how cached tokens are encrypted at rest for the providers in
+            // this pool … Providers that override the pool with a key of their own are
+            // unaffected": the pool's configuration governs every provider that
+            // inherits it, so the change reaches those providers and stops at the ones
+            // holding a key of their own. Their own lifecycle is untouched — nothing
+            // about the PROVIDER was updated, so neither its status nor its
+            // `updatedAt` moves.
+            for provider in pool.providers.values_mut() {
+                provider_configuration::follow_pool_encryption(
+                    &mut provider.provider_configuration,
+                    &pool.encryption_configuration,
+                );
+            }
         }
         if let Some(identity_center) = update.identity_center {
             // "Disassociate Identity Center from the pool. The existing application is
