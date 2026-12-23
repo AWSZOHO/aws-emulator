@@ -797,9 +797,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(crate::state::instant_of),
         ) {
+            // The headers that answer reports about the version, built from this request the way
+            // a GET of it builds them ([`super::get_object`]), so a HEAD and a GET answered 304
+            // for the same request cannot disagree about what they report.
+            let expires_override = crate::service::wire::response_expires_as_sent(ctx.parts());
             return Err(crate::scaffolded::Scaffolded::not_modified(
                 object,
                 reported_version_id.as_deref(),
+                &crate::state::NotModifiedRead {
+                    cache_control: input.response_cache_control.as_deref(),
+                    content_disposition: input.response_content_disposition.as_deref(),
+                    content_encoding: input.response_content_encoding.as_deref(),
+                    content_language: input.response_content_language.as_deref(),
+                    expires: expires_override.as_deref(),
+                    part_number: input.part_number,
+                },
             ));
         }
 

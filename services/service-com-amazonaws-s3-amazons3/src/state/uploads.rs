@@ -764,9 +764,9 @@ pub fn unmet_read_precondition(
 /// `GetObjectRequest$IfModifiedSince` itself cites), so such a read is SERVED. The condition
 /// revalidates a copy the caller ALREADY HOLDS, and no caller can hold one read at an instant
 /// that has not happened, so answering 304 would withhold the bytes for a condition the
-/// request cannot have meant. Recorded behavior. The copy-source conditions
-/// ([`unmet_copy_source_precondition`]) are not judged this way: those members gate whether a
-/// copy RUNS rather than revalidating a representation the caller holds.
+/// request cannot have meant. Recorded behavior, and the rule belongs to the MEMBER rather
+/// than to the read, so the copy source's own `-if-modified-since` is read the same way
+/// ([`unmet_copy_source_precondition`]).
 ///
 /// ONE place for the rule, so a GET and a HEAD of the same object cannot disagree about
 /// whether the caller's copy is current.
@@ -1043,43 +1043,65 @@ pub struct CopySourceConditions<'a> {
 }
 
 /// The copy-source precondition a request carries that does NOT hold against `source`,
-/// named by its header, or `None` when every one of them holds.
+/// named by its header, or `None` when every one of them holds. `now` is the instant the
+/// request is being answered at, which is what decides whether a date member states a
+/// condition at all (see below).
 ///
-/// The four members are evaluated in the order RFC 7232 gives them — an entity-tag
-/// precondition first, and the date precondition beside it only when that tag member is
-/// absent — which is exactly what the two combinations the members document describe:
-/// "if both the x-amz-copy-source-if-match and x-amz-copy-source-if-unmodified-since
-/// headers are present … x-amz-copy-source-if-match condition evaluates to true
-/// [and] x-amz-copy-source-if-unmodified-since condition evaluates to false" answers 200
-/// and copies, while "x-amz-copy-source-if-none-match condition evaluates to false [and]
-/// x-amz-copy-source-if-modified-since condition evaluates to true" answers 412.
+/// The two ENTITY-TAG members are evaluated FIRST, and each DATE member only beside the tag
+/// member it pairs with — "if both the x-amz-copy-source-if-match and
+/// x-amz-copy-source-if-unmodified-since headers are present … x-amz-copy-source-if-match
+/// condition evaluates to true [and] x-amz-copy-source-if-unmodified-since condition
+/// evaluates to false" answers 200 and copies
+/// (`CopyObjectRequest$CopySourceIfUnmodifiedSince`), while "x-amz-copy-source-if-none-match
+/// condition evaluates to false [and] x-amz-copy-source-if-modified-since condition evaluates
+/// to true" answers 412 (`$CopySourceIfModifiedSince`). So a tag member that does not hold is
+/// what the refusal NAMES even when a date member beside it does not hold either: both
+/// documented combinations are decided by the tag, and the `<Condition>` S3 answers with is
+/// the header whose condition was the one evaluated. Recorded behavior.
+///
+/// A `-if-modified-since` naming an instant LATER than `now` states no condition at all and is
+/// IGNORED, so such a copy RUNS: "a date which is later than the server's current time is
+/// invalid" (RFC 2616 §14.25, *If-Modified-Since*) and an invalid date is one "a recipient
+/// MUST ignore" (RFC 7232 §3.3) — the same rule a read's own `If-Modified-Since` is judged by
+/// ([`read_is_not_modified`]). The rule is the date member's, not the read's, so it holds
+/// wherever that member is carried. `-if-unmodified-since` needs no such reading: an object
+/// stored before an instant that has not happened has not been modified since it, so a future
+/// date holds either way.
 pub fn unmet_copy_source_precondition(
     conditions: &CopySourceConditions<'_>,
     source: &Object,
+    now: SystemTime,
 ) -> Option<&'static str> {
     // The stored time is compared at whole-second granularity, because that is the
     // granularity of the HTTP-date these members carry and of the `Last-Modified` the
     // client read the value from.
     let modified_at = i64::try_from(whole_seconds(source.last_modified).unwrap_or_default())
         .unwrap_or(i64::MAX);
+    let now = i64::try_from(whole_seconds(now).unwrap_or_default()).unwrap_or(i64::MAX);
     if let Some(header) = conditions.if_match {
         if !entity_tag_matches(header, &source.etag) {
             return Some(COPY_SOURCE_IF_MATCH_CONDITION);
-        }
-    } else if let Some(since) = conditions.if_unmodified_since {
-        // "Copies the object if it hasn't been modified since the specified time."
-        if modified_at > since {
-            return Some(COPY_SOURCE_IF_UNMODIFIED_SINCE_CONDITION);
         }
     }
     if let Some(header) = conditions.if_none_match {
         if entity_tag_matches(header, &source.etag) {
             return Some(COPY_SOURCE_IF_NONE_MATCH_CONDITION);
         }
-    } else if let Some(since) = conditions.if_modified_since {
-        // "Copies the object if it has been modified since the specified time."
-        if modified_at <= since {
-            return Some(COPY_SOURCE_IF_MODIFIED_SINCE_CONDITION);
+    }
+    if conditions.if_match.is_none() {
+        if let Some(since) = conditions.if_unmodified_since {
+            // "Copies the object if it hasn't been modified since the specified time."
+            if modified_at > since {
+                return Some(COPY_SOURCE_IF_UNMODIFIED_SINCE_CONDITION);
+            }
+        }
+    }
+    if conditions.if_none_match.is_none() {
+        if let Some(since) = conditions.if_modified_since.filter(|since| *since <= now) {
+            // "Copies the object if it has been modified since the specified time."
+            if modified_at <= since {
+                return Some(COPY_SOURCE_IF_MODIFIED_SINCE_CONDITION);
+            }
         }
     }
     None

@@ -9,7 +9,11 @@
 //! passed on to Amazon Web Services KMS" (`PutObjectOutput$SSEKMSEncryptionContext`), and the
 //! S3 Bucket Key that `BucketKeyEnabled` switches on. A write that names one of them without
 //! SSE-KMS is refused HTTP 400 `InvalidArgument`, and the `<Message>` depends on WHY the
-//! combination is not one S3 can carry out:
+//! combination is not one S3 can carry out — except for the one of the three that carries no
+//! value of its own, the S3 Bucket Key, which a write naming NO algorithm at all is served
+//! with: such a write asked for the encryption its bucket's default settles, which may be an
+//! SSE-KMS one, so the member contradicts nothing (recorded behaviour, and the rows below pin
+//! it):
 //!
 //! * the write named NO `x-amz-server-side-encryption` at all — what is missing is that
 //!   header, so the sentence names it and the value it has to carry: "Server Side Encryption
@@ -63,6 +67,11 @@ const KMS_ONLY_MEMBERS: [(&str, &str); 3] = [
     ("x-amz-server-side-encryption-bucket-key-enabled", "true"),
 ];
 
+/// The one of those members that carries no value for S3 to encrypt with: a write naming it
+/// beside NO algorithm has asked for nothing that contradicts the encryption its bucket settles,
+/// so that one combination is served rather than refused.
+const BUCKET_KEY_MEMBER: &str = "x-amz-server-side-encryption-bucket-key-enabled";
+
 /// RULE: a KMS-only encryption member without SSE-KMS is refused `InvalidArgument`, with the
 /// missing-header sentence when the write named no encryption header and the member sentence
 /// when it named a non-KMS algorithm — on every write that binds those members.
@@ -82,10 +91,14 @@ async fn a_kms_only_member_without_sse_kms_is_refused_for_what_is_missing() {
 
     for (member, value) in KMS_ONLY_MEMBERS {
         // (how the write states its algorithm, the sentence the refusal carries)
-        let conditions: [(Option<&str>, String); 2] = [
-            (None, NEEDS_THE_HEADER.to_string()),
-            (Some("AES256"), only_valid_with_kms(member)),
-        ];
+        let mut conditions: Vec<(Option<&str>, String)> =
+            vec![(Some("AES256"), only_valid_with_kms(member))];
+        // The member that carries a VALUE S3 would have to encrypt with is refused without the
+        // header whatever the bucket's default is; the Bucket Key beside no algorithm is served
+        // and is asserted below.
+        if member != BUCKET_KEY_MEMBER {
+            conditions.push((None, NEEDS_THE_HEADER.to_string()));
+        }
         for (algorithm, message) in conditions {
             let mut headers: Vec<(&str, &str)> = vec![(member, value)];
             if let Some(algorithm) = algorithm {
@@ -126,17 +139,20 @@ async fn a_kms_only_member_without_sse_kms_is_refused_for_what_is_missing() {
         }
     }
 
-    // The boundaries of the rule, both served: an S3 Bucket Key switched OFF asks for nothing
-    // KMS-only — "setting this header to true causes Amazon S3 to use an S3 Bucket Key"
-    // (`PutObjectRequest$BucketKeyEnabled`) — and a non-KMS algorithm by itself names no
-    // KMS-only member to disagree with.
+    // The boundaries of the rule, all served: an S3 Bucket Key asks for nothing that
+    // contradicts the encryption the bucket settles — switched OFF it asks for nothing at all
+    // ("setting this header to true causes Amazon S3 to use an S3 Bucket Key",
+    // `PutObjectRequest$BucketKeyEnabled`), and switched ON beside no algorithm it qualifies
+    // whatever that default is — and a non-KMS algorithm by itself names no KMS-only member to
+    // disagree with.
     for (case, headers) in [
         (
             "an S3 Bucket Key switched off and no encryption header",
-            vec![(
-                "x-amz-server-side-encryption-bucket-key-enabled",
-                "false",
-            )],
+            vec![(BUCKET_KEY_MEMBER, "false")],
+        ),
+        (
+            "an S3 Bucket Key switched on and no encryption header",
+            vec![(BUCKET_KEY_MEMBER, "true")],
         ),
         (
             "a non-KMS algorithm with no KMS-only member",

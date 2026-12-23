@@ -888,7 +888,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 kms_encryption_context: input.ssekms_encryption_context.clone(),
                 bucket_key_enabled: input.bucket_key_enabled,
                 ..crate::state::ObjectEncryption::default()
-            },
+            }
+            // An S3 Bucket Key asked for beside no algorithm at all qualifies nothing this
+            // request named, so it is not part of what this write asked for
+            // ([`crate::state::ObjectEncryption::ignoring_an_unqualified_bucket_key`]) and the
+            // write inherits the bucket's default encryption as one naming no member does.
+            .ignoring_an_unqualified_bucket_key(),
         };
         // The encryption context "is stored as object metadata and automatically gets passed
         // on to Amazon Web Services KMS" (`PutObjectOutput$SSEKMSEncryptionContext`), and an S3

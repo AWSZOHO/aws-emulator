@@ -802,9 +802,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(crate::state::instant_of),
         ) {
+            // A 304 answers the SAME request a 200 would have, so the headers it reports about
+            // the version carry this request's own `response-*` overrides and the part it asked
+            // about, exactly as the served answer below does
+            // ([`crate::state::not_modified_object_headers`] holds which headers those are).
+            let expires_override = crate::service::wire::response_expires_as_sent(ctx.parts());
             return Err(crate::scaffolded::Scaffolded::not_modified(
                 object,
                 reported_version_id.as_deref(),
+                &crate::state::NotModifiedRead {
+                    cache_control: input.response_cache_control.as_deref(),
+                    content_disposition: input.response_content_disposition.as_deref(),
+                    content_encoding: input.response_content_encoding.as_deref(),
+                    content_language: input.response_content_language.as_deref(),
+                    expires: expires_override.as_deref(),
+                    part_number: input.part_number,
+                },
             ));
         }
 
