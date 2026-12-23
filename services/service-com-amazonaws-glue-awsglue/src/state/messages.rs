@@ -1156,17 +1156,23 @@ pub fn unsupported_table_type() -> String {
 /// [`super::MIN_OPTIMIZER_RUN_RATE_IN_HOURS`]/[`super::MAX_OPTIMIZER_RUN_RATE_IN_HOURS`]
 /// carry.
 ///
-/// NOT recorded as a sentence: what is pinned is the behaviour — 400 with the operation's
-/// modelled `InvalidInputException` — so it is worded by the SAME rule as the recorded
-/// validation refusal it sits beside ([`unsupported_table_type`]): the fixed validation
-/// statement, here naming the member it is about and the range it has to be inside, plus
-/// the diagnostic clause ([`with_diagnostic`]). It restates no value of the request.
+/// RECORDED template: the fixed validation preamble `Request Validation Failed with error:`
+/// — the longer of the two preambles this surface uses, the one it states for a refusal of a
+/// value rather than of the addressed table ([`unsupported_table_type`]) — followed by the
+/// rule sentence, which names the TABLE FORMAT whose configuration block carries the interval
+/// ([`super::ICEBERG_TABLE_TYPE`], the only format an optimizer block is stated in) and the
+/// range the interval has to be inside, plus the diagnostic clause ([`with_diagnostic`]). It
+/// restates no value of the request, so the refusal of every optimizer type's interval is this
+/// one sentence.
 pub fn optimizer_run_rate_out_of_range() -> String {
-    let member = super::OPTIMIZER_RUN_RATE_MEMBER;
+    let format = super::ICEBERG_TABLE_TYPE;
     let low = super::MIN_OPTIMIZER_RUN_RATE_IN_HOURS;
     let high = super::MAX_OPTIMIZER_RUN_RATE_IN_HOURS;
     with_diagnostic(
-        &format!("Request Validation Failed: {member} must be between {low} and {high} hours"),
+        &format!(
+            "Request Validation Failed with error: Run rate for {format} tables must be \
+             between {low} and {high} hours"
+        ),
         DIAGNOSTIC_SERVICE_GLUE,
         DIAGNOSTIC_STATUS_VALIDATION,
         DIAGNOSTIC_CODE_INVALID_INPUT,
@@ -1248,22 +1254,32 @@ const DIAGNOSTIC_STATUS_VALIDATION: u16 = 400;
 /// framework raised:
 /// ` (Service: <component>; Status Code: <status>; Error Code: <code>; Request ID: <id>; Proxy: null)`.
 ///
-/// The request id is the clause's only per-run field: nothing in the request carries
-/// one, so it is minted per call from the emulator's one request-id mint
-/// (`service_common::query_error_envelope::new_request_id`, a fresh v4 UUID) and is
-/// indistinguishable from the one the framework's own renderers report. A clause
-/// wrapping another's text states its own component, status and code, so one refusal
-/// can carry the inner component's clause and this service's both.
+/// The request id is the clause's only per-run field, and it is the id of the RESPONSE that
+/// carries the clause, not a second one: a client reading the id out of such a message and one
+/// reading it off the call's response metadata must see one value. So a clause naming THIS
+/// service as the component states the id this answer names its request by
+/// (`service_common::query_error_envelope::served_request_id`, decided before the request was
+/// served by [`crate::service::served_request_id`] and reported on the way out). A clause
+/// naming ANOTHER component — one this service surfaces the refusal of — states that
+/// component's own answer's id, which is a different response and therefore a different id,
+/// minted from the emulator's one request-id mint
+/// (`service_common::query_error_envelope::new_request_id`, a fresh v4 UUID) and
+/// indistinguishable from the one the framework's own renderers report. That mint is the
+/// fallback for this service's own clause too, for a refusal worded outside a served request
+/// (a unit test of the wording), where nothing has decided an id.
 fn with_diagnostic(
     sentence: &str,
     service: &str,
     status_code: u16,
     error_code: &str,
 ) -> String {
+    let answered = (service == DIAGNOSTIC_SERVICE_GLUE)
+        .then(::service_common::query_error_envelope::served_request_id)
+        .flatten()
+        .unwrap_or_else(::service_common::query_error_envelope::new_request_id);
     format!(
         "{sentence} (Service: {service}; Status Code: {status_code}; Error Code: \
-             {error_code}; Request ID: {}; Proxy: null)",
-        ::service_common::query_error_envelope::new_request_id()
+             {error_code}; Request ID: {answered}; Proxy: null)"
     )
 }
 

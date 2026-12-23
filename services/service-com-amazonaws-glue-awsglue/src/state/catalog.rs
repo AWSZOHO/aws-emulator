@@ -1395,11 +1395,6 @@ pub const MIN_OPTIMIZER_RUN_RATE_IN_HOURS: i32 = 3;
 /// The most one may be. See [`MIN_OPTIMIZER_RUN_RATE_IN_HOURS`]: the 168 hours of a week.
 pub const MAX_OPTIMIZER_RUN_RATE_IN_HOURS: i32 = 168;
 
-/// The member a table-optimizer configuration states a job interval in, as the model spells
-/// it on every optimizer block that carries one. Named by the refusal of a value outside the
-/// documented range ([`optimizer_run_rate_refusal`]).
-pub const OPTIMIZER_RUN_RATE_MEMBER: &str = "runRateInHours";
-
 /// The refusal a submitted `TableOptimizerConfiguration` earns for stating a job interval
 /// outside the range the model documents for it, or `None` when every interval it states is
 /// inside that range.
