@@ -10,6 +10,9 @@
 //! * a dimension NAME is built from ASCII letters, numbers, underscores and dashes, and carries
 //!   at most the published number of characters; a name outside either is refused as an invalid
 //!   parameter value naming the name, and nothing is stored;
+//! * a name under the namespace Amazon SES reserves for the tags it applies to a send itself is
+//!   the one that carries the colon the member's prose lists: such a name is stored as sent and
+//!   the destination it dimensions can be removed again, while a colon anywhere else is refused;
 //! * a dimension's DEFAULT VALUE is built from ASCII letters, numbers, underscores, dashes, at
 //!   signs and periods, and carries at most the published number of characters; one past the
 //!   ceiling is refused naming the value, the dimension and the ceiling, while one AT the
@@ -23,7 +26,7 @@
 //! one rule between them.
 
 use crate::harness::{
-    create_event_destination, described_event_destinations, element, elements, emulator,
+    call, create_event_destination, described_event_destinations, element, elements, emulator,
     error_envelope, field, update_event_destination, Destination,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -141,7 +144,10 @@ async fn a_dimension_name_outside_its_form_is_refused_naming_it() {
     let past_the_length = "a".repeat(MAX_DIMENSION_NAME + 1);
     let grammar: Vec<(&str, String)> = vec![
         ("a period", "order.campaign".to_string()),
-        ("a colon, which the member's prose lists", "order:campaign".to_string()),
+        (
+            "a colon outside the namespace Amazon SES reserves",
+            "order:campaign".to_string(),
+        ),
         ("a space", "order campaign".to_string()),
         ("a slash", "order/campaign".to_string()),
         ("an at sign", "order@campaign".to_string()),
@@ -348,5 +354,160 @@ async fn a_link_tag_dimension_needs_the_click_event_matched() {
             Some("dest"),
             "case {case:?}: expected the stored destination name, got {reported}"
         );
+    }
+}
+
+/// The namespace Amazon SES reserves for the tags it stamps a send with itself, and so the
+/// only place a dimension name carries the colon
+/// `CloudWatchDimensionConfiguration$DimensionName` lists
+/// (`smithy_query(query="doc",shape="CloudWatchDimensionConfiguration",member="DimensionName")`:
+/// "Contain only ASCII letters (a-z, A-Z), numbers (0-9), underscores (_), dashes (-), or
+/// colons (:)").
+const RESERVED_TAG_NAMESPACE: &str = "ses:";
+
+/// The tags Amazon SES applies to every send through a configuration set itself, by the names
+/// it publishes them under: the configuration set the send went through, the IP it was
+/// submitted from, its from-domain, the identity that called and the IP it left on. Each is a
+/// dimension name a destination may be dimensioned by, and each sits under
+/// [`RESERVED_TAG_NAMESPACE`].
+const RESERVED_TAG_DIMENSION_NAMES: &[&str] = &[
+    "ses:configuration-set",
+    "ses:source-ip",
+    "ses:from-domain",
+    "ses:caller-identity",
+    "ses:outgoing-ip",
+];
+
+/// `DeleteConfigurationSetEventDestination`, which takes a destination off the set by the name
+/// it was recorded under.
+async fn delete_event_destination(
+    router: &MultiServiceRouter,
+    configuration_set: &str,
+    name: &str,
+) -> (u16, String) {
+    call(
+        router,
+        "DeleteConfigurationSetEventDestination",
+        &[
+            field("ConfigurationSetName", configuration_set),
+            field("EventDestinationName", name),
+        ],
+    )
+    .await
+}
+
+/// Drive both writers of an event destination with a dimension named `name` and assert each
+/// stores it exactly as sent; then take the destination off again, which has to answer 200 and
+/// leave the set carrying no destination at all.
+async fn stored_by_both_writers(case: &str, name: &str) {
+    let dimension = one_dimension(name, "messageTag", "none");
+    for action in ["create", "update"] {
+        let router = emulator();
+        given_configuration_set(&router, "set").await;
+        let (status, body) = match action {
+            "create" => {
+                create_event_destination(&router, "set", "dest", true, EVENT_TYPES, &dimension)
+                    .await
+            }
+            _ => {
+                // An update replaces the destination a set already carries, so one is written
+                // first with a dimension of the plainest form.
+                let (status, body) = create_event_destination(
+                    &router,
+                    "set",
+                    "dest",
+                    true,
+                    EVENT_TYPES,
+                    &one_dimension("campaign", "messageTag", "none"),
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected 200 writing the destination an update replaces, \
+                     got {status} with {body}"
+                );
+                update_event_destination(&router, "set", "dest", true, EVENT_TYPES, &dimension)
+                    .await
+            }
+        };
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({action}): expected HTTP 200, got {status} with {body}"
+        );
+        let reported = described_event_destinations(&router, "set").await;
+        assert_eq!(
+            elements(&reported, "DimensionName"),
+            vec![name.to_string()],
+            "case {case:?} ({action}): expected the dimension stored as sent, got {reported}"
+        );
+        assert_eq!(
+            element(&reported, "Name").as_deref(),
+            Some("dest"),
+            "case {case:?} ({action}): expected the stored destination name, got {reported}"
+        );
+        let (status, body) = delete_event_destination(&router, "set", "dest").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({action}): expected 200 removing the destination, got {status} with \
+             {body}"
+        );
+        let reported = described_event_destinations(&router, "set").await;
+        assert!(
+            elements(&reported, "DimensionName").is_empty(),
+            "case {case:?} ({action}): expected the removed destination gone, got {reported}"
+        );
+    }
+}
+
+/// RULE: a dimension name under the namespace Amazon SES reserves for the tags it applies
+/// itself carries the colon that separates it, is stored as sent, and the destination it
+/// dimensions can be removed again by its name.
+#[tokio::test]
+async fn a_dimension_name_under_the_reserved_namespace_is_stored_as_sent() {
+    // The rows differ along which reserved tag the dimension names and along how long a name
+    // under the namespace is: every published tag, the shortest name the namespace admits, and
+    // one at the published ceiling.
+    let mut names: Vec<String> = RESERVED_TAG_DIMENSION_NAMES
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    names.push(format!("{RESERVED_TAG_NAMESPACE}a"));
+    names.push(format!(
+        "{RESERVED_TAG_NAMESPACE}{}",
+        "a".repeat(MAX_DIMENSION_NAME - RESERVED_TAG_NAMESPACE.len())
+    ));
+    for name in names {
+        stored_by_both_writers(&format!("a dimension named {name:?}"), &name).await;
+    }
+}
+
+/// RULE (the other side of the same one): the colon belongs to the reserved namespace alone, so
+/// a name carrying one anywhere else is refused as an invalid parameter value naming the name.
+#[tokio::test]
+async fn a_colon_outside_the_reserved_namespace_is_refused_naming_the_name() {
+    // The rows differ along WHERE the colon sits with respect to the reserved namespace: a
+    // namespace of the caller's own, the reserved one spelled differently, the reserved one
+    // with nothing or something illegal under it, and a second colon.
+    let rows = [
+        ("a namespace of the caller's own", "campaign:order"),
+        ("a namespace that differs in case", "SES:configuration-set"),
+        ("a namespace that merely starts the same", "sesv2:configuration-set"),
+        ("the reserved namespace with nothing under it", "ses:"),
+        ("a period under the reserved namespace", "ses:configuration.set"),
+        ("a second colon under the reserved namespace", "ses:configuration:set"),
+        ("a leading colon under no namespace at all", ":configuration-set"),
+    ];
+    for (case, name) in rows {
+        refused_by_both_writers(
+            &format!("a dimension name carrying {case}"),
+            &one_dimension(name, "messageTag", "none"),
+            EVENT_TYPES,
+            "InvalidParameterValue",
+            &format!(
+                "Invalid dimension name <{name}>: only alphanumeric ASCII characters, \"_\", \
+                 and \"-\" are allowed."
+            ),
+        )
+        .await;
     }
 }

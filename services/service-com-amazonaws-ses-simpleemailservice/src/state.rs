@@ -3154,16 +3154,27 @@ const MAX_DIMENSION_NAME: usize = 256;
 /// refusal of one states.
 const MAX_DEFAULT_DIMENSION_VALUE: usize = 255;
 
-/// Whether every character of `value` is one an Amazon CloudWatch dimension NAME
-/// is built from: a 7-bit ASCII letter or digit, an underscore or a dash. The
-/// empty string carries no such character, so it is no name either.
+/// The namespace Amazon SES reserves for the tags it applies to a send ITSELF,
+/// which is the one place a dimension name carries the colon the member's prose
+/// lists: every such tag is named `ses:` followed by what it reports (the
+/// configuration set a send went through, its source IP, its from-domain, the
+/// identity that called, the IP it left on).
+const RESERVED_TAG_NAMESPACE: &str = "ses:";
+
+/// Whether `value` is a name an Amazon CloudWatch dimension of an email sending
+/// metric can carry: a 7-bit ASCII letter or digit, an underscore or a dash
+/// throughout, optionally under the one namespace Amazon SES reserves for the
+/// tags it applies itself ([`RESERVED_TAG_NAMESPACE`]), whose separating colon
+/// is admitted there and nowhere else. The empty string names nothing, and
+/// neither does the bare namespace.
 ///
-/// NARROWER than the member's own prose, which lists the colon beside those:
-/// Amazon SES refuses a colon in a dimension name as it refuses a period, so a
-/// colon is not admitted here.
+/// So the member's prose lists the colon because a reserved tag's name carries
+/// one; Amazon SES refuses a colon a caller writes anywhere else, as it refuses
+/// a period.
 fn is_dimension_name_text(value: &str) -> bool {
-    !value.is_empty()
-        && value
+    let name = value.strip_prefix(RESERVED_TAG_NAMESPACE).unwrap_or(value);
+    !name.is_empty()
+        && name
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
 }
