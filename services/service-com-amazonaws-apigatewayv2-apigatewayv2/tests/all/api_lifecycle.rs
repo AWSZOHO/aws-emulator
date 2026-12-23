@@ -469,6 +469,22 @@ pub(crate) fn as_str(body: &Value, member: &str) -> String {
         .to_string()
 }
 
+/// The CORS configuration an api CARRIES for the one `written` describes: the document as
+/// written, with the credentials flag stated — `false` where the document left it unsaid,
+/// because a configuration that does not allow credentialed requests allows them not at
+/// all. The rule written once, so every suite that stores a configuration expects the same
+/// document back; `crate::cors_credentials_flag` is where it is asserted over a table.
+pub(crate) fn carried_cors(written: &Value) -> Value {
+    let mut document = written.clone();
+    let object = document
+        .as_object_mut()
+        .expect("a CORS configuration is an object");
+    if !object.contains_key("allowCredentials") {
+        object.insert("allowCredentials".to_string(), json!(false));
+    }
+    document
+}
+
 /// One row of the CreateApi table.
 struct ApiCase {
     label: &'static str,
