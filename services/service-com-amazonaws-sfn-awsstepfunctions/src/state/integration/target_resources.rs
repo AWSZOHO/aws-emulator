@@ -864,6 +864,28 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
         named: TargetNaming::Arn,
         denied: None,
     },
+    // `arn:aws:states:::batch:submitJob` — and its run-a-job form, and the AWS SDK
+    // family's `aws-sdk:batch:submitJob` — submits a job to the queue its `jobQueue` names
+    // ("the job queue into which the job is submitted", `SubmitJobRequest`'s `@required`
+    // member, `smithy_query(query="operation",operation="SubmitJob",model_path="services/
+    // service-com-amazonaws-batch-awsbatchv20160810/smithy-model/
+    // com-amazonaws-batch-awsbatchv20160810.json")`), so the resource `batch:SubmitJob` is
+    // taken on is that queue ([`batch::BATCH_JOB_QUEUE`]), which a request naming it by ARN
+    // already states and which is minted from a name otherwise. It publishes its permission
+    // under its own operation name, so the entry states no action of its own, and the
+    // operation models no access-denied error — only this service's own client and server
+    // faults — so a withheld call carries the code that service's front door answers such a
+    // call with ([`Api::access_denied_code`]). The calls the run-a-job pattern REPORTS and
+    // STOPS the job through are taken on this same queue, which is what that catalogue
+    // entry names ([`JobTarget::Started`]).
+    TargetResource {
+        integration: batch::SUBMIT_JOB_INTEGRATION,
+        action: None,
+        member: batch::JOB_QUEUE_MEMBER,
+        default: None,
+        named: batch::BATCH_JOB_QUEUE,
+        denied: None,
+    },
     // The AWS Secrets Manager operations that act on ONE secret, the one their `SecretId`
     // names: each takes it as `@required` — "the ARN or name of the secret" — and
     // publishes its permission under its own operation name, so the access request is

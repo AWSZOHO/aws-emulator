@@ -16,7 +16,8 @@
 //! which is the data the pattern is performed from, and vary along what the rule
 //! generalises over: whether the job's identifier names it on its own or beside
 //! another member of the starting request, whether the reporting and stopping
-//! operations take one identifier or a batch of them, which spelling the definition
+//! operations take one identifier or a batch of them, whether the stopping operation
+//! requires a member of its own beside the identifier, which spelling the definition
 //! wrote those members in (the integration's own PascalCase and the invoked model's
 //! lowerCamel), and whether the starting request carried them at all.
 //!
@@ -153,10 +154,11 @@ fn each_catalogued_job_is_reported_and_stopped_by_the_members_that_name_it() {
                 "case {label:?}: expected the identifier as {expected_identifier:?}, got \
                  {identifier:?}"
             );
-            assert_members(&label, &reported, entry.describe_member, &naming);
+            assert_members(&label, &reported, entry.describe_member, &naming, &[]);
 
             // The stopping call: the same, with the identifier in the shape that
-            // operation types the member as.
+            // operation types the member as, and with every member that operation
+            // itself requires beside it ([`RunAJob::stops_with`]).
             let (stopping_call, to_stop) = stopping(api, Family::Optimized, entry, JOB_ID, &naming);
             assert_eq!(
                 stopping_call.operation, entry.stop,
@@ -174,7 +176,13 @@ fn each_catalogued_job_is_reported_and_stopped_by_the_members_that_name_it() {
                 identifier, &expected,
                 "case {label:?}: expected the identifier as {expected:?}, got {identifier:?}"
             );
-            assert_members(&label, &to_stop, entry.stop_member, &naming);
+            assert_members(
+                &label,
+                &to_stop,
+                entry.stop_member,
+                &naming,
+                entry.stops_with,
+            );
         }
 
         // A starting request that named none of them invents none: the call carries
@@ -186,19 +194,41 @@ fn each_catalogued_job_is_reported_and_stopped_by_the_members_that_name_it() {
             "case {label:?}: expected no naming members, got {naming:?}"
         );
         let (_, reported) = describing(api, Family::Optimized, entry, JOB_ID, &naming);
-        assert_members(&label, &reported, entry.describe_member, &naming);
+        assert_members(&label, &reported, entry.describe_member, &naming, &[]);
         let (_, to_stop) = stopping(api, Family::Optimized, entry, JOB_ID, &naming);
-        assert_members(&label, &to_stop, entry.stop_member, &naming);
+        assert_members(
+            &label,
+            &to_stop,
+            entry.stop_member,
+            &naming,
+            entry.stops_with,
+        );
     }
 }
 
-/// `request` carries the identifier member and every naming member, and no other.
-fn assert_members(label: &str, request: &Value, identifier: &str, naming: &JobNaming) {
+/// `request` carries the identifier member, every naming member and every member the
+/// operation itself requires (`required`, each with the text the entry states for it), and
+/// no other.
+fn assert_members(
+    label: &str,
+    request: &Value,
+    identifier: &str,
+    naming: &JobNaming,
+    required: &[(&str, &str)],
+) {
     let members = request
         .as_object()
         .unwrap_or_else(|| panic!("case {label:?}: expected an object, got {request:?}"));
     let mut expected: Vec<String> = naming.keys().cloned().collect();
     expected.push(identifier.to_string());
+    for (member, value) in required {
+        expected.push((*member).to_string());
+        assert_eq!(
+            members.get(*member).and_then(Value::as_str),
+            Some(*value),
+            "case {label:?}: expected {member:?} to carry what the entry states, got {request:?}"
+        );
+    }
     expected.sort();
     let mut carried: Vec<String> = members.keys().cloned().collect();
     carried.sort();

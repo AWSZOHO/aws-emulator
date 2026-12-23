@@ -66,7 +66,7 @@ type InstantRow = (&'static str, &'static [&'static str], Value, Value);
 #[test]
 fn a_resource_names_the_call_its_action_does() {
     // (case, the Resource, the signing name and operation it names, parks at a job)
-    let rows: [ResourceRow; 41] = [
+    let rows: [ResourceRow; 43] = [
         (
             "the optimized DynamoDB integration",
             "arn:aws:states:::dynamodb:putItem",
@@ -252,6 +252,18 @@ fn a_resource_names_the_call_its_action_does() {
             Some(("athena", "StartQueryExecution")),
             true,
         ),
+        (
+            "the run-a-job pattern over an AWS Batch job",
+            "arn:aws:states:::batch:submitJob.sync",
+            Some((batch::BATCH_NAMESPACE, batch::SUBMIT_JOB_OPERATION)),
+            true,
+        ),
+        (
+            "the same submission without the pattern, which is one call that answers",
+            "arn:aws:states:::batch:submitJob",
+            Some((batch::BATCH_NAMESPACE, batch::SUBMIT_JOB_OPERATION)),
+            false,
+        ),
         // The forms that name no call.
         (
             "an operation of a REST service whose bindings are not carried",
@@ -261,7 +273,7 @@ fn a_resource_names_the_call_its_action_does() {
         ),
         (
             "a service AWS publishes no optimized integration for",
-            "arn:aws:states:::batch:submitJob",
+            "arn:aws:states:::fis:startExperiment",
             None,
             false,
         ),
@@ -666,7 +678,7 @@ fn a_query_compatible_refusal_is_named_by_its_shape_and_reports_its_legacy_code(
 #[test]
 fn a_request_carries_each_member_as_the_invoked_model_spells_it() {
     // (case, the Resource, the document the state built, the document sent)
-    let rows: [(&str, &str, Value, Value); 7] = [
+    let rows: [(&str, &str, Value, Value); 9] = [
         (
             "a lowerCamel model's member, written in the integration's PascalCase",
             "arn:aws:states:::states:startExecution",
@@ -721,6 +733,62 @@ fn a_request_carries_each_member_as_the_invoked_model_spells_it() {
             ::serde_json::json!({
                 "family": "f",
                 "containerDefinitions": [{"Name": "app", "DockerLabels": {"Team": "x"}}]
+            }),
+        ),
+        (
+            // The job submission is the third such operation, and the one whose input
+            // carries BOTH: its structures are re-spelled at every level, while the
+            // members that hold a map of the caller's own keys carry their keys as the
+            // state wrote them ([`MEMBERS_THROUGHOUT`]).
+            "an input of the operation's own members nesting a map of the caller's keys",
+            "arn:aws:states:::batch:submitJob.sync",
+            ::serde_json::json!({
+                "JobName": "j",
+                "JobQueue": "q",
+                "JobDefinition": "d",
+                "ContainerOverrides": {
+                    "Command": ["sh", "-c", "exit 0"],
+                    "Environment": [{"Name": "K", "Value": "v"}]
+                },
+                "Parameters": {"Codec": "mp4"},
+                "Tags": {"Owner": "analytics"},
+                "RetryStrategy": {"Attempts": 2}
+            }),
+            ::serde_json::json!({
+                "jobName": "j",
+                "jobQueue": "q",
+                "jobDefinition": "d",
+                "containerOverrides": {
+                    "command": ["sh", "-c", "exit 0"],
+                    "environment": [{"name": "K", "value": "v"}]
+                },
+                "parameters": {"Codec": "mp4"},
+                "tags": {"Owner": "analytics"},
+                "retryStrategy": {"attempts": 2}
+            }),
+        ),
+        (
+            // The same submission's EKS override nests a map of the caller's own keys
+            // deeper down, whose keys are carried the same way.
+            "a map of the caller's keys nested inside the operation's own structures",
+            "arn:aws:states:::batch:submitJob",
+            ::serde_json::json!({
+                "JobName": "j",
+                "EksPropertiesOverride": {
+                    "PodProperties": {
+                        "Metadata": {"Labels": {"App.Kubernetes.Io/Name": "worker"}},
+                        "Containers": [{"Name": "c", "Command": ["sh"]}]
+                    }
+                }
+            }),
+            ::serde_json::json!({
+                "jobName": "j",
+                "eksPropertiesOverride": {
+                    "podProperties": {
+                        "metadata": {"labels": {"App.Kubernetes.Io/Name": "worker"}},
+                        "containers": [{"name": "c", "command": ["sh"]}]
+                    }
+                }
             }),
         ),
         (
@@ -2868,4 +2936,30 @@ fn a_result_is_respelled_at_every_level_the_invoked_operation_owns() {
             "case {case:?}: expected {expected}, got {reported}"
         );
     }
+
+    // An answer whose every member is the operation's own EXCEPT the maps keyed by a
+    // caller's keys: the structures of it are re-spelled at every level, and those maps'
+    // keys are reported as the invoked service answered them.
+    let job = ::serde_json::json!({
+        "jobId": "a-job",
+        "status": "SUCCEEDED",
+        "container": { "exitCode": 0, "logStreamName": "s" },
+        "attempts": [{ "container": { "exitCode": 0 }, "statusReason": "exited" }],
+        "parameters": { "Codec": "mp4" },
+        "tags": { "Owner": "analytics" },
+    });
+    let reported = task_result_of(Some(batch::SUBMIT_JOB_INTEGRATION), &job);
+    assert_eq!(
+        reported,
+        ::serde_json::json!({
+            "JobId": "a-job",
+            "Status": "SUCCEEDED",
+            "Container": { "ExitCode": 0, "LogStreamName": "s" },
+            "Attempts": [{ "Container": { "ExitCode": 0 }, "StatusReason": "exited" }],
+            "Parameters": { "Codec": "mp4" },
+            "Tags": { "Owner": "analytics" },
+        }),
+        "case \"an answer nesting the operation's members beside a caller's own map\": got \
+         {reported}"
+    );
 }

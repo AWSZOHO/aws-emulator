@@ -41,15 +41,15 @@ pub(super) fn wire_request(call: &Call, request: &Value) -> Value {
     let Some(members) = request.as_object() else {
         return request.clone();
     };
-    let deep = names_members_throughout(call);
+    let deep = members_throughout(call);
     let mut wire = Map::new();
     for (member, value) in members {
         let member = model_member(call.api, member);
         let value = match call.json_text.contains(&member.as_str()) {
             true if !value.is_string() => Value::String(value.to_string()),
             _ => match deep {
-                true => respelled(call.api, value),
-                false => value.clone(),
+                Some(data) => respelled(call.api, &member, value, data),
+                None => value.clone(),
             },
         };
         wire.insert(member, value);
@@ -106,26 +106,35 @@ const MODEL_MEMBERS: &[(&str, &[&str])] = &[(rds::RDS_NAMESPACE, rds::RDS_MODEL_
 
 /// Whether every member of `call`'s request is a member of the INVOKED operation's own
 /// input, however deep it sits — so the whole document is re-spelled into that model's
-/// spelling rather than its top level alone ([`respelled`]).
+/// spelling rather than its top level alone ([`respelled`]) — and, where it is, the members
+/// of that input whose VALUE is a caller's own map ([`MEMBERS_THROUGHOUT`]).
 ///
 /// Keyed by the `<namespace>:<Operation>` of the invoked operation, so it holds whichever
 /// family's `Resource` named the call: what it states is a fact of that operation's own
 /// input shape.
-fn names_members_throughout(call: &Call) -> bool {
+fn members_throughout(call: &Call) -> Option<&'static [&'static str]> {
     let named = format!("{}:{}", call.api.namespace, call.operation);
-    MEMBERS_THROUGHOUT.contains(&named.as_str())
+    MEMBERS_THROUGHOUT
+        .iter()
+        .find(|(operation, _)| *operation == named)
+        .map(|(_, keyed_by_the_caller)| *keyed_by_the_caller)
 }
 
-/// The operations whose request carries the invoked model's own members at EVERY level.
+/// The operations whose request carries the invoked model's own members at EVERY level,
+/// each with the members of that input whose VALUE is a MAP keyed by the caller's own keys.
 ///
 /// Below the top level a request usually carries a caller's DATA beside the operation's
 /// members — a DynamoDB attribute name is a map key, an EventBridge detail is a caller's
 /// own document — and data is never re-spelled, which is why the general rule re-spells
 /// the top level alone ([`wire_request`]). An operation whose input shape nests only
 /// STRUCTURES, LISTS and scalars carries no such data: every member name in such a
-/// document is a member of that model, so the whole of it is the operation's to spell.
-/// Whether an input is shaped that way is a fact of the INVOKED model, which this crate
-/// cannot read, so it is stated per operation from that model's own shape closure.
+/// document is a member of that model, so the whole of it is the operation's to spell. An
+/// operation whose input nests structures AND a map keyed by the caller's own keys is the
+/// same reading with those maps named: the member that holds one is a member of the model
+/// like any other, and what it HOLDS is the caller's, so the walk re-spells the member and
+/// carries its value exactly as the state wrote it. Whether an input is shaped that way,
+/// and which of its members hold such a map, are facts of the INVOKED model, which this
+/// crate cannot read, so each is stated per operation from that model's own shape closure.
 ///
 /// Amazon ECS's `RunTask` is one: its input nests the overrides, the network
 /// configuration, the placement, the tags and the volume configurations, and every shape
@@ -151,26 +160,69 @@ fn names_members_throughout(call: &Call) -> bool {
 /// that call the way an AWS SDK request document keys its members —
 /// `EnvironmentVariablesOverride`, and `Name`, `Value` and `Type` inside each of its
 /// entries — reaches the operation under the members it declares.
-const MEMBERS_THROUGHOUT: &[&str] = &["ecs:RunTask", "codebuild:StartBuild"];
+///
+/// AWS Batch's `SubmitJob` is the third, and the one whose input carries both: its members
+/// nest the array properties, the dependencies, the container, node, EKS and ECS overrides,
+/// the retry strategy, the timeout and the consumable resources — every shape in that
+/// closure a structure, a list, an enum or a scalar — beside SIX members that are maps
+/// keyed by the caller's own keys: the job's `parameters` ("additional parameters that are
+/// passed to the job"), its `tags`, and, inside an EKS override, a pod's `labels` and
+/// `annotations` and a container's resource `limits` and `requests`
+/// (`smithy_query(query="closure",operation="SubmitJob",model_path="services/
+/// service-com-amazonaws-batch-awsbatchv20160810/smithy-model/
+/// com-amazonaws-batch-awsbatchv20160810.json")`). So a definition that writes the
+/// submission in the integration's own PascalCase — `ContainerOverrides`, `Command`,
+/// `Environment`, `Name` and `Value`, `RetryStrategy`, `Timeout` — reaches the members that
+/// operation declares, while the keys of those six maps go on the wire as the state wrote
+/// them.
+const MEMBERS_THROUGHOUT: &[(&str, &[&str])] = &[
+    ("ecs:RunTask", &[]),
+    ("codebuild:StartBuild", &[]),
+    (
+        "batch:SubmitJob",
+        &[
+            "parameters",
+            "tags",
+            "labels",
+            "annotations",
+            "limits",
+            "requests",
+        ],
+    ),
+];
 
-/// `value` with every member name in it, at every level, spelled as `api`'s model spells
-/// its own members ([`model_member`]).
+/// The `member`'s `value` with every member name in it, at every level, spelled as `api`'s
+/// model spells its own members ([`model_member`]).
 ///
 /// Only ever reached for a request whose members are the invoked operation's throughout
-/// ([`names_members_throughout`]); the elements of a list are re-spelled one by one,
-/// because a list of structures carries one of them per element, and a scalar is carried
-/// as it stands — a VALUE is a caller's own and nothing here reads it.
-fn respelled(api: &Api, value: &Value) -> Value {
+/// ([`members_throughout`]); the elements of a list are re-spelled one by one, because a
+/// list of structures carries one of them per element, and a scalar is carried as it stands
+/// — a VALUE is a caller's own and nothing here reads it.
+///
+/// `keyed_by_the_caller` names the members of that input whose value is a MAP of the
+/// caller's own keys: the value of one of them is carried exactly as the state wrote it,
+/// keys and all, since those keys are data rather than members of any shape.
+fn respelled(api: &Api, member: &str, value: &Value, keyed_by_the_caller: &[&str]) -> Value {
+    if keyed_by_the_caller.contains(&member) {
+        return value.clone();
+    }
     match value {
         Value::Object(members) => Value::Object(
             members
                 .iter()
-                .map(|(member, nested)| (model_member(api, member), respelled(api, nested)))
+                .map(|(nested_member, nested)| {
+                    let nested_member = model_member(api, nested_member);
+                    let nested = respelled(api, &nested_member, nested, keyed_by_the_caller);
+                    (nested_member, nested)
+                })
                 .collect(),
         ),
-        Value::Array(elements) => {
-            Value::Array(elements.iter().map(|element| respelled(api, element)).collect())
-        }
+        Value::Array(elements) => Value::Array(
+            elements
+                .iter()
+                .map(|element| respelled(api, member, element, keyed_by_the_caller))
+                .collect(),
+        ),
         scalar => scalar.clone(),
     }
 }

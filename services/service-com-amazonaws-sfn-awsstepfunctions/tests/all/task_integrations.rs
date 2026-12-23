@@ -688,7 +688,7 @@ async fn a_resource_no_call_is_made_for_fails_rather_than_being_faked() {
     let cases: [(&str, &str); 2] = [
         (
             "a service AWS publishes no optimized integration for",
-            "arn:aws:states:::batch:submitJob",
+            "arn:aws:states:::fis:startExperiment",
         ),
         (
             "the run-a-job pattern over an integration whose job cannot be reported",

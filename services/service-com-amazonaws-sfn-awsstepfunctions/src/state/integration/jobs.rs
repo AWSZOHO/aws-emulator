@@ -73,6 +73,12 @@ pub struct RunAJob {
     /// that operation's own model types it — a batch stop takes the ids of several
     /// jobs, and the one job a task started is a batch of one.
     pub stops_in_batch: bool,
+    /// The members the stopping call carries BESIDE the job's identifier, each with the
+    /// text this emulator sends for it: a member that operation's own model marks
+    /// `required` and the job's identifier does not supply, which is a fact of the
+    /// stopping operation rather than of the job. Empty for a stop whose identifier is the
+    /// whole of its request.
+    pub stops_with: &'static [(&'static str, &'static str)],
     /// The members of the STARTING call's REQUEST that the reporting and stopping
     /// calls carry BESIDE the job's identifier, because those operations do not name
     /// the job by that identifier alone: each is a member of the job's own identity
@@ -302,6 +308,28 @@ impl RunAJob {
         }
     }
 
+    /// The request the call that STOPS this job is made with: the job's identifier under
+    /// the member that operation names it by, in the shape that operation types the member
+    /// as ([`RunAJob::stops_in_batch`]), beside every member of the starting request that
+    /// is part of the job's identity ([`RunAJob::naming`]) and every member the stopping
+    /// operation itself requires ([`RunAJob::stops_with`]).
+    pub(super) fn stop_request(&self, job_id: &str, naming: &JobNaming) -> Value {
+        let mut request = job_request(
+            self.stop_member,
+            batched(job_id, self.stops_in_batch),
+            naming,
+        );
+        if let Some(members) = request.as_object_mut() {
+            for (member, value) in self.stops_with {
+                members.insert(
+                    (*member).to_string(),
+                    Value::String((*value).to_string()),
+                );
+            }
+        }
+        request
+    }
+
     /// Whether `status` is one the job ENDED on, and whether it ended having done its
     /// work: `None` while the job is still running.
     pub(super) fn finished(&self, status: &str) -> Option<bool> {
@@ -489,6 +517,8 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         stop: "StopExecution",
         stop_member: "executionArn",
         stops_in_batch: false,
+        // `StopExecution` requires the execution's ARN and nothing else.
+        stops_with: &[],
         // `DescribeExecution` and `StopExecution` each name the execution by its own
         // ARN alone.
         names_job_with: &[],
@@ -543,6 +573,8 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         stop: "StopQueryExecution",
         stop_member: "QueryExecutionId",
         stops_in_batch: false,
+        // `StopQueryExecution` requires the query's id and nothing else.
+        stops_with: &[],
         // `GetQueryExecution` and `StopQueryExecution` each name the query by its own
         // id alone.
         names_job_with: &[],
@@ -599,6 +631,8 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         stop: "BatchStopJobRun",
         stop_member: "JobRunIds",
         stops_in_batch: true,
+        // `BatchStopJobRun` requires the ids and the `JobName` the naming carries.
+        stops_with: &[],
         names_job_with: &["JobName"],
         // `GetJobRun` carries the run's instants inside the `JobRun` it answers with,
         // which is not a member of the report's top level.
@@ -663,6 +697,9 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         stop_member: "task",
         // `StopTaskRequest$task` is the one task, not a list of them.
         stops_in_batch: false,
+        // `StopTask` requires the task and the `cluster` the naming carries; its `reason`
+        // is optional.
+        stops_with: &[],
         names_job_with: &["Cluster"],
         // `DescribeTasks` carries the task's instants inside the task it answers with,
         // which is not a member of the report's top level.
@@ -694,6 +731,69 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         // has been placed but has not started yet — before it is `RUNNING`, which in
         // this emulator is the span an accepted submission's outcome falls due after
         // ([`JOB_SETTLES_AFTER`]).
+        settles_after: JOB_SETTLES_AFTER,
+    },
+    // An AWS Batch job: `SubmitJob` answers the `jobId` of "the job that was submitted",
+    // `DescribeJobs` reports each asked-about job as a `JobDetail` of its `jobs` list,
+    // carrying "the current status for the job" (`JobStatus`: SUBMITTED, PENDING,
+    // RUNNABLE, STARTING, RUNNING, SUCCEEDED, FAILED) beside its `statusReason`, its
+    // `attempts` and its `container`, and `TerminateJob` ends one. `DescribeJobs` takes
+    // the `jobs` to report as a LIST, `TerminateJob` the one `jobId` beside the `reason`
+    // it attaches to the job, and neither names the job by anything else
+    // (`smithy_query(query="operation",operation="SubmitJob,DescribeJobs,TerminateJob",
+    // model_path="services/service-com-amazonaws-batch-awsbatchv20160810/smithy-model/
+    // com-amazonaws-batch-awsbatchv20160810.json")`).
+    RunAJob {
+        starts: batch::SUBMIT_JOB_INTEGRATION,
+        job_id: &[batch::JOB_ID_MEMBER],
+        describe: batch::DESCRIBE_JOBS_OPERATION,
+        describe_member: batch::JOBS_MEMBER,
+        // `DescribeJobsRequest$jobs` is a LIST, `@required`: the one job a `Task` state
+        // submitted is a batch of one.
+        describes_in_batch: true,
+        status_at: &[batch::JOBS_MEMBER, "0", batch::JOB_STATUS_MEMBER],
+        // `DescribeJobs` answers `{"jobs": […]}` and this integration reports the JOB
+        // itself: the task's result carries the job's own members (`JobId`, `JobName`,
+        // `Status`, `StatusReason`, `Attempts`, `Container`) at its top level, which is
+        // what a `ResultPath` of such a task addresses and what the failure's cause
+        // carries for a job that ended without doing its work.
+        reports_at: &[batch::JOBS_MEMBER, "0"],
+        succeeded: &[batch::JOB_SUCCEEDED],
+        failed: &[batch::JOB_FAILED],
+        json_text_at: &[],
+        stop: batch::TERMINATE_JOB_OPERATION,
+        stop_member: batch::TERMINATE_JOB_ID_MEMBER,
+        // `TerminateJobRequest$jobId` is the one job, not a list of them.
+        stops_in_batch: false,
+        // Its `reason` is `@required` beside that id, and no member of the submission
+        // supplies it ([`batch::TERMINATE_REASON`]).
+        stops_with: &[(batch::TERMINATE_REASON_MEMBER, batch::TERMINATE_REASON)],
+        // `DescribeJobs` and `TerminateJob` each name the job by its own id alone.
+        names_job_with: &[],
+        // `JobDetail` carries the job's instants (`createdAt`, `startedAt`, `stoppedAt`)
+        // as `Long` members — the Unix timestamps in milliseconds that model types them
+        // as — so nothing of the report is rendered from a date type.
+        instants_at: &[],
+        // The report of a job carries no document of the job's own.
+        redacted_in_cause: &[],
+        // Every member this service's own report of the job answered is part of it.
+        absent_from_report: &[],
+        // Both of those calls are taken on the QUEUE the job belongs to, which the
+        // submitting request named ([`TARGET_RESOURCES`]).
+        acts_on: Some(JobTarget::Started(batch::SUBMIT_JOB_INTEGRATION)),
+        // A job's completion is reported through `batch:DescribeJobs`, one of the
+        // permissions this integration's own calls need beside `batch:SubmitJob` and
+        // `batch:TerminateJob`, so a role that may not report the job cannot be told what
+        // it did: the job was submitted and the pattern surfaces what the report
+        // answered, as every other integration whose poll is a report of the job does.
+        report_denial: ReportDenial::FailsTheTask,
+        // `JobStatus` says which way the job went on its own: `SUCCEEDED` is the job that
+        // did its work and `FAILED` the one that did not.
+        did_its_work: None,
+        // An accepted job is `SUBMITTED` — "this is specifically at the time SubmitJob was
+        // called" — and walks `PENDING`, `RUNNABLE`, `STARTING` and `RUNNING` before it
+        // ends, each of which in this emulator is a span an accepted submission's outcome
+        // falls due after ([`JOB_SETTLES_AFTER`], the first of them).
         settles_after: JOB_SETTLES_AFTER,
     },
 ];

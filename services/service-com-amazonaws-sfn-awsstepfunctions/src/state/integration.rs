@@ -3075,8 +3075,8 @@ pub fn ran_to_completion(call: &Call) -> bool {
 /// The call that STOPS the job `job` started under `job_id`, and its request.
 ///
 /// `naming` is as [`describing`]'s. The identifier goes in as the stopping operation
-/// types that member: a batch stop takes a LIST of ids, and the one job a task started
-/// is a batch of one ([`RunAJob::stops_in_batch`]).
+/// types that member, beside every member that operation itself requires
+/// ([`RunAJob::stop_request`]).
 pub fn stopping(
     api: &'static Api,
     family: Family,
@@ -3084,10 +3084,9 @@ pub fn stopping(
     job_id: &str,
     naming: &JobNaming,
 ) -> (Call, Value) {
-    let identifier = batched(job_id, job.stops_in_batch);
     (
         pattern_call(api, family, job.stop),
-        job_request(job.stop_member, identifier, naming),
+        job.stop_request(job_id, naming),
     )
 }
 

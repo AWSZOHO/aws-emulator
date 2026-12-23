@@ -154,6 +154,12 @@ pub const APIS: &[Api] = &[
         query_compatible: false,
         models_errors: true,
     },
+    // AWS Batch, whose optimized integration submits a job and, under the run-a-job
+    // pattern, reports and stops it ([`batch`]). Its wire facts are stated in a file of
+    // that service's own, beside the REST bindings of the operations those calls are made
+    // to and the facts the pattern's catalogue reads, because the same service is reached
+    // through the AWS SDK family as well — one statement, whichever family names it.
+    batch::BATCH_API,
     // `services/service-com-amazonaws-dynamodb-dynamodb-20120810/smithy-model/
     // com-amazonaws-dynamodb-dynamodb-20120810.json`: awsJson1_0, sigv4Name
     // `dynamodb`, endpointPrefix `dynamodb`, sdkId `DynamoDB`, service shape
@@ -581,7 +587,6 @@ pub(super) static AWS_SDK_APIS: &[&Api] = &[
     &ec2::EC2_API,
     &fis::FIS_API,
     &mq::MQ_API,
-    &batch::BATCH_API,
     &s3::S3_API,
     &secretsmanager::SECRETSMANAGER_API,
     &securityagent::SECURITYAGENT_API,
