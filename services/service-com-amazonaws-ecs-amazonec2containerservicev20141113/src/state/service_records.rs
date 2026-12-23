@@ -606,11 +606,11 @@ pub struct ServiceDeploymentRecord {
     /// configuration being deployed", and the revision is the part of it a ROLLBACK has to
     /// put back when a later rollout is rolled back to this one.
     pub task_definition: Option<(String, String, i32)>,
-    /// The PAUSE lifecycle hooks this rollout has REACHED, oldest first — what
+    /// The lifecycle hooks this rollout has REACHED, oldest first — what
     /// `ServiceDeployment$lifecycleHookDetails` reports ("the details of the lifecycle
     /// hooks for the current service deployment").
     pub lifecycle_hooks: Vec<LifecycleHookRecord>,
-    /// The PAUSE stops still AHEAD of this rollout, in the order it reaches them, as the
+    /// The hook stops still AHEAD of this rollout, in the order it reaches them, as the
     /// deployment configuration it runs under configured them
     /// ([`lifecycle_hook_stops`]).
     pub pending_hook_stops: Vec<LifecycleHookStop>,
@@ -677,7 +677,7 @@ pub struct ServiceDeploymentRecord {
     pub stage_due_at: Option<SystemTime>,
 }
 
-/// One PAUSE lifecycle hook of a rollout, as the rollout reached it.
+/// One lifecycle hook of a rollout, as the rollout reached it.
 ///
 /// `DeploymentLifecycleHookDetail` is "the details of a deployment lifecycle hook that is
 /// active during a service deployment", and its `hookId` is what
@@ -690,6 +690,25 @@ pub struct LifecycleHookRecord {
     pub hook_id: String,
     /// The `ServiceDeploymentLifecycleStage` the rollout stands at while this hook waits.
     pub stage: String,
+    /// `DeploymentLifecycleHookDetail$targetType`: "The type of action the lifecycle hook
+    /// performs, such as `AWS_LAMBDA` or `PAUSE`" — the one the configuration this rollout
+    /// runs under put at this stage.
+    pub target_type: String,
+    /// `DeploymentLifecycleHookDetail$targetArn`: "For `AWS_LAMBDA` hooks, this is the Lambda
+    /// function ARN. For `PAUSE` hooks, this field is not set."
+    pub target_arn: Option<String>,
+    /// `DeploymentLifecycleHook$hookDetails`: "custom parameters that Amazon ECS passes to
+    /// your Lambda function on each invocation", as the configuration carried them, and
+    /// `None` for a hook that configured none.
+    pub hook_details: Option<::serde_json::Value>,
+    /// When the function of an `AWS_LAMBDA` hook is INVOKED next, and `None` for a hook with
+    /// no invocation outstanding — a `PAUSE` hook, a hook whose invocation is being made now,
+    /// and one that has reported a terminal status.
+    ///
+    /// A hook that reported `IN_PROGRESS` has not finished: the function is asked again, one
+    /// [`LIFECYCLE_HOOK_POLL_SPAN`] later, which is a stored instant rather than a wait
+    /// ([`super::lifecycle_hook_runs`]).
+    pub invoke_due_at: Option<SystemTime>,
     /// One of `DeploymentLifecycleHookStatus`; see [`LIFECYCLE_HOOK_AWAITING_ACTION`].
     pub status: String,
     /// `DeploymentLifecycleHookDetail$expiresAt`: "The time when the lifecycle hook times
@@ -708,11 +727,20 @@ pub struct LifecycleHookRecord {
     pub taken_action: Option<String>,
 }
 
-/// A PAUSE stop a rollout has ahead of it: the stage it will pause at, with the timeout
-/// the hook configured for that wait.
+/// A stop a rollout has ahead of it: the stage one configured hook holds it at, what that
+/// hook DOES there, and the timeout the hook configured for the wait.
 #[derive(Debug, Clone)]
 pub struct LifecycleHookStop {
     pub stage: String,
+    /// `DeploymentLifecycleHook$targetType`, defaulted to [`LIFECYCLE_HOOK_TARGET_LAMBDA`]:
+    /// "This field is optional. If not specified, the default value is `AWS_LAMBDA`."
+    pub target_type: String,
+    /// `DeploymentLifecycleHook$hookTargetArn`: "For `AWS_LAMBDA` hooks, this is the Lambda
+    /// function ARN. This field is not applicable for `PAUSE` hooks."
+    pub target_arn: Option<String>,
+    /// `DeploymentLifecycleHook$hookDetails`, the custom parameters the hook passes to that
+    /// function, as JSON.
+    pub hook_details: Option<::serde_json::Value>,
     /// `DeploymentLifecycleHookTimeoutConfiguration$timeoutInMinutes`, defaulted to
     /// [`DEFAULT_LIFECYCLE_HOOK_TIMEOUT_MINUTES`].
     pub timeout_minutes: i32,
@@ -759,9 +787,10 @@ pub(super) fn finish_deployment(
     for hook in deployment
         .lifecycle_hooks
         .iter_mut()
-        .filter(|hook| hook.status == LIFECYCLE_HOOK_AWAITING_ACTION)
+        .filter(|hook| is_unresolved_hook_status(&hook.status))
     {
         hook.status = LIFECYCLE_HOOK_FAILED.to_string();
+        hook.invoke_due_at = None;
     }
     deployment.pending_hook_stops.clear();
     deployment.hook_due_at = None;
@@ -774,21 +803,23 @@ pub(super) fn finish_deployment(
     deployment.stage_due_at = None;
 }
 
-/// The PAUSE stops one rollout has, in the order it reaches them.
+/// The stops one rollout has, in the order it reaches them.
 ///
 /// `DeploymentConfiguration$lifecycleHooks` is "an array of deployment lifecycle hook
 /// objects to run custom logic or pause the deployment at specific stages of the deployment
 /// lifecycle", and each hook names every stage it runs at
 /// (`DeploymentLifecycleHook$lifecycleStages`), so one hook configured for two stages stops
-/// the rollout twice. Only a [`LIFECYCLE_HOOK_TARGET_PAUSE`] hook stops it, and a stage
-/// named by two hooks stops it once: the rollout stands at a stage, not at a configuration
-/// entry.
+/// the rollout twice. BOTH target types stop it: a `PAUSE` hook holds the rollout until
+/// `ContinueServiceDeployment` acts on it, and an `AWS_LAMBDA` hook "invokes a Lambda
+/// function at the specified lifecycle stage" and holds it while that function reports it
+/// has not finished ([`super::lifecycle_hook_runs`]). One stage may carry a hook of each
+/// kind, and the rollout then stands there until both have been resolved; a stage named
+/// twice by the SAME hook target stops it once.
 pub(super) fn lifecycle_hook_stops(configuration: &DeploymentConfiguration) -> Vec<LifecycleHookStop> {
     let mut stops: Vec<LifecycleHookStop> = configuration
         .lifecycle_hooks
         .iter()
         .flatten()
-        .filter(|hook| hook.target_type.as_deref() == Some(LIFECYCLE_HOOK_TARGET_PAUSE))
         .flat_map(|hook| {
             let timeout = hook.timeout_configuration.as_ref();
             let minutes = timeout
@@ -797,12 +828,18 @@ pub(super) fn lifecycle_hook_stops(configuration: &DeploymentConfiguration) -> V
             let action = timeout
                 .and_then(|timeout| timeout.action.clone())
                 .unwrap_or_else(|| DEFAULT_LIFECYCLE_HOOK_TIMEOUT_ACTION.to_string());
+            let target_type = hook_target_type(hook).to_string();
+            let target_arn = hook.hook_target_arn.clone();
+            let details = hook.hook_details.as_ref().map(hook_details_json);
             hook.lifecycle_stages
                 .clone()
                 .unwrap_or_default()
                 .into_iter()
                 .map(move |stage| LifecycleHookStop {
                     stage,
+                    target_type: target_type.clone(),
+                    target_arn: target_arn.clone(),
+                    hook_details: details.clone(),
                     timeout_minutes: minutes,
                     timeout_action: action.clone(),
                 })
@@ -811,7 +848,11 @@ pub(super) fn lifecycle_hook_stops(configuration: &DeploymentConfiguration) -> V
     // The rollout reaches the stages in the documented order
     // ([`LIFECYCLE_HOOK_STAGE_ORDER`]), whatever order the configuration lists them in.
     stops.sort_by_key(|stop| lifecycle_stage_index(&stop.stage).unwrap_or(usize::MAX));
-    stops.dedup_by(|left, right| left.stage == right.stage);
+    stops.dedup_by(|left, right| {
+        left.stage == right.stage
+            && left.target_type == right.target_type
+            && left.target_arn == right.target_arn
+    });
     stops
 }
 
@@ -909,15 +950,27 @@ impl ServiceDeploymentRecord {
             .find(|hook| hook.status == LIFECYCLE_HOOK_AWAITING_ACTION)
     }
 
-    /// Whether this rollout still owes a wait at a PAUSE hook — one it stands at now, or
+    /// The first hook this rollout has REACHED and that has not been resolved — a `PAUSE`
+    /// hook waiting for its action, or an `AWS_LAMBDA` hook whose function has not reported a
+    /// terminal status yet ([`is_unresolved_hook_status`]). The rollout stands at that hook's
+    /// stage until it is resolved.
+    pub fn unresolved_hook(&self) -> Option<&LifecycleHookRecord> {
+        self.lifecycle_hooks
+            .iter()
+            .find(|hook| is_unresolved_hook_status(&hook.status))
+    }
+
+    /// Whether this rollout still owes a wait at a lifecycle hook — one it stands at now, or
     /// one it has not reached yet.
     ///
     /// `ContinueServiceDeployment`: "When a service deployment reaches a lifecycle stage
     /// that has a PAUSE hook configured, the deployment pauses and waits for an explicit
     /// action" — so such a rollout does not reach its own end until that action is taken,
-    /// however settled the task set it placed is.
+    /// however settled the task set it placed is. The same holds of a stage whose
+    /// `AWS_LAMBDA` hook is still running: the rollout advances "only when the hook reports a
+    /// terminal status".
     pub fn awaits_lifecycle_action(&self) -> bool {
-        self.awaiting_hook().is_some()
+        self.unresolved_hook().is_some()
             || !self.pending_hook_stops.is_empty()
             || self.hook_due_at.is_some()
     }

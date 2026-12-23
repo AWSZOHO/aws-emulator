@@ -169,9 +169,9 @@ pub struct ShiftStage {
     pub shifts_test_traffic: bool,
     /// Whether the revision being replaced is scaled down at this stage.
     pub cleans_up: bool,
-    /// The PAUSE hook this rollout's configuration put at this stage, and `None` where it put
-    /// none ([`lifecycle_hook_stops`]).
-    pub hook: Option<LifecycleHookStop>,
+    /// The PAUSE hooks and function hooks this rollout's configuration put at this stage, and
+    /// EMPTY where it put none ([`lifecycle_hook_stops`]).
+    pub hooks: Vec<LifecycleHookStop>,
 }
 
 /// The stages a traffic-shifting rollout under `configuration` travels through, in order.
@@ -188,7 +188,11 @@ pub fn traffic_shift_stage_plan(configuration: &DeploymentConfiguration) -> Vec<
         production_share,
         shifts_test_traffic: test,
         cleans_up: clean,
-        hook: stops.iter().find(|stop| stop.stage == name).cloned(),
+        hooks: stops
+            .iter()
+            .filter(|stop| stop.stage == name)
+            .cloned()
+            .collect(),
     };
     let mut plan = vec![
         stage(LIFECYCLE_HOOK_STAGE_ORDER[0], None, false, false),
@@ -500,7 +504,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 !record.pending_stages.is_empty()
                     && !record.is_finished()
                     && !record.is_stopping()
-                    && record.awaiting_hook().is_none()
+                    && record.unresolved_hook().is_none()
                     && record.stage_due_at.is_some_and(|due| due <= now)
             });
             if !due {
@@ -547,7 +551,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     }
 
     /// Enter the next stage of the rollout `arn` records: perform the shift that stage makes,
-    /// and either pause at the hook configured there or arm the stage after it.
+    /// and either stand at the hooks configured there or arm the stage after it.
     fn enter_next_shift_stage(&mut self, arn: &str, now: SystemTime) {
         let Some(record) = self.service_deployments.get_mut(arn) else {
             return;
@@ -558,39 +562,26 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let stage = record.pending_stages.remove(0);
         let key = (record.cluster_name.clone(), record.service_name.clone());
         let last = record.pending_stages.is_empty();
-        // The hook is MINTED only once the stage it belongs to has been reached, so an id is
-        // never burned on a stage no rollout entered.
-        let hook_id = stage
-            .hook
-            .is_some()
-            .then(|| self.next_lifecycle_hook_id());
         // The shift this stage makes, applied to the service's own record and queued for the
         // service that owns the listener rules ([`Self::settle_traffic_shifts`]).
         let shifts = self.apply_shift_stage(&key, &stage);
         self.traffic_shift_rule_writes.extend(shifts);
+        // Each hook is REACHED only once the stage it belongs to has been entered, which is
+        // where its id is minted and where a function hook's first invocation falls due
+        // ([`Self::reach_lifecycle_hook`]). A stage carrying hooks of both kinds holds the
+        // rollout until every one of them has been resolved.
+        let mut held = false;
+        for stop in stage.hooks {
+            held |= self.reach_lifecycle_hook(arn, stop, now);
+        }
         let Some(record) = self.service_deployments.get_mut(arn) else {
             return;
         };
-        match (stage.hook, hook_id) {
-            (Some(configured), Some(hook_id)) => {
-                record.stage_due_at = None;
-                record.lifecycle_hooks.push(LifecycleHookRecord {
-                    hook_id,
-                    stage: configured.stage,
-                    status: LIFECYCLE_HOOK_AWAITING_ACTION.to_string(),
-                    // "The number of minutes Amazon ECS waits for the lifecycle hook to
-                    // complete before taking the timeout action", counted from the instant the
-                    // rollout reached the stage.
-                    expires_at: minutes_from(now, configured.timeout_minutes),
-                    timeout_action: configured.timeout_action,
-                    // Nobody has acted on a hook the rollout has only just reached.
-                    taken_action: None,
-                });
-            }
-            _ => {
-                record.stage_due_at = (!last).then(|| now + TRANSITION_SPAN);
-            }
+        if held {
+            record.stage_due_at = None;
+            return;
         }
+        record.stage_due_at = (!last).then(|| now + TRANSITION_SPAN);
         if last {
             // The rollout has travelled through every stage: what is left is the end it
             // reaches, which the clock settles like every other

@@ -430,11 +430,15 @@ async fn a_reported_hook_id_carries_the_hook_type_of_the_hook_it_names() {
     cluster_with_capacity(&router, CLUSTER, "minted form").await;
     let definition = register_definition(&router, "minted-form", "minted form").await;
 
-    // One row per stage a hook may be configured for, so the id's form is asserted on more
-    // than the one stage the recorded case used.
-    for (index, stage) in ["PRE_SCALE_UP", "POST_SCALE_UP", "PRODUCTION_TRAFFIC_SHIFT"]
-        .into_iter()
-        .enumerate()
+    // One row per stage a PAUSE hook may be configured for, so the id's form is asserted on
+    // more than the one stage the recorded case used.
+    for (index, stage) in [
+        "PRE_SCALE_UP",
+        "POST_SCALE_UP",
+        "POST_PRODUCTION_TRAFFIC_SHIFT",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let case = stage;
         let arn = paused_service(

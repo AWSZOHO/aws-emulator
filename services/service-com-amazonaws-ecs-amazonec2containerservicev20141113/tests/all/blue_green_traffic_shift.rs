@@ -120,8 +120,14 @@ fn emulator() -> MultiServiceRouter {
     ));
     router.register_service(
         service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::EmulatedService::new(
-            engine,
+            std::sync::Arc::clone(&engine),
         ),
+    );
+    // AWS Lambda is mounted beside them because a deployment lifecycle hook whose target type is
+    // `AWS_LAMBDA` invokes a function that lives in that service, and the row about such a hook
+    // reads what the function recorded of its own invocations.
+    router.register_service(
+        service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(engine),
     );
     router
 }
@@ -781,4 +787,102 @@ async fn a_linear_rollout_pauses_before_every_step_and_steps_the_production_shar
     }
     shares_reaching(&router, &door, &door.production_listener, (0, 100), case).await;
     deployment_reaching(&router, service_name, 2, SUCCESSFUL, case).await;
+}
+
+/// RULE: a rollout whose configuration puts an `AWS_LAMBDA` hook at a stage INVOKES that hook's
+/// function there — once per time the rollout reaches the stage, which for a canary rollout's
+/// production traffic shift is once per shift STEP ("For linear and canary deployments, this
+/// stage is invoked at every traffic shift step") — and travels on only on the status the
+/// function reports.
+///
+/// Read from the FUNCTION's side: the function records every event it was handed, so the rows
+/// assert on the invocations that were really made and on the shares the rollout had shifted by
+/// then, rather than on the status Amazon ECS reports for the hook.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_canary_rollout_invokes_its_production_shift_hook_at_every_step() {
+    let case = "a canary rollout whose production shift runs a function hook";
+    const FUNCTION_NAME: &str = "canary-shift-hook";
+    let router = emulator();
+    let network = network(&router, "cny", case).await;
+    create_cluster(&router, CLUSTER, case).await;
+    let door = front_door(&router, &network, "cny", case).await;
+    let canary = json!({
+        "strategy": "CANARY",
+        "canaryConfiguration": { "canaryPercent": 50, "canaryBakeTimeInMinutes": 0 },
+    });
+    let first = register(&router, "cnyfamily", "BLUE-REVISION", case).await;
+    let service_name = "cnyservice";
+    create_service(
+        &router,
+        &network,
+        &door,
+        service_name,
+        &first,
+        canary.clone(),
+        case,
+    )
+    .await;
+    healthy_reaching(&router, &door.blue, 1, case).await;
+    deployment_reaching(&router, service_name, 1, SUCCESSFUL, case).await;
+
+    // The function the hook invokes, which records every event it is handed.
+    let function = crate::service_deployment_lambda_hooks::given_function(
+        &router,
+        FUNCTION_NAME,
+        crate::service_deployment_lambda_hooks::RECORDING_SOURCE,
+        case,
+    )
+    .await;
+
+    let second = register(&router, "cnyfamily", "GREEN-REVISION", case).await;
+    let mut configuration = canary;
+    configuration["lifecycleHooks"] = json!([
+        crate::service_deployment_lambda_hooks::lambda_hook(
+            &function,
+            "PRODUCTION_TRAFFIC_SHIFT",
+            "SUCCEEDED",
+        )
+    ]);
+    ok(
+        &router,
+        "UpdateService",
+        json!({
+            "cluster": CLUSTER,
+            "service": service_name,
+            "taskDefinition": second,
+            "deploymentConfiguration": configuration,
+        }),
+        case,
+    )
+    .await;
+
+    // The rollout runs to its end on the statuses the function reported: a canary shifts in two
+    // steps, so the hook at that stage was reached — and its function invoked — twice.
+    shares_reaching(&router, &door, &door.production_listener, (0, 100), case).await;
+    deployment_reaching(&router, service_name, 2, SUCCESSFUL, case).await;
+    let events =
+        crate::service_deployment_lambda_hooks::recorded_events(&router, FUNCTION_NAME, case).await;
+    assert_eq!(
+        events.len(),
+        2,
+        "case {case:?}: expected one invocation per traffic shift step, got {events:?}"
+    );
+    for (step, event) in events.iter().enumerate() {
+        assert_eq!(
+            event["lifecycleStage"],
+            json!("PRODUCTION_TRAFFIC_SHIFT"),
+            "case {case:?} step {step}: expected the stage the hook is configured at, got {event}"
+        );
+        assert!(
+            event["executionId"].as_str().is_some_and(|id| !id.is_empty()),
+            "case {case:?} step {step}: expected the hook execution the function was invoked \
+             for, got {event}"
+        );
+    }
+    // Each step's invocation is its OWN hook execution, which is what makes the two of them two
+    // runs of the hook rather than one reported twice.
+    assert_ne!(
+        events[0]["executionId"], events[1]["executionId"],
+        "case {case:?}: expected a hook execution of its own per step, got {events:?}"
+    );
 }

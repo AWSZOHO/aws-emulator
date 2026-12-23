@@ -160,7 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeServiceDeploymentsErrorModeled::ServerException(ServerException {
@@ -250,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an ARN under a cluster that IS there and names no stored rollout is the `MISSING`
         // failure below ([`crate::state::names_a_missing_cluster`]).
         if guard.names_a_missing_cluster(
-            &crate::state::request_region(_ctx),
+            &crate::state::request_region(ctx),
             input.service_deployment_arns.iter().map(String::as_str),
             crate::state::SERVICE_DEPLOYMENT_RESOURCE_TYPE,
         ) {
@@ -297,6 +297,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // write takes the Elastic Load Balancing v2 store's lock.
         drop(guard);
         crate::state::settle_load_balancer_targets(&*self.engine);
+        // And a rollout the same pass took to a stage an `AWS_LAMBDA` lifecycle hook runs at
+        // is one whose function was owed its invocation at that instant: the hook holds the
+        // rollout until the function reports a status, and a client polling this read makes no
+        // call that would otherwise invoke it
+        // ([`crate::state::settle_lifecycle_hook_runs`]). Made with OUR guard dropped, since
+        // the invocation is a call to the service that holds the function.
+        crate::state::settle_lifecycle_hook_runs(ctx.callback(), &self.engine);
         Ok(answered)
     }
 }

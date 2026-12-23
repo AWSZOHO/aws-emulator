@@ -305,6 +305,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::settle_task_role_credentials`]).
         crate::state::settle_task_role_credentials(ctx.credential_store(), &*self.engine);
         crate::state::settle_container_runtime(ctx.callback(), &self.engine, &region);
+        // And so was the invocation of an `AWS_LAMBDA` lifecycle hook's function, for a rollout
+        // the same pass took to a stage such a hook runs at: the hook holds that rollout until
+        // the function reports a status, and a client watching the service makes no call that
+        // would otherwise invoke it ([`crate::state::settle_lifecycle_hook_runs`]).
+        crate::state::settle_lifecycle_hook_runs(ctx.callback(), &self.engine);
 
         Ok(DescribeServicesOutput {
             services: Some(services),

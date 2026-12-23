@@ -391,6 +391,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // same reason a task's does: the client watching that capacity makes no further
             // Amazon ECS call ([`super::container_instance_events`]).
             || self.has_pending_container_instance_state_changes()
+            // And so does an `AWS_LAMBDA` lifecycle hook whose function is DUE to be invoked: a
+            // rollout standing at that hook waits for the status the function reports, and a
+            // pump that stood down with the invocation owed would leave it waiting for ever
+            // ([`super::lifecycle_hook_runs`]).
+            || self.has_due_lifecycle_hook_runs(now)
         {
             return Some(now);
         }
@@ -1017,6 +1022,10 @@ pub fn drive_task_clock<Eng: Send + Sync + 'static>(
     // Amazon ECS call, so a door that has just written a service reads what those alarms have
     // made of its rollout before the pump is claimed ([`super::settle_deployment_alarms`]).
     super::settle_deployment_alarms(&**engine);
+    // And the lifecycle-hook functions a rollout standing at a hooked stage is waiting on: the
+    // invocation is a call to the service that HOLDS the function, which no store pass can
+    // make ([`super::settle_lifecycle_hook_runs`]).
+    super::settle_lifecycle_hook_runs(ctx.callback(), engine);
     spawn_task_clock_pump(ctx.callback(), engine, region);
 }
 
@@ -1062,6 +1071,24 @@ pub fn drive_managed_scaling_clock<Eng: Send + Sync + 'static>(
 ) {
     super::settle_capacity_provider_reservation(&**engine, SystemTime::now());
     spawn_task_clock_pump(ctx.callback(), engine, region);
+}
+
+/// Drive the clock for a rollout whose lifecycle-hook function has just reported.
+///
+/// The status a hook's function reported is what the rollout travels on from — the stage after
+/// the one it stood at, the end of its stage plan, the rollback a failed hook earned, or the
+/// next invocation of a function that is still running — and each of those is an instant the
+/// clock settles with no further call from anybody
+/// ([`super::lifecycle_hook_runs::settle_lifecycle_hook_runs`]), so the invocation's own task
+/// hands what it recorded to the same single pump every door shares.
+///
+/// Called with NO guard of this store held.
+pub fn drive_lifecycle_hook_clock<Eng: Send + Sync + 'static>(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    engine: &::std::sync::Arc<Eng>,
+    region: &str,
+) {
+    spawn_task_clock_pump(callback, engine, region);
 }
 
 /// Start the ONE clock pump of this store, unless a pump is already driving it.
@@ -1196,6 +1223,11 @@ pub(super) async fn settle_and_publish<Eng: Send + Sync + 'static>(
     // sessions that service has been asked to end, which is the same fact read from its side
     // ([`super::settle_exec_session_records`]). Read with no guard of this store held.
     super::settle_exec_session_records(&**engine, SystemTime::now());
+    // The lifecycle-hook functions a rollout that has reached a hooked stage is waiting on:
+    // the stage was reached by a pass like this one, and the function it invokes is held by
+    // another service ([`super::settle_lifecycle_hook_runs`]) — a client polling that
+    // deployment makes no call that would otherwise invoke it.
+    super::settle_lifecycle_hook_runs(callback, engine);
     // And what all of that produced goes onto the account's default event bus.
     publish_pending(callback, &**engine, region).await;
 }

@@ -268,7 +268,7 @@ async fn the_stop_type_decides_where_a_stopped_rollout_leaves_the_service() {
         StopCase {
             case: "ROLLBACK of a rollout waiting at the first of two hooked stages",
             stop_type: Some("ROLLBACK"),
-            hooked_stages: &["PRE_SCALE_UP", "PRODUCTION_TRAFFIC_SHIFT"],
+            hooked_stages: &["PRE_SCALE_UP", "POST_PRODUCTION_TRAFFIC_SHIFT"],
         },
     ];
 

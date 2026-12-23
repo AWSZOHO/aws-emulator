@@ -257,6 +257,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .values()
                     .filter_map(|deployment| deployment.stage_due_at),
             )
+            // And the next invocation of an `AWS_LAMBDA` lifecycle hook whose function has
+            // reported that it has not finished ([`super::lifecycle_hook_runs`]): the rollout
+            // is held at that stage until the function reports a terminal status, and a client
+            // polling the deployment makes no call that would otherwise ask it again.
+            .chain(self.service_deployments.values().flat_map(|deployment| {
+                deployment
+                    .lifecycle_hooks
+                    .iter()
+                    .filter_map(|hook| hook.invoke_due_at)
+            }))
             .filter(|due| *due > now)
             .min()
     }

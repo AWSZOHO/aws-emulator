@@ -100,10 +100,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .service_deployments
             .get(arn)
             .ok_or(LifecycleHookRefusal::NoSuchDeployment)?;
-        if record
-            .awaiting_hook()
-            .is_none_or(|hook| hook.hook_id != hook_id)
-        {
+        let waiting = record
+            .lifecycle_hooks
+            .iter()
+            .any(|hook| hook.hook_id == hook_id && hook.status == LIFECYCLE_HOOK_AWAITING_ACTION);
+        if !waiting {
             return if record.lifecycle_hooks.iter().any(|hook| {
                 hook.hook_id == hook_id && hook.taken_action.as_deref() == Some(action)
             }) {
@@ -112,9 +113,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 Err(LifecycleHookRefusal::NotAwaitingAction)
             };
         }
-        // The action is taken BEFORE the hook is marked, so a rollback that cannot be
+        let rolling_back = action == LIFECYCLE_HOOK_ACTION_ROLLBACK;
+        // A ROLLBACK is taken BEFORE the hook is marked, so a rollback that cannot be
         // carried out leaves the hook waiting for one that can.
-        self.resume_service_deployment(arn, action, now, &hook_rollback_reason())?;
+        if rolling_back {
+            self.resume_service_deployment(arn, action, now, &hook_rollback_reason())?;
+        }
         if let Some(record) = self.service_deployments.get_mut(arn) {
             if let Some(hook) = record
                 .lifecycle_hooks
@@ -126,6 +130,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // has already had its effect and a different one is refused.
                 hook.taken_action = Some(action.to_string());
             }
+        }
+        // A CONTINUE "proceeds the deployment to the next lifecycle stage", and the stage this
+        // hook holds the rollout at may carry another hook — a function hook that is still
+        // running, or a second pause — so the rollout travels on only once every hook of that
+        // stage has been resolved.
+        let held = self
+            .service_deployments
+            .get(arn)
+            .is_some_and(|record| record.unresolved_hook().is_some());
+        if !rolling_back && !held {
+            self.resume_service_deployment(arn, action, now, &hook_rollback_reason())?;
         }
         Ok(())
     }

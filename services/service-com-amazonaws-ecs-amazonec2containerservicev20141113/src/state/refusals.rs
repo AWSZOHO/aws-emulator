@@ -1963,15 +1963,21 @@ pub(super) fn rollback_monitors_status(enabled: bool, finished: bool) -> &'stati
     }
 }
 
-/// The `DeploymentLifecycleHookDetail` one reached PAUSE hook is reported as.
+/// The `DeploymentLifecycleHookDetail` one reached lifecycle hook is reported as.
 ///
-/// `targetArn` is left out for every hook here: "For `AWS_LAMBDA` hooks, this is the Lambda
-/// function ARN. For `PAUSE` hooks, this field is not set."
+/// `hookId` is carried by exactly the hooks a caller ACTS on: "Use this value when calling
+/// `ContinueServiceDeployment` to continue or roll back a paused deployment", and only a
+/// [`LIFECYCLE_HOOK_TARGET_PAUSE`] hook pauses a deployment for an action — a function hook
+/// reports its own status and is continued by nobody, so its detail carries no id to act on.
+///
+/// The target the hook names is the one its own configuration put at that stage: "For
+/// `AWS_LAMBDA` hooks, this is the Lambda function ARN. For `PAUSE` hooks, this field is not
+/// set."
 pub(super) fn lifecycle_hook_detail(hook: &LifecycleHookRecord) -> DeploymentLifecycleHookDetail {
     DeploymentLifecycleHookDetail {
-        hook_id: Some(hook.hook_id.clone()),
-        target_type: Some(LIFECYCLE_HOOK_TARGET_PAUSE.to_string()),
-        target_arn: None,
+        hook_id: (hook.target_type == LIFECYCLE_HOOK_TARGET_PAUSE).then(|| hook.hook_id.clone()),
+        target_type: Some(hook.target_type.clone()),
+        target_arn: hook.target_arn.clone(),
         status: Some(hook.status.clone()),
         expires_at: Some(reported_instant(hook.expires_at)),
         timeout_action: Some(hook.timeout_action.clone()),

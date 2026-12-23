@@ -156,6 +156,14 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # from, and a second copy of it would be a second answer to one question. No cycle: that crate
 # does not depend on this one.
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# The AWS SDK for AWS Lambda, driven over the in-process callback
+# (`OperationContext::callback`): a deployment lifecycle hook whose `targetType` is
+# `AWS_LAMBDA` "invokes a Lambda function at the specified lifecycle stage", and that
+# invocation is made through that service's own modelled `Invoke`
+# (`state::lifecycle_hook_runs`), so the function that runs is the one `CreateFunction`
+# created and the status it reports is the function's own. Only the generated client is
+# needed — the emulator supplies the transport.
+aws-sdk-lambda = { version = "1", default-features = false }
 # The AWS SDK for Amazon S3, driven over the same in-process callback: a container's program
 # reaches the account's object store through the AWS CLI its session provides
 # (`state::container_aws_cli`), signed as the task role, so the object a container wrote is the
@@ -328,6 +336,10 @@ flate2 = "1"
 # built with the one tar implementation this workspace already locks (Amazon ECR reads a
 # registered layer with it).
 tar = "0.4"
+# `zip`: a deployment package is a .zip archive, so the suite whose fixture is a LAMBDA FUNCTION
+# — the one a deployment lifecycle hook invokes — builds the `FunctionCode$ZipFile` it uploads
+# with the one zip implementation this workspace already locks.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # The client half of the data-channel suite: a case dials the announced session socket over TCP
 # (`tokio/net`) in this process, as a Session Manager client handed that address does, and
 # frames every agent message with the same maintained WebSocket implementation.

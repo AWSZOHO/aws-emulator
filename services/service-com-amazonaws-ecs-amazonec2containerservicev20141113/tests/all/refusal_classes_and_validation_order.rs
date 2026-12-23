@@ -851,7 +851,7 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
                     // TWO stages, so the rollout still has a wait ahead of it once the
                     // first hook's action is taken: it stays ONGOING for every row below,
                     // whose subject is the hookId rather than the rollout's own state.
-                    "lifecycleStages": ["POST_SCALE_UP", "PRODUCTION_TRAFFIC_SHIFT"],
+                    "lifecycleStages": ["POST_SCALE_UP", "POST_PRODUCTION_TRAFFIC_SHIFT"],
                 }],
             },
         }),

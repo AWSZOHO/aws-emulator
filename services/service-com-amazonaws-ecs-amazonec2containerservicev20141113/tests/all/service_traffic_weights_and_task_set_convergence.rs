@@ -257,8 +257,8 @@ async fn a_rollout_waiting_at_a_lifecycle_hook_reports_both_traffic_shares() {
     register_definition(&router, "pausedfamily", CASE).await;
 
     // The rows differ along the strategy the WAITING rollout runs under and the stage it is
-    // held at: a rolling update that has not scaled up yet, and a blue/green rollout held at
-    // its test-traffic shift.
+    // held at: a rolling update that has not scaled up yet, and a blue/green rollout held
+    // once its test-traffic shift is complete.
     let rows: [PausedRow; 2] = [
         PausedRow {
             case: "a rolling rollout held before it scales up",
@@ -267,10 +267,10 @@ async fn a_rollout_waiting_at_a_lifecycle_hook_reports_both_traffic_shares() {
             stage: "PRE_SCALE_UP",
         },
         PausedRow {
-            case: "a blue/green rollout held at its test-traffic shift",
+            case: "a blue/green rollout held after its test-traffic shift",
             name: "pausedbluegreen",
             configuration: json!({ "strategy": "BLUE_GREEN", "bakeTimeInMinutes": 0 }),
-            stage: "TEST_TRAFFIC_SHIFT",
+            stage: "POST_TEST_TRAFFIC_SHIFT",
         },
     ];
 

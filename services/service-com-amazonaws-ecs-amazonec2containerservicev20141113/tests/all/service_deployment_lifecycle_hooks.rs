@@ -317,14 +317,14 @@ async fn pause_hooks_wait_at_each_configured_stage_in_order() {
         },
         PauseCase {
             case: "two stages, configured in reverse",
-            configured: &["PRODUCTION_TRAFFIC_SHIFT", "RECONCILE_SERVICE"],
-            expected: &["RECONCILE_SERVICE", "PRODUCTION_TRAFFIC_SHIFT"],
+            configured: &["POST_PRODUCTION_TRAFFIC_SHIFT", "RECONCILE_SERVICE"],
+            expected: &["RECONCILE_SERVICE", "POST_PRODUCTION_TRAFFIC_SHIFT"],
             timeout: None,
         },
         PauseCase {
             case: "the same stage twice",
-            configured: &["TEST_TRAFFIC_SHIFT", "TEST_TRAFFIC_SHIFT"],
-            expected: &["TEST_TRAFFIC_SHIFT"],
+            configured: &["POST_TEST_TRAFFIC_SHIFT", "POST_TEST_TRAFFIC_SHIFT"],
+            expected: &["POST_TEST_TRAFFIC_SHIFT"],
             timeout: Some((5, "CONTINUE")),
         },
         PauseCase {
@@ -555,7 +555,7 @@ async fn rollback_puts_the_service_back_on_the_previous_revision() {
         },
         RollbackCase {
             case: "rolled back at the first of two hooked stages",
-            configured: &["RECONCILE_SERVICE", "PRODUCTION_TRAFFIC_SHIFT"],
+            configured: &["RECONCILE_SERVICE", "POST_PRODUCTION_TRAFFIC_SHIFT"],
         },
     ];
 

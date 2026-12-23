@@ -1516,20 +1516,24 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .retain(|arn, _| named.contains(arn));
     }
 
-    /// Mint the id of one PAUSE lifecycle hook of a rollout.
+    /// Mint the id of one lifecycle hook of a rollout.
     ///
-    /// `DeploymentLifecycleHookDetail$hookId` is the id `ContinueServiceDeployment` acts
-    /// on, and it carries the hook's type beside an id of its own
-    /// ([`LIFECYCLE_HOOK_ID_FORMAT`]). Every hook this service reaches is a
-    /// [`LIFECYCLE_HOOK_TARGET_PAUSE`] hook; Amazon ECS spells an id of this kind as a UUID
-    /// ([`uuid_from_sequence`]), and the counter is what makes every hook of every rollout
-    /// distinct.
-    pub(super) fn next_lifecycle_hook_id(&mut self) -> String {
+    /// `DeploymentLifecycleHookDetail$hookId` is the id `ContinueServiceDeployment` acts on —
+    /// "Use this value when calling `ContinueServiceDeployment` to continue or roll back a
+    /// paused deployment" — and it carries the hook's own
+    /// `DeploymentLifecycleHookTargetType` beside an id of its own
+    /// ([`LIFECYCLE_HOOK_ID_FORMAT`]). A hook no caller acts on is reported with no `hookId`
+    /// at all ([`lifecycle_hook_detail`]), so the id this store holds it under is the bare
+    /// identifier: it addresses the hook's own record and names nothing a request may send
+    /// back. Amazon ECS spells an id of this kind as a UUID ([`uuid_from_sequence`]), and the
+    /// counter is what makes every hook of every rollout distinct.
+    pub(super) fn next_lifecycle_hook_id(&mut self, hook_type: &str) -> String {
         self.next_lifecycle_hook_seq += 1;
-        lifecycle_hook_id(
-            LIFECYCLE_HOOK_TARGET_PAUSE,
-            &uuid_from_sequence(self.next_lifecycle_hook_seq),
-        )
+        let id = uuid_from_sequence(self.next_lifecycle_hook_seq);
+        if hook_type == LIFECYCLE_HOOK_TARGET_PAUSE {
+            return lifecycle_hook_id(hook_type, &id);
+        }
+        id
     }
 
     /// Materialise the SERVICE-DEPLOYMENT transitions the clock owes, as of `now`: the
@@ -1586,7 +1590,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 }
             }
             // The hooked stage the rollout was travelling to: once that is due it stands at
-            // the stage, and the hook there is waiting for its action.
+            // the stage, and the hook there is waiting for its action or running.
             let reached = self
                 .service_deployments
                 .get(&arn)
@@ -1602,22 +1606,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                             .then(|| record.pending_hook_stops.remove(0))
                     })
                 {
-                    // Minted only once the stop it belongs to is the rollout's: an id is
-                    // never burned on a hook nothing reached.
-                    let hook_id = self.next_lifecycle_hook_id();
-                    if let Some(record) = self.service_deployments.get_mut(&arn) {
-                        record.lifecycle_hooks.push(LifecycleHookRecord {
-                            hook_id,
-                            stage: stop.stage,
-                            status: LIFECYCLE_HOOK_AWAITING_ACTION.to_string(),
-                            // "The number of minutes Amazon ECS waits for the lifecycle
-                            // hook to complete before taking the timeout action", counted
-                            // from the instant the rollout reached the stage.
-                            expires_at: minutes_from(due, stop.timeout_minutes),
-                            timeout_action: stop.timeout_action,
-                            // Nobody has acted on a hook the rollout has only just reached.
-                            taken_action: None,
-                        });
+                    // Reached only once the stop it belongs to is the rollout's, which is
+                    // where its id is minted ([`Self::reach_lifecycle_hook`]).
+                    let held = self.reach_lifecycle_hook(&arn, stop, due);
+                    if !held {
+                        // A hook that holds the rollout at nothing leaves it travelling on to
+                        // the next stop its configuration put ahead of it.
+                        if let Some(record) = self.service_deployments.get_mut(&arn) {
+                            record.hook_due_at = (!record.pending_hook_stops.is_empty())
+                                .then(|| due + TRANSITION_SPAN);
+                        }
                     }
                 }
             }
@@ -1625,7 +1623,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // time, Amazon ECS takes the timeout action."
             let expired = self.service_deployments.get(&arn).and_then(|record| {
                 record
-                    .awaiting_hook()
+                    .unresolved_hook()
                     .filter(|hook| hook.expires_at <= now)
                     .map(|hook| (hook.hook_id.clone(), hook.timeout_action.clone(), hook.expires_at))
             });
@@ -1640,6 +1638,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         .find(|hook| hook.hook_id == hook_id)
                     {
                         hook.status = LIFECYCLE_HOOK_TIMED_OUT.to_string();
+                        // A hook that timed out is asked nothing further.
+                        hook.invoke_due_at = None;
                     }
                     // A rollback the service has no earlier revision for cannot be carried
                     // out, and nobody is left to refuse it to: the rollout ends there.
@@ -1735,14 +1735,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             record.stop_type = Some(stop_type.to_string());
             record.stop_due_at = Some(at + TRANSITION_SPAN);
             // A rollout that is stopping waits at no lifecycle hook any more: the stop is
-            // the end it is heading for, so the hook it stood at never gets its action and
-            // the stages ahead of it are never reached.
+            // the end it is heading for, so the hook it stood at never gets its action or
+            // its function's answer, and the stages ahead of it are never reached.
             for hook in record
                 .lifecycle_hooks
                 .iter_mut()
-                .filter(|hook| hook.status == LIFECYCLE_HOOK_AWAITING_ACTION)
+                .filter(|hook| is_unresolved_hook_status(&hook.status))
             {
                 hook.status = LIFECYCLE_HOOK_FAILED.to_string();
+                hook.invoke_due_at = None;
             }
             record.pending_hook_stops.clear();
             record.hook_due_at = None;
@@ -1905,16 +1906,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             status: Some(record.status.clone()),
             status_reason: Some(record.status_reason.clone()),
             // "The current lifecycle stage of the deployment": the stage a rollout stands
-            // at is the one its waiting PAUSE hook pauses it at, reported as the
+            // at is the one the hook it is held by holds it at, reported as the
             // `ServiceDeploymentLifecycleStage` that stage IS
             // ([`reported_lifecycle_stage`]). The stages between two hooked ones are passed
             // through within the span the rollout takes to reach the next hook, so a rollout
             // that waits at none stands at none.
             lifecycle_stage: record
-                .awaiting_hook()
+                .unresolved_hook()
                 .map(|hook| reported_lifecycle_stage(&hook.stage).to_string()),
             // "The details of the lifecycle hooks for the current service deployment" —
-            // every PAUSE hook this rollout has reached, and nothing at all for a rollout
+            // every hook this rollout has reached, and nothing at all for a rollout
             // whose configuration set none.
             lifecycle_hook_details: (!record.lifecycle_hooks.is_empty()).then(|| {
                 record

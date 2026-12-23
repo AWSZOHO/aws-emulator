@@ -429,6 +429,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::encode_page_token(&token_key, &page_scope, &deployment.arn)
             });
 
+        // The clock pass above may have taken a rollout to a stage an `AWS_LAMBDA` lifecycle
+        // hook runs at, and that hook's function was owed its invocation at that instant: the
+        // hook holds the rollout until the function reports a status, and a client polling
+        // this listing makes no call that would otherwise invoke it
+        // ([`crate::state::settle_lifecycle_hook_runs`]). Made with OUR guard dropped, since
+        // the invocation is a call to the service that holds the function.
+        drop(guard);
+        crate::state::settle_lifecycle_hook_runs(ctx.callback(), &self.engine);
+
         Ok(ListServiceDeploymentsOutput {
             service_deployments: Some(service_deployments),
             next_token,

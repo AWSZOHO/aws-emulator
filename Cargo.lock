@@ -16347,6 +16347,7 @@ dependencies = [
  "aws-sdk-cloudwatch",
  "aws-sdk-cloudwatchlogs",
  "aws-sdk-eventbridge",
+ "aws-sdk-lambda",
  "aws-sdk-s3",
  "aws-sdk-secretsmanager",
  "aws-sdk-sns",
@@ -16397,6 +16398,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "zip",
 ]
 
 [[package]]

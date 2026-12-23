@@ -98,15 +98,24 @@
 //!
 //! ## The rollouts that WAIT
 //!
-//! A rollout whose deployment configuration carries a `PAUSE` lifecycle hook does not run
-//! to its end on its own: `ContinueServiceDeployment` is what takes it on. Travelling to
-//! the stage it pauses at is itself a span the clock settles
-//! ([`ServiceDeploymentRecord::hook_due_at`]), and so is the end the hook action takes it
-//! to ([`ServiceDeploymentRecord::complete_due_at`] for a `CONTINUE`,
-//! [`ServiceDeploymentRecord::rollback_due_at`] for a `ROLLBACK`), and the clock pass
-//! `advance_service_deployments` materialises each of them. A hook whose target type
-//! invokes a Lambda function pauses nothing here: no function is invoked, so no rollout is
-//! reported as waiting on work that is not being done.
+//! A rollout whose deployment configuration carries a lifecycle hook does not run to its end
+//! on its own: it stands at each stage its hooks name until every hook there has been
+//! resolved. Travelling to such a stage is itself a span the clock settles
+//! ([`ServiceDeploymentRecord::hook_due_at`] for a rollout that shifts no traffic,
+//! [`ServiceDeploymentRecord::stage_due_at`] for one that travels a stage plan), and so is
+//! the end a resolved hook takes it to ([`ServiceDeploymentRecord::complete_due_at`] for a
+//! `CONTINUE`, [`ServiceDeploymentRecord::rollback_due_at`] for a `ROLLBACK`), and the clock
+//! pass `advance_service_deployments` materialises each of them.
+//!
+//! What resolves a hook is its own `DeploymentLifecycleHookTargetType`. A `PAUSE` hook waits
+//! for the action `ContinueServiceDeployment` takes on it. An `AWS_LAMBDA` hook "invokes a
+//! Lambda function at the specified lifecycle stage" ([`lifecycle_hook_runs`]): the function
+//! its `hookTargetArn` names is invoked once per entry into each configured stage — which for
+//! the production traffic shift of a linear or canary rollout is once per shift step — the
+//! rollout is HELD at that stage reporting the hook [`LIFECYCLE_HOOK_IN_PROGRESS`], and it
+//! travels on only on the terminal status that FUNCTION reports: `SUCCEEDED` takes it to the
+//! stage after, `FAILED` rolls it back, and a hook still running is asked again until its own
+//! configured timeout falls due.
 //!
 //! ## The transitions that are PUBLISHED
 //!
@@ -428,6 +437,16 @@ pub use blue_green_load_balancers::*;
 /// The published bounds on the members a deployment STRATEGY shifts traffic by.
 mod deployment_strategy_bounds;
 pub use deployment_strategy_bounds::*;
+
+/// What one `lifecycleHooks` entry of a deployment configuration configures: the kind of hook
+/// it is and the stages it may be configured for.
+mod lifecycle_hooks;
+pub use lifecycle_hooks::*;
+
+/// The invocation of an `AWS_LAMBDA` lifecycle hook's function, and what the rollout does with
+/// the status that function reports.
+mod lifecycle_hook_runs;
+pub use lifecycle_hook_runs::*;
 
 /// The traffic shift a blue/green, linear or canary rollout performs between the two target
 /// groups a `loadBalancers` entry names.
@@ -2597,8 +2616,9 @@ pub const STOP_TYPE_ABORT: &str = "ABORT";
 /// The `DeploymentLifecycleHookTargetType` of a hook that PAUSES a rollout rather than
 /// running custom logic: "PAUSE - Pauses the deployment at the specified lifecycle stage
 /// until you call `ContinueServiceDeployment` to continue or roll back." The other target
-/// type "invokes a Lambda function at the specified lifecycle stage", which nothing here
-/// runs, so only a PAUSE hook stops a rollout in this emulator.
+/// type "invokes a Lambda function at the specified lifecycle stage"
+/// ([`LIFECYCLE_HOOK_TARGET_LAMBDA`]), which holds the rollout at that stage while the
+/// function runs ([`lifecycle_hook_runs`]).
 pub const LIFECYCLE_HOOK_TARGET_PAUSE: &str = "PAUSE";
 
 /// `DeploymentLifecycleHookDetail$status` of a PAUSE hook the rollout has REACHED and that
@@ -2662,7 +2682,7 @@ pub const LIFECYCLE_HOOK_STAGE_ORDER: [&str; 8] = [
     LIFECYCLE_STAGE_TEST_TRAFFIC_SHIFT,
     "POST_TEST_TRAFFIC_SHIFT",
     "PRE_PRODUCTION_TRAFFIC_SHIFT",
-    "PRODUCTION_TRAFFIC_SHIFT",
+    LIFECYCLE_STAGE_PRODUCTION_TRAFFIC_SHIFT,
     "POST_PRODUCTION_TRAFFIC_SHIFT",
 ];
 
@@ -3207,7 +3227,12 @@ pub fn deployment_configuration_violation(
     // And the members the configuration's own STRATEGY shifts traffic by — the share each
     // shift moves and the wait between shifts — each held to the range its member publishes
     // ([`traffic_shift_violation`]).
-    traffic_shift_violation(configuration)
+    if let Some(message) = traffic_shift_violation(configuration) {
+        return Some(message);
+    }
+    // And the STAGES the lifecycle hooks it configures may run at, which is the hook target
+    // type's ([`lifecycle_hooks_violation`]).
+    lifecycle_hooks_violation(configuration)
 }
 
 /// `stopCode` for a task the service scheduler stopped (scaling in, or replacing the
