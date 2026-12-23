@@ -29,6 +29,15 @@
 //! check, made when the schedule is WRITTEN and before anything is persisted
 //! ([`target_parameters_violation`]).
 //!
+//! A block is admitted only where the service PERFORMS the operation it templates for the
+//! target named, and one of this model's blocks is performed for no target at all: a write
+//! carrying `EventBridgePutEventsV2Parameters` is recorded refused as not supported for the
+//! target it names, the very event bus whose `PutEvents` it templates, so the member is
+//! modelled ahead of the operation it would describe and every target refuses it
+//! ([`NO_TARGET_PERFORMS_IT`]). Its sibling `EventBridgePutRawEventsParameters` — the block
+//! for that same v2 API's `PutRawEvents` — is recorded ACCEPTED on an event-bus target and
+//! keeps standing on one.
+//!
 //! The service a target's ARN names is its VENDOR field, read through the one
 //! caller-supplied-ARN parse this tree keeps (`::service_common::arn::vendor`) and compared
 //! against the namespace constants this crate already keeps beside each templated target's
@@ -69,8 +78,9 @@ fn parameters_not_supported(member: &str) -> String {
 }
 
 /// The templated blocks the request carried, as (the member name the API spells it with, the
-/// ARN vendor of the service whose API operation it templates), in the order `Target`
-/// declares them.
+/// ARN vendor of the service whose API operation it templates — or [`NO_TARGET_PERFORMS_IT`]
+/// for a block this service performs the operation of for no target at all), in the order
+/// `Target` declares them.
 ///
 /// The vendor of each is the one statement of that namespace this crate already keeps beside
 /// the module that resolves such a target, so a block's service cannot drift from the service
@@ -78,35 +88,44 @@ fn parameters_not_supported(member: &str) -> String {
 ///
 /// Read off the one `Target` the request built, so a block the caller omitted is not here at
 /// all and nothing is said about it.
-fn stated_blocks(target: &Target) -> Vec<(&'static str, &'static str)> {
+fn stated_blocks(target: &Target) -> Vec<(&'static str, Option<&'static str>)> {
     [
         (
             target.ecs_parameters.is_some(),
-            ("EcsParameters", ECS_ARN_NAMESPACE),
+            ("EcsParameters", Some(ECS_ARN_NAMESPACE)),
         ),
         (
             target.event_bridge_parameters.is_some(),
-            ("EventBridgeParameters", EVENTS_ARN_NAMESPACE),
+            ("EventBridgeParameters", Some(EVENTS_ARN_NAMESPACE)),
         ),
         (
             target.event_bridge_put_events_v2_parameters.is_some(),
-            ("EventBridgePutEventsV2Parameters", EVENTS_ARN_NAMESPACE),
+            (
+                "EventBridgePutEventsV2Parameters",
+                NO_TARGET_PERFORMS_IT,
+            ),
         ),
         (
             target.event_bridge_put_raw_events_parameters.is_some(),
-            ("EventBridgePutRawEventsParameters", EVENTS_ARN_NAMESPACE),
+            (
+                "EventBridgePutRawEventsParameters",
+                Some(EVENTS_ARN_NAMESPACE),
+            ),
         ),
         (
             target.kinesis_parameters.is_some(),
-            ("KinesisParameters", KINESIS_ARN_NAMESPACE),
+            ("KinesisParameters", Some(KINESIS_ARN_NAMESPACE)),
         ),
         (
             target.sage_maker_pipeline_parameters.is_some(),
-            ("SageMakerPipelineParameters", SAGEMAKER_ARN_NAMESPACE),
+            (
+                "SageMakerPipelineParameters",
+                Some(SAGEMAKER_ARN_NAMESPACE),
+            ),
         ),
         (
             target.sqs_parameters.is_some(),
-            ("SqsParameters", SQS_ARN_NAMESPACE),
+            ("SqsParameters", Some(SQS_ARN_NAMESPACE)),
         ),
     ]
     .into_iter()
@@ -114,8 +133,16 @@ fn stated_blocks(target: &Target) -> Vec<(&'static str, &'static str)> {
     .collect()
 }
 
-/// Refuse a target carrying a templated parameter block whose API operation belongs to a
-/// service other than the one its ARN names; `None` for a target whose blocks all template
+/// The service an occurrence would have to call for a block this service performs the
+/// templated operation of for NO target: no ARN names it, so every target refuses the block.
+///
+/// It is a value rather than a second code path so that one table states every block, and so
+/// that a block whose operation the service starts performing becomes the vendor its ARN
+/// names rather than a rule somewhere else.
+const NO_TARGET_PERFORMS_IT: Option<&'static str> = None;
+
+/// Refuse a target carrying a templated parameter block whose API operation this service does
+/// not perform for the resource its ARN names; `None` for a target whose blocks all template
 /// a call on the resource it points at, and for one carrying no templated block at all.
 ///
 /// The first such block in the order `Target` declares its members is the one reported: a
@@ -128,7 +155,7 @@ pub(crate) fn target_parameters_violation(target: &Target) -> Option<String> {
     let vendor = ::service_common::arn::vendor(&target.arn)?;
     stated_blocks(target)
         .into_iter()
-        .find(|(_, templates)| *templates != vendor)
+        .find(|(_, templates)| *templates != Some(vendor))
         .map(|(member, _)| parameters_not_supported(member))
 }
 
@@ -155,14 +182,15 @@ mod tests {
     }
 
     /// Each templated block of this model, applied to a target: the member name the API
-    /// spells it with, an ARN whose service that block templates a call on, and how the
+    /// spells it with, an ARN whose service that block templates a call on — `None` for the
+    /// block this service performs the templated operation of for no target — and how the
     /// block is put on a target.
     #[allow(clippy::type_complexity)]
-    fn blocks() -> Vec<(&'static str, &'static str, fn(&mut Target))> {
+    fn blocks() -> Vec<(&'static str, Option<&'static str>, fn(&mut Target))> {
         vec![
             (
                 "EcsParameters",
-                "arn:aws:ecs:eu-west-2:000000000000:cluster/nightly",
+                Some("arn:aws:ecs:eu-west-2:000000000000:cluster/nightly"),
                 (|target: &mut Target| {
                     target.ecs_parameters = Some(EcsParameters {
                         task_definition_arn: "arn:aws:ecs:eu-west-2:000000000000:task-definition/t:1"
@@ -173,7 +201,7 @@ mod tests {
             ),
             (
                 "EventBridgeParameters",
-                "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
+                Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
                 |target: &mut Target| {
                     target.event_bridge_parameters = Some(EventBridgeParameters {
                         detail_type: "Roll-Up".to_string(),
@@ -183,7 +211,7 @@ mod tests {
             ),
             (
                 "EventBridgePutEventsV2Parameters",
-                "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
+                None,
                 |target: &mut Target| {
                     target.event_bridge_put_events_v2_parameters =
                         Some(EventBridgePutEventsV2Parameters {
@@ -194,7 +222,7 @@ mod tests {
             ),
             (
                 "EventBridgePutRawEventsParameters",
-                "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
+                Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
                 |target: &mut Target| {
                     target.event_bridge_put_raw_events_parameters =
                         Some(EventBridgePutRawEventsParameters { metadata: None });
@@ -202,7 +230,7 @@ mod tests {
             ),
             (
                 "KinesisParameters",
-                "arn:aws:kinesis:eu-west-2:000000000000:stream/s",
+                Some("arn:aws:kinesis:eu-west-2:000000000000:stream/s"),
                 |target: &mut Target| {
                     target.kinesis_parameters = Some(KinesisParameters {
                         partition_key: "pk".to_string(),
@@ -211,7 +239,7 @@ mod tests {
             ),
             (
                 "SageMakerPipelineParameters",
-                "arn:aws:sagemaker:eu-west-2:000000000000:pipeline/p",
+                Some("arn:aws:sagemaker:eu-west-2:000000000000:pipeline/p"),
                 |target: &mut Target| {
                     target.sage_maker_pipeline_parameters = Some(SageMakerPipelineParameters {
                         pipeline_parameter_list: None,
@@ -220,7 +248,7 @@ mod tests {
             ),
             (
                 "SqsParameters",
-                "arn:aws:sqs:eu-west-2:000000000000:q.fifo",
+                Some("arn:aws:sqs:eu-west-2:000000000000:q.fifo"),
                 |target: &mut Target| {
                     target.sqs_parameters = Some(SqsParameters {
                         message_group_id: Some("orders".to_string()),
@@ -230,31 +258,41 @@ mod tests {
         ]
     }
 
+    /// Every target ARN the table names, plus a UNIVERSAL one, which names this service and
+    /// an API operation of its own rather than a resource.
+    fn every_target() -> Vec<&'static str> {
+        const UNIVERSAL: &str = "arn:aws:scheduler:::aws-sdk:sqs:sendMessage";
+        blocks()
+            .into_iter()
+            .filter_map(|(_, arn, _)| arn)
+            .chain([UNIVERSAL])
+            .collect()
+    }
+
     /// Every templated block stands on the target whose ARN names the service its own API
     /// operation belongs to, and on no other — including a UNIVERSAL target, which names
-    /// this service and takes no templated parameters.
+    /// this service and takes no templated parameters. A block this service performs the
+    /// templated operation of for NO target stands on none of them at all.
     #[test]
     fn a_block_stands_only_on_the_target_its_api_operation_belongs_to() {
-        const UNIVERSAL: &str = "arn:aws:scheduler:::aws-sdk:sqs:sendMessage";
         for (member, own_arn, apply) in blocks() {
-            let mut admitted = target(own_arn);
-            apply(&mut admitted);
-            let refusal = target_parameters_violation(&admitted);
-            assert!(
-                refusal.is_none(),
-                "case {member:?} on {own_arn:?}: expected it admitted, got {refusal:?}"
-            );
+            if let Some(own_arn) = own_arn {
+                let mut admitted = target(own_arn);
+                apply(&mut admitted);
+                let refusal = target_parameters_violation(&admitted);
+                assert!(
+                    refusal.is_none(),
+                    "case {member:?} on {own_arn:?}: expected it admitted, got {refusal:?}"
+                );
+            }
 
-            // Every OTHER target of the table, plus a universal one: the block templates a
-            // call on none of them.
-            let others = blocks()
-                .into_iter()
-                .map(|(_, arn, _)| arn)
-                .chain([UNIVERSAL])
-                .filter(|arn| {
-                    ::service_common::arn::vendor(arn)
-                        != ::service_common::arn::vendor(own_arn)
-                });
+            // Every target of the table whose service the block templates no call on, plus a
+            // universal one.
+            let others = every_target().into_iter().filter(|arn| {
+                own_arn.is_none_or(|own| {
+                    ::service_common::arn::vendor(arn) != ::service_common::arn::vendor(own)
+                })
+            });
             for other in others {
                 let mut refused = target(other);
                 apply(&mut refused);

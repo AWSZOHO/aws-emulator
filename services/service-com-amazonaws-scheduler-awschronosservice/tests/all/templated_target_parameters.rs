@@ -18,6 +18,13 @@
 //! target.", nothing is stored, and the same block on the target its own operation belongs
 //! to is accepted and read back.
 //!
+//! A block is supported only where the service PERFORMS the operation it templates, and one
+//! of this model's blocks is performed for NO target: a write carrying
+//! `EventBridgePutEventsV2Parameters` is recorded refused with that same sentence on the
+//! event-bus target whose `PutEvents` it templates, so it is refused on every target kind
+//! here. Its sibling for that same v2 API's `PutRawEvents` is recorded accepted on an
+//! event-bus target and is driven as such.
+//!
 //! The table spans every templated block this model declares against every target kind in
 //! it, so no row is the one a report cited; the members every target kind may carry
 //! (`Input`, `RetryPolicy`, `DeadLetterConfig`) are not templated blocks and are driven as
@@ -72,42 +79,43 @@ const TARGETS: &[(&str, &str)] = &[
 ];
 
 /// Every templated block of this model: the member name the API spells it with, the target
-/// ARN whose service its own API operation belongs to, and the block's own body.
-fn blocks() -> Vec<(&'static str, &'static str, Value)> {
+/// ARN whose service its own API operation belongs to — `None` for the block this service
+/// performs the templated operation of for no target at all — and the block's own body.
+fn blocks() -> Vec<(&'static str, Option<&'static str>, Value)> {
     vec![
         (
             "EcsParameters",
-            "arn:aws:ecs:eu-west-2:000000000000:cluster/nightly",
+            Some("arn:aws:ecs:eu-west-2:000000000000:cluster/nightly"),
             json!({ "TaskDefinitionArn": TASK_DEFINITION }),
         ),
         (
             "EventBridgeParameters",
-            "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
+            Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
             json!({ "DetailType": "Roll-Up", "Source": "orders.nightly" }),
         ),
         (
             "EventBridgePutEventsV2Parameters",
-            "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
+            None,
             json!({ "DetailType": "Roll-Up", "Source": "orders.nightly" }),
         ),
         (
             "EventBridgePutRawEventsParameters",
-            "arn:aws:events:eu-west-2:000000000000:event-bus/orders",
+            Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
             json!({ "Metadata": { "tenant": "a" } }),
         ),
         (
             "KinesisParameters",
-            "arn:aws:kinesis:eu-west-2:000000000000:stream/s",
+            Some("arn:aws:kinesis:eu-west-2:000000000000:stream/s"),
             json!({ "PartitionKey": "series" }),
         ),
         (
             "SageMakerPipelineParameters",
-            "arn:aws:sagemaker:eu-west-2:000000000000:pipeline/p",
+            Some("arn:aws:sagemaker:eu-west-2:000000000000:pipeline/p"),
             json!({ "PipelineParameterList": [{ "Name": "day", "Value": "mon" }] }),
         ),
         (
             "SqsParameters",
-            "arn:aws:sqs:eu-west-2:000000000000:q.fifo",
+            Some("arn:aws:sqs:eu-west-2:000000000000:q.fifo"),
             json!({ "MessageGroupId": "orders" }),
         ),
     ]
@@ -169,7 +177,7 @@ async fn a_templated_block_is_refused_on_every_target_its_operation_does_not_bel
             let (status, answer) =
                 create(&router, &name, write_body(arn, Some((member, body.clone())))).await;
 
-            if arn == own_arn {
+            if own_arn == Some(arn) {
                 assert_eq!(
                     status, 200,
                     "case {case:?}: the block templates a call on this target, so it must \
@@ -221,7 +229,7 @@ async fn an_update_cannot_move_a_schedule_onto_a_block_a_create_would_have_refus
 
     // Every block that does not belong to a queue target, through UpdateSchedule.
     for (member, own_arn, body) in blocks() {
-        if own_arn == queue {
+        if own_arn == Some(queue) {
             continue;
         }
         let case = format!("UpdateSchedule moving a queue target onto {member}");
