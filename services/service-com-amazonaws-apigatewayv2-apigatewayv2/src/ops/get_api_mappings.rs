@@ -141,15 +141,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let max_results = crate::state::parse_max_results(input.max_results.as_deref())
             .map_err(|message| -> Self::Error { bad_request(&message) })?;
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            // Unreachable in the assembled emulator — see the note in `create_api`.
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "GetApiMappings",
-            ));
-        };
-        // A reporting operation: it reads the store and writes nothing.
-        let store = state.lock();
-        let Some(domain) = store.domain_names.get(&input.domain_name) else {
+        // A reporting operation: it reads the store and writes nothing. The path's domain
+        // name is resolved against the records of EITHER of API Gateway's control planes,
+        // since a custom domain name is one resource of the account
+        // (`crate::state::cross_plane_api_mappings`).
+        let Some(mappings) =
+            crate::state::with_api_mapping_home(&*self.engine, &input.domain_name, |home| {
+                home.api_mappings()
+            })
+        else {
             return Err(GetApiMappingsErrorModeled::NotFoundException(
                 NotFoundException {
                     message: Some(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER.to_string()),
@@ -162,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The mappings of ONE domain name are their own collection, so a token this
         // reader minted for one domain name names no position in another's.
         let (page, next_token) = crate::state::page(
-            &domain.api_mappings,
+            &mappings,
             &crate::state::page_scope(&["domainnames", &input.domain_name, "apimappings"]),
             input.next_token.as_deref(),
             max_results,

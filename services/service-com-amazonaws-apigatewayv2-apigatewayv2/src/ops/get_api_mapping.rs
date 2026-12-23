@@ -136,21 +136,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            // Unreachable in the assembled emulator — see the note in `create_api`.
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "GetApiMapping",
-            ));
-        };
         // A reporting operation: it reads the store and writes nothing, so a later
         // caller sees exactly what this one saw.
-        let store = state.lock();
+        //
         // An api mapping is addressed only under the domain name that owns it, so the
-        // path's domain name is resolved first.
-        let Some(domain) = store.domain_names.get(&input.domain_name) else {
+        // path's domain name is resolved first — against the records of EITHER of API
+        // Gateway's control planes, since a custom domain name is one resource of the
+        // account (`crate::state::cross_plane_api_mappings`).
+        let Some(record) =
+            crate::state::with_api_mapping_home(&*self.engine, &input.domain_name, |home| {
+                home.api_mapping(&input.api_mapping_id)
+            })
+        else {
             return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
         };
-        let Some(record) = domain.api_mappings.get(&input.api_mapping_id) else {
+        let Some(record) = record else {
             return Err(not_found(&crate::state::api_mapping_not_found_message(
                 &input.api_mapping_id,
             )));

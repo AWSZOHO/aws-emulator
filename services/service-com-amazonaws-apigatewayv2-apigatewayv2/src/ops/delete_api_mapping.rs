@@ -156,21 +156,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            // Unreachable in the assembled emulator — see the note in `create_api`.
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "DeleteApiMapping",
-            ));
-        };
-        let mut store = state.lock();
-
         // An api mapping is addressed only under the domain name that owns it, so the
         // path's domain name is resolved first — the same order every reader of a mapping
-        // resolves the pair in.
-        let Some(domain) = store.domain_names.get_mut(&input.domain_name) else {
+        // resolves the pair in, and against the records of EITHER of API Gateway's control
+        // planes, since a custom domain name is one resource of the account
+        // (`crate::state::cross_plane_api_mappings`).
+        let Some(removed) =
+            crate::state::with_api_mapping_home(&*self.engine, &input.domain_name, |home| {
+                home.remove_api_mapping(&input.api_mapping_id)
+            })
+        else {
             return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
         };
-        if domain.api_mappings.remove(&input.api_mapping_id).is_none() {
+        if !removed {
             return Err(not_found(&crate::state::api_mapping_not_found_message(
                 &input.api_mapping_id,
             )));

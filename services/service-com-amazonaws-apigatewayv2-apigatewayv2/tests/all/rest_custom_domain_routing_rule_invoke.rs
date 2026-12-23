@@ -95,7 +95,15 @@ fn body_of(label: &str) -> String {
 
 /// Create one REST api with `GET /x` behind a `MOCK` integration whose integration response
 /// names `label`, deployed to [`STAGE`], and answer the `RestApiId` the service minted.
-async fn given_rest_api(emulator: &MultiServiceRouter, case: &str, label: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that drives the SAME front door — the api-mapping suite that
+/// writes a mapping on such a record through this plane — seeds its api the one way rather than
+/// keeping a copy of it.
+pub(crate) async fn given_rest_api(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    label: &str,
+) -> String {
     let (status, created) = call(
         emulator,
         "POST",
@@ -170,7 +178,9 @@ async fn given_rest_api(emulator: &MultiServiceRouter, case: &str, label: &str) 
 /// Create the REGIONAL REST custom domain name `domain` in `routing_mode`, wait for it to report
 /// [`AVAILABLE`], and answer the ADDRESS it published as its `regionalDomainName` — the value a
 /// client of the record is handed and dials.
-async fn given_domain_name(
+///
+/// `pub(crate)` for the reason [`given_rest_api`] is.
+pub(crate) async fn given_domain_name(
     emulator: &MultiServiceRouter,
     case: &str,
     domain: &str,

@@ -276,6 +276,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let sequence = store.next_sequence();
+        // The identifier the mapping is addressed by on API Gateway's second control plane
+        // (`crate::state::BasePathMappingEntry::api_mapping_id`), minted here because this
+        // plane holds the record the mapping belongs to.
+        let api_mapping_id = store.mint_sub_resource_id();
         let domain = store
             .domain_names
             .get_mut(&domain_key)
@@ -311,6 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let entry = BasePathMappingEntry {
             base_path: base_path.clone(),
+            api_mapping_id,
             rest_api_id: input.rest_api_id.clone(),
             stage,
             sequence,

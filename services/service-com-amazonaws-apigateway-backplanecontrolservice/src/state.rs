@@ -1814,6 +1814,16 @@ pub struct BasePathMappingEntry {
     /// [`DomainNameEntry::base_path_mappings`]; never empty, because an absent base path
     /// is stored as [`NONE_BASE_PATH`]. See [`base_path_key`].
     pub base_path: String,
+    /// The IDENTIFIER API Gateway assigns this mapping, minted when it is created and kept
+    /// for the life of the record — including across a patch that moves it to another base
+    /// path, which moves the mapping rather than replacing it.
+    ///
+    /// This plane addresses a mapping of a custom domain name by its base path and reports
+    /// no identifier for it, while API Gateway's second control plane addresses the SAME
+    /// mapping of the SAME custom domain name by an identifier of its own
+    /// (`/v2/domainnames/{DomainName}/apimappings/{ApiMappingId}`) — so the identifier is
+    /// stored with the mapping, whichever plane's operation created it.
+    pub api_mapping_id: String,
     /// "The string identifier of the associated RestApi" — the id of a stored
     /// [`RestApiEntry`] at the time the mapping was created.
     pub rest_api_id: String,

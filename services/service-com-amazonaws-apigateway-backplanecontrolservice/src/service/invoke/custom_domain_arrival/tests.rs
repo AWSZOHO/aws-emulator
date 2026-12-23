@@ -37,6 +37,7 @@ fn record_with(mappings: &[(&str, &str, Option<&str>)]) -> DomainNameEntry {
                 rest_api_id: (*api).to_string(),
                 stage: stage.map(str::to_string),
                 sequence: sequence as u64,
+                ..BasePathMappingEntry::default()
             },
         );
     }

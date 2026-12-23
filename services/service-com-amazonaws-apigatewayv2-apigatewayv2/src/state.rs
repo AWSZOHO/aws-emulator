@@ -3293,6 +3293,18 @@ pub mod cross_plane_routing_rules;
 
 pub use cross_plane_routing_rules::*;
 
+/// And WHERE a custom domain name's api mappings live — the same question for the mapping
+/// collection of that one resource — is stated in [`cross_plane_api_mappings`], and WHICH api
+/// an identifier names in either plane in [`cross_plane_apis`]; both re-exported in full like
+/// every other part of this module.
+pub mod cross_plane_api_mappings;
+
+pub use cross_plane_api_mappings::*;
+
+pub mod cross_plane_apis;
+
+pub use cross_plane_apis::*;
+
 /// Which data type a model's schema has to declare for a MAPPING TEMPLATE to be generated
 /// from it lives in [`model_template`], re-exported in full like every other part of this
 /// module.

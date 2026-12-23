@@ -154,30 +154,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            // Unreachable in the assembled emulator — see the note in `create_api`.
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "CreateApiMapping",
-            ));
-        };
-        let mut store = state.lock();
-        // Split the guard into field borrows, so the domain name can be held mutably
-        // while the api it maps to is read: the two stores are disjoint fields of one
-        // state struct, and neither lookup has to be repeated.
-        let store = &mut *store;
-
         // The domain name is the resource this mapping is created UNDER (it is the
         // operation's `@httpLabel`), so the name the path addresses is resolved first: a
-        // name the account does not hold is reported as the missing resource it is,
-        // before any member of the body is weighed against the store.
-        let Some(domain) = store.domain_names.get_mut(&input.domain_name) else {
+        // name the account does not hold — in EITHER of API Gateway's control planes, since
+        // a custom domain name is one resource of the account
+        // (`crate::state::cross_plane_api_mappings`) — is reported as the missing resource
+        // it is, before any member of the body is weighed against the store.
+        if crate::state::with_api_mapping_home(&*self.engine, &input.domain_name, |_home| ())
+            .is_none()
+        {
             return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
-        };
+        }
 
         // A mapping routes to one stage of one api, so both are resolved before anything
         // is stored: a mapping is never kept against an api or a stage that does not
-        // exist.
-        let Some(api) = store.apis.get(&input.api_id) else {
+        // exist. An `ApiId` is addressed within the ACCOUNT, whose apis both control planes
+        // hold, so it is resolved against both (`crate::state::cross_plane_apis`) — a REST
+        // api is the api a mapping of a routing-rule domain name routes to.
+        let Some(api) = crate::state::resolved_api(&*self.engine, &input.api_id) else {
             return Err(not_found(&crate::state::invalid_api_identifier_message(
                 &input.api_id,
             )));
@@ -186,61 +180,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of them — including the empty string, which the shape's undeclared length
         // window lets through the boundary validator — is not a usable stage reference,
         // which is incomplete-or-incorrect input rather than a missing resource.
-        if !api.stages.contains_key(&input.stage) {
+        if !api.holds_stage(&input.stage) {
             return Err(bad_request(crate::state::INVALID_STAGE_IDENTIFIER));
         }
 
-        // One base path of one domain name resolves to exactly one api stage, so a
-        // second mapping for a base path the domain name already maps would make
-        // routing on it ambiguous: that is a conflict "with the current state of a
-        // service resource associated with the request".
-        let base_path = requested_key.as_deref().unwrap_or("");
-        if domain.api_mapping_for_key(base_path, None).is_some() {
-            return Err(CreateApiMappingErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(crate::state::API_MAPPING_KEY_CONFLICT.to_string()),
-                },
-            )
-            .into());
-        }
+        // The write itself, applied to the collection the domain name holds in whichever
+        // plane's store holds the record. The name is resolved a second time rather than
+        // across the api lookup above, because no handler holds two stores at once: a
+        // record deleted in between is the missing resource it has become.
+        let written =
+            crate::state::with_api_mapping_home(&*self.engine, &input.domain_name, |home| {
+                // One base path of one domain name resolves to exactly one api stage, so a
+                // second mapping for a base path the domain name already maps would make
+                // routing on it ambiguous: that is a conflict "with the current state of a
+                // service resource associated with the request".
+                let base_path = requested_key.as_deref().unwrap_or("");
+                if home.api_mapping_for_key(base_path, None).is_some() {
+                    return Err(CreateApiMappingErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(crate::state::API_MAPPING_KEY_CONFLICT.to_string()),
+                        },
+                    )
+                    .into());
+                }
 
-        // Bound the growth a caller drives. `TooManyRequestsException` is the modelled
-        // error for "a limit has been exceeded" and carries the limit's name.
-        if domain.api_mappings.len() >= crate::state::MAX_API_MAPPINGS_PER_DOMAIN {
-            return Err(CreateApiMappingErrorModeled::TooManyRequestsException(
-                TooManyRequestsException {
-                    limit_type: Some("ApiMapping".to_string()),
-                    message: Some(format!(
-                        "The maximum number of API mappings ({}) for this domain name has \
-                         been reached.",
-                        crate::state::MAX_API_MAPPINGS_PER_DOMAIN
-                    )),
-                },
-            )
-            .into());
-        }
+                // Bound the growth a caller drives. `TooManyRequestsException` is the
+                // modelled error for "a limit has been exceeded" and carries the limit's
+                // name.
+                if home.api_mappings().len() >= crate::state::MAX_API_MAPPINGS_PER_DOMAIN {
+                    return Err(CreateApiMappingErrorModeled::TooManyRequestsException(
+                        TooManyRequestsException {
+                            limit_type: Some("ApiMapping".to_string()),
+                            message: Some(format!(
+                                "The maximum number of API mappings ({}) for this domain name \
+                                 has been reached.",
+                                crate::state::MAX_API_MAPPINGS_PER_DOMAIN
+                            )),
+                        },
+                    )
+                    .into());
+                }
 
-        let api_mapping_id = domain.mint_api_mapping_id();
-        let record = crate::state::ApiMapping {
-            api_mapping_id: api_mapping_id.clone(),
-            api_id: input.api_id,
-            api_mapping_key: requested_key,
-            stage: input.stage,
-        };
-
-        // Project the STORED record, so what the caller is told is what a later
-        // GetApiMapping reports.
-        let stored = domain
-            .api_mappings
-            .entry(api_mapping_id)
-            .or_insert(record)
-            .to_wire();
-        Ok(CreateApiMappingOutput {
-            api_id: Some(stored.api_id),
-            api_mapping_id: stored.api_mapping_id,
-            api_mapping_key: stored.api_mapping_key,
-            stage: Some(stored.stage),
-        })
+                // Project the STORED record, so what the caller is told is what a later
+                // GetApiMapping reports.
+                let Some(stored) = home.create_api_mapping(
+                    input.api_id.clone(),
+                    requested_key.clone(),
+                    input.stage.clone(),
+                ) else {
+                    return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
+                };
+                Ok(CreateApiMappingOutput {
+                    api_id: Some(stored.api_id),
+                    api_mapping_id: Some(stored.api_mapping_id),
+                    api_mapping_key: stored.api_mapping_key,
+                    stage: Some(stored.stage),
+                })
+            });
+        written.unwrap_or_else(|| Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER)))
     }
 }
 

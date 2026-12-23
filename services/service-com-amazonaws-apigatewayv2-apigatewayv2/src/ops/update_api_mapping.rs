@@ -155,25 +155,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            // Unreachable in the assembled emulator — see the note in `create_api`.
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "UpdateApiMapping",
-            ));
-        };
-        let mut store = state.lock();
-        // Split the guard into field borrows, so the domain name that owns the mapping
-        // can be held mutably while the api it would route to is read: the two stores are
-        // disjoint fields of one state struct.
-        let store = &mut *store;
-
         // Both resources the path addresses are resolved first, outermost one first — the
         // same order every other reader and writer of a single mapping resolves the pair
-        // in — because a mapping exists only under the domain name that owns it.
-        let Some(domain) = store.domain_names.get_mut(&input.domain_name) else {
+        // in — because a mapping exists only under the domain name that owns it. The domain
+        // name is resolved against the records of EITHER of API Gateway's control planes,
+        // since a custom domain name is one resource of the account
+        // (`crate::state::cross_plane_api_mappings`).
+        let Some(current) =
+            crate::state::with_api_mapping_home(&*self.engine, &input.domain_name, |home| {
+                home.api_mapping(&input.api_mapping_id)
+            })
+        else {
             return Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER));
         };
-        let Some(current) = domain.api_mappings.get(&input.api_mapping_id) else {
+        let Some(current) = current else {
             return Err(not_found(&crate::state::api_mapping_not_found_message(
                 &input.api_mapping_id,
             )));
@@ -186,67 +181,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // mapping already routes on. The whole record is resolved BEFORE anything is
         // written, so a refused patch leaves the mapping exactly as it was.
         let api_id = input.api_id;
-        let api_mapping_key = input
-            .api_mapping_key
-            .or_else(|| current.api_mapping_key.clone());
-        let stage = input.stage.unwrap_or_else(|| current.stage.clone());
+        let api_mapping_key = input.api_mapping_key.or(current.api_mapping_key);
+        let stage = input.stage.unwrap_or(current.stage);
 
         // A stored mapping always routes to a stage of an api the account holds, so the
         // PAIR the patch would leave behind is weighed against the store — not only the
         // members the request happened to carry: moving a mapping to another api is
-        // refused unless that api holds the stage the mapping would still route to.
-        let Some(api) = store.apis.get(&api_id) else {
+        // refused unless that api holds the stage the mapping would still route to. An
+        // `ApiId` is addressed within the ACCOUNT, whose apis both control planes hold, so
+        // it is resolved against both (`crate::state::cross_plane_apis`).
+        let Some(api) = crate::state::resolved_api(&*self.engine, &api_id) else {
             return Err(not_found(&crate::state::invalid_api_identifier_message(
                 &api_id,
             )));
         };
-        if !api.stages.contains_key(&stage) {
+        if !api.holds_stage(&stage) {
             return Err(bad_request(crate::state::INVALID_STAGE_IDENTIFIER));
         }
 
-        // One base path of one domain name resolves to exactly one api stage, so a patch
-        // that would move this mapping onto a base path ANOTHER mapping of the same domain
-        // name already occupies would make routing on it ambiguous: that is a conflict
-        // with the current state of a resource the request is associated with. A patch
-        // that leaves the mapping on the base path it already occupies conflicts with
-        // nothing.
-        let base_path = api_mapping_key.as_deref().unwrap_or("");
-        if domain
-            .api_mapping_for_key(base_path, Some(&input.api_mapping_id))
-            .is_some()
-        {
-            return Err(UpdateApiMappingErrorModeled::ConflictException(
-                ConflictException {
-                    message: Some(crate::state::API_MAPPING_KEY_CONFLICT.to_string()),
-                },
-            )
-            .into());
-        }
+        // The write itself, applied to the collection the domain name holds in whichever
+        // plane's store holds the record. The name is resolved a second time rather than
+        // across the api lookup above, because no handler holds two stores at once: a
+        // record deleted in between is the missing resource it has become.
+        let written =
+            crate::state::with_api_mapping_home(&*self.engine, &input.domain_name, |home| {
+                // One base path of one domain name resolves to exactly one api stage, so a
+                // patch that would move this mapping onto a base path ANOTHER mapping of the
+                // same domain name already occupies would make routing on it ambiguous: that
+                // is a conflict with the current state of a resource the request is
+                // associated with. A patch that leaves the mapping on the base path it
+                // already occupies conflicts with nothing.
+                let base_path = api_mapping_key.as_deref().unwrap_or("");
+                if home
+                    .api_mapping_for_key(base_path, Some(&input.api_mapping_id))
+                    .is_some()
+                {
+                    return Err(UpdateApiMappingErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(crate::state::API_MAPPING_KEY_CONFLICT.to_string()),
+                        },
+                    )
+                    .into());
+                }
 
-        // Write the patched members onto the record under the id it was minted with: an
-        // update moves no mapping to a new identifier, and nothing else about the domain
-        // name changes. The patch was weighed against the domain name's other mappings,
-        // which the record could not be held mutably across, so the id is resolved once
-        // more — under the same lock, and answering the same refusal as above rather than
-        // minting anything, because this operation mints no mapping.
-        let Some(record) = domain.api_mappings.get_mut(&input.api_mapping_id) else {
-            return Err(not_found(&crate::state::api_mapping_not_found_message(
-                &input.api_mapping_id,
-            )));
-        };
-        record.api_id = api_id;
-        record.api_mapping_key = api_mapping_key;
-        record.stage = stage;
+                // Write the patched members onto the record under the id it was minted
+                // with: an update moves no mapping to a new identifier, and nothing else
+                // about the domain name changes. The patch was weighed against the domain
+                // name's other mappings, so the id is resolved once more — under the same
+                // lock, and answering the same refusal as above rather than minting
+                // anything, because this operation mints no mapping.
+                let Some(stored) = home.rewrite_api_mapping(
+                    &input.api_mapping_id,
+                    api_id.clone(),
+                    api_mapping_key.clone(),
+                    stage.clone(),
+                ) else {
+                    return Err(not_found(&crate::state::api_mapping_not_found_message(
+                        &input.api_mapping_id,
+                    )));
+                };
 
-        // Project the STORED record, so what this caller is told is what a later
-        // GetApiMapping reports.
-        let stored = record.to_wire();
-        Ok(UpdateApiMappingOutput {
-            api_id: Some(stored.api_id),
-            api_mapping_id: stored.api_mapping_id,
-            api_mapping_key: stored.api_mapping_key,
-            stage: Some(stored.stage),
-        })
+                // Project the STORED record, so what this caller is told is what a later
+                // GetApiMapping reports.
+                let stored = stored.to_wire();
+                Ok(UpdateApiMappingOutput {
+                    api_id: Some(stored.api_id),
+                    api_mapping_id: stored.api_mapping_id,
+                    api_mapping_key: stored.api_mapping_key,
+                    stage: Some(stored.stage),
+                })
+            });
+        written.unwrap_or_else(|| Err(not_found(crate::state::INVALID_DOMAIN_NAME_IDENTIFIER)))
     }
 }
 
