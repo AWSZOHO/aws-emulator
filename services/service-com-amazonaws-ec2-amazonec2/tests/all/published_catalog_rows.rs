@@ -149,7 +149,9 @@ async fn published_rows_report_the_facts_of_the_type() {
             ebs_attachments: (19, "shared"),
             instance_store: None,
             network_performance: "100 Gigabit",
-            sustained_clock_speed_ghz: 3.5,
+            // The 2nd generation Intel Xeon Scalable part this accelerated host runs, which is
+            // not the frequency its generation number would give.
+            sustained_clock_speed_ghz: 2.5,
         },
         Row {
             instance_type: "x2iedn.xlarge",

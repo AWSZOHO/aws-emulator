@@ -32,6 +32,13 @@ use crate::ops::types::{
 // family below sits on the SAME host, so the two read one figure rather than writing it twice.
 use sixth_generation_intel_compute_rows::SIXTH_GENERATION_INTEL_BURST_GBPS as ICE_LAKE_BURST_GBPS;
 use sixth_generation_intel_compute_rows::SIXTH_GENERATION_INTEL_ENA_QUEUE_CEILING_PER_INTERFACE as ICE_LAKE_ENA_QUEUE_CEILING_PER_INTERFACE;
+// The sustained frequency of the 2nd generation Intel Xeon Scalable (Cascade Lake) part, read
+// from the graphics family's table: the figure is the PROCESSOR's, so every family built on that
+// part reads one figure rather than writing it again.
+use fourth_generation_graphics_rows::CASCADE_LAKE_GRAPHICS_SUSTAINED_GHZ as CASCADE_LAKE_SUSTAINED_GHZ;
+// And the queues one interface of a guest holding a whole accelerated network card is handed,
+// read from the GPU table for the same reason: one figure of that class of card.
+use gpu_rows::ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE;
 
 mod amd_epyc_rows;
 mod block_storage_optimized_graviton_compute_rows;
@@ -73,6 +80,7 @@ mod memory_optimized_nvme_rows;
 mod network_optimized_rows;
 mod neuron_accelerated_rows;
 mod newest_generation_graviton_memory_rows;
+mod newest_generation_graviton_general_purpose_rows;
 mod newest_generation_graviton_rows;
 mod newest_generation_graviton_storage_compute_rows;
 mod newest_generation_graviton_storage_memory_rows;
@@ -263,6 +271,12 @@ pub struct PublishedInstanceTypeFacts {
     /// published counts of such a type are every count up to a complex's cores, and then the
     /// multiples of them (`VCpuInfo$ValidCores`), rather than every count up to its default.
     pub cores_per_complex: Option<i32>,
+    /// The step the counts INSIDE one of those complexes go up in, where the type's cores are
+    /// not handed out one at a time inside one: a width whose cores are given out in pairs
+    /// publishes the even counts of a complex rather than every count of it, and the floor of
+    /// its published list ([`PublishedInstanceTypeFacts::valid_core_minimum`]) applies inside
+    /// the complex as well as above it.
+    pub cores_per_complex_step: Option<i32>,
     /// The core counts AWS publishes for the type (`VCpuInfo$ValidCores`), where its published
     /// list is not one the step, the floor and the complex above describe at all: the counts a
     /// type's hardware is offered are the type's own, and a row that holds the list carries it
@@ -457,6 +471,7 @@ impl PublishedInstanceTypeFacts {
             valid_core_step: None,
             valid_core_minimum: None,
             cores_per_complex: None,
+            cores_per_complex_step: None,
             published_valid_cores: None,
             ebs_performance: None,
             maximum_ebs_attachments: None,
@@ -746,6 +761,18 @@ impl PublishedInstanceTypeFacts {
     const fn cores_in_complexes_of(mut self, cores: i32) -> Self {
         self.valid_core_step = Some(cores);
         self.cores_per_complex = Some(cores);
+        self
+    }
+
+    /// The `cores` of one compute complex of a type whose cores are handed out in PAIRS inside
+    /// one complex, from [`PAIRED_COMPLEX_MINIMUM_CORES`], and a whole complex at a time beyond
+    /// it: the counts such a width publishes are the even ones of a complex from that floor up,
+    /// and then the multiples of the whole complex up to the type's own cores.
+    const fn cores_in_paired_complexes_of(mut self, cores: i32) -> Self {
+        self.valid_core_step = Some(cores);
+        self.cores_per_complex = Some(cores);
+        self.cores_per_complex_step = Some(PAIRED_COMPLEX_CORE_STEP);
+        self.valid_core_minimum = Some(PAIRED_COMPLEX_MINIMUM_CORES);
         self
     }
 
@@ -1370,6 +1397,16 @@ const TWO_SOCKET_CORE_STEP: i32 = 2;
 /// And the smallest count such a size publishes: its published list starts at two cores per
 /// socket rather than at one.
 const TWO_SOCKET_MINIMUM_CORES: i32 = 4;
+
+/// The step the published core counts INSIDE one compute complex go up in, for a width whose
+/// cores are handed out in pairs inside one (`VCpuInfo$ValidCores`): the counts of such a
+/// complex are the even ones rather than every count of it
+/// ([`PublishedInstanceTypeFacts::cores_in_paired_complexes_of`]).
+const PAIRED_COMPLEX_CORE_STEP: i32 = 2;
+
+/// And the smallest count such a width publishes, inside a complex as well as above it: its
+/// published list starts at two pairs rather than at one.
+const PAIRED_COMPLEX_MINIMUM_CORES: i32 = 4;
 
 /// The sustained all-core frequency, in GHz, of the Intel Xeon 6 processor the eighth
 /// generation Intel families are built on — shared by the burstable and the compute families
@@ -2976,13 +3013,18 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .flexible_ena_queues(false),
-    // Dl2q — inference accelerated, 3rd generation Intel Xeon Scalable (Ice Lake), carrying
+    // Dl2q — inference accelerated, 2nd generation Intel Xeon Scalable (Cascade Lake) at a
+    // sustained 2.5 GHz, carrying
     // eight Qualcomm AI100 accelerators of 16 GB each and NO local instance store, with the
     // 100 Gigabit network and the in-transit encryption of that class of adapter. Its EBS
     // volumes are limited to 19 attachments, below what the shared Nitro pool would leave, and
     // its 48 cores sit on two sockets, so they are configured one per socket. It takes no
     // interface attachment from a secondary network, so it publishes none of the addresses
-    // such an interface would take.
+    // such an interface would take. Its size holds the WHOLE accelerated host, so each of its
+    // interfaces is given that host's whole network card queue count by default; the published
+    // prerequisites of NitroTPM and of CloudWatch action based recovery leave its hardware out,
+    // so neither is offered on it whatever its hypervisor and its lack of local devices would
+    // otherwise give.
     PublishedInstanceTypeFacts::of("dl2q.24xlarge")
         .memory_gib(768)
         .cores_in_steps_of(2)
@@ -2990,7 +3032,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs_attachments(19)
         .no_instance_store()
         .network("100 Gigabit")
-        .processor("Intel", 3.5)
+        .ena_queues(ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE)
+        .processor("Intel", CASCADE_LAKE_SUSTAINED_GHZ)
+        .auto_recovery(false)
+        .nitro_tpm(false)
         .encryption_in_transit(true)
         .ipv4_per_secondary_interface(0)
         .inference(8, "Qualcomm AI100", "Qualcomm", 16_000),
@@ -3363,10 +3408,14 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // largest size, each size taking its share of both, and the Elastic Fabric Adapter is
     // offered only on that largest size and the bare metal one. It sits on the same network
     // optimized host as the family without local devices, so the two Gbps figures of each size's
-    // card, its adapter's configurable queue count, the private addresses an interface attached
+    // card, the queues its adapter hands an interface by default, the queues one of its cards
+    // holds and the ceiling one interface may be given, the private addresses an interface
+    // attached
     // from a secondary network takes — none at all, the family taking no such attachment — and
     // ENA Express, which is offered from the width that carries the family's whole dedicated
-    // share up, are that host's published facts.
+    // share up, are that host's published facts. Its local devices are the guest's own hardware
+    // rather than interfaces the card can hand out, so no size takes an interface beyond the ones
+    // it publishes once those queues are redistributed.
     PublishedInstanceTypeFacts::of("m6idn.large")
         // The smallest size's published share of its host is 1,562.5 Mbps — 15,625 tenths of an
         // Mbps — which the integer bandwidth member reports as 1,562 while the throughput member
@@ -3376,6 +3425,12 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("Up to 25 Gigabit")
         .network_bandwidth(3.125, 25.0)
         .flexible_ena_queues(true)
+        // Three interfaces of the two queues this size's adapter hands each of them, and the two
+        // vCPUs of the size as the most one interface may be given — this host's published queue
+        // ladder, which its family without local devices reads the same rungs of.
+        .ena_queues(2)
+        .ena_queue_limits(6, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(3)
         .ipv4_per_interface(10)
         .efa(0)
@@ -3389,6 +3444,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("Up to 30 Gigabit")
         .network_bandwidth(6.25, 30.0)
         .flexible_ena_queues(true)
+        .ena_queues(4)
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(4)
         .ipv4_per_interface(15)
         .efa(0)
@@ -3402,6 +3460,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("Up to 40 Gigabit")
         .network_bandwidth(12.5, 40.0)
         .flexible_ena_queues(true)
+        .ena_queues(8)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(4)
         .ipv4_per_interface(15)
         .efa(0)
@@ -3415,6 +3476,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("Up to 50 Gigabit")
         .network_bandwidth(25.0, 50.0)
         .flexible_ena_queues(true)
+        .ena_queues(8)
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(8)
         .ipv4_per_interface(30)
         .efa(0)
@@ -3428,6 +3492,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("50 Gigabit")
         .network_bandwidth(50.0, 50.0)
         .flexible_ena_queues(true)
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES)
+        .ena_queue_limits(128, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(8)
         .ipv4_per_interface(30)
         .efa(0)
@@ -3441,6 +3508,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("75 Gigabit")
         .network_bandwidth(75.0, 75.0)
         .flexible_ena_queues(true)
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES)
+        .ena_queue_limits(128, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(8)
         .ipv4_per_interface(30)
         .efa(0)
@@ -3454,6 +3524,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("100 Gigabit")
         .network_bandwidth(100.0, 100.0)
         .flexible_ena_queues(true)
+        // Fifteen interfaces of sixteen queues each, on a card holding 240 of them.
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES)
+        .ena_queue_limits(240, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(15)
         .ipv4_per_interface(50)
         .efa(0)
@@ -3469,6 +3543,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("150 Gigabit")
         .network_bandwidth(150.0, 150.0)
         .flexible_ena_queues(true)
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(480, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(15)
         .ipv4_per_interface(50)
         .efa(0)
@@ -3484,6 +3561,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network("200 Gigabit")
         .network_bandwidth(200.0, 200.0)
         .flexible_ena_queues(true)
+        // The whole host's TWO cards, each holding 256 of the adapter's queues and handing each
+        // of its interfaces the full count.
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(256, NETWORK_OPTIMIZED_ICE_LAKE_ENA_QUEUES_PER_INTERFACE)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .interfaces(16)
         .ipv4_per_interface(50)
         .efa(2)
@@ -3493,22 +3575,32 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m6idn.metal")
         .ebs(100_000, 400_000, 100_000, 400_000)
+        // The whole host's own attachment pool: its four local NVMe devices are the guest's own
+        // hardware on a bare metal size rather than attachments drawn from that pool, so the
+        // size reports the pool whole — the figure the family without local devices reports at
+        // this width.
+        .ebs_attachments(31)
         .instance_store(4, 1_900)
         .network("200 Gigabit")
         .network_bandwidth(200.0, 200.0)
-        // The bare metal size of this family carries ONE network card where its widest
-        // virtualized size carries two, so it takes that card's interfaces and its one adapter.
-        .interfaces(15)
+        // The bare metal size IS the whole host, so it carries that host's TWO network cards —
+        // and with them the interfaces of both and an Elastic Fabric Adapter on each.
+        .interfaces(16)
         .ipv4_per_interface(50)
-        .efa(1)
+        .efa(2)
+        // A bare metal guest drives the adapter itself, so an interface is given the adapter's
+        // full count of queues by default, while the card's own total — which no hypervisor is
+        // there to redistribute — is not published.
+        .ena_queues(NETWORK_OPTIMIZED_ICE_LAKE_WHOLE_HOST_ENA_QUEUES)
         // A bare metal guest drives the adapter itself, so it carries the adapter's own Scalable
-        // Reliable Datagram transport, and the move to another host on a user-initiated reboot is
-        // the HOST's to make rather than the hypervisor's it has none of.
+        // Reliable Datagram transport; the local NVMe devices hold data a recovery or a move to
+        // another host cannot carry over, so neither CloudWatch action based recovery nor reboot
+        // migration is offered on this size.
         .ena_srd(true)
         .processor("Intel", 3.5)
         .ipv4_per_secondary_interface(0)
-        .auto_recovery(true)
-        .host_features(true, false)
+        .auto_recovery(false)
+        .host_features(false, false)
         .boot_modes(LEGACY_BIOS_BOOT_MODE),
     // M7i — general purpose, 4th generation Intel Xeon Scalable (Sapphire Rapids) at a sustained
     // 3.2 GHz, with no local instance store. Its processor runs a hypervisor inside the guest and
@@ -4665,7 +4757,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// block storage optimized general purpose family on the AWS Graviton4 host its compute optimized
 /// sibling is carved out of, and the memory optimized family on the newest AWS Graviton hardware
 /// with no local store, and the eighth generation Intel general purpose family with local NVMe
-/// devices.
+/// devices, and the general purpose family on that newest AWS Graviton hardware with no local
+/// store.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4737,6 +4830,7 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     eighth_generation_amd_frequency_optimized_rows::EIGHTH_GENERATION_AMD_FREQUENCY_OPTIMIZED_INSTANCE_TYPE_FACTS,
     seventh_generation_graviton_general_purpose_rows::SEVENTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
     block_storage_optimized_graviton_general_purpose_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
+    newest_generation_graviton_general_purpose_rows::NEWEST_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

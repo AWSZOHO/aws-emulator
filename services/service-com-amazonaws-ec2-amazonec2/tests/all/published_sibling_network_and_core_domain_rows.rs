@@ -38,6 +38,13 @@ const WHOLE_HOST_CORES: i64 = 192;
 /// spread over evenly.
 const HOST_MEMORY_DOMAINS: i64 = 8;
 
+/// The step the counts inside one domain go up in, for a width whose cores are handed out in
+/// pairs: the even counts of a domain are published rather than every count of it.
+const PAIRED_DOMAIN_CORE_STEP: i64 = 2;
+
+/// And the smallest count such a width publishes: two pairs rather than one core.
+const PAIRED_DOMAIN_SMALLEST_CORES: i64 = 4;
+
 /// One row: a type, the cores it runs with, and the ladder it publishes.
 struct Ladder {
     case: &'static str,
@@ -46,6 +53,9 @@ struct Ladder {
     /// The cores of ONE domain of its share, or `None` where every count up to its own is
     /// published.
     domain_cores: Option<i64>,
+    /// The smallest count published, where the width is handed the cores of one domain in PAIRS
+    /// from that floor rather than one at a time, and `None` where they are handed out singly.
+    paired_from: Option<i64>,
 }
 
 /// Rule: the published ladder follows the type's own layout, so two types of ONE width answer
@@ -59,18 +69,21 @@ async fn one_width_two_published_core_ladders() {
             instance_type: "c7a.48xlarge",
             cores: WHOLE_HOST_CORES,
             domain_cores: Some(WHOLE_HOST_CORES / HOST_MEMORY_DOMAINS),
+            paired_from: Some(PAIRED_DOMAIN_SMALLEST_CORES),
         },
         Ladder {
             case: "the bare metal size of the same width, which IS the host",
             instance_type: "c7a.metal-48xl",
             cores: WHOLE_HOST_CORES,
             domain_cores: None,
+            paired_from: None,
         },
         Ladder {
             case: "a size whose cores all sit in one domain",
             instance_type: "c7a.2xlarge",
             cores: 8,
             domain_cores: None,
+            paired_from: None,
         },
     ];
 
@@ -86,9 +99,17 @@ async fn one_width_two_published_core_ladders() {
                     .unwrap_or_else(|_| panic!("case {case:?}: a core count, got {count:?}"))
             })
             .collect();
-        let expected = match row.domain_cores {
-            Some(domain) => core_counts_in_domains_of(row.cores, domain),
-            None => (1..=row.cores).collect(),
+        let expected = match (row.domain_cores, row.paired_from) {
+            // A width handed the cores of one domain in pairs: the even counts of a domain from
+            // its floor up, and then whole domains.
+            (Some(domain), Some(floor)) => (floor..=row.cores)
+                .filter(|count| {
+                    (*count <= domain && count % PAIRED_DOMAIN_CORE_STEP == 0)
+                        || count % domain == 0
+                })
+                .collect(),
+            (Some(domain), None) => core_counts_in_domains_of(row.cores, domain),
+            (None, _) => (1..=row.cores).collect(),
         };
         assert_eq!(
             reported, expected,
@@ -97,17 +118,19 @@ async fn one_width_two_published_core_ladders() {
         );
 
         // The invariants every published ladder holds to, whatever the type: it climbs, it
-        // starts at one core and it stops at the cores the type runs with.
+        // starts at the smallest count the type is offered and it stops at the cores it runs
+        // with.
         assert!(
             reported.windows(2).all(|pair| pair[0] < pair[1]),
             "case {case:?}: expected the published counts of {} to climb, got {reported:?}",
             row.instance_type
         );
+        let smallest = row.paired_from.unwrap_or(1);
         assert_eq!(
             (reported.first().copied(), reported.last().copied()),
-            (Some(1), Some(row.cores)),
-            "case {case:?}: expected the counts of {} to run from one core to its {} own, got \
-             {reported:?}",
+            (Some(smallest), Some(row.cores)),
+            "case {case:?}: expected the counts of {} to run from {smallest} cores to its {} own, \
+             got {reported:?}",
             row.instance_type,
             row.cores
         );

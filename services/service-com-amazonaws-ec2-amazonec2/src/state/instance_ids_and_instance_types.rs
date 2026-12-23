@@ -3102,6 +3102,11 @@ pub struct InstanceTypeRecord {
     /// every count up to a complex's cores can be configured as well as the multiples of them,
     /// and [`NO_CORE_COMPLEX`] says the type's cores are not grouped that way.
     pub cores_per_complex: i32,
+    /// The step the counts INSIDE one such complex go up in, where a type's cores are not
+    /// enabled one at a time inside it: a width whose cores are handed out in pairs publishes
+    /// the even counts of a complex rather than every count of it
+    /// ([`EVERY_CORE_COUNT`] being the step of a type that is handed them one by one).
+    pub cores_per_complex_step: i32,
     /// The core counts AWS publishes for this type, where its published list is the type's own
     /// rather than one the step, the floor and the complex above describe: the list is reported
     /// and accepted as it stands.
@@ -3125,9 +3130,10 @@ impl InstanceTypeRecord {
     /// that can be configured for the instance type"
     /// (`VCpuInfo$ValidCores`) — up to the type's own default, in the steps its cores are
     /// configured in ([`InstanceTypeRecord::valid_core_step`]) and from the smallest count
-    /// its hardware is offered with ([`InstanceTypeRecord::valid_core_minimum`]), plus every
-    /// count up to the cores of one compute complex where the type's processor enables those
-    /// individually ([`InstanceTypeRecord::cores_per_complex`]) — or the list AWS publishes for
+    /// its hardware is offered with ([`InstanceTypeRecord::valid_core_minimum`]), plus the
+    /// counts up to the cores of one compute complex where the type's processor enables those
+    /// inside a complex ([`InstanceTypeRecord::cores_per_complex`], in that complex's own step
+    /// [`InstanceTypeRecord::cores_per_complex_step`]) — or the list AWS publishes for
     /// the type where the catalog holds one
     /// ([`InstanceTypeRecord::published_valid_cores`]), no step describing it.
     pub fn valid_cores(&self) -> Vec<i32> {
@@ -3139,9 +3145,12 @@ impl InstanceTypeRecord {
         let step = self.valid_core_step.max(EVERY_CORE_COUNT);
         let minimum = self.valid_core_minimum.max(EVERY_CORE_COUNT);
         let complex = self.cores_per_complex.max(NO_CORE_COMPLEX);
+        let complex_step = self.cores_per_complex_step.max(EVERY_CORE_COUNT);
         let counts: Vec<i32> = (1..=self.default_cores)
             .filter(|cores| {
-                *cores <= complex || (cores % step == 0 && *cores >= minimum)
+                let inside_complex =
+                    *cores <= complex && cores % complex_step == 0 && *cores >= minimum;
+                inside_complex || (cores % step == 0 && *cores >= minimum)
             })
             .collect();
         // A type with fewer cores than its own step takes them all or none, so the one count
@@ -3284,6 +3293,9 @@ pub fn instance_type_record(instance_type: &str) -> Option<InstanceTypeRecord> {
         cores_per_complex: facts
             .and_then(|facts| facts.cores_per_complex)
             .unwrap_or(NO_CORE_COMPLEX),
+        cores_per_complex_step: facts
+            .and_then(|facts| facts.cores_per_complex_step)
+            .unwrap_or(EVERY_CORE_COUNT),
         published_valid_cores: facts.and_then(|facts| facts.published_valid_cores),
         nitro: name.nitro(),
         architecture,
@@ -3596,7 +3608,7 @@ pub(super) fn supported_boot_modes(architecture: &str, nitro: bool) -> Vec<Strin
 /// the size that has the whole host's cards carries more than one — so the entries name full
 /// instance types, not families: the bare metal size of a host whose widest virtualized size
 /// carries two cards IS that whole host, so it carries the same two.
-pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 37] = [
+pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 38] = [
     ("c6in.32xlarge", 2),
     ("c6in.metal", 2),
     ("c8gb.48xlarge", 2),
@@ -3613,6 +3625,7 @@ pub(super) const MULTI_NETWORK_CARD_TYPES: [(&str, i32); 37] = [
     ("i8ge.48xlarge", 2),
     ("i8ge.metal-48xl", 2),
     ("m6idn.32xlarge", 2),
+    ("m6idn.metal", 2),
     ("m6in.32xlarge", 2),
     ("m6in.metal", 2),
     ("m8gb.48xlarge", 2),

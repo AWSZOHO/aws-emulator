@@ -73,6 +73,10 @@ enum PublishedCores {
     /// spread over, and the multiples of them above that: a wider size takes its cores a whole
     /// domain at a time once the first is full.
     InDomainsOf(i64),
+    /// The counts published for the size, where neither reading above describes them: the two
+    /// widest sizes of this host are handed the cores of one domain in PAIRS from four, so their
+    /// lists are the even counts of a domain and then whole domains.
+    TheseCounts(&'static [i64]),
 }
 
 /// The published facts of one size of the family.
@@ -181,7 +185,9 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (88.0, "dedicated"),
             network_performance: "50 Gigabit",
             vcpus: 128.0,
-            valid_cores: PublishedCores::InDomainsOf(16),
+            valid_cores: PublishedCores::TheseCounts(&[
+                4, 6, 8, 10, 12, 14, 16, 32, 48, 64, 80, 96, 112, 128,
+            ]),
         },
         PublishedRow {
             instance_type: "c7a.48xlarge",
@@ -189,7 +195,9 @@ async fn published_rows_are_served_per_instance_type() {
             ebs_attachments: (128.0, "dedicated"),
             network_performance: "50 Gigabit",
             vcpus: 192.0,
-            valid_cores: PublishedCores::InDomainsOf(24),
+            valid_cores: PublishedCores::TheseCounts(&[
+                4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 48, 72, 96, 120, 144, 168, 192,
+            ]),
         },
         PublishedRow {
             instance_type: "c7a.metal-48xl",
@@ -274,6 +282,9 @@ async fn published_rows_are_served_per_instance_type() {
                 .iter()
                 .map(|count| count.to_string())
                 .collect(),
+            PublishedCores::TheseCounts(counts) => {
+                counts.iter().map(|count| count.to_string()).collect()
+            }
         };
         let reported = reported_instance_type_list(case, &body, &["vCpuInfo", "validCores"]);
         assert_eq!(

@@ -23,7 +23,10 @@ use super::amd_epyc_rows::MILAN_96_CORE_VALID_CORES;
 /// The ENA queues each interface of a whole-host accelerated instance is given by default
 /// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the full queue count of the adapter one
 /// of its network cards carries, which is what a guest holding whole cards is handed.
-const ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+///
+/// Read by the accelerated rows of the module above as well, the inference accelerated families
+/// being handed the same adapter's queues: one figure of this class of card, written once.
+pub(super) const ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 
 /// And the count each interface of an instance holding HALF such a card is given: half that
 /// adapter's queues, the step of the published ladder that share of the card carries.

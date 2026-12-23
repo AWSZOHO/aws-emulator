@@ -178,10 +178,13 @@ async fn hardware_members_are_the_published_facts_of_the_type() {
         Published {
             instance_type: "m6idn.metal",
             ebs: (100_000, 400_000, 100_000, 400_000),
-            ebs_attachments: (23, "shared"),
+            // The whole host's own pool: the local NVMe devices of a bare metal size are the
+            // guest's own hardware rather than attachments drawn from it.
+            ebs_attachments: (31, "shared"),
             instance_store: Some((4, 1_900)),
             network_performance: "200 Gigabit",
-            network_limits: Some((15, 50)),
+            // The size IS the whole host, so it takes the interfaces of BOTH its network cards.
+            network_limits: Some((16, 50)),
             processor: ("Intel", 3.5),
         },
         Published {

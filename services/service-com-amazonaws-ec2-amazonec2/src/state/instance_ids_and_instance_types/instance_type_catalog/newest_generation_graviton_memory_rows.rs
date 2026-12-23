@@ -257,7 +257,11 @@ pub(super) static NEWEST_GENERATION_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS: &[Publi
 
 /// The EBS bandwidth, in Mbps, the sizes of this host below its dedicated share can REACH: the
 /// share the first dedicated size holds, which is the ceiling each narrower size's row names.
-const NEWEST_GENERATION_GRAVITON_BURST_MBPS: i32 = 12_000;
+///
+/// Read by the general purpose family carved out of the same host
+/// ([`super::newest_generation_graviton_general_purpose_rows`]) as well: one host, one published
+/// ceiling.
+pub(super) const NEWEST_GENERATION_GRAVITON_BURST_MBPS: i32 = 12_000;
 
 /// And the I/O operations per second they can reach, on the same terms.
-const NEWEST_GENERATION_GRAVITON_BURST_IOPS: i32 = 48_000;
+pub(super) const NEWEST_GENERATION_GRAVITON_BURST_IOPS: i32 = 48_000;

@@ -573,8 +573,11 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // of eight cores or fewer; a wider size holds its cores in the EIGHT memory domains this
     // host presents a guest, so the counts it publishes are every count up to the cores of one
     // of its own domains and the multiples of them above that
-    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]) — while the bare metal size, which
-    // IS the whole host, takes any count. The
+    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]) — while the two widest virtualized
+    // sizes hand the cores of one domain out in PAIRS from four, so their published counts are
+    // the even ones of a domain and then whole domains
+    // ([`PublishedInstanceTypeFacts::cores_in_paired_complexes_of`]), and the bare metal size,
+    // which IS the whole host, takes any count. The
     // number of ENA queues cannot be changed on its adapter and it takes no interface
     // attachment from a secondary network, so no private address at all is available on one;
     // ENA Express is offered from the `12xlarge` up and on the bare metal size, the sizes
@@ -690,7 +693,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.32xlarge")
         .threads_per_core(1)
-        .cores_in_complexes_of(16)
+        .cores_in_paired_complexes_of(16)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .dedicated_ebs_attachments(88)
         .network("50 Gigabit")
@@ -701,7 +704,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.48xlarge")
         .threads_per_core(1)
-        .cores_in_complexes_of(24)
+        .cores_in_paired_complexes_of(24)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(128)
         .network("50 Gigabit")

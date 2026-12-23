@@ -299,7 +299,8 @@ async fn two_families_at_one_size_publish_different_cards() {
 /// a ladder of two cores per socket upward on a size whose cores sit on two processor sockets,
 /// every count up to its default on a size that holds one socket, and — on a size whose cores
 /// are spread over several memory domains — every count up to one domain's cores plus the
-/// multiples of them.
+/// multiples of them, or the EVEN counts of one domain where that width is handed its cores in
+/// pairs.
 #[tokio::test]
 async fn the_published_core_ladder_is_the_types_own() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -315,7 +316,14 @@ async fn the_published_core_ladder_is_the_types_own() {
         ("c8gd.48xlarge", two_socket_ladder(192)),
         ("c7i.24xlarge", (1..=48).collect()),
         ("c8g.12xlarge", (1..=48).collect()),
-        ("c7a.48xlarge", domain_ladder(192)),
+        // The widest size of that host hands the cores of one domain out in PAIRS from four, so
+        // its published list is the even counts of a domain and then whole domains.
+        (
+            "c7a.48xlarge",
+            vec![
+                4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 48, 72, 96, 120, 144, 168, 192,
+            ],
+        ),
         ("c7a.12xlarge", domain_ladder(48)),
         ("c7gd.medium", vec![1]),
     ] {

@@ -33,7 +33,10 @@ const NVIDIA: &str = "NVIDIA";
 
 /// The sustained all-core frequency, in GHz, the family's instance-type specification page
 /// publishes for the 2nd generation Intel Xeon Scalable (Cascade Lake) part it runs on.
-const CASCADE_LAKE_GRAPHICS_SUSTAINED_GHZ: f64 = 2.5;
+///
+/// The frequency is the PROCESSOR's rather than this family's, so the module above reads it
+/// from here for the other families built on that part instead of writing it twice.
+pub(super) const CASCADE_LAKE_GRAPHICS_SUSTAINED_GHZ: f64 = 2.5;
 
 /// The ENA queues each interface of an instance of this family is given by default
 /// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of the adapter the
