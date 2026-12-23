@@ -99,11 +99,15 @@ use ::smithy_server_runtime::{Refusal, Refused};
 /// violation names a list ELEMENT, so a refusal that has none never reads the request again,
 /// and the request-less seam passes one that yields nothing: a clause then keeps the
 /// framework's own echo rather than a value the caller never sent.
+///
+/// Both closures are taken as REFERENCES to trait objects rather than as generic parameters:
+/// an emulator links every operation of every service at once, so a generic here would be one
+/// copy of this body, and of everything it calls, per operation of this service.
 pub(super) fn refusal(
     input: Option<&Schema>,
     violations: &[Violation],
-    lists: impl FnOnce() -> HashMap<String, String>,
-    map_values: impl FnOnce() -> HashMap<String, String>,
+    lists: &dyn Fn() -> HashMap<String, String>,
+    map_values: &dyn Fn() -> HashMap<String, String>,
 ) -> Option<Refused> {
     // The value set of an enumerated type is re-ordered BEFORE the clauses are rendered, so
     // the clause itself — the member path, the echoed value and the requirement's wording —
@@ -171,7 +175,7 @@ fn names_a_map_entry(path: &str) -> bool {
 /// cannot be worded two ways depending on which layer found it. A handler states the member it
 /// collected the violation on, so there is no request to read a list or a map off here.
 pub(crate) fn stated_message(input: &Schema, violations: &[Violation]) -> Option<String> {
-    refusal(Some(input), violations, HashMap::new, HashMap::new).map(|refused| refused.message)
+    refusal(Some(input), violations, &HashMap::new, &HashMap::new).map(|refused| refused.message)
 }
 
 /// The requirement the clause stated at the list member `collection` nests: every constraint
@@ -506,7 +510,7 @@ mod tests {
     /// The message [`refusal`] states for one violation found against the input shape `input`
     /// (`None` where the seam holds no operation), with no request to read a list off.
     fn stated_in(input: Option<&Schema>, violation: Violation) -> String {
-        refusal(input, &[violation], HashMap::new, HashMap::new)
+        refusal(input, &[violation], &HashMap::new, &HashMap::new)
             .expect("a constraint refusal is stated")
             .message
     }
@@ -963,7 +967,7 @@ mod tests {
             /// How the framework separates a clause's member half from its requirement.
             const SEPARATOR: &str = "failed to satisfy constraint: ";
 
-            let message = refusal(None, violations, HashMap::new, HashMap::new)
+            let message = refusal(None, violations, &HashMap::new, &HashMap::new)
                 .expect("a constraint refusal is stated")
                 .message;
             message
@@ -1131,7 +1135,7 @@ mod tests {
     #[test]
     fn a_refusal_this_service_does_not_word_keeps_the_frameworks_wording() {
         assert!(
-            refusal(None, &[], HashMap::new, HashMap::new).is_none(),
+            refusal(None, &[], &HashMap::new, &HashMap::new).is_none(),
             "case no violations: expected the framework's own wording"
         );
         assert!(
