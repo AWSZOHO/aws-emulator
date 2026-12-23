@@ -19,9 +19,14 @@
 //! request boundary judges `@length` and `@pattern` as the MODEL declares them, which leaves
 //! the character rule to this module, so a handler asks it before it resolves the name. It is
 //! worded as AWS words a request-validation refusal — one clause naming the member, quoting
-//! the value and advertising the expression — and the refusal seam in `crate::service` states
-//! the same expression for the same shape at the boundary, so a caller cannot tell from the
-//! answer WHICH layer judged the name.
+//! the value and advertising the expression — in the same envelope, through the same
+//! renderer, as the boundary's own refusal of that member.
+//!
+//! The two layers advertise DIFFERENT expressions, because they apply different rules: the
+//! boundary states the shape's own `@pattern`, in the whole-value spelling AWS publishes for
+//! it (`crate::service`'s `CONFIG_RULE_NAME_EXPRESSION`), and a value that pattern ADMITS is
+//! then judged against the character set below. A value broken both ways never reaches the
+//! second layer, so one request is answered by one of them.
 
 use ::aws_smithy_schema_server::constraints::path;
 use ::smithy_server_runtime::{Violation, ViolationKind};
@@ -40,11 +45,14 @@ const CONFIG_RULE_NAME_MAX_CHARS: i64 = 128;
 /// Config rule name is carried in: the characters Config writes rule names with.
 ///
 /// The model's own `@pattern` for that shape (`\S`) states no character set at all, and
-/// RECORDED behaviour advertises this set instead — at a MEMBER carrying such a name and in
-/// the ELEMENT constraint set of a COLLECTION of them alike, so one expression answers for
-/// the whole shape rather than one per position it travels in. The refusal seam in
-/// `crate::service` states it for the same shape at the boundary, so the two layers cannot be
-/// told apart by their wording.
+/// RECORDED behaviour of a name carrying a character outside this set advertises the set
+/// instead — wherever such a name travels, so one expression answers for the whole shape
+/// rather than one per position it travels in.
+///
+/// It answers for THIS layer alone. A value the shape's own `@pattern` rejects — one with no
+/// non-whitespace character at all — is refused at the request boundary against that
+/// pattern, advertised in the whole-value spelling AWS publishes for it
+/// (`crate::service`'s `CONFIG_RULE_NAME_EXPRESSION`), and never reaches the set below.
 pub const CONFIG_RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
 
 /// The requirement `name` breaks, or `None` when it breaks none of them: longer than the

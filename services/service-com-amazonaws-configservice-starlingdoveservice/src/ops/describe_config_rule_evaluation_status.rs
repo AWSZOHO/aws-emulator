@@ -166,13 +166,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        // A requested name that names no rule is a failure, not an empty page.
+        // A requested name that names no rule is a failure, not an empty page. This read
+        // reports on the LIST of names as a whole, so its refusal is about the list rather
+        // than about one name of it: the plural, value-free sentence every such read answers
+        // with ([`crate::state::NO_SUCH_CONFIG_RULES`]).
         for name in &names {
             if !store.config_rules.contains_key(name) {
                 return Err(
                     DescribeConfigRuleEvaluationStatusErrorModeled::NoSuchConfigRuleException(
                         NoSuchConfigRuleException {
-                            message: Some(crate::state::no_such_config_rule_message(name)),
+                            message: Some(crate::state::NO_SUCH_CONFIG_RULES.to_string()),
                         },
                     )
                     .into(),

@@ -5,10 +5,11 @@
 //!
 //! The rules pinned here, each over a TABLE of inputs rather than one recorded call:
 //!
-//! 1. a clause about a member carrying a Config RULE NAME advertises this service's own
-//!    rendering of the `@pattern` that shape declares (`[A-Za-z0-9_-]+`) and never the
-//!    model's spelling of it (`\S`), wherever such a member travels — directly on an input,
-//!    inside a filter, and nested in the ELEMENT set of a list of those names;
+//! 1. a clause about a member carrying a Config RULE NAME advertises the published
+//!    whole-value spelling of the `@pattern` that shape declares (`.*\S.*`) and never the
+//!    reduced fragment the model carries it as (`\S`), wherever such a member travels —
+//!    directly on an input, inside a filter, and nested in the ELEMENT set of a list of
+//!    those names;
 //! 2. a refusal of the STORED QUERY surface — the one Config states from its own request
 //!    validation — names each member as the MODEL declares it (`MaxResults`, `Tags`,
 //!    `QueryName`), never the lowerCamel path the protocol boundary reports;
@@ -34,14 +35,17 @@ use service_com_amazonaws_configservice_starlingdoveservice::ComAmazonawsConfigs
 use crate::config_setup_and_rule_loop::{managed_rule, with_recorder_and_channel, Emulator};
 use crate::external_evaluation::put_process_check_rule;
 
-/// The expression Config advertises at a MEMBER carrying a Config rule name: its own
-/// rendering of the `@pattern` the shape declares (`smithy_query(query="shape",
-/// shape="ConfigRuleName")`: `@length` 1..128 and `@pattern` `\S`), which is why this suite
-/// pins both halves — the expression stated, and the model's own spelling never stated.
-const RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
+/// The expression Config advertises at a MEMBER carrying a Config rule name whose value
+/// broke the shape's own `@pattern`: the whole-value spelling AWS publishes for that member,
+/// where the model carries the pattern reduced to the fragment a value has to CONTAIN
+/// (`smithy_query(query="shape", shape="ConfigRuleName")`: `@length` 1..128 and `@pattern`
+/// `\S`) — which is why this suite pins both halves: the expression stated, and the model's
+/// own reduced spelling never stated.
+const RULE_NAME_EXPRESSION: &str = r".*\S.*";
 
 /// The expression the ELEMENT set of a collection of those names nests: the same one, since
-/// the expression is a property of the SHAPE rather than of the position it travels in.
+/// the expression belongs to the SHAPE's own pattern rather than to the position it travels
+/// in.
 const RULE_NAME_ELEMENT_EXPRESSION: &str = RULE_NAME_EXPRESSION;
 
 /// The spelling that same shape declares, which no clause advertises.

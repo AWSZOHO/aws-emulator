@@ -134,8 +134,8 @@ form_urlencoded = "1"
 # network or thread API.
 # It is also a NATIVE component: `rquickjs-sys` compiles the QuickJS C sources with `cc` inside
 # this build, so nothing is fetched or started outside this process, and the C it compiles is
-# the engine's own. 0.14 is the version this workspace's other services already run it at, and
-# it carries no advisory.
+# the engine's own. 0.15 is the version this workspace's other services run it at, and it is
+# the first whose vendored C carries the engine's own memory-safety fixes.
 rquickjs = { version = "0.15", features = ["loader"] }
 # The key value store DATA PLANE's own store: a `cloudfront-js-2.0` function's `cf.kvs()` binds
 # to the store its one `KeyValueStoreAssociation` names, and the pairs that handle reads are

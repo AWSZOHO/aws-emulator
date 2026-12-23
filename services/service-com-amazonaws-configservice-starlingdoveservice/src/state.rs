@@ -4482,7 +4482,8 @@ pub const RESOURCE_TYPE_REQUIRED_MESSAGE: &str =
 /// words it the same way, naming the one name it could not resolve however many the
 /// request carried: a caller that submitted several learns which of them to fix. The
 /// LIST-wide form [`NO_SUCH_CONFIG_RULES`] belongs to the reads that answer about the
-/// list as a whole (`DescribeConfigRules`, `DescribeComplianceByConfigRule`), which
+/// list as a whole (`DescribeConfigRules`, `DescribeComplianceByConfigRule`,
+/// `DescribeConfigRuleEvaluationStatus`), which
 /// report on every name at once and so name none of them.
 pub fn no_such_config_rule_message(name: &str) -> String {
     format!(
@@ -4511,9 +4512,12 @@ pub fn unsupported_evaluation_mode_message(requested: &str) -> String {
 ///
 /// Such a read reports on every name at once, so its refusal is about the list as a
 /// whole: it reports the plural form, names the member to check and quotes no name,
-/// leaving the caller to compare the list it sent against the rules it holds. An
-/// operation that resolves the rules it is to ACT on names the one it could not resolve
-/// instead — see [`no_such_config_rule_message`].
+/// leaving the caller to compare the list it sent against the rules it holds. It is the
+/// sentence every read whose input takes `ConfigRuleNames` answers with —
+/// `DescribeConfigRules`, `DescribeComplianceByConfigRule` and
+/// `DescribeConfigRuleEvaluationStatus` — because the member that could not be resolved is
+/// the LIST and not any one entry of it. An operation that resolves the rules it is to ACT
+/// on names the one it could not resolve instead — see [`no_such_config_rule_message`].
 pub const NO_SUCH_CONFIG_RULES: &str = "One or more ConfigRules provided in the request are \
                                         invalid. Please check the configRule names.";
 

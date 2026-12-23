@@ -73,8 +73,9 @@
 //!
 //! 1. a `@pattern` is advertised as the expression a value must satisfy, WITHOUT the
 //!    whole-value `^`/`$` anchors the public model spells it with ([`unanchored`]) — and a
-//!    member carrying a Config RULE NAME advertises this service's own rendering of the
-//!    `@pattern` that shape declares ([`CONFIG_RULE_NAME_EXPRESSION`]), at a MEMBER carrying
+//!    member carrying a Config RULE NAME advertises the published whole-value spelling of
+//!    the `@pattern` that shape declares, which the model carries reduced to the fragment a
+//!    value has to contain ([`CONFIG_RULE_NAME_EXPRESSION`]), at a MEMBER carrying
 //!    one and in the ELEMENT set of a collection of them alike;
 //! 2. a member refused by Config's OWN request validation rather than at the protocol
 //!    boundary is named by its declared name, read off the model's schema — `QueryName`,
@@ -247,12 +248,21 @@ const WITHHELD_SUBJECT: &str = "Value at";
 /// member travels. Every other member keeps the framework's echo of what the caller
 /// sent.
 ///
+/// `filterName` is the same kind of key: every member of this model bearing it is the
+/// name half of a LIST FILTER and targets that filter's own single-value enumerated type
+/// (`smithy_query(query="shape", shape="ConfigurationRecorderFilter,ConnectorFilter")`:
+/// `ConfigurationRecorderFilterName` and `ConnectorFilterName`), and no other member of
+/// the model bears it. A refusal of a value outside such a set states the position and
+/// the set alone — the text the caller sent never became a value of that type, so there
+/// is nothing of it to echo back — and it holds at both filters because it is a property
+/// of the member rather than of the one operation a recording covers.
+///
 /// The model carries no `@sensitive` trait anywhere, so this property cannot be
-/// derived from it today and the entry rests on the recorded refusal of that member.
+/// derived from it today and each entry rests on the recorded refusal of that member.
 /// A further entry is admitted only by the same kind of evidence — a recorded refusal
 /// of that member showing the position without the value; where the model ever does
 /// mark such members, prefer a trait-derived predicate over extending this list.
-const WITHHELD_MEMBERS: [&str; 1] = ["servicePrincipal"];
+const WITHHELD_MEMBERS: [&str; 2] = ["servicePrincipal", "filterName"];
 
 /// The requirement one violation states, read off the framework's OWN rendering of
 /// it rather than respelled here.
@@ -540,19 +550,28 @@ fn advertised(kind: &ViolationKind) -> ViolationKind {
 /// character, and so states no character rule at all.
 const CONFIG_RULE_NAME_PATTERN: &str = r"\S";
 
-/// The expression Config ADVERTISES at a MEMBER carrying a Config rule name: its own
-/// rendering of the `@pattern` that shape declares, which asks for one non-whitespace
-/// character anywhere in the value.
+/// The expression Config ADVERTISES at a MEMBER carrying a Config rule name whose value
+/// broke the `@pattern` that shape declares: AWS's published spelling of that very pattern,
+/// which asks for one non-whitespace character anywhere in the value.
 ///
-/// The expression itself lives in [`crate::state::CONFIG_RULE_NAME_EXPRESSION`], beside the
-/// reading of that same `@pattern` the handlers apply to the name a request names a rule
-/// BY, and is restated through that constant so the two layers cannot drift.
+/// The model reduces AWS's published expression to the fragment a value has to CONTAIN
+/// (`smithy_query(query="shape", shape="ConfigRuleName")` gives `@pattern("\\S")`), while
+/// the service advertises the whole-value expression AWS documents for that member — the
+/// same rule, spelled as the layer that applies it spells it. RECORDED behaviour of this
+/// boundary states it this way.
+///
+/// It is NOT [`crate::state::CONFIG_RULE_NAME_EXPRESSION`], and the difference is the LAYER
+/// rather than the position: this one is the shape's own `@pattern`, judged at the request
+/// boundary, while that one is the character rule Config's own validator applies to a value
+/// this pattern ADMITS (a name carrying a dot, a colon or interior padding). A value broken
+/// both ways never reaches the second layer, so the two cannot both answer one request.
 ///
 /// Keyed on the `@pattern` the violation carries, which IS the rule-name shape's own
 /// ([`implied_account_id_length`] keys the same way), so the expression holds wherever a
-/// member targeting that shape travels rather than being a property of one operation's
-/// input or of one request.
-const CONFIG_RULE_NAME_EXPRESSION: &str = crate::state::CONFIG_RULE_NAME_EXPRESSION;
+/// member targeting that shape travels — directly on an input, inside a wrapper, and in the
+/// ELEMENT set of a collection of those names — rather than being a property of one
+/// operation's input or of one request.
+const CONFIG_RULE_NAME_EXPRESSION: &str = r".*\S.*";
 
 /// [`CONFIG_RULE_NAME_EXPRESSION`] as the constraint a clause states, for a violation of the
 /// rule-name shape's own `@pattern`; `None` for every other constraint, which is advertised
@@ -938,6 +957,11 @@ static STRUCTURE_ELEMENT_LISTS: &[(
         &crate::ops::types::RemediationExceptionResourceKey::SCHEMA,
     ),
     (
+        crate::ops::types::DESCRIBE_REMEDIATION_EXECUTION_STATUS_INPUT_SCHEMA,
+        "resourceKeys",
+        &crate::ops::types::ResourceKey::SCHEMA,
+    ),
+    (
         crate::ops::types::PUT_REMEDIATION_EXCEPTIONS_INPUT_SCHEMA,
         "resourceKeys",
         &crate::ops::types::RemediationExceptionResourceKey::SCHEMA,
@@ -1257,8 +1281,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             describe_organization_conformance_packs::DescribeOrganizationConformancePacks,
             describe_pending_aggregation_requests::DescribePendingAggregationRequests,
             describe_remediation_configurations::DescribeRemediationConfigurations,
-            describe_remediation_exceptions::DescribeRemediationExceptions,
-            describe_remediation_execution_status::DescribeRemediationExecutionStatus,
             describe_retention_configurations::DescribeRetentionConfigurations,
             disassociate_resource_types::DisassociateResourceTypes,
             get_aggregate_compliance_details_by_config_rule::GetAggregateComplianceDetailsByConfigRule,
@@ -1333,11 +1355,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // key as the modelled structure it is rather than as the object the request was read
         // into, which is what that walk renders. Its input is NOT one
         // [`SERVICE_VALIDATED_INPUTS`] names, so its clauses keep the boundary's own member
-        // spelling.
+        // spelling. The two remediation-exception/execution READS are there for the same
+        // rendering and on the same recorded evidence, each quoting its own element shape —
+        // `RemediationExceptionResourceKey` on the exception read and `ResourceKey` on the
+        // execution-status read, read off the model rather than typed here
+        // ([`STRUCTURE_ELEMENT_LISTS`]).
         wrap_operations_printing_submitted_values!(
             table,
             &gate,
             delete_stored_query::DeleteStoredQuery,
+            describe_remediation_exceptions::DescribeRemediationExceptions,
+            describe_remediation_execution_status::DescribeRemediationExecutionStatus,
             get_stored_query::GetStoredQuery,
             list_stored_queries::ListStoredQueries,
             put_stored_query::PutStoredQuery,
@@ -1498,9 +1526,10 @@ fn collecting_walk<Op: Operation>(
 /// How many member POSITIONS one request's values are rendered over ([`printing_walk`]).
 ///
 /// A COMPOSITE renders only where every one of its children was walked, and a clause prints
-/// a list of up to [`MAX_PRINTED_ELEMENTS`] elements — an element of the one list of
-/// structures these inputs carry is a `Tag`, two members and the element itself, so four
-/// positions an element leaves room to spare. A MODEL constant: it is computed from the
+/// a list of up to [`MAX_PRINTED_ELEMENTS`] elements — every list of structures these inputs
+/// carry has a two-member element (a `Tag`, a `ResourceKey`, a
+/// `RemediationExceptionResourceKey`), two members and the element itself, so four positions
+/// an element leaves room to spare. A MODEL constant: it is computed from the
 /// elements a clause may print and from the members the element shape declares, and from
 /// nothing a request carries.
 const MAX_RENDERED_POSITIONS: usize = 4 * MAX_PRINTED_ELEMENTS;
@@ -2789,6 +2818,15 @@ mod tests {
     /// `@pattern` is the model's own.
     #[test]
     fn a_rule_names_clause_advertises_this_services_rendering_of_its_pattern() {
+        // The expression advertised IS the model's own `@pattern` for that shape, in the
+        // whole-value spelling AWS publishes for the member: the fragment the model carries,
+        // between the two `.*` a whole-value match of it spells.
+        assert_eq!(
+            CONFIG_RULE_NAME_EXPRESSION,
+            format!(".*{CONFIG_RULE_NAME_PATTERN}.*"),
+            "case \"the published spelling\": expected the model's own fragment \
+             {CONFIG_RULE_NAME_PATTERN:?} spelled as a whole-value match"
+        );
         // Rows differ along the pattern the member declares: the rule-name shape's own,
         // and other patterns of this model — each of which keeps its own expression
         // (`smithy_query(query="shape",
