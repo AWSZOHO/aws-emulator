@@ -669,7 +669,8 @@ impl Owner {
             // arm reads the creation's status back
             // ([`appsync_resources::readiness`]).
             Self::AppSyncResource(kind) => {
-                appsync_resources::readiness(ctx, region, kind, physical_resource_id).await
+                appsync_resources::readiness(ctx, region, kind, physical_resource_id, declared)
+                    .await
             }
             // `CreateLoadBalancer` answers the load balancer `provisioning`, in which it
             // serves no connection, so that arm waits for Elastic Load Balancing to report it

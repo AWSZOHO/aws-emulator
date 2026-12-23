@@ -1528,12 +1528,19 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `DeleteChannelNamespace`, and AppSync publishes no call that moves a namespace to
         // another API — so a declaration naming another API asks for a different namespace,
         // which the deployment creates on that API and then takes away from the old one.
-        APPSYNC_GRAPHQL_SCHEMA
-        | APPSYNC_DATA_SOURCE
+        APPSYNC_DATA_SOURCE
         | APPSYNC_FUNCTION_CONFIGURATION
         | APPSYNC_TYPE
         | APPSYNC_CHANNEL_NAMESPACE
         | APPSYNC_API_KEY => &[APPSYNC_API_ID_PROPERTY],
+        // A SCHEMA is in that same position, and its `Id` is one more: that property is the
+        // type's primary identifier — what the stack publishes the resource as and what a
+        // client addresses it by — and `StartSchemaCreation` takes no new value for it, so a
+        // declaration restating it asks for a different schema.
+        APPSYNC_GRAPHQL_SCHEMA => &[
+            APPSYNC_API_ID_PROPERTY,
+            crate::state::template::APPSYNC_GRAPHQL_SCHEMA_ID_PROPERTY,
+        ],
         // The LINK of a source API into a Merged API is the pair of APIs it joins:
         // `MergedApiIdentifier` is the first URI label of every call on an association and the
         // source API travels in the create alone — `UpdateSourceApiAssociation` takes the

@@ -253,7 +253,7 @@ mod appsync_event_and_merged_apis;
 /// The six `AWS::AppSync::*` types a GraphQL API's estate is declared with — the API, its
 /// schema, its data sources, its resolvers, its pipeline functions and its API keys: created
 /// in AWS AppSync itself ([`appsync_resources`]).
-mod appsync_resources;
+pub(super) mod appsync_resources;
 /// The tag set an `AWS::AppSync::*` resource that already exists is to end up carrying,
 /// reconciled onto the live resource through that service's own `TagResource`/`UntagResource`
 /// — AppSync's own surface for the reconciliation [`rest_tag_reconciliation`] makes, asked for
