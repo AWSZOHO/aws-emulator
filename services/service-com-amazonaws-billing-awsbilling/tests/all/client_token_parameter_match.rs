@@ -30,7 +30,8 @@
 //! filter only, tags only), which member the second request differs in, and
 //! whether that member is added, changed or dropped — plus the forms that are
 //! the SAME request (an identical body, tags in another arrival order, a source
-//! named twice), which must still replay.
+//! named twice, the same sources in another arrival order), which must still
+//! replay.
 //!
 //! The harness (`call`, `emulator_with_engine`, `plant_source_views`, …) is the
 //! one `billing_views.rs` owns.
@@ -256,7 +257,8 @@ fn differing_requests(base: &Value) -> Vec<(String, Value)> {
 
 /// Every request that asks for the very same view as `base` does, in a form the
 /// service's own collecting rules make identical: the same body, its tags in
-/// another arrival order, a source view named twice.
+/// another arrival order, a source view named twice, its source views in another
+/// arrival order.
 fn equivalent_requests(base: &Value) -> Vec<(String, Value)> {
     let mut cases: Vec<(String, Value)> = vec![("the identical body".to_string(), base.clone())];
 
@@ -266,6 +268,15 @@ fn equivalent_requests(base: &Value) -> Vec<(String, Value)> {
         "the first source view named twice".to_string(),
         with_member(base, "sourceViews", Some(Value::Array(repeated))),
     ));
+
+    let mut reordered_sources = sources_of(base);
+    if reordered_sources.len() > 1 {
+        reordered_sources.reverse();
+        cases.push((
+            "the source views in another arrival order".to_string(),
+            with_member(base, "sourceViews", Some(Value::Array(reordered_sources))),
+        ));
+    }
 
     if let Some(tags) = base["resourceTags"]
         .as_array()
@@ -469,6 +480,189 @@ async fn a_token_is_free_again_once_the_view_it_minted_is_deleted() {
         name, "token-recycled-two",
         "case \"after the delete\": the new view holds what its own request asked for, got {name:?}"
     );
+}
+
+/// Eleven source views for the ordering table: ten of them fill a view's whole
+/// modelled source list (`smithy_query(query="shape",
+/// shape="BillingViewSourceViewsList")` — `@length(min:1,max:10)`), and the
+/// eleventh is the one a row names INSTEAD of a held source, to ask for a
+/// DIFFERENT set of the same size.
+fn ordering_sources() -> Vec<String> {
+    (0..11)
+        .map(|index| format!("arn:aws:billing::{ACCOUNT_ID}:billingview/token-order-{index}"))
+        .collect()
+}
+
+/// A router whose store already holds every source of [`ordering_sources`].
+fn emulator_holding_ordering_sources() -> MultiServiceRouter {
+    let (router, engine) = emulator_with_engine();
+    plant_source_views(&engine, &ordering_sources());
+    router
+}
+
+/// The spellings of `sources` that name the very same SET of source views: the
+/// same ARNs in another arrival order, and — where the modelled maximum of ten
+/// entries leaves room — reordered with one of them named twice, so both of the
+/// service's collecting rules apply at once.
+fn same_set_spellings(sources: &[String]) -> Vec<(String, Vec<String>)> {
+    let mut spellings: Vec<(String, Vec<String>)> = Vec::new();
+
+    let mut reversed = sources.to_vec();
+    reversed.reverse();
+    spellings.push(("reversed".to_string(), reversed.clone()));
+
+    let mut rotated = sources.to_vec();
+    rotated.rotate_left(1);
+    spellings.push(("rotated by one".to_string(), rotated));
+
+    let mut swapped = sources.to_vec();
+    swapped.swap(0, sources.len() - 1);
+    spellings.push(("the first and last exchanged".to_string(), swapped));
+
+    if sources.len() < 10 {
+        let mut repeated = reversed;
+        repeated.push(sources[0].clone());
+        spellings.push(("reversed, with one named twice".to_string(), repeated));
+    }
+
+    spellings
+}
+
+#[tokio::test]
+async fn a_replay_naming_the_same_source_set_in_another_order_replays_the_first_view() {
+    // A view's source list is the SET of views it draws from, so the order the
+    // ARNs arrive in carries nothing: a retry under a spent token that names the
+    // same sources in another order asks for the same view and is answered with
+    // the one the token already minted, exactly as a retry naming one of them
+    // twice is. Spanning the count of sources (two, three, and the whole
+    // modelled maximum of ten) and the form the reordering takes.
+    let held = ordering_sources();
+
+    for count in [2usize, 3, 10] {
+        for (spelling, reordered) in same_set_spellings(&held[..count]) {
+            let case = format!("{count} sources, {spelling}");
+            let router = emulator_holding_ordering_sources();
+            let token = "tok-source-order";
+
+            let first_body = json!({
+                "name": "token-source-order",
+                "sourceViews": &held[..count],
+                "clientToken": token,
+            });
+            let (status, first) = call(&router, "CreateBillingView", &first_body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the first create must answer 200, got {status} {first:?}"
+            );
+            let arn = first["arn"].as_str().unwrap_or_default().to_string();
+
+            let replay_body = json!({
+                "name": "token-source-order",
+                "sourceViews": reordered,
+                "clientToken": token,
+            });
+            let (status, replayed) = call(&router, "CreateBillingView", &replay_body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the replay to answer 200 for {replay_body}, \
+                 got {status} {replayed:?}"
+            );
+            assert_eq!(
+                replayed, first,
+                "case {case:?}: expected the first answer repeated, got {replayed:?}"
+            );
+
+            // The replay performed nothing further: no second view, and the
+            // first one still draws from the set its own request named, in the
+            // order that request first named them.
+            let arns = listed_arns(&router).await;
+            let expected: Vec<String> = {
+                let mut all = held.clone();
+                all.push(PRIMARY_ARN.to_string());
+                all.push(arn.clone());
+                all.sort();
+                all
+            };
+            assert_eq!(
+                arns, expected,
+                "case {case:?}: a replay creates no second view, listed {arns:?}"
+            );
+            let (status, listed) =
+                call(&router, "ListSourceViewsForBillingView", &json!({ "arn": arn })).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the harness source listing must answer 200, got {listed:?}"
+            );
+            let sources: Vec<String> = listed["sourceViews"]
+                .as_array()
+                .expect("sourceViews is a list")
+                .iter()
+                .map(|entry| entry.as_str().unwrap_or_default().to_string())
+                .collect();
+            assert_eq!(
+                sources,
+                held[..count].to_vec(),
+                "case {case:?}: the view keeps the set its own request named, got {sources:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_replay_naming_a_different_source_set_of_the_same_size_is_refused() {
+    // The set comparison is a comparison of the set and not merely of its size:
+    // a second request naming as many sources as the first, one of them a view
+    // the first never named, is a DIFFERENT request under a spent token.
+    let held = ordering_sources();
+
+    for count in [1usize, 2, 3, 10] {
+        let case = format!("{count} sources, one of them exchanged for another view");
+        let router = emulator_holding_ordering_sources();
+        let token = "tok-source-set";
+
+        let first_body = json!({
+            "name": "token-source-set",
+            "sourceViews": &held[..count],
+            "clientToken": token,
+        });
+        let (status, first) = call(&router, "CreateBillingView", &first_body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the first create must answer 200, got {status} {first:?}"
+        );
+        let arn = first["arn"].as_str().unwrap_or_default().to_string();
+
+        let mut other = held[..count].to_vec();
+        other[count - 1] = held[10].clone();
+        let second_body = json!({
+            "name": "token-source-set",
+            "sourceViews": other,
+            "clientToken": token,
+        });
+        let (status, refused) = call(&router, "CreateBillingView", &second_body).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (409, "ConflictException"),
+            "case {case:?}: expected 409 ConflictException for {second_body}, \
+             got {status} {refused:?}"
+        );
+        assert_eq!(
+            message(&refused),
+            REUSED_TOKEN_MESSAGE,
+            "case {case:?}: expected the fixed refusal sentence, got {refused:?}"
+        );
+        assert_eq!(
+            refused["resourceId"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: expected the conflict to name the view the token minted, \
+             got {refused:?}"
+        );
+        assert_eq!(
+            refused["resourceType"].as_str(),
+            Some(VIEW_RESOURCE_TYPE),
+            "case {case:?}: expected the modeled resource type, got {refused:?}"
+        );
+    }
 }
 
 #[tokio::test]

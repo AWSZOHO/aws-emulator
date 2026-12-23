@@ -1224,15 +1224,22 @@ struct Collected {
 impl Collected {
     /// Record one line, under the count and length ceilings, cut on a character boundary so
     /// a capped line is still a string.
+    ///
+    /// What is KEPT is what is allocated: an oversized line is copied from its retained
+    /// prefix rather than copied whole and then shortened, because shortening a `String`
+    /// lowers its length and keeps its allocation — a run's own lines are the guest's bytes,
+    /// so holding one at the size the guest wrote it would make the ceiling bound what is
+    /// reported and not what this process holds.
     fn log(&mut self, message: &str) {
         if self.logs.len() >= MAX_LOG_ENTRIES {
             return;
         }
-        let mut line = message.to_string();
-        if line.len() > MAX_LOG_ENTRY_BYTES {
-            line.truncate(boundary_at_or_below(&line, MAX_LOG_ENTRY_BYTES));
-        }
-        self.logs.push(line);
+        let kept = if message.len() > MAX_LOG_ENTRY_BYTES {
+            &message[..boundary_at_or_below(message, MAX_LOG_ENTRY_BYTES)]
+        } else {
+            message
+        };
+        self.logs.push(kept.to_string());
     }
 }
 

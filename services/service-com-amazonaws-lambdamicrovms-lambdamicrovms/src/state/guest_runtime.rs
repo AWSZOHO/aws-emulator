@@ -1132,23 +1132,30 @@ impl Collected {
 /// held decides whether there is room for it at all, and a line past the length ceiling is
 /// cut on a character boundary so what is kept is still a string.
 ///
+/// What is KEPT is what is allocated: an oversized line is copied from its retained prefix
+/// rather than copied whole and then shortened, because shortening a `String` lowers its
+/// length and keeps its allocation — a guest's lines are the guest's bytes, so holding one at
+/// the size the guest wrote it would make the ceiling bound what is reported and not what this
+/// process holds.
+///
 /// Shared by both engines ([`super::guest_python`]), so what a guest's log costs this process
 /// is the same whichever language its program is written in.
 pub(super) fn capped_log_line(held: usize, message: &str) -> Option<String> {
     if held >= MAX_LOG_ENTRIES {
         return None;
     }
-    let mut line = message.to_string();
-    if line.len() > MAX_LOG_ENTRY_BYTES {
-        let boundary = line
+    let kept = if message.len() > MAX_LOG_ENTRY_BYTES {
+        let boundary = message
             .char_indices()
             .map(|(index, _)| index)
             .take_while(|index| *index <= MAX_LOG_ENTRY_BYTES)
             .last()
             .unwrap_or_default();
-        line.truncate(boundary);
-    }
-    Some(line)
+        &message[..boundary]
+    } else {
+        message
+    };
+    Some(kept.to_string())
 }
 
 /// The budget one REQUEST is held to, as the engine's interrupt handler spends it, and

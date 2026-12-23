@@ -22,8 +22,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    remember_under_token, same_data_filter_expression, ComAmazonawsBillingAwsbillingState,
-    Expression, MAX_IDEMPOTENCY_TOKENS,
+    remember_under_token, same_data_filter_expression, same_source_view_set,
+    ComAmazonawsBillingAwsbillingState, Expression, MAX_IDEMPOTENCY_TOKENS,
 };
 
 /// What one completed `CreateBillingView` was asked for, remembered under the
@@ -63,13 +63,16 @@ impl BillingViewCreation {
     /// Every attribute of the view a create mints is compared, and each one
     /// compares as the create would STORE it: a request differing only where
     /// the service's own collecting rules erase the difference — a `sourceViews`
-    /// list naming one source twice, a `resourceTags` list in another arrival
-    /// order — asks for the same view and is the same request, exactly as a
-    /// retry spelling a `creditId` with leading zeros is for
-    /// [`super::CreditTransfer::was_made_by`]. The data filter compares through
-    /// the one equality this service defines for an [`Expression`]
-    /// ([`same_data_filter_expression`]), the comparison its other writer
-    /// already decides a definition change by.
+    /// list naming one source twice or naming the same sources in another order,
+    /// a `resourceTags` list in another arrival order — asks for the same view
+    /// and is the same request, exactly as a retry spelling a `creditId` with
+    /// leading zeros is for [`super::CreditTransfer::was_made_by`]. So the
+    /// source list compares as the SET this service collects it into
+    /// ([`same_source_view_set`]) and the tag set as the map it is keyed by,
+    /// while a member whose ORDER is part of the stored value keeps comparing in
+    /// order. The data filter compares through the one equality this service
+    /// defines for an [`Expression`] ([`same_data_filter_expression`]), the
+    /// comparison its other writer already decides a definition change by.
     pub fn was_made_by(
         &self,
         name: &str,
@@ -80,7 +83,7 @@ impl BillingViewCreation {
     ) -> bool {
         self.name == name
             && self.description.as_deref() == description
-            && self.source_views == source_views
+            && same_source_view_set(&self.source_views, source_views)
             && &self.tags == tags
             && match (
                 self.data_filter_expression.as_ref(),

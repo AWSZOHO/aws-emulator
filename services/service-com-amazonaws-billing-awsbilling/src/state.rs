@@ -2398,6 +2398,26 @@ pub fn add_source_views(held: &mut Vec<String>, requested: impl IntoIterator<Ite
     }
 }
 
+/// Whether two source lists name the same SET of billing views — the equality a
+/// reader of [`BillingView::source_views`] compares two such lists by.
+///
+/// The list is the set [`add_source_views`] collects, so the ARNs it holds carry
+/// the association and their arrival order carries nothing: the same ARNs named
+/// in another order are the same set of associations, and an ARN named more than
+/// once on either side adds no association to it. Each list is therefore the same
+/// set as the other exactly when each one's entries all appear in the other,
+/// which is what this answers — compared both ways, because one list's entries
+/// appearing in the other says nothing about the entries the other adds.
+///
+/// Stated here beside the collector, so a writer that compares this field (the
+/// replay comparison a `clientToken` record is recognised by,
+/// [`BillingViewCreation::was_made_by`]) and the writer that collects it cannot
+/// disagree about what makes two source lists the same.
+pub fn same_source_view_set(held: &[String], requested: &[String]) -> bool {
+    held.iter().all(|source| requested.contains(source))
+        && requested.iter().all(|source| held.contains(source))
+}
+
 /// The source views `held` keeps once the ones `requested` names are removed, as
 /// a SET — or the message that refuses a removal which would take the stored set
 /// below [`MIN_SOURCE_VIEWS_PER_VIEW`].

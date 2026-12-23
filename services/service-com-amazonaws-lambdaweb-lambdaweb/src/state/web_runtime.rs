@@ -219,6 +219,15 @@ struct RunAdmission {
     live: ::std::sync::atomic::AtomicUsize,
     /// How many may be.
     ceiling: usize,
+    /// How many runs this process has GIVEN UP ON, each of which keeps its place above
+    /// until its own thread ends ([`RunHeld`]).
+    ///
+    /// A run nothing could stop never gives its place back, so this count is what tells a
+    /// process that is merely busy from one whose places are gone for good: it only grows,
+    /// and a process whose abandoned runs reach the ceiling serves no further run until it
+    /// is restarted. Reported where a run is given up on, so the state is readable from
+    /// this emulator's own log rather than only from later requests being refused.
+    abandoned: ::std::sync::atomic::AtomicUsize,
 }
 
 impl RunAdmission {
@@ -229,6 +238,7 @@ impl RunAdmission {
         Self {
             live: ::std::sync::atomic::AtomicUsize::new(0),
             ceiling,
+            abandoned: ::std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -251,6 +261,14 @@ impl RunAdmission {
     /// How many run threads are live.
     fn live(&self) -> usize {
         self.live.load(Ordering::Relaxed)
+    }
+
+    /// Record that one run was given up on, answering how many this process has given up on
+    /// in all ([`Self::abandoned`]).
+    fn abandon(&self) -> usize {
+        self.abandoned
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1)
     }
 }
 
@@ -429,12 +447,17 @@ pub async fn serve_handler(
         }
         Err(_) => {
             // The run outlasted every bound the engine could land on it, so the caller is
-            // answered without it. Recorded at warn level with what this process is holding,
-            // because a run given up on keeps its place in the live-thread count until its
-            // thread ends: a process accumulating them is diagnosable from these lines rather
-            // than from later requests being refused.
-            ::tracing::warn!(
+            // answered without it. A run given up on keeps its place in the live-thread
+            // count until its thread ends, and a run nothing can stop never ends: the place
+            // is gone for the life of the process, so this is recorded at ERROR level with
+            // the places held and the number of runs given up on in all. That is the health
+            // signal for a process whose places are being used up — one that reaches the
+            // ceiling answers every later request `Busy` until it is restarted — rather than
+            // leaving it to be inferred from those refusals.
+            let abandoned = admission.abandon();
+            ::tracing::error!(
                 live_runs = admission.live(),
+                abandoned,
                 ceiling = MAX_LIVE_RUN_THREADS,
                 waited_seconds = CALLER_WAIT_CEILING.as_secs(),
                 "a web function run was given up on and is still holding its place"
@@ -1029,21 +1052,28 @@ struct Collected {
 impl Collected {
     /// Record one line, under the count and length ceilings, cut on a character boundary so
     /// a capped line is still a string.
+    ///
+    /// What is KEPT is what is allocated: an oversized line is copied from its retained
+    /// prefix rather than copied whole and then shortened, because shortening a `String`
+    /// lowers its length and keeps its allocation — a run's own lines are the guest's bytes,
+    /// so holding one at the size the guest wrote it would make the ceiling bound what is
+    /// reported and not what this process holds.
     fn log(&mut self, message: &str) {
         if self.logs.len() >= MAX_LOG_ENTRIES {
             return;
         }
-        let mut line = message.to_string();
-        if line.len() > MAX_LOG_ENTRY_BYTES {
-            let boundary = line
+        let kept = if message.len() > MAX_LOG_ENTRY_BYTES {
+            let boundary = message
                 .char_indices()
                 .map(|(index, _)| index)
                 .take_while(|index| *index <= MAX_LOG_ENTRY_BYTES)
                 .last()
                 .unwrap_or_default();
-            line.truncate(boundary);
-        }
-        self.logs.push(line);
+            &message[..boundary]
+        } else {
+            message
+        };
+        self.logs.push(kept.to_string());
     }
 }
 
