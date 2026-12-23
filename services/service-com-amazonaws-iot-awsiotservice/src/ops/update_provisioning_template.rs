@@ -185,8 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     UpdateProvisioningTemplateErrorModeled::InvalidRequestException(
                         InvalidRequestException {
                             message: Some(
-                                crate::state::provisioning_templates::missing_template_version_message(
-                                    &input.template_name,
+                                crate::state::provisioning_templates::unsettable_default_template_version_message(
                                     default_version_id,
                                 ),
                             ),

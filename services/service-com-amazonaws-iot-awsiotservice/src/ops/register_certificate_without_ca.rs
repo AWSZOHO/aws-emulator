@@ -214,9 +214,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     crate::state::CertificateRegistrationRefusal::RegistryFull(message)
                     // This operation resolves no signing CA, so no request of it can leave
-                    // one unverifiable; the class the model declares for a request this
-                    // service cannot complete is what answers either way.
+                    // one unverifiable or name one that did not sign the material; the class
+                    // the model declares for a request this service cannot complete is what
+                    // answers either way.
                     | crate::state::CertificateRegistrationRefusal::UnverifiableSigningCa(
+                        message,
+                    )
+                    | crate::state::CertificateRegistrationRefusal::MismatchedSigningCa(
                         message,
                     ) => RegisterCertificateWithoutCAErrorModeled::ServiceUnavailableException(
                         ServiceUnavailableException {

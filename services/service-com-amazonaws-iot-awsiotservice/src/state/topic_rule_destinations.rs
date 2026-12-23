@@ -198,9 +198,27 @@ pub const AWAITING_CONFIRMATION_REASON: &str =
 /// holds: the two statuses, in the order the sentence states them.
 ///
 /// The statuses are the destination's current one and the requested one, both read from
-/// this account's state and the request — never from any one call.
+/// this account's state and the request — never from any one call. A status NO caller may
+/// ask for whatever the destination holds is not a transition at all and states its own
+/// sentence instead ([`unsettable_destination_status_message`]).
 pub fn invalid_status_transition_message(from: &str, to: &str) -> String {
-    format!("Topic rule destination status cannot be changed from {from} to {to}")
+    format!(
+        "Invalid status transition. Cannot update a destination in '{from}' status to '{to}' \
+         status"
+    )
+}
+
+/// How an update refuses a `status` that is never settable by a caller, whatever the
+/// destination holds.
+///
+/// A status the SERVICE alone puts a destination in is refused on the status itself rather
+/// than on the move: there is no state of the destination from which a caller could reach
+/// it, so the sentence names neither the status the destination holds nor a transition —
+/// which is what tells a client "fix the request" from "retry once the destination is
+/// confirmed" ([`invalid_status_transition_message`]). The requested status is its one
+/// variable part.
+pub fn unsettable_destination_status_message(status: &str) -> String {
+    format!("Invalid status: Cannot set a destination to '{status}'")
 }
 
 /// One topic rule destination in the destinations store, as this service persists it.

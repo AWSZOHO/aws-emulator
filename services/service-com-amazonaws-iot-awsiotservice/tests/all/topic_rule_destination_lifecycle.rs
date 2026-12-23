@@ -1366,7 +1366,8 @@ async fn a_request_no_destination_can_serve_is_refused_with_a_modelled_error() {
     );
 
     // A status an unconfirmed destination cannot be moved to, and the two statuses no
-    // caller asks for.
+    // caller asks for. A status that is never settable at all is refused on the STATUS
+    // (`ERROR`), the others as a transition out of the status the destination holds.
     // (case, the status asked for)
     for (case, status) in [
         ("enabling an unconfirmed destination", DESTINATION_ENABLED),
@@ -1374,6 +1375,14 @@ async fn a_request_no_destination_can_serve_is_refused_with_a_modelled_error() {
         ("a status the service sets", DESTINATION_ERROR),
         ("a status a removal sets", "DELETING"),
     ] {
+        let expected_message = if status == DESTINATION_ERROR {
+            format!("Invalid status: Cannot set a destination to '{status}'")
+        } else {
+            format!(
+                "Invalid status transition. Cannot update a destination in \
+                 '{DESTINATION_IN_PROGRESS}' status to '{status}' status"
+            )
+        };
         let refused = emulator.update_destination(&arn, status).await;
         assert_eq!(
             (refused.status, refused.error_code.as_deref()),
@@ -1384,11 +1393,8 @@ async fn a_request_no_destination_can_serve_is_refused_with_a_modelled_error() {
         );
         assert_eq!(
             refused.message(),
-            format!(
-                "Topic rule destination status cannot be changed from \
-                 {DESTINATION_IN_PROGRESS} to {status}"
-            ),
-            "case {case:?}: expected the refusal to name both statuses, got {:?}",
+            expected_message,
+            "case {case:?}: expected {expected_message:?}, got {:?}",
             refused.message()
         );
         assert_eq!(

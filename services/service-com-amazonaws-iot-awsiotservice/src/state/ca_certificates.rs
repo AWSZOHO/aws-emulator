@@ -329,13 +329,16 @@ pub fn not_a_certificate_authority_message() -> String {
 }
 
 /// The message a registration in `DEFAULT` mode refuses a request carrying no
-/// verification certificate with, worded from the rule
-/// `RegisterCACertificate$verificationCertificate` states: "If certificateMode is DEFAULT
-/// or not provided, the verificationCertificate field must not be empty".
+/// verification certificate with.
+///
+/// The rule is `RegisterCACertificate$verificationCertificate`'s: "If certificateMode is
+/// DEFAULT or not provided, the verificationCertificate field must not be empty". AWS words
+/// the refusal after what the caller has to DO about it rather than after the member that
+/// was empty, and the mode it names is the one that requires it.
 pub fn verification_certificate_required_message() -> String {
     format!(
-        "The verificationCertificate field must not be empty when certificateMode is \
-         {CERTIFICATE_MODE_DEFAULT}"
+        "Need to provide verification certificate for registering CA Certificates in \
+         {CERTIFICATE_MODE_DEFAULT} mode"
     )
 }
 

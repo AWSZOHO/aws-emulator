@@ -266,19 +266,33 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     }
 }
 
-/// The message the operations that LOOK UP one version of a template refuse a `versionId`
-/// the template does not hold with: the reader of one version, and the re-pointing of the
-/// version in effect (`UpdateProvisioningTemplate$defaultVersionId`).
+/// The message a lookup of one version of a template refuses a `versionId` the template
+/// does not hold with: the reader of one version
+/// (`DescribeProvisioningTemplateVersion`).
 ///
 /// A lookup states the PAIR that identifies a version — the id the request carried and the
 /// template it was looked for within — because what it could not resolve is that pair. The
 /// DELETE of one states what it could not do instead, naming the version alone
 /// ([`undeletable_template_version_message`]), the way the delete of a TEMPLATE states its
-/// own miss rather than the reader's ([`UNDELETABLE_MISSING_TEMPLATE_MESSAGE`]). Both
-/// wordings are requirements of the operations that answer them, so the two sit beside each
-/// other here rather than one being reused for the other.
+/// own miss rather than the reader's ([`UNDELETABLE_MISSING_TEMPLATE_MESSAGE`]), and the
+/// re-pointing of the version in effect states what it could not SET
+/// ([`unsettable_default_template_version_message`]). Each wording is a requirement of the
+/// operation that answers it, so they sit beside each other here rather than one being
+/// reused for another.
 pub fn missing_template_version_message(template_name: &str, version_id: i32) -> String {
     format!("Unable to find a template version with ID {version_id} for template {template_name}")
+}
+
+/// The message `UpdateProvisioningTemplate` refuses a `defaultVersionId` the template does
+/// not hold with.
+///
+/// The re-pointing of the version in effect states what it could not DO — set that version
+/// as the default — and the version the request named is its ONE variable part: the template
+/// is already named by the request's own URI label, so the sentence does not repeat it. The
+/// READER of a version states the pair it could not resolve instead
+/// ([`missing_template_version_message`]).
+pub fn unsettable_default_template_version_message(version_id: i32) -> String {
+    format!("Unable to set version {version_id} as the default, version does not exist")
 }
 
 /// The message a DELETE of one version of a template refuses a `versionId` the template

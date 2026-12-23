@@ -529,7 +529,7 @@ async fn a_token_this_listing_did_not_issue_is_refused() {
         );
         assert_eq!(
             reply.message(),
-            "nextToken is not a continuation token of this listing",
+            "Next token is invalid.",
             "case {case:?}: expected the sentence about the token, got {:?}",
             reply.message()
         );

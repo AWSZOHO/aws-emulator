@@ -212,6 +212,22 @@ pub fn group_name(group_arn: &str) -> Option<&str> {
     entity_name(group_arn, "group")
 }
 
+/// Whether `value` is a well-formed IAM ROLE ARN, whatever account it names.
+///
+/// The FORM alone: the six-field ARN shape, the `iam` vendor, the empty Region field an IAM
+/// ARN carries (IAM is partition-global), and a `role<path><name>` resource with a name in
+/// it — the one reading of that form this module holds
+/// ([`entity_path_and_name_of_any_account`]). [`role_name`] is the same reading narrowed to
+/// THIS account's roles, for the question
+/// "which role of this account is that?"; this one answers "is that an IAM role ARN at all?",
+/// which is what a service asks when it reads a caller-supplied role before it decides
+/// anything about the account's state — a role of ANOTHER account is well formed, and whether
+/// IAM holds it is a question only that account's IAM could answer.
+#[must_use]
+pub fn is_role_arn(value: &str) -> bool {
+    entity_path_and_name_of_any_account(value, "role").is_some()
+}
+
 /// The name an IAM ARN of the entity type `entity_type` carries, when the ARN names an
 /// entity of that type of THIS account: everything after the last `/`, so an entity under
 /// a path resolves to the name IAM holds it under.
@@ -225,15 +241,30 @@ fn entity_name<'a>(value: &'a str, entity_type: &str) -> Option<&'a str> {
 /// The name is everything after the last `/` and the path is everything before it, kept with
 /// the leading and trailing `/` IAM reports a path with (`/` at the account root).
 fn entity_path_and_name<'a>(value: &'a str, entity_type: &str) -> Option<(&'a str, &'a str)> {
+    // Whose account the ARN names is the only thing asked here beyond the FORM, which is the
+    // one reading below: a value naming another account names no entity of this one.
+    let arn = crate::arn::parse_of(value, "iam")?;
+    if !arn.account.is_empty() && arn.account != ::emulator_server::emulator_account_id() {
+        return None;
+    }
+    entity_path_and_name_of_any_account(value, entity_type)
+}
+
+/// The PATH and the NAME an IAM ARN of the entity type `entity_type` carries, whatever account
+/// it names: the FORM of an IAM entity ARN, which [`entity_path_and_name`] narrows to this
+/// account's entities and [`is_role_arn`] asks on its own.
+///
+/// Stated once so the two questions cannot drift about what an IAM entity ARN IS.
+fn entity_path_and_name_of_any_account<'a>(
+    value: &'a str,
+    entity_type: &str,
+) -> Option<(&'a str, &'a str)> {
     // The six fields come from the crate's ONE ARN parse (`crate::arn`), which also
     // settles that the value is an ARN of the `iam` vendor at all.
     let arn = crate::arn::parse_of(value, "iam")?;
     // An IAM ARN is partition-global: it carries no Region, so a value with one in that
     // field names no IAM resource.
     if !arn.region.is_empty() {
-        return None;
-    }
-    if !arn.account.is_empty() && arn.account != ::emulator_server::emulator_account_id() {
         return None;
     }
     // What follows the entity type is the path and the name together, opening with the `/`

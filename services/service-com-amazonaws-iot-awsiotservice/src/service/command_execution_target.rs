@@ -26,8 +26,7 @@
 //! error, so nothing about its `targetArn` is an authorization answer and its handler decides
 //! every case itself.
 
-use ::aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse, StatusCode};
-use ::aws_smithy_types::body::SdkBody;
+use ::aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 
 /// The query parameter the command-execution operations bind the device's ARN to —
 /// `smithy_query(query="operation",operation="GetCommandExecution,DeleteCommandExecution")`:
@@ -37,9 +36,6 @@ const TARGET_ARN_MEMBER: &str = "targetArn";
 /// device it deletes from, so the account must hold that device. It is the ONE operation this
 /// decision is about.
 const DELETE_OPERATION: &str = "DeleteCommandExecution";
-
-/// The media type this restJson1 service renders an error in.
-const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The refusal this request is answered with when its `targetArn` can name no device the
 /// removal may delete from, or `None` for every request this decision does not refuse — one
@@ -67,26 +63,25 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 /// The wire answer to a target outside the account: HTTP 403 with the access-denied error code
 /// this refusal carries and its capitalised `Message` member
 /// ([`crate::scaffolded::ACCESS_DENIED_ERROR_TYPE`],
-/// [`crate::state::TARGET_NOT_IN_ACCOUNT_MESSAGE`]) — the same answer the operation's own
-/// error channel renders, so the layer that answers it is not something a client can tell.
+/// [`crate::state::TARGET_NOT_IN_ACCOUNT_MESSAGE`]) — rendered through the ONE refusal envelope
+/// the gates in front of this service share ([`super::json_refusal`]), which is the answer the
+/// operation's own error channel renders too, so the layer that answered it is not something a
+/// client can tell.
 fn refusal_response() -> WireResponse {
-    let body = ::serde_json::json!({
-        "__type": crate::scaffolded::ACCESS_DENIED_ERROR_TYPE,
-        "Message": crate::state::TARGET_NOT_IN_ACCOUNT_MESSAGE,
-    });
-    let mut response = WireResponse::new(
-        StatusCode::try_from(403u16).expect("the status is a constant of this module"),
-        SdkBody::from(body.to_string()),
-    );
-    response
-        .headers_mut()
-        .insert("content-type", JSON_CONTENT_TYPE);
-    response.headers_mut().insert(
-        "x-amzn-errortype",
+    super::json_refusal(
+        ACCESS_DENIED_STATUS,
         crate::scaffolded::ACCESS_DENIED_ERROR_TYPE,
-    );
-    response
+        MESSAGE_MEMBER,
+        crate::state::TARGET_NOT_IN_ACCOUNT_MESSAGE,
+    )
 }
+
+/// The HTTP status an access-denied refusal carries.
+const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The member this refusal's shape declares its message at: the capitalised one the
+/// access-denied shape of this service carries.
+const MESSAGE_MEMBER: &str = "Message";
 
 #[cfg(test)]
 mod tests {

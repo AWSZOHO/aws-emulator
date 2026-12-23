@@ -459,7 +459,7 @@ async fn the_default_version_is_deletable_only_once_another_version_is_the_defau
     );
     assert_eq!(
         unknown_default.error_message(),
-        "Unable to find a template version with ID 7 for template guarded",
+        "Unable to set version 7 as the default, version does not exist",
         "case pointing at a version the template does not hold: got {}",
         unknown_default.text()
     );

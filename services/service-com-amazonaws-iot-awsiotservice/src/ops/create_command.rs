@@ -257,9 +257,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             (namespace, Some(_)) if namespace != Some(FLEETWISE_NAMESPACE) => {
+                // AWS words this one from the NAMESPACE's side — the option the namespace
+                // the request names does not support — so the namespace is the sentence's
+                // one variable part, and a request that names none carries the default the
+                // member documents ([`DEFAULT_NAMESPACE`]).
                 return Err(validation(format!(
-                    "roleArn is only supported when the command namespace is \
-                     {FLEETWISE_NAMESPACE}"
+                    "{} namespace does not support 'roleArn' option",
+                    namespace.unwrap_or(DEFAULT_NAMESPACE)
                 )));
             }
             _ => {}
@@ -346,3 +350,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `AWS-IoT-FleetWise`), and the one `CreateCommand$roleArn` is documented as
 /// belonging to.
 const FLEETWISE_NAMESPACE: &str = "AWS-IoT-FleetWise";
+
+/// The namespace a command belongs to when the request names none.
+///
+/// The other of the two values `CommandNamespace` admits
+/// (`smithy_query(query="shape",shape="CommandNamespace")`: `AWS-IoT`,
+/// `AWS-IoT-FleetWise`), and the one whose MQTT reserved topics a command without an
+/// explicit namespace uses — so it is the namespace a refusal about a namespace-specific
+/// option names for such a request.
+const DEFAULT_NAMESPACE: &str = "AWS-IoT";

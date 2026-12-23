@@ -51,8 +51,10 @@ const REGION: &str = "us-east-1";
 const QUALIFIED_INVALID_REQUEST: &str =
     "InvalidRequestException:http://iot.amazonaws.com/doc/2015-10-02/";
 
-/// The one sentence this listing refuses a continuation token of another listing with.
-const NOT_A_TOKEN_OF_THIS_LISTING: &str = "nextToken is not a continuation token of this listing";
+/// The one sentence this listing refuses a continuation token of another listing with: the
+/// fixed text AWS answers `ListTopicRuleDestinations` with, naming the member the way the
+/// model spells it.
+const NOT_A_TOKEN_OF_THIS_LISTING: &str = "Invalid nextToken";
 
 /// How long a condition another task brings about is polled for before a case fails: far
 /// longer than anything this emulator takes, so a loaded machine does not fail a case.

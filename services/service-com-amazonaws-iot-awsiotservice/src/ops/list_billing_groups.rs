@@ -175,9 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let Some(resume_after) = crate::state::decode_page_marker(token, &scope) else {
                     return Err(ListBillingGroupsErrorModeled::InvalidRequestException(
                         InvalidRequestException {
-                            message: Some(
-                                "nextToken is not a token this listing issued".to_string(),
-                            ),
+                            message: Some(UNISSUED_NEXT_TOKEN_MESSAGE.to_string()),
                         },
                     )
                     .into());
@@ -219,3 +217,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The sentence THIS listing refuses a `nextToken` it did not issue with.
+///
+/// The refusal text of an unreadable or never-issued page token is a FIXED string that
+/// belongs to the OPERATION rather than to the token or to the store: AWS words it
+/// differently for each listing of this service, down to the capital of the member name and
+/// the trailing stop, so it is held beside the listing it belongs to and carries no part of
+/// the request. This listing's is the one AWS answers `ListBillingGroups` with.
+const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "Invalid NextToken";

@@ -3320,7 +3320,8 @@ pub mod topic_rule_destinations;
 pub use topic_rule_destinations::{
     http_action_is_allowed, invalid_confirmation_url_message, invalid_status_transition_message,
     settle_destinations, start_confirmation_challenge, topic_rule_destination_arn,
-    unaddressable_arn, unreadable_topic_rule_destination_message, RegisteredTopicRuleDestination,
+    unaddressable_arn, unreadable_topic_rule_destination_message,
+    unsettable_destination_status_message, RegisteredTopicRuleDestination,
     AWAITING_CONFIRMATION_REASON, DESTINATION_DELETING, DESTINATION_DISABLED,
     DESTINATION_ENABLED, DESTINATION_ERROR, DESTINATION_IN_PROGRESS,
     INVALID_CONFIRMATION_TOKEN_MESSAGE, MAX_TOPIC_RULE_DESTINATIONS,
@@ -3395,9 +3396,9 @@ pub use certificates::{
 pub mod certificate_registrations;
 pub use certificate_registrations::{
     ambiguous_signing_ca_message, certificate_store_full_message, unknown_signing_ca_message,
-    unmatched_signing_ca_message, unregistered_signing_ca_message,
-    unsettable_registration_status_message, CertificateRegistration,
-    CertificateRegistrationRefusal, CA_CERTIFICATE_PEM_MEMBER,
+    unregistered_signing_ca_message, unsettable_registration_status_message,
+    CertificateRegistration, CertificateRegistrationRefusal, CA_CERTIFICATE_PEM_MEMBER,
+    UNMATCHED_SIGNING_CA_MESSAGE,
 };
 
 // The CERTIFICATE SIGNING REQUEST a caller hands `CreateCertificateFromCsr` — what this

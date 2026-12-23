@@ -8,11 +8,13 @@
 //! error shape and the `message` an SDK surfaces, not an internal function's return
 //! value.
 //!
-//! The rule under test: the operations that LOOK UP one version — the reader of one, and
-//! the re-pointing of the version in effect — state the PAIR they could not resolve, the
-//! version id the request carried and the template it was looked for within, while the
-//! DELETE of one states what it could not DO and names the version alone, the way the
-//! delete of a TEMPLATE states its own miss rather than the reader's. The miss of the
+//! The rule under test: each operation that addresses one version states the miss in its
+//! OWN sentence — the READER of one states the PAIR it could not resolve, the version id the
+//! request carried and the template it was looked for within; the DELETE of one states what
+//! it could not DO and names the version alone, the way the delete of a TEMPLATE states its
+//! own miss rather than the reader's; and the RE-POINTING of the version in effect states
+//! what it could not SET, naming the version alone because the template is already named by
+//! the request's own URI label. The miss of the
 //! TEMPLATE itself is a third refusal of the same request, with the template family's own
 //! sentence. Which error class carries the refusal is each operation's: a read and a delete
 //! of a version answer the modelled `ResourceNotFoundException` (404), while an update
@@ -177,10 +179,17 @@ fn template_body(index: usize) -> String {
     .to_string()
 }
 
-/// The sentence the operations that LOOK UP one version state a `versionId` the template
-/// does not hold with: the version and the template it was looked for within.
+/// The sentence the READER of one version states a `versionId` the template does not hold
+/// with: the version and the template it was looked for within.
 fn unresolvable_version_message(template_name: &str, version_id: i64) -> String {
     format!("Unable to find a template version with ID {version_id} for template {template_name}")
+}
+
+/// The sentence the RE-POINTING of the version in effect states the same miss with: what it
+/// could not do, and the version alone — the template is already named by the request's own
+/// URI label.
+fn unsettable_default_version_message(version_id: i64) -> String {
+    format!("Unable to set version {version_id} as the default, version does not exist")
 }
 
 /// The sentence a DELETE of one version states the same miss with: the version alone.
@@ -189,7 +198,8 @@ fn undeletable_version_message(version_id: i64) -> String {
 }
 
 /// RULE: a lookup of one version states the version and the template it was looked for
-/// within, and a delete of one states the version alone.
+/// within, a delete of one states the version alone, and the re-pointing of the default
+/// states what it could not set.
 #[tokio::test]
 async fn a_missing_template_version_is_stated_by_the_operation_that_could_not_use_it() {
     let emulator = Emulator::new();
@@ -225,6 +235,7 @@ async fn a_missing_template_version_is_stated_by_the_operation_that_could_not_us
     for (case, version_id) in version_ids {
         let expected = unresolvable_version_message(template_name, version_id);
         let expected_delete = undeletable_version_message(version_id);
+        let expected_default = unsettable_default_version_message(version_id);
 
         let read = emulator.describe_version(template_name, version_id).await;
         assert_eq!(
@@ -247,8 +258,8 @@ async fn a_missing_template_version_is_stated_by_the_operation_that_could_not_us
         );
 
         // Re-pointing the template at a version it does not hold would leave it
-        // provisioning from a body nothing stored: that is a LOOKUP of the version too, so
-        // it states the same sentence the read does, under the error class the UPDATE
+        // provisioning from a body nothing stored: the UPDATE states what it could not DO
+        // rather than the pair the reader could not resolve, under the error class it
         // models for it.
         let repointed = emulator.point_default_at(template_name, version_id).await;
         assert_eq!(
@@ -260,10 +271,10 @@ async fn a_missing_template_version_is_stated_by_the_operation_that_could_not_us
             (
                 400,
                 "InvalidRequestException".to_string(),
-                expected.clone()
+                expected_default.clone()
             ),
             "case UpdateProvisioningTemplate for {case} ({version_id}): expected 400 \
-             InvalidRequestException {expected:?}, got {} {}",
+             InvalidRequestException {expected_default:?}, got {} {}",
             repointed.status,
             repointed.text()
         );

@@ -87,6 +87,13 @@ pub enum CertificateRegistrationRefusal {
     /// A signing CA that cannot be resolved to exactly one registered CA certificate:
     /// `CertificateConflictException` (HTTP 409).
     UnverifiableSigningCa(String),
+    /// A named CA certificate whose subject field is not the certificate's issuer, so the
+    /// request names a CA that did not sign the material it carries:
+    /// `CertificateValidationException` (HTTP 400). A request that has to be FIXED rather
+    /// than retried — nothing about the account's state can make this pairing valid — which
+    /// is why it is the validation class and not the conflict one that reports two records
+    /// the account holds disagreeing.
+    MismatchedSigningCa(String),
     /// A `status` no caller may ask for — one of the statuses only AWS IoT's own machinery
     /// sets ([`INTERNAL_CERTIFICATE_STATUSES`]): `CertificateStateException` (HTTP 406),
     /// the class this operation models for a status it will not record.
@@ -120,6 +127,7 @@ impl CertificateRegistrationRefusal {
         match self {
             Self::InvalidCertificate(message)
             | Self::UnverifiableSigningCa(message)
+            | Self::MismatchedSigningCa(message)
             | Self::UnsettableStatus(message)
             | Self::AlreadyRegistered { message, .. }
             | Self::RegistryFull(message) => message,
@@ -152,15 +160,14 @@ pub fn unregistered_signing_ca_message() -> String {
     ))
 }
 
-/// The message a registration whose named CA did not issue the certificate is refused
-/// with: the certificate's own issuer is the variable part, because that is what a
-/// registered CA's subject field has to match for the CA to be the signer.
-pub fn unmatched_signing_ca_message(issuer: &str) -> String {
-    unverifiable_signing_ca_message(&format!(
-        "the certificate was issued by {issuer}, which is not the subject field of the CA \
-         certificate the {CA_CERTIFICATE_PEM_MEMBER} field names"
-    ))
-}
+/// The message a registration whose named CA did not issue the certificate is refused with.
+///
+/// FIXED text with no variable part: the sentence states the RELATION that failed — the
+/// certificate's issuer against the subject field of the CA the request named — and names
+/// neither of the two values, so a caller that sent the wrong pairing learns which pairing
+/// is wrong and nothing of what this account holds.
+pub const UNMATCHED_SIGNING_CA_MESSAGE: &str =
+    "The issuer of the certificate did not match the subject of the provided CA certificate.";
 
 /// The message a registration that names no CA material is refused with when the
 /// account's registry holds no CA certificate under the certificate's issuer.
@@ -297,8 +304,8 @@ impl super::ComAmazonawsIotAwsiotserviceState {
                     ));
                 };
                 if registered_ca.subject != issuer {
-                    return Err(CertificateRegistrationRefusal::UnverifiableSigningCa(
-                        unmatched_signing_ca_message(&issuer),
+                    return Err(CertificateRegistrationRefusal::MismatchedSigningCa(
+                        UNMATCHED_SIGNING_CA_MESSAGE.to_string(),
                     ));
                 }
                 (

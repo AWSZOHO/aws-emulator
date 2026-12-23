@@ -330,11 +330,12 @@ fn not_a_ca_message() -> String {
 }
 
 /// The message a `DEFAULT`-mode registration carrying no verification certificate is
-/// refused with: "If certificateMode is DEFAULT or not provided, the
-/// verificationCertificate field must not be empty"
-/// (`smithy_query(query="operation",operation="RegisterCACertificate")`).
+/// refused with: AWS words it after what the caller has to DO about the rule
+/// `RegisterCACertificate$verificationCertificate` states ("If certificateMode is DEFAULT
+/// or not provided, the verificationCertificate field must not be empty",
+/// `smithy_query(query="operation",operation="RegisterCACertificate")`).
 fn verification_required_message() -> String {
-    "The verificationCertificate field must not be empty when certificateMode is DEFAULT"
+    "Need to provide verification certificate for registering CA Certificates in DEFAULT mode"
         .to_string()
 }
 

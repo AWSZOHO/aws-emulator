@@ -8,21 +8,22 @@
 //! would see, not an internal function's return value.
 //!
 //! The rule under test: a clause about a member the request did not carry states the member
-//! path and the requirement inside AWS's counted envelope, and its VALUE half splits on where
-//! the model binds the member. A member the request BINDS itself — at the top level of the
-//! body, as a URI label, as a query parameter — is stated with no value at all, `Value at
-//! '<member>' failed to satisfy constraint: Member must not be null`, because nothing was
-//! carried at that position. A member reached BELOW that level, inside a structure or a
-//! collection element the request did carry, is stated with the `null` the validating walk
-//! read in that value: `Value null at '<member path>' …`. Nothing about it is keyed to an
-//! operation — the split is the member path the walk builds from the model's shape path.
+//! path and the requirement inside AWS's counted envelope, with the `null` the validating walk
+//! read for that member — `Value null at '<member path>' failed to satisfy constraint: Member
+//! must not be null` — wherever the walk looked for it: inside a structure or a collection
+//! element the request carried, where the absent member is a null OF the value it submitted,
+//! and at the top level of the body, as a URI label or as a query parameter alike. The few
+//! members whose own recorded refusals state NO value at all are the exception, held as
+//! reference data about the member. Nothing about it is keyed to an operation.
 //!
-//! The table spans what the rule generalises over rather than one request: seven planes of
-//! this service (policies, role aliases, custom authorizers, policy attachment, streams, the
-//! logging configuration and topic rules), the HTTP methods they are reached by, a member whose
+//! The table spans what the rule generalises over rather than one request: eight planes of
+//! this service (policies, role aliases, custom authorizers, policy attachment, streams, bulk
+//! thing registration, the logging configuration and topic rules), the HTTP methods they are
+//! reached by, a member whose
 //! own type is a string, one whose type is a list, one whose type is an enum, a request body
 //! that is EMPTY and one that carries every other member the operation needs, and both sides of
-//! the split: three members at the level the request binds, one nested in a structure the body
+//! the split: members at the level the request binds — four stating the walk's null and the one
+//! member whose recordings state none — one nested in a structure the body
 //! carries, one nested in the structure a payload member carries and one reached through a LIST
 //! ELEMENT of that payload, two steps below it. The admitted side is asserted beside them: the
 //! two creates whose only requirement is the absent member are served once it is carried, so a
@@ -169,7 +170,8 @@ fn policy_document() -> String {
 fn rows() -> Vec<AbsentMember> {
     vec![
         AbsentMember {
-            // A string member of an EMPTY body, on the policy plane.
+            // The one member of this service whose recorded refusal states NO value: a string
+            // member of an EMPTY body, on the policy plane.
             case: "CreatePolicy without its policy document",
             method: "POST",
             path: "/policies/absent-member-probe",
@@ -185,8 +187,22 @@ fn rows() -> Vec<AbsentMember> {
             path: "/role-aliases/absent-member-probe",
             refused_body: json!({}),
             member: "roleArn",
-            value_half: "",
+            value_half: "null ",
             served_body: Some(json!({ "roleArn": ROLE_ARN })),
+        },
+        AbsentMember {
+            // A bulk thing registration started without the template body it provisions from.
+            case: "StartThingRegistrationTask without its template body",
+            method: "POST",
+            path: "/thing-registration-tasks",
+            refused_body: json!({
+                "inputFileBucket": "iot-absent-member-probe",
+                "inputFileKey": "things/registration.json",
+                "roleArn": ROLE_ARN,
+            }),
+            member: "templateBody",
+            value_half: "null ",
+            served_body: None,
         },
         AbsentMember {
             // A member of the custom-authorizer plane, with another member of the body carried
@@ -196,7 +212,7 @@ fn rows() -> Vec<AbsentMember> {
             path: "/authorizer/absent-member-probe",
             refused_body: json!({ "status": "ACTIVE" }),
             member: "authorizerFunctionArn",
-            value_half: "",
+            value_half: "null ",
             served_body: None,
         },
         AbsentMember {
@@ -206,7 +222,7 @@ fn rows() -> Vec<AbsentMember> {
             path: "/target-policies/absent-member-probe",
             refused_body: json!({}),
             member: "target",
-            value_half: "",
+            value_half: "null ",
             served_body: None,
         },
         AbsentMember {
@@ -216,7 +232,7 @@ fn rows() -> Vec<AbsentMember> {
             path: "/streams/absent-member-probe",
             refused_body: json!({ "files": [{ "fileId": 0 }] }),
             member: "roleArn",
-            value_half: "",
+            value_half: "null ",
             served_body: None,
         },
         AbsentMember {
@@ -261,8 +277,9 @@ fn rows() -> Vec<AbsentMember> {
 }
 
 /// RULE: a clause about a member the request did not carry names the member path and the
-/// requirement inside AWS's counted envelope, stating no value for a member the request binds
-/// itself and the `null` the walk read for one reached inside a shape the request carried —
+/// requirement inside AWS's counted envelope, stating the `null` the walk read for it wherever
+/// the walk looked — inside a shape the request carried and at the level the request binds
+/// itself alike — and no value at all at the members whose own recorded refusals state none,
 /// whichever operation, method, member type or binding the absent member belongs to.
 #[tokio::test]
 async fn an_absent_required_member_states_a_value_half_read_off_its_path() {

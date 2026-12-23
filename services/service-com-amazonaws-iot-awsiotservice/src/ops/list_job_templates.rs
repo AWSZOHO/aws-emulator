@@ -164,9 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 else {
                     return Err(ListJobTemplatesErrorModeled::InvalidRequestException(
                         InvalidRequestException {
-                            message: Some(
-                                "nextToken is not a continuation token of this listing".to_string(),
-                            ),
+                            message: Some(UNISSUED_NEXT_TOKEN_MESSAGE.to_string()),
                         },
                     )
                     .into());
@@ -225,3 +223,13 @@ const MAX_PAGE_SIZE: i32 = 250;
 /// constant — a token of any other listing of this service is still refused, because the
 /// scope is what [`crate::state::decode_page_marker`] compares.
 const LISTING_SCOPE: &str = "job-templates";
+
+/// The sentence THIS listing refuses a `nextToken` it did not issue with.
+///
+/// The refusal text of an unreadable or never-issued page token is a FIXED string that
+/// belongs to the OPERATION rather than to the token or to the store: AWS words it
+/// differently for each listing of this service, down to the capital of the member name and
+/// the trailing stop, so it is held beside the listing it belongs to and carries no part of
+/// the request. This listing's is the one AWS answers `ListJobTemplates` with — a sentence
+/// with a trailing stop, where the registry listings have none.
+const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "Next token is invalid.";

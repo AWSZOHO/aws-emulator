@@ -1222,7 +1222,7 @@ async fn a_bulk_update_is_bounded_by_the_group_limit_for_a_thing() {
     assert_eq!(emulator.create_thing("sensor-a").await.status, 200);
 
     let over_the_limit =
-        format!("Thing sensor-a cannot belong to more than {MAX_THING_GROUPS_PER_THING} thing groups");
+        format!("Thing cannot be associated with more than ({MAX_THING_GROUPS_PER_THING}) groups");
 
     // One past the bound, in one call: refused, and nothing joined.
     let refused = emulator
@@ -1417,10 +1417,10 @@ async fn a_thing_belongs_to_at_most_the_published_number_of_thing_groups() {
             }),
         ),
     ];
-    // The limit refusal names the thing from the request and the bound itself; a single
-    // add and a bulk update state the same rule the same way.
+    // The limit refusal names the bound in parentheses and NOT the thing the request
+    // carried; a single add and a bulk update state the same rule the same way.
     let over_the_limit = format!(
-        "Thing sensor-a cannot belong to more than {MAX_THING_GROUPS_PER_THING} thing groups"
+        "Thing cannot be associated with more than ({MAX_THING_GROUPS_PER_THING}) groups"
     );
     for (case, body) in &refused {
         let reply = emulator.add_thing_to_group(body).await;

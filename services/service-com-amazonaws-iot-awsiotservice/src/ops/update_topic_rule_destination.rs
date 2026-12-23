@@ -224,6 +224,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     destination.challenge_again(crate::state::fresh_uuid(), now);
                     true
                 }
+                // `ERROR` is "Confirmation could not be completed" — the status the SERVICE
+                // puts a destination in when it could not confirm one — and no state of a
+                // destination makes it reachable from a request, so it is refused on the
+                // status ITSELF rather than on the move: a client reads "this status is
+                // never settable" instead of "wrong moment for this transition".
+                crate::state::DESTINATION_ERROR => {
+                    return Err(invalid_request(
+                        crate::state::unsettable_destination_status_message(&input.status),
+                    ))
+                }
                 // `ENABLED` is "Confirmation was completed, and traffic to this destination
                 // is allowed", and `DISABLED` is the same with traffic not allowed: both are
                 // statuses only a CONFIRMED destination holds, and the model states each as
@@ -240,9 +250,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     destination.set_status(status, now);
                     false
                 }
-                // `ERROR` and `DELETING` are statuses the SERVICE puts a destination in —
-                // one for a confirmation it could not complete, one for a removal under way
-                // — so a request for either is not a status change a caller can ask for.
+                // `DELETING` is the status a removal under way is in, so a request for it is
+                // a move the destination cannot make from the status it holds — a
+                // transition, which is how AWS words it.
                 status => {
                     return Err(invalid_request(
                         crate::state::invalid_status_transition_message(&current, status),

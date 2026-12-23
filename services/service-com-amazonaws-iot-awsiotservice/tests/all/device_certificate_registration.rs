@@ -401,12 +401,11 @@ fn unregistered_ca_message() -> String {
 }
 
 /// The message a registration whose named CA is not the certificate's issuer is refused
-/// with.
-fn unmatched_ca_message(issuer: &str) -> String {
-    unverifiable_message(&format!(
-        "the certificate was issued by {issuer}, which is not the subject field of the CA \
-         certificate the {CA_CERTIFICATE_PEM_MEMBER} field names"
-    ))
+/// with: FIXED text that states the relation that failed and names neither the issuer nor
+/// the subject.
+fn unmatched_ca_message() -> String {
+    "The issuer of the certificate did not match the subject of the provided CA certificate."
+        .to_string()
 }
 
 /// The message a registration that names no CA is refused with when no registered CA
@@ -801,7 +800,9 @@ async fn unreadable_material_is_refused_and_records_nothing() {
 /// RULE: the signer of a registered certificate is exactly ONE CA certificate of the
 /// account's registry — the one the request names, and otherwise the one whose subject
 /// field is the certificate's issuer — so every way that resolution has no single answer is
-/// `CertificateConflictException` (409) and records nothing.
+/// `CertificateConflictException` (409), while a CA the request NAMES that resolves and is
+/// not the certificate's issuer is `CertificateValidationException` (400); each records
+/// nothing.
 #[tokio::test]
 async fn unresolvable_signing_ca_is_a_conflict_and_records_nothing() {
     let shared_subject = "shared-subject-ca.example.com";
@@ -825,6 +826,12 @@ async fn unresolvable_signing_ca_is_a_conflict_and_records_nothing() {
         register_second_ca_under_shared_subject: bool,
         certificate_pem: String,
         ca_certificate_pem: Option<String>,
+        /// The status and error shape this row's refusal carries: a signer that cannot be
+        /// RESOLVED is the conflict class (409), while a named CA that resolves and is not
+        /// the certificate's issuer is the validation class (400) — a pairing no state of
+        /// the account can make valid.
+        expected_status: u16,
+        expected_code: &'static str,
         expected_message: String,
     }
 
@@ -834,6 +841,8 @@ async fn unresolvable_signing_ca_is_a_conflict_and_records_nothing() {
             register_second_ca_under_shared_subject: false,
             certificate_pem: foreign_device_pem.clone(),
             ca_certificate_pem: Some(unregistered_pem.clone()),
+            expected_status: 409,
+            expected_code: "CertificateConflictException",
             expected_message: unregistered_ca_message(),
         },
         Row {
@@ -841,13 +850,17 @@ async fn unresolvable_signing_ca_is_a_conflict_and_records_nothing() {
             register_second_ca_under_shared_subject: false,
             certificate_pem: foreign_device_pem.clone(),
             ca_certificate_pem: Some(registered_pem.clone()),
-            expected_message: unmatched_ca_message(&foreign_issuer),
+            expected_status: 400,
+            expected_code: "CertificateValidationException",
+            expected_message: unmatched_ca_message(),
         },
         Row {
             label: "no CA named and none registered under the issuer",
             register_second_ca_under_shared_subject: false,
             certificate_pem: foreign_device_pem.clone(),
             ca_certificate_pem: None,
+            expected_status: 409,
+            expected_code: "CertificateConflictException",
             expected_message: unknown_ca_message(&foreign_issuer),
         },
         Row {
@@ -855,6 +868,8 @@ async fn unresolvable_signing_ca_is_a_conflict_and_records_nothing() {
             register_second_ca_under_shared_subject: true,
             certificate_pem: device_pem.clone(),
             ca_certificate_pem: None,
+            expected_status: 409,
+            expected_code: "CertificateConflictException",
             expected_message: ambiguous_ca_message(&device_issuer),
         },
     ];
@@ -887,13 +902,15 @@ async fn unresolvable_signing_ca_is_a_conflict_and_records_nothing() {
         }
         let refused = emulator.register(&request).await;
         assert_eq!(
-            refused.status, 409,
-            "case {label:?}: expected HTTP 409, got {refused:?}"
+            refused.status, row.expected_status,
+            "case {label:?}: expected HTTP {}, got {refused:?}",
+            row.expected_status
         );
         assert_eq!(
             refused.code(),
-            Some("CertificateConflictException"),
-            "case {label:?}: expected CertificateConflictException, got {refused:?}"
+            Some(row.expected_code),
+            "case {label:?}: expected {}, got {refused:?}",
+            row.expected_code
         );
         assert_eq!(
             refused.message(),

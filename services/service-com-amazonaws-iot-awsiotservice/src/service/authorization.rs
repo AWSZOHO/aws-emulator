@@ -88,8 +88,7 @@
 
 use std::time::SystemTime;
 
-use ::aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse, StatusCode};
-use ::aws_smithy_types::body::SdkBody;
+use ::aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
@@ -102,8 +101,8 @@ pub const ANY_RESOURCE: &str = "*";
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 const ACCESS_DENIED_STATUS: u16 = 403;
 
-/// The media type this restJson1 service renders an error in.
-const JSON_CONTENT_TYPE: &str = "application/json";
+/// The member this refusal's shape declares its message at, as the model spells it.
+const MESSAGE_MEMBER: &str = "message";
 
 /// What a refusal names as the principal of a request whose session credential has already
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
@@ -379,24 +378,16 @@ fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -
 /// The wire answer to a request this gate refused: HTTP 403 `AccessDeniedException`, in the
 /// envelope this restJson1 service renders every other pre-dispatch failure in — the `__type`
 /// plus lowercase `message` body, and the `x-amzn-errortype` header restJson1 resolves an error
-/// shape from.
+/// shape from — rendered through the ONE refusal envelope the gates in front of this service
+/// share ([`super::json_refusal`]).
 #[must_use]
 pub fn refusal_response(denial: &Denial) -> WireResponse {
-    let body = ::serde_json::json!({
-        "__type": ACCESS_DENIED_EXCEPTION,
-        "message": denial.message,
-    });
-    let mut response = WireResponse::new(
-        StatusCode::try_from(ACCESS_DENIED_STATUS).expect("the status is a constant of this module"),
-        SdkBody::from(body.to_string()),
-    );
-    response
-        .headers_mut()
-        .insert("content-type", JSON_CONTENT_TYPE);
-    response
-        .headers_mut()
-        .insert("x-amzn-errortype", ACCESS_DENIED_EXCEPTION);
-    response
+    super::json_refusal(
+        ACCESS_DENIED_STATUS,
+        ACCESS_DENIED_EXCEPTION,
+        MESSAGE_MEMBER,
+        &denial.message,
+    )
 }
 
 /// The principal a request speaks for, and everything the decision is made from.

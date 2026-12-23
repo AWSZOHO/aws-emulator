@@ -194,7 +194,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(|refusal| -> Self::Error {
                 match refusal {
-                    crate::state::CertificateRegistrationRefusal::InvalidCertificate(message) => {
+                    crate::state::CertificateRegistrationRefusal::InvalidCertificate(message)
+                    // The named CA is not the certificate's issuer: a pairing no state of
+                    // this account can make valid, so it is the same validation class
+                    // unreadable material earns and not the 409 an unresolvable signer does.
+                    | crate::state::CertificateRegistrationRefusal::MismatchedSigningCa(
+                        message,
+                    ) => {
                         RegisterCertificateErrorModeled::CertificateValidationException(
                             CertificateValidationException {
                                 message: Some(message),

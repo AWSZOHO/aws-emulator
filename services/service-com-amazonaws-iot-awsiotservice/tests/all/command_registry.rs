@@ -616,13 +616,18 @@ async fn a_command_the_store_does_not_hold_is_not_found() {
     );
 }
 
-/// One `namespace`/`roleArn` pairing: whether `CreateCommand` accepts it.
+/// One `namespace`/`roleArn` pairing: whether `CreateCommand` accepts it, and the sentence it
+/// is refused with when it does not.
 struct Pairing {
     label: &'static str,
     command_id: &'static str,
     namespace: Option<&'static str>,
     role_arn: Option<&'static str>,
     accepted: bool,
+    /// What the refusal states, written out per row rather than derived from the code under
+    /// test; `""` for a pairing that is accepted. AWS words the option the NAMESPACE does not
+    /// support from the namespace's side, and the role a namespace REQUIRES from the role's.
+    refusal: &'static str,
 }
 
 #[tokio::test]
@@ -642,6 +647,7 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
             namespace: None,
             role_arn: None,
             accepted: true,
+            refusal: "",
         },
         Pairing {
             label: "the AWS-IoT namespace without a role",
@@ -649,6 +655,7 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
             namespace: Some("AWS-IoT"),
             role_arn: None,
             accepted: true,
+            refusal: "",
         },
         Pairing {
             label: "the AWS-IoT-FleetWise namespace with a role",
@@ -656,6 +663,7 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
             namespace: Some("AWS-IoT-FleetWise"),
             role_arn: Some(role),
             accepted: true,
+            refusal: "",
         },
         Pairing {
             label: "the AWS-IoT-FleetWise namespace without a role",
@@ -663,6 +671,7 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
             namespace: Some("AWS-IoT-FleetWise"),
             role_arn: None,
             accepted: false,
+            refusal: "roleArn is required when the command namespace is AWS-IoT-FleetWise",
         },
         Pairing {
             label: "the AWS-IoT namespace with a role",
@@ -670,6 +679,7 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
             namespace: Some("AWS-IoT"),
             role_arn: Some(role),
             accepted: false,
+            refusal: "AWS-IoT namespace does not support 'roleArn' option",
         },
         Pairing {
             label: "no namespace but a role",
@@ -677,6 +687,9 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
             namespace: None,
             role_arn: Some(role),
             accepted: false,
+            // The namespace a command without one belongs to is `AWS-IoT`, so the refusal
+            // names that namespace.
+            refusal: "AWS-IoT namespace does not support 'roleArn' option",
         },
     ];
 
@@ -686,6 +699,7 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
         namespace,
         role_arn,
         accepted,
+        refusal,
     } in rows
     {
         let mut body = serde_json::Map::new();
@@ -722,6 +736,11 @@ async fn a_role_arn_is_accepted_only_with_the_fleetwise_namespace() {
                 created.error_code.as_deref(),
                 Some("ValidationException"),
                 "case {label:?}: expected ValidationException, got {created:?}"
+            );
+            assert_eq!(
+                created.text("message").as_deref(),
+                Some(refusal),
+                "case {label:?}: expected {refusal:?}, got {created:?}"
             );
             assert_eq!(
                 read.status, 404,

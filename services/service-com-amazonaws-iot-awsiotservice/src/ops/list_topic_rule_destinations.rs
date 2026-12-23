@@ -230,8 +230,18 @@ const LISTING_SCOPE: &str = "topicRuleDestinations";
 fn decode_next_token(token: &str, scope: &str) -> Result<String, ListTopicRuleDestinationsError> {
     crate::state::decode_page_marker(token, scope).ok_or_else(|| {
         ListTopicRuleDestinationsErrorModeled::InvalidRequestException(InvalidRequestException {
-            message: Some("nextToken is not a continuation token of this listing".to_string()),
+            message: Some(UNISSUED_NEXT_TOKEN_MESSAGE.to_string()),
         })
         .into()
     })
 }
+
+/// The sentence THIS listing refuses a `nextToken` it did not issue with.
+///
+/// The refusal text of an unreadable or never-issued page token is a FIXED string that
+/// belongs to the OPERATION rather than to the token or to the store: AWS words it
+/// differently for each listing of this service, down to the capital of the member name and
+/// the trailing stop, so it is held beside the listing it belongs to and carries no part of
+/// the request. This listing names the member the way the model spells it, in lower case,
+/// which is the sentence AWS answers `ListTopicRuleDestinations` with.
+const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";

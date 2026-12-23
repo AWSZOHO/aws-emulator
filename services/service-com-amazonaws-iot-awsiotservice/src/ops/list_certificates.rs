@@ -184,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let Some(resume_after) = crate::state::decode_page_marker(marker, &scope) else {
                     return Err(ListCertificatesErrorModeled::InvalidRequestException(
                         InvalidRequestException {
-                            message: Some("marker is not a marker this listing issued".to_string()),
+                            message: Some(UNISSUED_MARKER_MESSAGE.to_string()),
                         },
                     )
                     .into());
@@ -219,3 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The sentence THIS listing refuses a `marker` it did not issue with.
+///
+/// The refusal text of an unreadable or never-issued page token is a FIXED string that
+/// belongs to the OPERATION rather than to the token or to the store: AWS words it
+/// differently for each listing of this service, down to the capital of the member name and
+/// the trailing stop, so it is held beside the listing it belongs to and carries no part of
+/// the request. This listing pages by `marker` rather than by `nextToken`, and the sentence
+/// AWS answers `ListCertificates` with names that member and the listing it was passed for.
+const UNISSUED_MARKER_MESSAGE: &str = "Invalid/Malformed marker passed for listCertificate";

@@ -161,7 +161,9 @@ pub enum MembershipRefusal {
     /// direction the request asked for ([`dynamic_group_removal_message`]).
     DynamicThingGroupRemoval(String),
     /// The update would leave the thing in more than
-    /// [`MAX_THING_GROUPS_PER_THING`] groups; carries the thing's name.
+    /// [`MAX_THING_GROUPS_PER_THING`] groups; carries the thing's name, which identifies
+    /// the refused write for a caller of this module and is NOT part of the sentence the
+    /// refusal states — AWS words that limit without naming the thing.
     TooManyGroupsForThing(String),
     /// The group already holds [`MAX_THINGS_PER_THING_GROUP`] things; carries the
     /// group's name.
@@ -185,9 +187,9 @@ impl MembershipRefusal {
             Self::DynamicThingGroupRemoval(thing_group_name) => {
                 dynamic_group_removal_message(thing_group_name)
             }
-            Self::TooManyGroupsForThing(thing_name) => format!(
-                "Thing {thing_name} cannot belong to more than \
-                 {MAX_THING_GROUPS_PER_THING} thing groups"
+            Self::TooManyGroupsForThing(_) => format!(
+                "Thing cannot be associated with more than \
+                 ({MAX_THING_GROUPS_PER_THING}) groups"
             ),
             Self::ThingGroupFull(thing_group_name) => format!(
                 "Thing group {thing_group_name} already holds the maximum of \

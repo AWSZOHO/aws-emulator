@@ -91,6 +91,10 @@ mod validation;
 // `service/command_execution_target.rs`.
 mod command_execution_target;
 
+// WHERE the role a bulk thing provisioning task runs under is read — in front of the request's
+// own shape, for the same reason — lives in `service/thing_registration_role.rs`.
+mod thing_registration_role;
+
 // The ONE reader of a request's query string, which both decisions above read a member from,
 // lives in `service/request_query.rs`.
 mod request_query;
@@ -352,6 +356,13 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
             {
                 return refused;
             }
+            // The role a BULK THING PROVISIONING task runs under is read on the same ground:
+            // AWS reads that ARN before it reports anything about the request's members, so a
+            // `roleArn` that names no IAM role is refused here rather than through the clause
+            // an absent or malformed member would earn ([`thing_registration_role`]).
+            if let Some(refused) = thing_registration_role::refusal(operation, req) {
+                return refused;
+            }
             match self
                 .stated_refusals
                 .get(operation)
@@ -469,3 +480,44 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         None
     }
 }
+
+/// The ONE wire refusal the gates in FRONT of this service's operations answer with: the
+/// restJson1 error envelope this service renders a pre-dispatch failure in — `__type` plus the
+/// message under the member the refusal's own shape declares it at, and the
+/// [`ERROR_TYPE_HEADER`] a restJson1 client resolves the shape from.
+///
+/// Stated once here, where the gates that need it live
+/// ([`authorization`], [`command_execution_target`], [`thing_registration_role`]), so three
+/// layers answering before the framework's own error channel cannot drift in the envelope they
+/// render — only the status, the shape and the member its message travels under are each
+/// gate's own. The shape name is qualified with the service's API doc namespace on the way out
+/// where the shape is one of this service's namespaced ones
+/// ([`ShapeNamespacedErrorType`]), exactly as it is for a refusal a handler answers.
+pub(crate) fn json_refusal(
+    status: u16,
+    shape: &str,
+    message_member: &str,
+    message: &str,
+) -> WireResponse {
+    let body = ::serde_json::json!({
+        "__type": shape,
+        message_member: message,
+    });
+    let mut response = WireResponse::new(
+        aws_smithy_runtime_api::http::StatusCode::try_from(status)
+            .expect("a gate's status is a constant of its module"),
+        aws_smithy_types::body::SdkBody::from(body.to_string()),
+    );
+    response
+        .headers_mut()
+        .insert("content-type", JSON_CONTENT_TYPE);
+    // Inserted as an owned value: the shape name is a `&str` of the caller's, and a header
+    // value rejects nothing a shape id holds.
+    response
+        .headers_mut()
+        .insert(ERROR_TYPE_HEADER, shape.to_owned());
+    response
+}
+
+/// The media type this restJson1 service renders an error in.
+const JSON_CONTENT_TYPE: &str = "application/json";
