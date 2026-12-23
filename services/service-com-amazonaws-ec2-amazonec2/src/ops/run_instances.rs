@@ -1073,6 +1073,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::std::time::Instant::now(),
                 ::std::time::SystemTime::now(),
             )?;
+            // And the size, IOPS and throughput each of those devices would be provisioned
+            // with have to hold TOGETHER, which no range expresses: a volume a launch creates
+            // is a volume of the account, so the relation `CreateVolume` holds its own request
+            // to holds here as well ([`crate::state::refuse_launch_device_performance`], over
+            // the one relation this crate keeps). Asked HERE, with the devices resolved
+            // against the AMI's own mapping and before the DryRun arm, so a launch that would
+            // provision a configuration AWS never provisions is refused for that whether or
+            // not it was only a probe, and no instance and no volume is stored.
+            crate::state::refuse_launch_device_performance(
+                root_block_device
+                    .iter()
+                    .chain(data_block_devices.iter().map(|(_, ebs)| ebs)),
+            )?;
             (image_id, root_block_device, data_block_devices)
         };
 
