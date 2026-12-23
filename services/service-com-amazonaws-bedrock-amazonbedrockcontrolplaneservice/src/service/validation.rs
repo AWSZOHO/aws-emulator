@@ -20,7 +20,11 @@
 //!    offending member, joined with `; `, in the order the walk found them
 //!    ([`envelope`]);
 //! 2. a clause states its member's dotted path and the requirement it failed, and whether
-//!    it also QUOTES the value the member held is decided by the SHAPE reached at that
+//!    it also QUOTES the value the member held is decided first by the OPERATION whose input
+//!    carried it ([`VALUE_FREE_OPERATIONS`]) — Amazon Bedrock's control plane answers one
+//!    endpoint out of several request validators, and an operation this service is recorded
+//!    stating by position alone is stated that way for every member of its input and every
+//!    constraint class — then by the SHAPE reached at that
 //!    member, and only where the shape cannot be told apart by the member's HTTP binding
 //!    ([`quotes_the_value`]): a shape whose refusals this service is recorded stating
 //!    without a value ([`VALUE_FREE_SHAPES`], [`VALUE_FREE_ENUMS`] for the enums and
@@ -300,6 +304,15 @@ const VALUE_LISTINGS: &[ValueListing] = &[
         declared: GUARDRAIL_FILTER_STRENGTH,
         published: &["HIGH", "LOW", "MEDIUM", "NONE"],
     },
+    // `DataRetentionStorageDestination` (the `storageDestination` of every data-retention
+    // storage write, at the account, the organization and the project alike). The listing is
+    // the one the recorded refusal of an out-of-set `storageDestination` states, over the
+    // membership the model declares — the two values in the other order, which the model's
+    // own declaration order (`customer_managed, amazon_managed`) does not produce.
+    ValueListing {
+        declared: DATA_RETENTION_STORAGE_DESTINATION,
+        published: &["amazon_managed", "customer_managed"],
+    },
 ];
 
 /// The set a clause states for the enum `values` were declared by: the one this service
@@ -454,6 +467,19 @@ const SORT_ORDER: &[&str] = &["Ascending", "Descending"];
 /// membership change there changes here with it.
 const GUARDRAIL_FILTER_STRENGTH: &[&str] = crate::ops::types::GUARDRAIL_FILTER_STRENGTH_VALUES;
 
+/// `DataRetentionStorageDestination`'s value set as the MODEL declares it: reached as the
+/// `storageDestination` of every data-retention storage write this service takes — the
+/// account's, the organization's and the project's. Read off the catalogue codegen built
+/// from the model, so a membership change there changes here with it.
+const DATA_RETENTION_STORAGE_DESTINATION: &[&str] =
+    crate::ops::types::DATA_RETENTION_STORAGE_DESTINATION_VALUES;
+
+/// `DataRetentionStorageModelProvider`'s value set as the MODEL declares it: reached as the
+/// `modelProvider` URI label of every data-retention storage read and write. Read off the
+/// same catalogue, for the same reason.
+const DATA_RETENTION_STORAGE_MODEL_PROVIDER: &[&str] =
+    crate::ops::types::DATA_RETENTION_STORAGE_MODEL_PROVIDER_VALUES;
+
 /// The ENUMS whose refusals this service states by the member's position alone — the same
 /// recorded metadata [`VALUE_FREE_SHAPES`] holds, for the shapes that carry no `@pattern` to
 /// be identified by.
@@ -463,7 +489,11 @@ const GUARDRAIL_FILTER_STRENGTH: &[&str] = crate::ops::types::GUARDRAIL_FILTER_S
 /// reaches every operation, binding, member path and constraint class reaching that enum
 /// rather than the one a report happened to cite, and an enum whose membership changes in
 /// the model stops matching a stale entry.
-const VALUE_FREE_ENUMS: &[&[&str]] = &[AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE, SORT_ORDER];
+const VALUE_FREE_ENUMS: &[&[&str]] = &[
+    AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE,
+    SORT_ORDER,
+    DATA_RETENTION_STORAGE_MODEL_PROVIDER,
+];
 
 /// Whether `values` is the set a shape this service states by position alone declares.
 fn value_free_enum(values: &[&str]) -> bool {
@@ -527,13 +557,60 @@ fn value_quoting_shape(pattern: &str) -> bool {
     VALUE_QUOTING_SHAPES.contains(&pattern)
 }
 
+/// The OPERATIONS whose constraint refusals this service states by the member's POSITION
+/// ALONE — every member of their input and every constraint class, not the one a report
+/// happened to cite.
+///
+/// Amazon Bedrock's control plane answers one endpoint out of several request validators,
+/// and which one words an operation's refusals is a property of THAT OPERATION: the corpus
+/// records one listing stating `Value '1001' at 'maxResults'` and another stating
+/// `Value at 'maxResults'` for the same page-size shape, one job read quoting the
+/// identifier its member refused and another stating it by position, and one enum member
+/// quoted beside another elided — over members the model declares identically. So this is
+/// recorded service metadata the public model does not carry, the way [`VALUE_LISTINGS`] is,
+/// and the only source for it is what an operation's refusals are recorded stating.
+///
+/// Each entry is read off a recorded refusal CLUSTER that spans the operation's members and
+/// classes rather than one member: the token length bound, the ARN pattern, the name filter
+/// length, the sort enum and the required-member absence of one operation are all recorded
+/// stating the position alone, so the entry is the operation and not the member. An
+/// operation not listed here keeps the shape and binding rules below, which are the same
+/// metadata as far as a violation can name the shape it came from.
+const VALUE_FREE_OPERATIONS: &[&str] = &[
+    "DeleteAutomatedReasoningPolicyTestCase",
+    "DeletePromptRouter",
+    "GetAutomatedReasoningPolicy",
+    "GetPromptRouter",
+    "ListAdvancedPromptOptimizationJobs",
+    "ListAutomatedReasoningPolicyBuildWorkflows",
+    "ListAutomatedReasoningPolicyTestCases",
+    "ListModelInvocationJobs",
+    "ListProvisionedModelThroughputs",
+    "PutProjectDataRetentionStorage",
+];
+
+/// Whether `operation` is one whose refusals this service states by position alone.
+///
+/// `None` — a refusal reached with no operation in hand, which is the framework seam handed
+/// the violations alone — falls through to the shape and binding rules, so the catalogue
+/// never states LESS than those about an operation it does not name.
+fn value_free_operation(operation: Option<&str>) -> bool {
+    operation.is_some_and(|name| VALUE_FREE_OPERATIONS.contains(&name))
+}
+
 /// Whether a clause reported at `member_path` QUOTES the value the request carried there,
-/// given the `@pattern`s the shapes reached at that path declare (`declared`) and the
-/// enumerated value sets they admit (`admitted`).
+/// given the operation whose input carried it, the `@pattern`s the shapes reached at that
+/// path declare (`declared`) and the enumerated value sets they admit (`admitted`).
 ///
-/// Two rules, in order:
+/// Three rules, in order:
 ///
-/// 1. the SHAPE decides it where this service is recorded stating that shape's refusals
+/// 1. the OPERATION decides it where this service is recorded stating that operation's
+///    refusals by position alone ([`VALUE_FREE_OPERATIONS`]) — whatever member of its input
+///    held the value, whatever shape that member reaches and whatever constraint class
+///    failed, because what words those refusals is the validator in front of the operation
+///    rather than anything the member declares;
+/// 2. otherwise the SHAPE decides it where this service is recorded stating that shape's
+///    refusals
 ///    without a value ([`VALUE_FREE_SHAPES`], [`VALUE_FREE_ENUMS`]) or recorded QUOTING them
 ///    ([`VALUE_QUOTING_SHAPES`]) — whatever constraint class failed, whatever
 ///    binding carried it, and whichever operation reached it. Only when EVERY shape the
@@ -548,7 +625,7 @@ fn value_quoting_shape(pattern: &str) -> bool {
 ///    declares neither — named by the `@range` the model declares at that path
 ///    ([`DECLARED_RANGES`]), and read only where the path declares no expression at all, so
 ///    a shape the first half can name is never decided by a bound;
-/// 2. otherwise WHERE the service read the value decides it, which is what the model's HTTP
+/// 3. otherwise WHERE the service read the value decides it, which is what the model's HTTP
 ///    binding says: a member bound to the request URI — a `@httpLabel` path segment or a
 ///    `@httpQuery` parameter, the tokens the service reads off the request line — is quoted
 ///    back, and a member read anywhere else (the request body, a header) is reported by its
@@ -556,7 +633,15 @@ fn value_quoting_shape(pattern: &str) -> bool {
 ///    one decision covers every constraint class reaching it; a member NESTED inside a body
 ///    structure is never URI-bound, so its path reaches this with no entry and is reported
 ///    by position.
-fn quotes_the_value(member_path: &str, declared: &[&str], admitted: &[Vec<&str>]) -> bool {
+fn quotes_the_value(
+    operation: Option<&str>,
+    member_path: &str,
+    declared: &[&str],
+    admitted: &[Vec<&str>],
+) -> bool {
+    if value_free_operation(operation) {
+        return false;
+    }
     let model = DECLARED_PATTERNS.get(member_path);
     // The shapes the clause can be about: the ones its violations named, else the ones the
     // model declares at that path.
@@ -1098,6 +1183,11 @@ impl Clause {
 /// (`N validation error(s) detected: `) over one clause per offending member, in the order
 /// the walk found them.
 ///
+/// `operation` is the operation whose input the request was read against, which is what
+/// decides whether a clause quotes the value the member held for the operations this service
+/// is recorded stating by position alone ([`VALUE_FREE_OPERATIONS`]). `None` for a refusal
+/// reached with the violations alone, which keeps the shape and binding rules.
+///
 /// `lists` carries the value each COLLECTION member of the request held, keyed by the
 /// member path the walk reports that collection at
 /// (`service_common::validation::refusing_violations_with_lists`): the value a clause stated
@@ -1117,6 +1207,7 @@ impl Clause {
 pub(crate) fn envelope(
     violations: &[Violation],
     lists: &HashMap<String, String>,
+    operation: Option<&str>,
 ) -> Option<String> {
     // The element constraint set a collection member's clause states, resolved ONCE per
     // member from every requirement its elements broke (see [`element_constraint_set`]):
@@ -1203,10 +1294,11 @@ pub(crate) fn envelope(
                     depth,
                     values: Vec::new(),
                     verbatim,
-                    // A property of the SHAPE the clause is reported about, else of the
-                    // MEMBER's binding, so it is the same for every violation that folds
-                    // into this clause.
+                    // A property of the OPERATION the request was read against, else of the
+                    // SHAPE the clause is reported about, else of the MEMBER's binding, so it
+                    // is the same for every violation that folds into this clause.
                     quotes_value: quotes_the_value(
+                        operation,
                         path,
                         declared.get(path).map(Vec::as_slice).unwrap_or_default(),
                         admitted.get(path).map(Vec::as_slice).unwrap_or_default(),
@@ -1348,6 +1440,13 @@ fn input_schemas() -> Vec<&'static Schema> {
         t::LIST_PROVISIONED_MODEL_THROUGHPUTS_INPUT_SCHEMA,
         t::LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
         t::PUT_ACCOUNT_DATA_RETENTION_INPUT_SCHEMA,
+        // The data-retention STORAGE writes, whose members reach the two enums this module
+        // records metadata for — `DataRetentionStorageDestination`, which [`VALUE_LISTINGS`]
+        // publishes an order for, and `DataRetentionStorageModelProvider`, which
+        // [`VALUE_FREE_ENUMS`] states by position alone — so both are resolved against the
+        // set the member schema declares.
+        t::PUT_ACCOUNT_DATA_RETENTION_STORAGE_INPUT_SCHEMA,
+        t::PUT_ORGANIZATION_DATA_RETENTION_STORAGE_INPUT_SCHEMA,
         t::PUT_ENFORCED_GUARDRAIL_CONFIGURATION_INPUT_SCHEMA,
         t::PUT_MODEL_INVOCATION_LOGGING_CONFIGURATION_INPUT_SCHEMA,
         t::PUT_RESOURCE_POLICY_INPUT_SCHEMA,
@@ -1754,7 +1853,7 @@ mod tests {
             );
             for path in reached {
                 assert!(
-                    !quotes_the_value(path, &[declared], &[]),
+                    !quotes_the_value(None, path, &[declared], &[]),
                     "case {declared:?}: the entry must reach every member declaring it, \
                      {path:?} quotes its value"
                 );
@@ -1772,7 +1871,7 @@ mod tests {
             );
             for path in reached {
                 assert!(
-                    !quotes_the_value(&path, &[], &[admitted.to_vec()]),
+                    !quotes_the_value(None, &path, &[], &[admitted.to_vec()]),
                     "case {admitted:?}: the entry must reach every member declaring it, \
                      {path:?} quotes its value"
                 );
@@ -1804,7 +1903,7 @@ mod tests {
             );
             for path in reached {
                 assert!(
-                    !quotes_the_value(path, &[], &[]),
+                    !quotes_the_value(None, path, &[], &[]),
                     "case {bounds:?}: the entry must reach every member declaring it, \
                      {path:?} quotes its value"
                 );
@@ -1828,7 +1927,7 @@ mod tests {
             );
             for path in reached {
                 assert!(
-                    quotes_the_value(path, &[declared], &[]),
+                    quotes_the_value(None, path, &[declared], &[]),
                     "case {declared:?}: the entry must reach every member declaring it, \
                      {path:?} states its position alone"
                 );
@@ -1942,7 +2041,7 @@ mod tests {
             ("inputDataConfig.s3InputDataConfig.s3Uri", vec![], vec![], false),
             ("resourceArn", vec![], vec![], false),
         ] {
-            let actual = quotes_the_value(path, &declared, &admitted);
+            let actual = quotes_the_value(None, path, &declared, &admitted);
             assert_eq!(
                 actual, quotes,
                 "case {path:?} over {declared:?} and {admitted:?}: expected \
@@ -1974,6 +2073,68 @@ mod tests {
                 (member, depth),
                 "case {path:?}: expected {:?}, got {actual:?}",
                 (member, depth)
+            );
+        }
+    }
+
+    /// RULE: an operation this service is recorded stating by position alone states EVERY
+    /// member of its input that way, whatever shape that member reaches, whatever binding
+    /// carried it and whatever constraint class failed — and an operation outside the
+    /// catalogue is unaffected by it.
+    #[test]
+    fn a_catalogued_operation_states_every_member_by_position_alone() {
+        // Every member path the model declares at the inputs of this service, each with the
+        // `@pattern`s and the enumerated value sets its clause can be reporting — the widest
+        // input the decision takes, so no member of a catalogued operation is missed.
+        /// One member path, with the expressions and the value sets a clause about it can be
+        /// reporting.
+        type Reported = (String, Vec<&'static str>, Vec<Vec<&'static str>>);
+        let mut paths: Vec<Reported> = Vec::new();
+        for (path, declared) in DECLARED_PATTERNS.iter() {
+            paths.push((path.clone(), declared.clone(), Vec::new()));
+        }
+        for path in URI_BOUND_MEMBERS.iter() {
+            paths.push((path.clone(), Vec::new(), Vec::new()));
+        }
+        // A member whose clause names a shape this service is recorded QUOTING, which is the
+        // decision the operation has to override.
+        paths.push((
+            constraints::path::member("jobIdentifier"),
+            vec![EVALUATION_JOB_IDENTIFIER],
+            Vec::new(),
+        ));
+        // An enum member, whose clause carries the admitted set and no expression.
+        paths.push((
+            constraints::path::member("statusEquals"),
+            Vec::new(),
+            vec![vec!["Active", "Creating", "Failed"]],
+        ));
+        assert!(
+            paths.len() > 1,
+            "this model declares constrained input members, so the paths must not be empty"
+        );
+        for operation in VALUE_FREE_OPERATIONS {
+            for (path, declared, admitted) in &paths {
+                assert!(
+                    !quotes_the_value(Some(operation), path, declared, admitted),
+                    "case {operation:?} at {path:?}: a catalogued operation states every \
+                     member by position alone, got a clause quoting its value"
+                );
+            }
+        }
+        // The catalogue reaches the operation it names and nothing else: a listing outside
+        // it keeps the binding rule for the same member paths.
+        let outside = "ListEvaluationJobs";
+        assert!(
+            !VALUE_FREE_OPERATIONS.contains(&outside),
+            "case {outside:?}: the contrast operation must be outside the catalogue"
+        );
+        for member in ["nextToken", "nameContains", "sortBy"] {
+            let path = constraints::path::member(member);
+            assert!(
+                quotes_the_value(Some(outside), &path, &[], &[]),
+                "case {outside:?} at {path:?}: an operation outside the catalogue keeps the \
+                 binding rule, got a clause stating the position alone"
             );
         }
     }

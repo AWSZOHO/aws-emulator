@@ -491,8 +491,19 @@ fn refused_model_source(source: &InferenceProfileModelSource) -> Option<String> 
             sensitive: false,
         });
     }
-    crate::service::validation::envelope(&violations, &::std::collections::HashMap::new())
+    crate::service::validation::envelope(
+        &violations,
+        &::std::collections::HashMap::new(),
+        // The operation these clauses are stated for: what decides whether a clause quotes
+        // the value for the operations this service is recorded stating by position alone
+        // (`crate::service::validation`).
+        Some(OPERATION_NAME),
+    )
 }
+
+/// This operation's name, as its generated `impl Operation` states it: the operation a
+/// refusal worded here is stated for.
+const OPERATION_NAME: &str = "CreateInferenceProfile";
 
 /// The member the model source is submitted in, and the member of that union the source ARN
 /// is carried in: the two steps of the path a clause about the source states it at

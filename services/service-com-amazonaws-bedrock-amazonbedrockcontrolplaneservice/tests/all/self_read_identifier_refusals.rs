@@ -12,9 +12,13 @@
 //! in.** WHICH values "could not read" covers follows from the member's own modelled form:
 //!
 //! * a member that admits NOTHING BUT that resource's ARN
-//!   (`AutomatedReasoningPolicyArn`) has no second spelling, so every value outside its
-//!   form — outside its expression or outside its length — is one this service could not
-//!   read, and draws the sentence;
+//!   (`AutomatedReasoningPolicyArn`) has no second spelling, so on the operation the corpus
+//!   records answering its own sentence every value outside its form — outside its expression
+//!   or outside its length — is one this service could not read, and draws the sentence;
+//!   every OTHER operation reaching that shape draws it for the values it reads no resource
+//!   in (a value that is no ARN, one naming another resource or another service, one naming
+//!   the type with no id behind it) and for a value outside the member's own length, and
+//!   keeps the MODELLED constraint envelope for an ARN that names a policy;
 //! * a member that admits a bare identifier BESIDE the ARN (`ModelInvocationJobIdentifier`,
 //!   `TrustedAccessProgramIdentifier`) is handed one of two spellings: a value spelled as
 //!   that resource's own ARN is one this service DOES read, so what the member's form
@@ -58,6 +62,11 @@ use crate::validation_message_wording::pattern_requirement;
 /// the crate, so the recorded sentence is pinned by this suite independently of the constant
 /// that produces it — and the full stop its absence is part of the text.
 const POLICY_ARN_UNREADABLE: &str = "The provided ARN is invalid for the service region";
+
+/// What this service answers for a value submitted to a policy's `policyArn` that it does not
+/// read as the ARN of a policy at all (`crate::state::PROVIDED_ARN_INVALID`), pinned here for
+/// the same reason — the trailing full stop included.
+const PROVIDED_ARN_INVALID: &str = "The provided ARN is invalid.";
 
 /// What this service answers for a batch inference job identifier it could not read
 /// (`crate::state::JOB_ARN_INVALID`), pinned here for the same reason.
@@ -223,18 +232,27 @@ fn cases() -> Vec<Case> {
             expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
         },
         Case {
-            // The same form on ANOTHER operation and member binding: the catalog is keyed
-            // by the SHAPE, so every member reaching it answers alike.
-            case: "a policy ARN whose version suffix is not one, read",
+            // The same form on ANOTHER operation: the OPERATION decides which entry for the
+            // shape words its refusals, and the read of a policy is not the one the region
+            // sentence is recorded for — this value IS an ARN naming a policy, so only the
+            // member's own form refused it (RECORDED: the read answers the constraint
+            // envelope, stating the member by its position alone).
+            case: "a policy ARN whose version suffix is not one, read (recorded)",
             method: "GET",
             path: format!(
                 "/automated-reasoning-policies/{}",
                 label(&format!("{}:0", policy_arn("abcdef123456")))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::PositionOnlyEnvelope {
+                member: "policyArn",
+                expression: POLICY_ARN_EXPRESSION,
+            },
         },
         Case {
+            // The same class of value on an operation outside the catalogue of position-only
+            // wordings: still the member's own modelled clause, with the subject that
+            // operation's binding decides.
             case: "a policy ARN whose policy id is not one, deleted",
             method: "DELETE",
             path: format!(
@@ -242,14 +260,18 @@ fn cases() -> Vec<Case> {
                 label(&policy_arn("NOT-A-POLICY-ID"))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::PatternEnvelope {
+                member: "policyArn",
+                expression: POLICY_ARN_EXPRESSION,
+            },
         },
         Case {
+            // No ARN at all: this service read no policy, so its own sentence answers.
             case: "a policy named by a bare id rather than by an ARN, updated",
             method: "PATCH",
             path: format!("/automated-reasoning-policies/{}", label("abcdef123456")),
             body: Some(json!({ "policyDefinition": { "version": "1" } })),
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         Case {
             // A QUERY parameter rather than a path label.
@@ -260,7 +282,7 @@ fn cases() -> Vec<Case> {
                 label(&format!("arn:aws:iam::{ACCOUNT}:role/not-a-policy"))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         Case {
             // The ARN of ANOTHER resource of this service: still no policy ARN, so still a
@@ -272,7 +294,7 @@ fn cases() -> Vec<Case> {
                 label(&invocation_job_arn("abcdef123456"))
             ),
             body: None,
-            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
+            expect: Expect::Sentence(PROVIDED_ARN_INVALID),
         },
         // ---- `ModelInvocationJobIdentifier`: the ARN or a bare id ------------------
         Case {
@@ -608,29 +630,42 @@ async fn the_familys_sentence_carries_no_part_of_the_request() {
 
 /// RULE, the catalog half: every entry is keyed by the expression the MODEL declares for the
 /// shape reached at the member, so an entry that drifts from the model reaches nothing. Each
-/// expression is compared against the one this suite reads off the model for the same shape.
+/// expression is compared against the one this suite reads off the model for the same shape,
+/// over the OPERATION the entry words — one shape carries two entries, the operation recorded
+/// answering its own sentence for every value its form refuses and every other operation
+/// answering a sentence only for the values it reads no resource in.
 #[test]
 fn every_catalogued_form_is_the_expression_the_model_declares() {
-    // (the shape, the expression the model declares for it, the sentence it answers)
-    let rows: &[(&str, String, &str)] = &[
+    // (the shape, the expression the model declares for it, the operation a refusal was
+    // reached for, the sentence it answers)
+    let rows: &[(&str, String, Option<&str>, &str)] = &[
         (
-            "AutomatedReasoningPolicyArn",
+            "AutomatedReasoningPolicyArn, exported",
             format!("^{POLICY_ARN_EXPRESSION}$"),
+            Some("ExportAutomatedReasoningPolicyVersion"),
             POLICY_ARN_UNREADABLE,
+        ),
+        (
+            "AutomatedReasoningPolicyArn, read",
+            format!("^{POLICY_ARN_EXPRESSION}$"),
+            Some("GetAutomatedReasoningPolicy"),
+            PROVIDED_ARN_INVALID,
         ),
         (
             "ModelInvocationJobIdentifier",
             format!("^{JOB_IDENTIFIER_EXPRESSION}$"),
+            None,
             JOB_ARN_INVALID,
         ),
         (
             "TrustedAccessProgramIdentifier",
             format!("^{PROGRAM_IDENTIFIER_EXPRESSION}$"),
+            None,
             PROGRAM_IDENTIFIER_INVALID,
         ),
     ];
-    for (shape, expression, sentence) in rows {
-        let found = bedrock::state::self_read_identifier(expression);
+    for (shape, expression, operation, sentence) in rows {
+        let found = bedrock::state::self_read_identifier_for(expression, *operation);
         assert!(
             found.is_some_and(|entry| entry.sentence == *sentence),
             "case {shape}: the catalog must answer {sentence:?} for the expression the model \

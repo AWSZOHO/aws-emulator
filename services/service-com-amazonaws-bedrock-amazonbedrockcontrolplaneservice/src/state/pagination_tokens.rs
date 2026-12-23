@@ -34,7 +34,13 @@ pub const INVALID_PAGINATION_TOKEN: &str = "This pagination token is invalid.";
 /// be normalised across them. Keyed by `Operation::NAME`, which is the operation's own
 /// identity, so an entry reaches exactly the listing it was recorded from.
 const PER_API_INVALID_PAGINATION_TOKENS: &[(&str, &str)] = &[
+    (
+        "ListAdvancedPromptOptimizationJobs",
+        "The nextToken value that you provided has expired. Get a new nextToken value and \
+         retry your request with it.",
+    ),
     ("ListInferenceProfiles", "The provided next token is invalid"),
+    ("ListModelInvocationJobs", "Next token value is invalid."),
     (
         "ListPromptRouters",
         "The request contains an invalid next token",

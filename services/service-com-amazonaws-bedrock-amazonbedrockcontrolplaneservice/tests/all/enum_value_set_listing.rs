@@ -340,7 +340,11 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
             path: "/model-invocation-jobs?statusEquals=Pending".to_string(),
             body: None,
             member: "statusEquals",
-            quoted: Some("Pending"),
+            // The batch inference job listing is one of the operations this service is
+            // recorded stating by position alone, whatever member and class it refuses
+            // (`src/service/validation.rs`, `VALUE_FREE_OPERATIONS`) — which is the sibling
+            // suite's rule, and leaves this row's own subject the SET.
+            quoted: None,
             listed: MODEL_INVOCATION_JOB_STATUS,
         },
         Row {

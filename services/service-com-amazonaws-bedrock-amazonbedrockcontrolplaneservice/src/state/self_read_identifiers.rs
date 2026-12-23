@@ -38,6 +38,12 @@
 //! Both halves are recorded: the corpus records the modelled constraint envelope for a
 //! `model-invocation-job` ARN whose resource id is outside the member's form, and this
 //! service's own sentence for a value submitted to that same member that is no ARN at all.
+//!
+//! WHICH OPERATIONS answer an entry's sentence is recorded too
+//! ([`SelfReadIdentifier::operations`]): Amazon Bedrock's control plane answers one endpoint
+//! out of several layers that read a submitted identifier, so an entry whose sentence only
+//! some operations are recorded answering names them, and every other operation reaching that
+//! shape keeps the refusal the model's own constraints word.
 
 use super::*;
 
@@ -85,9 +91,32 @@ pub const TRUSTED_ACCESS_PROGRAM_IDENTIFIER_PATTERN: &str =
 pub const TRUSTED_ACCESS_PROGRAM_IDENTIFIER_INVALID: &str =
     "Invalid trusted access program identifier.";
 
+/// WHICH values an entry's sentence covers, beside the operations that answer it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedValues {
+    /// EVERY value the member's form refuses: a member admitting nothing but the resource's
+    /// ARN has no second spelling to fall back on, so each of them is one this service could
+    /// not read as that identifier.
+    OutsideTheMembersForm,
+    /// Only a value this service does not read as the ARN OF A RESOURCE of that type: one
+    /// that is no ARN, one naming another resource type or another service, and one that
+    /// names the type with NO resource id behind it, which names no resource at all.
+    ///
+    /// What the id SPELLS — its characters, its length, and the version suffix behind it — is
+    /// the member's own expression, which the modelled walk ahead of every handler refuses
+    /// already, so it is not read again here. So an ARN that names a resource of this type
+    /// keeps the clause the model's own constraint words for whatever its id then fails.
+    ///
+    /// A value outside the member's own `@LENGTH` is covered whatever it spells: this service
+    /// reads such a member ahead of EVERY constraint the model declares for it, so a value no
+    /// identifier of that length could be is one it could not read, exactly as a value outside
+    /// its expression is.
+    NoArnOfItsResourceType,
+}
+
 /// One member FORM this service reads the identifier of itself: the shape reached there,
-/// the resource its ARN names, and the sentence a value this service could not read as that
-/// identifier is refused with.
+/// the resource its ARN names, the sentence a value this service could not read as that
+/// identifier is refused with, the operations that answer it and the values it covers.
 #[derive(Debug)]
 pub struct SelfReadIdentifier {
     /// The `@pattern` the model declares for the shape — this entry's key, and the shape's
@@ -98,9 +127,78 @@ pub struct SelfReadIdentifier {
     pub resource_type: &'static str,
     /// The fixed sentence the refusal states.
     pub sentence: &'static str,
+    /// The operations whose refusals this service is recorded wording with [`Self::sentence`]
+    /// rather than with the modelled constraint envelope, or EMPTY for a form every operation
+    /// reaching the shape words that way.
+    ///
+    /// Amazon Bedrock's control plane answers one endpoint out of several layers that read a
+    /// submitted identifier, and which one is in front of an operation is a property of THAT
+    /// OPERATION: the corpus records the export of a policy version answering this sentence
+    /// for a `policyArn` the member's form refuses that IS an ARN, and the read of a policy,
+    /// the listing of its build workflows, the listing of its test cases and the delete of one
+    /// answering the modelled constraint envelope for the same class of value — over one
+    /// shape, one member name and one binding. So an entry whose sentence only some
+    /// operations answer names them, and every other operation reaching that shape falls
+    /// through to the next entry for the shape.
+    pub operations: &'static [&'static str],
+    /// Which of the values the member's form refuses this entry's sentence covers.
+    pub refused: RefusedValues,
 }
 
 impl SelfReadIdentifier {
+    /// Whether `operation` is one whose refusals this entry words
+    /// ([`SelfReadIdentifier::operations`]).
+    ///
+    /// An entry naming no operation words every operation reaching its shape. For one that
+    /// names them, a refusal reached with NO operation in hand — the framework seam handed
+    /// the violations alone — is not one of them, which leaves the answer every operation
+    /// outside the entry gives.
+    #[must_use]
+    pub fn words(&self, operation: Option<&str>) -> bool {
+        self.operations.is_empty()
+            || operation.is_some_and(|name| self.operations.contains(&name))
+    }
+
+    /// Whether this entry's sentence is the answer for `value`, as the values it covers say.
+    ///
+    /// [`RefusedValues::OutsideTheMembersForm`] covers a value this service could not read as
+    /// the resource's ARN, which for a member admitting a bare identifier BESIDE the ARN is
+    /// every value that is no such ARN ([`Self::reads_as_the_arn`]) and for a member admitting
+    /// nothing but the ARN (`requires_an_arn`) is every value the form refused.
+    /// [`RefusedValues::NoArnOfItsResourceType`] covers a value outside the member's own
+    /// `@length` (`outside_the_length`), and otherwise only a value this service does not read
+    /// as the ARN of a resource of the entry's own type ([`Self::reads_the_arn_of_a_resource`]).
+    #[must_use]
+    pub fn answers(&self, value: &str, requires_an_arn: bool, outside_the_length: bool) -> bool {
+        match self.refused {
+            RefusedValues::OutsideTheMembersForm => {
+                requires_an_arn || !self.reads_as_the_arn(value)
+            }
+            RefusedValues::NoArnOfItsResourceType => {
+                outside_the_length || !self.reads_the_arn_of_a_resource(value)
+            }
+        }
+    }
+
+    /// Whether `value` is an ARN of this entry's resource type that NAMES a resource: one
+    /// carrying a resource id behind the type.
+    ///
+    /// The id is the resource field behind its type, up to the first `:` — the ARN of a
+    /// VERSION of the resource carries the version there, which is part of what the member's
+    /// own form rules on rather than part of the id.
+    #[must_use]
+    pub fn reads_the_arn_of_a_resource(&self, value: &str) -> bool {
+        ::service_common::arn::parse_of(value, ARN_NAMESPACE).is_some_and(|arn| {
+            arn.resource_type() == self.resource_type
+                && !arn
+                    .resource
+                    .split(['/', ':'])
+                    .nth(1)
+                    .unwrap_or_default()
+                    .is_empty()
+        })
+    }
+
     /// Whether `value` is an ARN of this service's own namespace naming a resource of this
     /// entry's type — one this service READ, whatever the member's modelled form then made
     /// of the resource id inside it.
@@ -121,15 +219,35 @@ impl SelfReadIdentifier {
 /// exactly as it declares the identifier shapes whose refusals keep the modelled constraint
 /// envelope, so only what the service's refusals are recorded stating tells them apart.
 pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
-    // `AutomatedReasoningPolicyArn`. The corpus records the export of a policy version
-    // answering the region sentence for a `policyArn` outside this form — the same sentence
-    // an ARN of one of `super::SELF_VALIDATED_RESOURCE_TYPES` naming another region draws,
-    // because reading an ARN this service cannot place and reading one placed elsewhere are
-    // one answer to a caller: the ARN is not one this endpoint serves.
+    // `AutomatedReasoningPolicyArn`, on the EXPORT of a policy version: the corpus records
+    // that operation answering the region sentence for a `policyArn` outside this form that
+    // IS an ARN — the same sentence an ARN of one of `super::SELF_VALIDATED_RESOURCE_TYPES`
+    // naming another region draws, because reading an ARN this service cannot place and
+    // reading one placed elsewhere are one answer to a caller: the ARN is not one this
+    // endpoint serves. ONLY that operation: the corpus records the read of a policy, the
+    // listing of its build workflows, the listing of its test cases and the delete of one
+    // answering the modelled constraint envelope for the same class of value.
     SelfReadIdentifier {
         pattern: AUTOMATED_REASONING_POLICY_ARN_PATTERN,
         resource_type: AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
         sentence: ARN_INVALID_FOR_SERVICE_REGION,
+        operations: &["ExportAutomatedReasoningPolicyVersion"],
+        refused: RefusedValues::OutsideTheMembersForm,
+    },
+    // `AutomatedReasoningPolicyArn` on every OTHER operation, for the values this service does
+    // not read as the ARN of a policy: the corpus records the read of a policy answering this
+    // sentence for such a value, and the modelled constraint envelope for an ARN that NAMES a
+    // policy and whose form the member refused otherwise — so what this service reads ahead of
+    // the walk is the policy the ARN names, and what its id and the version behind it spell is
+    // the model's own rule. The same sentence an identifier this service read and could not
+    // resolve draws ([`super::PROVIDED_ARN_INVALID`]), the two being one answer to a caller:
+    // the ARN is not one this service can use.
+    SelfReadIdentifier {
+        pattern: AUTOMATED_REASONING_POLICY_ARN_PATTERN,
+        resource_type: AUTOMATED_REASONING_POLICY_RESOURCE_TYPE,
+        sentence: PROVIDED_ARN_INVALID,
+        operations: &[],
+        refused: RefusedValues::NoArnOfItsResourceType,
     },
     // `ModelInvocationJobIdentifier`. The corpus records the stop of a batch inference job
     // answering the sentence its own handler answers for an identifier it could not use
@@ -140,12 +258,16 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
         pattern: MODEL_INVOCATION_JOB_IDENTIFIER_PATTERN,
         resource_type: MODEL_INVOCATION_JOB_RESOURCE_TYPE,
         sentence: JOB_ARN_INVALID,
+        operations: &[],
+        refused: RefusedValues::OutsideTheMembersForm,
     },
     // `TrustedAccessProgramIdentifier`.
     SelfReadIdentifier {
         pattern: TRUSTED_ACCESS_PROGRAM_IDENTIFIER_PATTERN,
         resource_type: TRUSTED_ACCESS_PROGRAM_RESOURCE_TYPE,
         sentence: TRUSTED_ACCESS_PROGRAM_IDENTIFIER_INVALID,
+        operations: &[],
+        refused: RefusedValues::OutsideTheMembersForm,
     },
 ];
 
@@ -156,11 +278,31 @@ pub const SELF_READ_IDENTIFIER_SHAPES: &[SelfReadIdentifier] = &[
 /// names several resource families — the taggable resource ARN names a dozen — is not a
 /// member whose identifier this service reads as one resource's, so matching the shape
 /// exactly is what keeps an entry to the shape it was recorded for.
+///
+/// The FIRST entry for the shape, which for a shape the corpus records one operation wording
+/// its own way is that operation's ([`self_read_identifier_for`] is the reading that takes
+/// the operation into account).
 #[must_use]
 pub fn self_read_identifier(pattern: &str) -> Option<&'static SelfReadIdentifier> {
     SELF_READ_IDENTIFIER_SHAPES
         .iter()
         .find(|identifier| identifier.pattern == pattern)
+}
+
+/// The entry that words `operation`'s refusals of a value submitted to the member form
+/// `pattern`: the first entry for that shape the operation is one of
+/// ([`SelfReadIdentifier::words`]).
+///
+/// `None` for an operation no entry for the shape words, which leaves the refusal the
+/// model's own constraints word.
+#[must_use]
+pub fn self_read_identifier_for(
+    pattern: &str,
+    operation: Option<&str>,
+) -> Option<&'static SelfReadIdentifier> {
+    SELF_READ_IDENTIFIER_SHAPES
+        .iter()
+        .find(|identifier| identifier.pattern == pattern && identifier.words(operation))
 }
 
 #[cfg(test)]
@@ -173,7 +315,8 @@ mod tests {
     #[test]
     fn the_catalog_is_keyed_by_the_whole_declared_expression() {
         for identifier in SELF_READ_IDENTIFIER_SHAPES {
-            let found = self_read_identifier(identifier.pattern);
+            let found =
+                self_read_identifier_for(identifier.pattern, identifier.operations.first().copied());
             assert!(
                 found.is_some_and(|found| found.sentence == identifier.sentence),
                 "case {:?}: the catalog must answer its own entry, got {found:?}",
@@ -195,6 +338,134 @@ mod tests {
             self_read_identifier(taggable).is_none(),
             "case the taggable resource ARN: a form naming several families is not an entry"
         );
+    }
+
+    /// RULE, the OPERATION and VALUE halves together: the sentence a value submitted to one
+    /// member form draws is the first entry for that shape the OPERATION is one of, and it is
+    /// answered only for the VALUES that entry records covering — so one shape states its own
+    /// sentence on the operation recorded for it and the modelled constraint envelope
+    /// elsewhere, and states it for a value that is no ARN while leaving an ARN the member's
+    /// form refuses to the model's own rule.
+    #[test]
+    fn an_entry_words_the_operations_and_the_values_it_names() {
+        let policy_arn = |id: &str| {
+            format!("arn:aws:bedrock:us-west-2:000000000000:automated-reasoning-policy/{id}")
+        };
+        // (case, the operation, the value, whether it is outside the member's length, the
+        // sentence the form answers)
+        /// One case: the operation a refusal was reached for, the value it refused, whether
+        /// that value is outside the member's own length, and the sentence it draws.
+        type Case = (&'static str, Option<&'static str>, String, bool, Option<&'static str>);
+        let rows: Vec<Case> = vec![
+            (
+                "the export, for an ARN this endpoint will not serve",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                policy_arn("NOT-A-POLICY-ID"),
+                false,
+                Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "the export, for a value that is no ARN",
+                Some("ExportAutomatedReasoningPolicyVersion"),
+                "a".repeat(2048),
+                false,
+                Some(ARN_INVALID_FOR_SERVICE_REGION),
+            ),
+            (
+                "a read, for a value that is no ARN",
+                Some("GetAutomatedReasoningPolicy"),
+                "a".repeat(2048),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "a read, for an ARN whose policy id is not one",
+                Some("GetAutomatedReasoningPolicy"),
+                policy_arn("NOT-A-POLICY-ID"),
+                false,
+                None,
+            ),
+            (
+                "a read, for an ARN naming the policy type with no policy id behind it",
+                Some("GetAutomatedReasoningPolicy"),
+                policy_arn(""),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "a read, for an ARN whose policy id is padded inside the member's length",
+                Some("GetAutomatedReasoningPolicy"),
+                policy_arn(&"a".repeat(1024)),
+                false,
+                None,
+            ),
+            (
+                "a read, for an ARN whose policy id is padded PAST the member's length",
+                Some("GetAutomatedReasoningPolicy"),
+                policy_arn(&"a".repeat(4096)),
+                true,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "a read, for an ARN of another service",
+                Some("GetAutomatedReasoningPolicy"),
+                "arn:aws:iam::000000000000:role/not-a-policy".to_string(),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "a test-case delete, for an ARN carrying a version that is not one",
+                Some("DeleteAutomatedReasoningPolicyTestCase"),
+                format!("{}:0", policy_arn("abcdef123456")),
+                false,
+                None,
+            ),
+            (
+                "a test-case listing, for an ARN of another resource of this service",
+                Some("ListAutomatedReasoningPolicyTestCases"),
+                "arn:aws:bedrock:us-west-2:000000000000:model-invocation-job/abcdef123456"
+                    .to_string(),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "a build-workflow listing, for a bare identifier",
+                Some("ListAutomatedReasoningPolicyBuildWorkflows"),
+                "abcdef123456".to_string(),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+            (
+                "no operation in hand, for a value that is no ARN",
+                None,
+                "a".repeat(2048),
+                false,
+                Some(PROVIDED_ARN_INVALID),
+            ),
+        ];
+        for (case, operation, value, outside_the_length, sentence) in rows {
+            let found = self_read_identifier_for(AUTOMATED_REASONING_POLICY_ARN_PATTERN, operation)
+                .filter(|identifier| identifier.answers(&value, true, outside_the_length))
+                .map(|identifier| identifier.sentence);
+            assert_eq!(
+                found, sentence,
+                "case {case:?}: expected {sentence:?}, got {found:?}"
+            );
+        }
+        // An entry naming no operation words every operation reaching its shape, whatever the
+        // operation and with none in hand.
+        let job = self_read_identifier(MODEL_INVOCATION_JOB_IDENTIFIER_PATTERN)
+            .expect("the batch inference job identifier is in the catalog");
+        for operation in [
+            Some("StopModelInvocationJob"),
+            Some("GetModelInvocationJob"),
+            None,
+        ] {
+            assert!(
+                job.words(operation),
+                "case {operation:?}: an entry naming no operation words every one of them"
+            );
+        }
     }
 
     /// The ARN half: an entry reads a value spelled as its resource's ARN, whatever the

@@ -257,7 +257,11 @@ async fn an_enum_clause_lists_the_admitted_values_in_the_order_the_service_lists
             path: "/provisioned-model-throughputs?sortBy=Name",
             body: None,
             member: "sortBy",
-            quoted: Some("Name"),
+            // The provisioned-throughput listing is one of the operations this service is
+            // recorded stating by position alone, whatever member and class it refuses
+            // (`src/service/validation.rs`, `VALUE_FREE_OPERATIONS`) — the sibling suite's
+            // rule, which leaves this row's own subject the ORDER of the set.
+            quoted: None,
             listed: SORT_BY_PROVISIONED_MODELS,
             declared: SORT_BY_PROVISIONED_MODELS,
         },
@@ -267,7 +271,7 @@ async fn an_enum_clause_lists_the_admitted_values_in_the_order_the_service_lists
             path: "/provisioned-model-throughputs?statusEquals=Deleting",
             body: None,
             member: "statusEquals",
-            quoted: Some("Deleting"),
+            quoted: None,
             listed: PROVISIONED_MODEL_STATUS,
             declared: PROVISIONED_MODEL_STATUS,
         },

@@ -401,8 +401,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// * a value submitted to a member whose form this service reads the IDENTIFIER of itself
 ///   ([`crate::state::SELF_READ_IDENTIFIER_SHAPES`], keyed by the expression the model
 ///   declares for the shape reached there) that it could not read as that resource's ARN
-///   reports that resource family's own fixed sentence. WHICH values that covers follows
-///   from the member's own form, as the inline note below states;
+///   reports that resource family's own fixed sentence, on the operations that entry is
+///   recorded for ([`crate::state::SelfReadIdentifier::words`]). WHICH values that covers
+///   follows from the member's own form, as the inline note below states;
 /// * a value that is no ARN at all, submitted to a member whose modelled form admits
 ///   nothing but an ARN ([`pattern_requires_an_arn`]) of a resource this service validates
 ///   itself ([`crate::state::pattern_names_self_validated_resource`]), reports that the ARN
@@ -422,7 +423,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// ARN" test [`admits_an_arn`] makes against the input schema: a caller who puts an ARN into
 /// a member that is not one (a name, a description, a tag value) breaks that member's own
 /// rule, not an ARN rule, and the corpus records the constraint envelope for it.
-fn refused_arn(violation: &Violation) -> Option<String> {
+fn refused_arn(operation: Option<&str>, violation: &Violation) -> Option<String> {
     let value = violation.value.as_deref()?;
     if let ViolationKind::Pattern(declared) = &violation.kind {
         if !pattern_admits_an_arn(declared) {
@@ -431,7 +432,7 @@ fn refused_arn(violation: &Violation) -> Option<String> {
         if let Some(message) = crate::state::invalid_arn_format_message(value) {
             return Some(message);
         }
-        if let Some(sentence) = unreadable_identifier(declared, value) {
+        if let Some(sentence) = unreadable_identifier(operation, declared, value, false) {
             return Some(sentence);
         }
         let unreadable = pattern_requires_an_arn(declared)
@@ -449,26 +450,33 @@ fn refused_arn(violation: &Violation) -> Option<String> {
         ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
     ) {
         let declared = sole_declared_form(&violation.path)?;
-        return unreadable_identifier(declared, value);
+        return unreadable_identifier(operation, declared, value, true);
     }
     None
 }
 
 /// The sentence the member form `declared` answers for `value`, when this service reads the
-/// identifier of that form itself ([`crate::state::SELF_READ_IDENTIFIER_SHAPES`]) and could
-/// not read this value as the resource's ARN.
+/// identifier of that form itself ([`crate::state::SELF_READ_IDENTIFIER_SHAPES`]) on
+/// `operation` and could not read this value as the resource's ARN.
 ///
 /// WHICH values that covers follows from the member's own form, read off the same expression
-/// the catalog is keyed by: a member that admits NOTHING BUT that resource's ARN has no
-/// second spelling, so every value it refuses is one this service could not read as the ARN,
-/// while a member that admits a bare identifier beside it reads a value spelled as that ARN —
-/// what its form then refused is the shape of the resource id inside it, which only the
-/// modelled constraint states.
-fn unreadable_identifier(declared: &str, value: &str) -> Option<String> {
-    let identifier = crate::state::self_read_identifier(declared)?;
-    let read_as_the_arn =
-        !pattern_requires_an_arn(declared) && identifier.reads_as_the_arn(value);
-    (!read_as_the_arn).then(|| identifier.sentence.to_string())
+/// the catalog is keyed by, and from the values the entry records covering: a member that
+/// admits NOTHING BUT that resource's ARN has no second spelling, so every value it refuses
+/// is one this service could not read as the ARN, while a member that admits a bare
+/// identifier beside it reads a value spelled as that ARN — what its form then refused is the
+/// shape of the resource id inside it, which only the modelled constraint states. An entry
+/// recorded for the values that NAME no resource of its type covers those, and a value
+/// `outside_the_length` of the member whatever it spells.
+fn unreadable_identifier(
+    operation: Option<&str>,
+    declared: &str,
+    value: &str,
+    outside_the_length: bool,
+) -> Option<String> {
+    let identifier = crate::state::self_read_identifier_for(declared, operation)?;
+    identifier
+        .answers(value, pattern_requires_an_arn(declared), outside_the_length)
+        .then(|| identifier.sentence.to_string())
 }
 
 /// The ONE `@pattern` this service's inputs declare at `member_path`, when every shape the
@@ -536,7 +544,7 @@ impl<Op, Eng> Gated<Op, Eng> {
 /// the collections the request carried are not knowable there ([`worded_refusal_quoting`] is
 /// the same wording over the ones that are).
 fn worded_refusal(violations: &[Violation]) -> Option<Refused> {
-    worded_refusal_quoting(violations, &HashMap::new())
+    worded_refusal_quoting(violations, &HashMap::new(), None)
 }
 
 /// [`worded_refusal`], with the value each COLLECTION member of the request held
@@ -551,14 +559,15 @@ fn worded_refusal(violations: &[Violation]) -> Option<Refused> {
 fn worded_refusal_quoting(
     violations: &[Violation],
     lists: &HashMap<String, String>,
+    operation: Option<&str>,
 ) -> Option<Refused> {
     Some(Refused {
         code: VALIDATION_EXCEPTION.to_string(),
         message: violations
             .iter()
-            .find_map(refused_arn)
+            .find_map(|violation| refused_arn(operation, violation))
             .or_else(|| violations.iter().find_map(refused_policy_entry_quota))
-            .or_else(|| validation::envelope(violations, lists))?,
+            .or_else(|| validation::envelope(violations, lists, operation))?,
     })
 }
 
@@ -758,7 +767,7 @@ fn serve<'r, Eng: Send + Sync + 'static>(
         // would accept.
         let (refused, lists) = (readings.refusing)(svc.definition().protocol(), req);
         if !refused.is_empty() {
-            if let Some(stated) = worded_refusal_quoting(&refused, &lists) {
+            if let Some(stated) = worded_refusal_quoting(&refused, &lists, Some(readings.name)) {
                 return svc
                     .definition()
                     .refusal_response(ProtocolError::Invalid(refused), Some(stated), req);
