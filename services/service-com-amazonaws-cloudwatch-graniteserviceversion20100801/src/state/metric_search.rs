@@ -20,7 +20,10 @@
 //! name names the same tokens and matches it, while a term whose own split falls INSIDE a
 //! token names a token the name does not carry and matches nothing. A quoted term is the one
 //! exception: it names a value exactly, which is what makes `MetricName="Errors"` select that
-//! metric and no other.
+//! metric and no other. Quoting the KEY of a `Key=Value` term changes nothing about what it
+//! designates — `"Environment"="local"` names the same dimension as `Environment="local"`, just
+//! as a quoted name inside the `{…}` schema names the same namespace or dimension as its bare
+//! form.
 //!
 //! The language is CloudWatch's own and no grammar for it is published outside the service, so
 //! it is read here with a lexer and a recursive-descent reader rather than through a parser
@@ -514,11 +517,18 @@ fn one_of(mut operands: Vec<Filter>, combine: fn(Vec<Filter>) -> Filter) -> Filt
 
 /// The term one word of a query states: `Key=Value` names the part of a series' identity it
 /// matches against, and a bare word matches anywhere in that identity.
+///
+/// Both halves of `Key=Value` may be QUOTED, and a quoted name designates the same name as the
+/// unquoted form: `"Environment"="local"` and `Environment="local"` name one dimension, exactly as
+/// a quoted namespace or dimension name inside a `{…}` schema names the same one as its bare
+/// form. What quoting changes is how the VALUE is matched — a quoted value is the value itself
+/// rather than tokens of it ([`Term::matches`]) — because the value is matched against a series'
+/// own name while the key only says which name that is.
 fn term(word: &str) -> Result<SearchTerm, MathError> {
     let matcher = match word.split_once('=') {
         Some((key, value)) => {
             let value = unquote(value.trim());
-            match key.trim() {
+            match unquote(key.trim()).text.as_str() {
                 "MetricName" => Matcher::MetricName(value),
                 "Namespace" => Matcher::Namespace(value),
                 "" => return Err(MathError::new("a search term names what it matches")),

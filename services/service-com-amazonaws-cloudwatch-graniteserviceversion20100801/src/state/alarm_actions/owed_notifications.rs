@@ -149,7 +149,7 @@ mod tests {
             ..MetricAlarm::default()
         };
         let previous = AlarmStateSnapshot::of_metric_alarm(&MetricAlarm::default());
-        AlarmNotification::of_transition(&alarm, &previous, 0.0)
+        AlarmNotification::of_transition(&alarm, &[], &previous, 0.0)
             .expect("an alarm with a name and a state owes a record")
     }
 

@@ -1469,6 +1469,7 @@ impl State {
         let updated = AlarmStateSnapshot::of_metric_alarm(&stored.alarm);
         let notification = AlarmNotification::of_transition(
             &stored.alarm,
+            &stored.tags,
             &previous,
             now_secs,
         );

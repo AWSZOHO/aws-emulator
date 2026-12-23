@@ -236,7 +236,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 now,
             )
-            .map_err(|refusal| refused(refusal, input.id.as_deref().unwrap_or_default()))?;
+            .map_err(|refusal| {
+                refused(
+                    refusal,
+                    input.id.as_deref().unwrap_or_default(),
+                    &input.path,
+                )
+            })?;
 
         // The definition as the store now holds it, reported through this operation's own output
         // shape: the two shapes declare the same members, and what a create or an update answers
@@ -270,24 +276,29 @@ fn validation(message: String) -> PutMetricDataQueryDefinitionError {
 ///
 /// * a path another definition of the Region already uses is the CONFLICT the operation
 ///   documents ("The path must be unique in your account and Region. If another definition
-///   already uses the path, the request fails with a ConflictException."), stated as the
-///   requirement it broke and echoing no value — `ConflictException$Message` is modelled 1..255
-///   while `Path` runs to 1,015 bytes, so the path cannot be part of the sentence;
+///   already uses the path, the request fails with a ConflictException."), stated in the sentence
+///   every write of a definition states a taken path in
+///   ([`crate::state::metric_data_query_definition_path_taken_message`]), which names the path
+///   that is already held;
 /// * a Region already holding every definition it can hold is the quota the operation documents
 ///   ("You can have up to 1,000 metric data query definitions in each Region of your account. A
 ///   request that would create more fails with a LimitExceededException."), stated with the
 ///   limit it is measured against;
-/// * an `Id` this Region holds no definition under is the not-found, answered by its code alone
-///   with the resource named by the two members that carry it and NO message member — the body
-///   every other not-found of this class in this service answers with.
+/// * an `Id` this Region holds no definition under is the not-found, naming the kind and the id
+///   the request carried on the two members that carry them, and stating in its message the
+///   sentence every operation that names a definition by its id states for an id none of them is
+///   held under ([`crate::state::no_metric_data_query_definition_message`]).
 fn refused(
     refusal: crate::state::MetricDataQueryDefinitionRefusal,
     id: &str,
+    path: &str,
 ) -> PutMetricDataQueryDefinitionError {
     match refusal {
         crate::state::MetricDataQueryDefinitionRefusal::PathAlreadyUsed => {
             PutMetricDataQueryDefinitionErrorModeled::ConflictException(ConflictException {
-                message: Some(PATH_NOT_UNIQUE.to_string()),
+                message: Some(
+                    crate::state::metric_data_query_definition_path_taken_message(path),
+                ),
             })
         }
         crate::state::MetricDataQueryDefinitionRefusal::TooManyDefinitions => {
@@ -321,7 +332,7 @@ fn refused(
                         crate::state::METRIC_DATA_QUERY_DEFINITION_RESOURCE_TYPE.to_string(),
                     ),
                     resource_id: Some(id.to_string()),
-                    message: None,
+                    message: Some(crate::state::no_metric_data_query_definition_message(id)),
                 },
             )
         }
@@ -329,7 +340,3 @@ fn refused(
     .into()
 }
 
-/// How this operation states that the path a write asked for is not the caller's to take: the
-/// requirement the request broke, in the words the operation documents it with ("The path must be
-/// unique in your account and Region.").
-const PATH_NOT_UNIQUE: &str = "The path must be unique in your account and Region.";

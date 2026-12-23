@@ -365,6 +365,7 @@ impl super::ComAmazonawsCloudwatchGraniteserviceversion20100801State {
         let released = if let Some(stored) = self.alarms.get(alarm_name) {
             super::alarm_actions::AlarmNotification::of_transition(
                 &stored.alarm,
+                &stored.tags,
                 // The state the alarm stands in is the state it moved to: the actions released
                 // are the ones that state was configured with, and nothing moved.
                 &super::AlarmStateSnapshot::of_metric_alarm(&stored.alarm),
@@ -373,6 +374,7 @@ impl super::ComAmazonawsCloudwatchGraniteserviceversion20100801State {
         } else if let Some(stored) = self.composite_alarms.get(alarm_name) {
             super::alarm_actions::AlarmNotification::of_composite_transition(
                 &stored.alarm,
+                &stored.tags,
                 &self.child_alarm_states(&stored.child_names),
                 &super::AlarmStateSnapshot::of_composite_alarm(&stored.alarm),
                 now,
@@ -383,6 +385,7 @@ impl super::ComAmazonawsCloudwatchGraniteserviceversion20100801State {
             stored.query_executions.last().and_then(|execution| {
                 super::alarm_actions::AlarmNotification::of_log_transition(
                     &stored.alarm,
+                    &stored.tags,
                     &execution.query_id,
                     &super::AlarmStateSnapshot::of_log_alarm(&stored.alarm),
                     now,

@@ -425,8 +425,13 @@ impl State {
         // (`LogAlarm$StateTransitionedTimestamp`)
         stored.alarm.state_transitioned_timestamp = Some(to_timestamp(now_secs));
         let updated = AlarmStateSnapshot::of_log_alarm(&stored.alarm);
-        let notification =
-            AlarmNotification::of_log_transition(&stored.alarm, execution_id, &previous, now_secs);
+        let notification = AlarmNotification::of_log_transition(
+            &stored.alarm,
+            &stored.tags,
+            execution_id,
+            &previous,
+            now_secs,
+        );
         self.record_history(
             name,
             now_secs,

@@ -171,18 +171,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let stored = store
             .metric_data_query_definition(&region, &input.id)
             .ok_or_else(|| {
-                // "The named resource does not exist." is what the SHAPE documents, and the
-                // refusal itself carries NO message: this error class is answered by its code
-                // alone, and the resource is named by the two members that carry it rather than
-                // by a sentence — the same body every other not-found of this class in this
-                // service answers with, the member absent rather than present and empty.
+                // "The named resource does not exist." is what the SHAPE documents: the kind of
+                // resource and the id the request named go on the two members that carry them,
+                // and the `Message` states the sentence every operation naming a definition by
+                // its id states for an id this Region holds none under
+                // ([`crate::state::no_metric_data_query_definition_message`]) — so an SDK
+                // client, which surfaces that member, can tell a missing definition from any
+                // other refusal of this class.
                 GetMetricDataQueryDefinitionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         resource_type: Some(
                             crate::state::METRIC_DATA_QUERY_DEFINITION_RESOURCE_TYPE.to_string(),
                         ),
                         resource_id: Some(input.id.clone()),
-                        message: None,
+                        message: Some(crate::state::no_metric_data_query_definition_message(
+                            &input.id,
+                        )),
                     },
                 )
             })?;

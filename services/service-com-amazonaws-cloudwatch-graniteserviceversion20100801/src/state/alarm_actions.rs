@@ -228,6 +228,84 @@ pub fn conflicting_tag_propagation_error(
 const CONFLICTING_TAG_PROPAGATION: &str =
     "IncludedTagKeys and ExcludedTagKeys cannot be specified in the same AlarmTagsPropagation";
 
+/// The alarm's tags as its NOTIFICATION carries them, or `None` when its action configuration
+/// does not ask for them.
+///
+/// "Includes the alarm's tags in the notifications that the alarm sends to Amazon SNS topics and
+/// Lambda functions. […] By default, the alarm's tags aren't included."
+/// (`smithy_query(query="doc",shape="AlarmTagsPropagation")`) — so the tags are carried exactly
+/// when the alarm's configuration enables them, and which of them is decided by the two key
+/// lists: "The tag keys to include. Only the alarm's tags with these keys are included." and "The
+/// tag keys to exclude. All of the alarm's tags except those with these keys are included.", with
+/// "If you specify neither, all of the alarm's tags are included. This includes tags that you add
+/// to the alarm later." (the same shape's members).
+///
+/// The tags are the alarm's OWN, in the order the resource reports them, and a listed key the
+/// alarm carries no tag under contributes nothing: the list selects among the tags the alarm has
+/// rather than naming tags to invent. Read at the instant the transition is recorded, so a tag
+/// added after that instant is on the next notification and not on this one.
+///
+/// Shared by all three kinds of alarm, whose `ActionConfiguration` is the same shape
+/// ([`ConfiguredActionSettings`]), so one rule decides the tags every alarm's notification
+/// carries.
+#[must_use]
+pub fn propagated_alarm_tags(
+    configuration: Option<&crate::ops::types::ActionConfiguration>,
+    tags: &[crate::ops::types::Tag],
+) -> Option<Vec<crate::ops::types::Tag>> {
+    let propagation = configuration?.alarm_tags_propagation.as_ref()?;
+    if !propagation.enabled {
+        return None;
+    }
+    let selected = tags
+        .iter()
+        .filter(|tag| {
+            propagation
+                .included_tag_keys
+                .as_ref()
+                .is_none_or(|included| included.contains(&tag.key))
+                && propagation
+                    .excluded_tag_keys
+                    .as_ref()
+                    .is_none_or(|excluded| !excluded.contains(&tag.key))
+        })
+        .cloned()
+        .collect();
+    Some(selected)
+}
+
+/// The member a notification carries the alarm's tags on.
+const ALARM_TAGS_MEMBER: &str = "AlarmTags";
+
+/// The member a notification reports the OUTCOME of the tag snapshot on, beside the tags: a
+/// subscriber that branches on it knows whether the tags it is reading are the alarm's.
+const ALARM_TAGS_STATUS_MEMBER: &str = "AlarmTagsStatus";
+
+/// What that member says when the alarm's tags were read and are carried on the notification.
+const ALARM_TAGS_STATUS_SUCCESS: &str = "SUCCESS";
+
+/// The two members a notification carries for an alarm whose tags are propagated: the tags
+/// themselves, each as the key-value pair the resource's own tag shape is, and the status of that
+/// snapshot.
+fn alarm_tag_members(tags: &[crate::ops::types::Tag]) -> Vec<(&'static str, Value)> {
+    let listed: Vec<Value> = tags
+        .iter()
+        .map(|tag| {
+            let mut pair = Map::new();
+            pair.insert("Key".to_string(), Value::from(tag.key.clone()));
+            pair.insert("Value".to_string(), Value::from(tag.value.clone()));
+            Value::Object(pair)
+        })
+        .collect();
+    vec![
+        (ALARM_TAGS_MEMBER, Value::Array(listed)),
+        (
+            ALARM_TAGS_STATUS_MEMBER,
+            Value::from(ALARM_TAGS_STATUS_SUCCESS),
+        ),
+    ]
+}
+
 /// Why one of the actions in `actions` is no Amazon Resource Name at all, or `None` when every
 /// one of them is written as one.
 ///
@@ -463,6 +541,7 @@ impl AlarmNotification {
     #[must_use]
     pub fn of_transition(
         alarm: &MetricAlarm,
+        tags: &[crate::ops::types::Tag],
         previous: &super::AlarmStateSnapshot,
         at_secs: f64,
     ) -> Option<Self> {
@@ -484,7 +563,11 @@ impl AlarmNotification {
             old_state_value: previous.state_value.as_deref(),
             at_secs,
             instance_id: ec2_instance_actions::watched_instance_id(alarm),
-            detail: vec![("Trigger", metric_trigger_document(alarm))],
+            detail: detail_with_tags(
+                vec![("Trigger", metric_trigger_document(alarm))],
+                alarm.action_configuration.as_ref(),
+                tags,
+            ),
             state_change: state_change_events::AlarmStateChange::of_metric_transition(
                 alarm, previous, at_secs,
             )?,
@@ -499,6 +582,7 @@ impl AlarmNotification {
     #[must_use]
     pub fn of_composite_transition(
         alarm: &CompositeAlarm,
+        tags: &[crate::ops::types::Tag],
         children: &[super::ChildAlarmState],
         previous: &super::AlarmStateSnapshot,
         at_secs: f64,
@@ -529,16 +613,20 @@ impl AlarmNotification {
             // A composite alarm watches other alarms rather than a metric, so it is
             // dimensioned by nothing and monitors no instance of its own.
             instance_id: None,
-            detail: vec![
-                (
-                    "AlarmRule",
-                    alarm
-                        .alarm_rule
-                        .as_deref()
-                        .map_or(Value::Null, Value::from),
-                ),
-                ("TriggeringChildren", triggering_children(children)),
-            ],
+            detail: detail_with_tags(
+                vec![
+                    (
+                        "AlarmRule",
+                        alarm
+                            .alarm_rule
+                            .as_deref()
+                            .map_or(Value::Null, Value::from),
+                    ),
+                    ("TriggeringChildren", triggering_children(children)),
+                ],
+                alarm.action_configuration.as_ref(),
+                tags,
+            ),
             state_change: state_change_events::AlarmStateChange::of_composite_transition(
                 alarm, previous, at_secs,
             )?,
@@ -557,6 +645,7 @@ impl AlarmNotification {
     #[must_use]
     pub fn of_log_transition(
         alarm: &crate::ops::types::LogAlarm,
+        tags: &[crate::ops::types::Tag],
         execution_id: &str,
         previous: &super::AlarmStateSnapshot,
         at_secs: f64,
@@ -582,31 +671,50 @@ impl AlarmNotification {
             // A log alarm watches a query over log groups rather than a metric, so it is
             // dimensioned by nothing and monitors no instance of its own.
             instance_id: None,
-            detail: vec![
-                (
-                    "LogGroups",
-                    string_list(
-                        query.and_then(|query| query.log_group_identifiers.as_deref()),
+            detail: detail_with_tags(
+                vec![
+                    (
+                        "LogGroups",
+                        string_list(
+                            query.and_then(|query| query.log_group_identifiers.as_deref()),
+                        ),
                     ),
-                ),
-                (
-                    "QueryString",
-                    query.map_or(Value::Null, |query| Value::from(query.query_string.clone())),
-                ),
-                (
-                    "AggregationExpression",
-                    query.map_or(Value::Null, |query| {
-                        Value::from(query.aggregation_expression.clone())
-                    }),
-                ),
-                ("QueryExecutionId", Value::from(execution_id)),
-            ],
+                    (
+                        "QueryString",
+                        query.map_or(Value::Null, |query| Value::from(query.query_string.clone())),
+                    ),
+                    (
+                        "AggregationExpression",
+                        query.map_or(Value::Null, |query| {
+                            Value::from(query.aggregation_expression.clone())
+                        }),
+                    ),
+                    ("QueryExecutionId", Value::from(execution_id)),
+                ],
+                alarm.action_configuration.as_ref(),
+                tags,
+            ),
             state_change: state_change_events::AlarmStateChange::of_log_transition(
                 alarm, previous, at_secs,
             )?,
         }
         .build()
     }
+}
+
+/// The members that say WHAT an alarm evaluated, followed by the tags its notification carries
+/// when its action configuration asks for them ([`propagated_alarm_tags`]) — none when it does
+/// not, which is the default.
+fn detail_with_tags(
+    evaluated: Vec<(&'static str, Value)>,
+    configuration: Option<&crate::ops::types::ActionConfiguration>,
+    tags: &[crate::ops::types::Tag],
+) -> Vec<(&'static str, Value)> {
+    let mut detail = evaluated;
+    if let Some(propagated) = propagated_alarm_tags(configuration, tags) {
+        detail.extend(alarm_tag_members(&propagated));
+    }
+    detail
 }
 
 /// The action list an alarm fires on moving to `state`: "the actions to execute when this alarm
@@ -651,8 +759,9 @@ struct Transition<'a> {
     /// action lists to execute against.
     instance_id: Option<&'a str>,
     /// The members that say WHAT was evaluated: a metric alarm's `Trigger`, a composite
-    /// alarm's `AlarmRule` and the children its rule read. A member whose value is null is
-    /// left out of the document.
+    /// alarm's `AlarmRule` and the children its rule read, and — for an alarm whose action
+    /// configuration asks for them — the alarm's tags and the status of that snapshot
+    /// ([`detail_with_tags`]). A member whose value is null is left out of the document.
     detail: Vec<(&'static str, Value)>,
     /// The same transition as the event it publishes, carried through to the record.
     state_change: state_change_events::AlarmStateChange,

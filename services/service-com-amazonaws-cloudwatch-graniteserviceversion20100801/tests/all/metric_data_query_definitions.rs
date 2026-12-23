@@ -461,8 +461,8 @@ async fn a_path_another_definition_already_uses_is_refused_as_a_conflict() {
             );
             assert_eq!(
                 error_message(&body),
-                "The path must be unique in your account and Region.",
-                "case {case:?}: expected the requirement the request broke, got {body}"
+                format!("A query with path '{}' already exists.", held.path),
+                "case {case:?}: expected the taken path named in the refusal, got {body}"
             );
         }
     }
@@ -570,10 +570,65 @@ async fn an_id_no_definition_of_the_region_holds_is_a_not_found() {
                 missing,
                 "case {case:?} through {operation}: expected the id the request named, got {body}"
             );
-            assert!(
-                body.get("Message").is_none() && body.get("message").is_none(),
-                "case {case:?} through {operation}: this class is answered by its code alone, \
-                 got {body}"
+            assert_eq!(
+                error_message(&body),
+                format!("No query found with id '{missing}'."),
+                "case {case:?} through {operation}: expected the id the request named stated in \
+                 the message, got {body}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_conflict_names_whichever_path_is_already_held() {
+    let router = build_router();
+
+    // The rows differ along the FORM of the path that is taken — one segment, folders, spaces and
+    // symbols, non-ASCII letters — because the sentence carries the path the request asked for
+    // and nothing else about it.
+    let taken: Vec<(&str, String)> = vec![
+        ("one segment", "latency".to_string()),
+        ("folders", "team/web/latency".to_string()),
+        ("spaces and symbols", "team one/web (prod)/p99 ~ 50%".to_string()),
+        ("non-ASCII letters", "équipe/latence".to_string()),
+    ];
+
+    for (case, path) in taken {
+        ok(
+            &router,
+            "PutMetricDataQueryDefinition",
+            &create_request(&path, "m1", "METRIC_MATH"),
+        )
+        .await;
+        // A second create on that path, and an update that moves another definition onto it: the
+        // same collision, so the same sentence.
+        let other = text(
+            &ok(
+                &router,
+                "PutMetricDataQueryDefinition",
+                &create_request(&format!("{path}/other"), "m2", "SQL"),
+            )
+            .await,
+            "Id",
+        );
+        let mut moving = create_request(&path, "m2", "SQL");
+        moving["Id"] = Value::from(other);
+        for (asked, request) in [
+            ("a second create", create_request(&path, "m3", "SQL")),
+            ("an update onto it", moving),
+        ] {
+            let (status, body) = call(&router, "PutMetricDataQueryDefinition", &request).await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (409, "ConflictException"),
+                "case {case:?} ({asked}): expected HTTP 409 ConflictException, got {status} with \
+                 {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!("A query with path '{path}' already exists."),
+                "case {case:?} ({asked}): expected the taken path named, got {body}"
             );
         }
     }

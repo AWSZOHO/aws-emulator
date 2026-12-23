@@ -206,6 +206,7 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
             stored.actions_withheld = false;
             alarm_actions::AlarmNotification::of_composite_transition(
                 &stored.alarm,
+                &stored.tags,
                 &child_states,
                 &AlarmStateSnapshot::of_composite_alarm(&stored.alarm),
                 now_secs,
@@ -280,6 +281,7 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
         // holds for a composite alarm exactly as it does for a metric alarm.
         let notification = alarm_actions::AlarmNotification::of_composite_transition(
             &stored.alarm,
+            &stored.tags,
             &child_states,
             &previous,
             now_secs,

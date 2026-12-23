@@ -2332,32 +2332,41 @@ impl<'a> Evaluation<'a> {
         Ok(MathValue::Array(many))
     }
 
-    /// `SLICE(array, start, end)` — the series of the array from `start` up to but not
-    /// including `end`.
+    /// `SLICE(array, start)` — the series of the array from `start` to its end — and
+    /// `SLICE(array, start, end)` — the series from `start` up to but not including `end`.
+    ///
+    /// Both forms are the function's own: the end index is optional, so a call naming one index
+    /// cuts the array at that index and keeps everything after it, which is what makes
+    /// `SLICE(SORT(…), 1)` the sorted array with its first series dropped.
     fn slice(values: Vec<MathValue>) -> Result<MathValue, MathError> {
         let (many, start, end) = match values.as_slice() {
+            [MathValue::Array(many), MathValue::Scalar(start)] => (many, *start, None),
             [MathValue::Array(many), MathValue::Scalar(start), MathValue::Scalar(end)] => {
-                (many, *start, *end)
+                (many, *start, Some(*end))
             }
             _ => {
                 return Err(MathError::new(
-                    "SLICE takes an array of time series and the two indexes to cut it at",
+                    "SLICE takes an array of time series, the index to cut it at and optionally \
+                     the index to cut it off before",
                 ))
             }
         };
-        if start < 0.0 || end < start {
+        if start < 0.0 || end.is_some_and(|end| end < start) {
             return Err(MathError::new(
                 "SLICE's first index is not negative and its second is not before its first",
             ));
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let (from, to) = (start.trunc() as usize, end.trunc() as usize);
+        let from = start.trunc() as usize;
+        // A call naming no end index takes everything from `start` onwards, so the count is the
+        // rest of the array rather than a second index the caller did not give.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let take = match end {
+            None => many.len().saturating_sub(from),
+            Some(end) => (end.trunc() as usize).saturating_sub(from),
+        };
         Ok(MathValue::Array(
-            many.iter()
-                .skip(from)
-                .take(to.saturating_sub(from))
-                .cloned()
-                .collect(),
+            many.iter().skip(from).take(take).cloned().collect(),
         ))
     }
 

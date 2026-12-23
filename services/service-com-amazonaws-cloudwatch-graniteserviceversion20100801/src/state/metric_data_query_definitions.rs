@@ -120,6 +120,29 @@ pub fn definition_id_requirement_message(pattern: &str) -> String {
     format!("{DEFINITION_ID_MEMBER} must match {pattern}")
 }
 
+/// How CloudWatch states that the path a write asked for is already held by another definition:
+/// fixed text with the PATH the request carried inside it.
+///
+/// The path is the definition's name, unique in the Region, so the one part of the sentence that
+/// is not fixed is the name that was taken — which is what a caller resolving the collision acts
+/// on, and what tells two concurrent writers which of them lost. Shared by every write of a
+/// definition, so a second create, a race on one path and an update that moves a definition onto a
+/// held path are all refused in the same sentence.
+#[must_use]
+pub fn metric_data_query_definition_path_taken_message(path: &str) -> String {
+    format!("A query with path '{path}' already exists.")
+}
+
+/// How CloudWatch states that no definition of this Region carries the id a request named: fixed
+/// text with the ID the request carried inside it.
+///
+/// Shared by every operation that NAMES a definition by its id — the reader and the update — so a
+/// read of a deleted definition and an update of an id nothing minted state the same sentence.
+#[must_use]
+pub fn no_metric_data_query_definition_message(id: &str) -> String {
+    format!("No query found with id '{id}'.")
+}
+
 /// Two separators with nothing between them, which is what an EMPTY FOLDER NAME in a path looks
 /// like: "It can't contain an empty folder name (//)."
 /// (`PutMetricDataQueryDefinitionInput$Path`).

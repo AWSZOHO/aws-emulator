@@ -285,6 +285,7 @@ fn force_state(
             .then(|| {
                 crate::state::alarm_actions::AlarmNotification::of_transition(
                     &stored.alarm,
+                    &stored.tags,
                     &previous,
                     now,
                 )
@@ -328,6 +329,7 @@ fn force_state(
                 .then(|| {
                     crate::state::alarm_actions::AlarmNotification::of_composite_transition(
                         &stored.alarm,
+                        &stored.tags,
                         &children,
                         &previous,
                         now,

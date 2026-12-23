@@ -364,6 +364,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )));
                 }
             }
+            // A DYNAMIC LABEL is a template the service fills in, and the template itself has
+            // requirements the model cannot state ([`dynamic_label_error`]): a label outside them
+            // is refused for the query it labels, before any series is read, rather than being
+            // rendered into a label AWS would never have returned.
+            if let Some(detail) = query
+                .label
+                .as_deref()
+                .and_then(dynamic_label_error)
+            {
+                return Err(label_refusal(&query.id, &detail));
+            }
         }
 
         // "The order in which data points should be returned" — "If you omit this parameter,
@@ -1495,11 +1506,11 @@ fn reported_series(
 ///
 /// `labels` carries what a token states that is not in the series itself ([`LabelContext`]).
 ///
-/// BOUNDED by [`MAX_RESOLVED_LABEL_TOKENS`]: a statistic token is one pass over the result's
-/// datapoints, so the work a label can ask for is the number of placeholders TIMES the length
-/// of the series, and a label is a caller-chosen string. The placeholders past the bound are
-/// left as the request wrote them, which is what every token this service does not resolve
-/// reads as, so a label cannot multiply the fold it is labelling.
+/// BOUNDED by the documented cap on how many expressions one label carries
+/// ([`MAX_LABEL_EXPRESSIONS`], refused for the query before any series is read, and the limit the
+/// scan itself stops at): a statistic token is one pass over the result's datapoints, so the work
+/// a label asks for is the number of placeholders TIMES the length of the series, and a label is a
+/// caller-chosen string of no modelled length — the cap bounds the first factor.
 fn resolved_label(
     label: &str,
     series: &MathSeries,
@@ -1507,40 +1518,109 @@ fn resolved_label(
     query: &MetricDataQuery,
     labels: &LabelContext,
 ) -> String {
-    /// What opens a placeholder.
-    const OPEN: &str = "${";
-    /// What closes one.
-    const CLOSE: char = '}';
-
+    let (placeholders, rest) = label_placeholders(label, MAX_LABEL_EXPRESSIONS);
     let mut resolved = String::with_capacity(label.len());
-    let mut rest = label;
-    let mut tokens = 0usize;
-    while let Some(at) = rest.find(OPEN) {
-        let (before, from) = rest.split_at(at);
+    for (before, token) in placeholders {
         resolved.push_str(before);
-        let body = from.get(OPEN.len()..).unwrap_or_default();
-        let Some(end) = body.find(CLOSE) else {
-            // A `${` the label never closes is not a placeholder at all.
-            resolved.push_str(from);
-            return resolved;
-        };
-        let token = body.get(..end).unwrap_or_default();
-        tokens += 1;
-        let value = (tokens <= MAX_RESOLVED_LABEL_TOKENS)
-            .then(|| label_token(token, series, default_label, query, labels))
-            .flatten();
-        match value {
+        match label_token(token, series, default_label, query, labels) {
             Some(value) => resolved.push_str(&value),
             None => {
-                resolved.push_str(OPEN);
+                resolved.push_str(LABEL_OPEN);
                 resolved.push_str(token);
-                resolved.push(CLOSE);
+                resolved.push(LABEL_CLOSE);
             }
         }
-        rest = body.get(end + CLOSE.len_utf8()..).unwrap_or_default();
     }
     resolved.push_str(rest);
     resolved
+}
+
+/// What opens a dynamic-label placeholder.
+const LABEL_OPEN: &str = "${";
+
+/// What closes one.
+const LABEL_CLOSE: char = '}';
+
+/// The placeholders one dynamic label spells out, each as the text standing BEFORE it and the
+/// token inside it, followed by the text after the last of them — at most `limit` of them, with
+/// everything from the one past it on left as text.
+///
+/// The one scanner of the `${…}` grammar, so what the resolver fills in and what the request
+/// validation counts are the same placeholders. A `${` the label never closes is not a
+/// placeholder at all: the scan stops there and everything from it on is text.
+///
+/// BOUNDED by `limit` because `MetricLabel` declares no length at all
+/// (`smithy_query(query="shape",shape="MetricLabel")`): a caller's label is read once, and what
+/// this collects from it cannot grow with the label's own length.
+fn label_placeholders(label: &str, limit: usize) -> (Vec<(&str, &str)>, &str) {
+    let mut placeholders: Vec<(&str, &str)> = Vec::with_capacity(limit);
+    let mut rest = label;
+    while placeholders.len() < limit {
+        let Some(at) = rest.find(LABEL_OPEN) else {
+            return (placeholders, rest);
+        };
+        let (before, from) = rest.split_at(at);
+        let body = from.get(LABEL_OPEN.len()..).unwrap_or_default();
+        let Some(end) = body.find(LABEL_CLOSE) else {
+            return (placeholders, rest);
+        };
+        placeholders.push((before, body.get(..end).unwrap_or_default()));
+        rest = body.get(end + LABEL_CLOSE.len_utf8()..).unwrap_or_default();
+    }
+    (placeholders, rest)
+}
+
+/// How many dynamic-value expressions ONE label carries: "You can use up to six dynamic values
+/// in each label." (CloudWatch's "Using dynamic labels" documentation).
+const MAX_LABEL_EXPRESSIONS: usize = 6;
+
+/// The token that stands for the label the result would carry had the request named none
+/// (`${LABEL}`), which a label may name at most [`MAX_ORIGINAL_LABEL_EXPRESSIONS`] times: it
+/// stands for THE original label, so a second occurrence names it a second time and the label
+/// states nothing further.
+const ORIGINAL_LABEL_TOKEN: &str = "LABEL";
+
+/// How many times one label may name [`ORIGINAL_LABEL_TOKEN`].
+const MAX_ORIGINAL_LABEL_EXPRESSIONS: usize = 1;
+
+/// Why `label` is no dynamic label a query may carry, or `None` when it is one.
+///
+/// The requirements the template itself has to meet, neither of which `MetricDataQuery$Label`
+/// expresses as a constraint: a label carries at most [`MAX_LABEL_EXPRESSIONS`] placeholders, and
+/// names [`ORIGINAL_LABEL_TOKEN`] at most [`MAX_ORIGINAL_LABEL_EXPRESSIONS`] times. A label past
+/// either is refused rather than rendered, so a label the emulator fills in is one the service
+/// would fill in too.
+///
+/// Each sentence states the limit, what it counts and nothing of the label: what is wrong is the
+/// number of expressions rather than any value the request carried, and the query the label
+/// belongs to is named by the refusal that carries this ([`label_refusal`]).
+///
+/// One placeholder past the cap is all it takes to know the label is over it, so that is as far as
+/// the label is read.
+fn dynamic_label_error(label: &str) -> Option<String> {
+    let (placeholders, _) = label_placeholders(label, MAX_LABEL_EXPRESSIONS + 1);
+    if placeholders.len() > MAX_LABEL_EXPRESSIONS {
+        return Some(format!(
+            "Limit of {MAX_LABEL_EXPRESSIONS} label expressions exceeded."
+        ));
+    }
+    let originals = placeholders
+        .iter()
+        .filter(|(_, token)| *token == ORIGINAL_LABEL_TOKEN)
+        .count();
+    (originals > MAX_ORIGINAL_LABEL_EXPRESSIONS).then(|| {
+        format!(
+            "Limit of {MAX_ORIGINAL_LABEL_EXPRESSIONS} {ORIGINAL_LABEL_TOKEN} expression per \
+             label exceeded."
+        )
+    })
+}
+
+/// Refuse a label the service does not fill in, in the words CloudWatch refuses one in: the query
+/// whose label it is, and what is wrong with it — the same envelope an expression refusal carries
+/// ([`expression_refusal`]), about the label member instead.
+fn label_refusal(id: &str, detail: &str) -> GetMetricDataError {
+    crate::scaffolded::Scaffolded::validation_error(format!("Error in label '{id}': {detail}"))
 }
 
 /// What a dynamic label states that the series it labels does not carry: the Region and the
@@ -1559,15 +1639,6 @@ struct LabelContext {
     /// distance back from.
     now: f64,
 }
-
-/// How many placeholders of ONE dynamic label this service resolves.
-///
-/// A bound on the work a label asks for, not an AWS limit: each statistic token walks the
-/// result's datapoints, so a label carrying thousands of them over a full result would multiply
-/// one request's work by the length of its series. CloudWatch's own documented dynamic labels
-/// carry a handful of placeholders, so a bound well above that leaves every real label resolved
-/// while the product stays bounded by this constant times the datapoints a result may hold.
-const MAX_RESOLVED_LABEL_TOKENS: usize = 32;
 
 /// What ONE dynamic-label token stands for, or `None` for a token this service does not
 /// resolve.
@@ -1624,7 +1695,7 @@ fn label_token(
         "DATAPOINT_COUNT" => Some(series.points.len().to_string()),
         // "The original label of the metric or expression" — what the result would carry had
         // the request named no label at all.
-        "LABEL" => Some(default_label.to_string()),
+        ORIGINAL_LABEL_TOKEN => Some(default_label.to_string()),
         _ => metric_property(token, series, query, labels),
     }
 }
