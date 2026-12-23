@@ -1488,7 +1488,9 @@ const TAGS_ATTRIBUTE: &str = "Tags";
 /// resource an operation took away or whose create the owning service refused is not there to
 /// be tagged, and a resource of a type no service here holds — one this emulator leaves
 /// declared-only ([`super::provisioning::owner_for`]) — holds no tags for a tag change to
-/// change, so the execution of the change set would ask nobody anything about either.
+/// change, and neither does a resource whose owning service holds tags on no resource of its
+/// type at all ([`super::tag_propagation::stack_tags_reach`]), so the execution of the change
+/// set would ask nobody anything about any of them.
 ///
 /// Re-tagging never recreates a resource (`RequiresRecreation` `Never`), the two tag sets are
 /// both read so the change and its value are determined (`Static`), and it is the revision
@@ -1538,6 +1540,13 @@ pub fn tag_changes(
         }
         // ...and neither is a resource no service of this emulator holds: nothing tags it.
         if super::provisioning::owner_for(&held.resource.resource_type).is_none() {
+            continue;
+        }
+        // ...nor one whose owning service holds tags on no resource of its type: a stack's
+        // tags reach no resource of such a type ([`super::tag_propagation::stack_tags_reach`],
+        // read here rather than asked again, so this plan and the deployment's own walk cannot
+        // disagree about which resources an update's tags touch).
+        if !super::tag_propagation::stack_tags_reach(&held.resource.resource_type) {
             continue;
         }
         let logical_id = held.resource.logical_id.as_str();

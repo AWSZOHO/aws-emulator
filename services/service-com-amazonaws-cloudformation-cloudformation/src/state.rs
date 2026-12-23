@@ -540,6 +540,11 @@ pub mod stack_status_events;
 /// operation that takes a `Tags` list admits from a request.
 pub mod stack_tags;
 
+/// WHICH of a stack's resources a stack operation's `Tags` reach: the resources whose owning
+/// service holds tags on them, which is what decides what a tags-only update touches
+/// ([`tag_propagation`]).
+pub mod tag_propagation;
+
 /// How this service holds the FREE TEXT a caller hands it to store: as ASCII, so a codepoint
 /// outside ASCII reads back as one `?`.
 pub mod ascii_text;

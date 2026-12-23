@@ -3199,10 +3199,15 @@ pub async fn reconcile(
             // rule ([`super::provisioner::Provisioner::applicable_tags`]) and says nothing
             // about whether the resource changed hands. A type no service here tags holds no
             // tags for either change to change, so nothing about it is
-            // reported, which is the set that plan leaves out as well. The pair opens BEFORE
+            // reported, which is the set that plan leaves out as well — and so does a type
+            // whose owning service holds tags on no resource of it at all
+            // ([`super::tag_propagation::stack_tags_reach`]): a stack's tags reach no resource
+            // of such a type, so a deployment that states them differently changes nothing
+            // about one. The pair opens BEFORE
             // the tagging call, as every transition pair of this walk does.
             let retags_only = !changed
                 && (stack.tags_changed || adopting)
+                && super::tag_propagation::stack_tags_reach(&resource.resource_type)
                 && owner_for(&resource.resource_type).is_some();
             if retags_only {
                 outcome.transitions.push(ResourceTransition::starting(
