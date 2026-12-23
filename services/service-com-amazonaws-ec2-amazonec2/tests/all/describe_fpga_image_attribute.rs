@@ -23,6 +23,11 @@
 //!    sentence THIS operation answers it with, which is EC2's common missing-id sentence
 //!    naming the `fpga-image` resource type rather than the one the delete and the reset
 //!    word the same cause with.
+//! 5. THE READ IS OWNER-SCOPED: an AFI's attribute is the OWNER's view of that AFI, so the id
+//!    is resolved among the AFIs the calling account OWNS — a report of the AFIs it can SEE
+//!    spans three populations (public, its own, and ones shared with it), but every id outside
+//!    the account's own AFIs is answered the same `InvalidFpgaImageID.NotFound` an id naming no
+//!    AFI at all is.
 //!
 //! Each table row is a distinct input along what the rule generalises over — which
 //! attribute of the catalog, whether the AFI holds a value for it, which id shape, which
@@ -36,6 +41,7 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{element, error_code, error_message};
+use super::fpga_image_owner_authorization::{Visibility, seed_foreign_fpga_image};
 use super::fpga_image_tasks_and_volume_io::seed_fpga_image;
 use super::volume_lifecycle::{REGION, p};
 use super::wire::{child, child_text, document, set_items};
@@ -574,4 +580,156 @@ async fn an_afi_id_and_an_attribute_are_resolved_in_one_order() {
             "case {attribute:?}: expected EC2's sentence for an unknown attribute, got {body}"
         );
     }
+}
+
+/// Every AFI the store holds that the CALLING ACCOUNT does not own, as `(the id, the owner
+/// alias it carries)` in the id order a report lists them in.
+///
+/// Read OUT OF THE STORE rather than written down here: what a fresh account's store already
+/// holds is the AFI catalog published under an owner alias
+/// ([`ec2::state::published_fpga_image_specs`]), and this suite is about the rule that an
+/// attribute read resolves the caller's OWN AFIs — not about what that catalog contains, which
+/// is the subject of [`super::published_fpga_image_catalog`].
+fn stored_afis_the_caller_does_not_own(
+    engine: &engine::InMemoryEngine,
+) -> Vec<(String, Option<String>)> {
+    let account = engine::emulator_account_id();
+    engine
+        .state::<Ec2State>()
+        .lock()
+        .fpga_images
+        .iter()
+        .filter(|(_, record)| record.view.owner_id.as_deref() != Some(account))
+        .map(|(fpga_image_id, record)| (fpga_image_id.clone(), record.view.owner_alias.clone()))
+        .collect()
+}
+
+/// The AFI ids `DescribeFpgaImages` reports for a caller that narrows by no owner at all.
+async fn visible_fpga_image_ids(router: &MultiServiceRouter) -> Vec<String> {
+    let (status, body) = op(
+        router,
+        "DescribeFpgaImages",
+        // A page size the modelled range admits, so the answer is the whole visible set.
+        &[p("MaxResults", "20")],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "reporting the AFIs the caller can see: expected HTTP 200, got {status} with {body}"
+    );
+    super::ec2_query::elements(&body, "fpgaImageId")
+}
+
+/// RULE 5: the attribute read resolves the AFIs THIS ACCOUNT OWNS and nothing else — the AFIs
+/// published under an owner alias, an AFI another account made public, and one another account
+/// shared with this one are all reported by `DescribeFpgaImages` and all answered
+/// `InvalidFpgaImageID.NotFound` by the attribute read, in the sentence this operation words
+/// that cause with, while the caller's own AFI is described.
+#[tokio::test]
+async fn an_attribute_is_described_only_for_an_afi_the_account_owns() {
+    let (router, engine) = emulator();
+
+    // The caller's own AFI, beside the three ways an AFI of ANOTHER account comes to sit in
+    // this account's store, on top of the catalog a fresh store is seeded with.
+    let own = seed_afi(&engine, AFI_NAME);
+    let foreign: [(&str, String); 3] = [
+        (
+            "an AFI another account published to everyone",
+            seed_foreign_fpga_image(&engine, "published-to-everyone", Visibility::Public),
+        ),
+        (
+            "an AFI another account shared with this one",
+            seed_foreign_fpga_image(&engine, "shared-with-the-caller", Visibility::SharedWithCaller),
+        ),
+        (
+            "another account's private AFI",
+            seed_foreign_fpga_image(&engine, "another-accounts-own", Visibility::Private),
+        ),
+    ];
+
+    // The rows: every stored AFI the caller does not own, which is the seeded three plus the
+    // catalog published under an owner alias.
+    let not_owned = stored_afis_the_caller_does_not_own(&engine);
+    assert!(
+        not_owned
+            .iter()
+            .any(|(_, alias)| alias.as_deref().is_some_and(|alias| !alias.is_empty())),
+        "the store holds AFIs published under an owner alias, got {not_owned:?}"
+    );
+    for (case, fpga_image_id) in &foreign {
+        assert!(
+            not_owned.iter().any(|(stored, _)| stored == fpga_image_id),
+            "case {case:?}: the seeded AFI {fpga_image_id} is one the caller does not own"
+        );
+    }
+
+    // POSITIVE CONTROL: the AFIs the account can SEE are reported, so the refusals below are
+    // the attribute read's own scoping rather than an empty store. Another account's private
+    // AFI is the one case a report leaves out too.
+    let visible = visible_fpga_image_ids(&router).await;
+    assert!(
+        visible.contains(&own),
+        "the caller's own AFI is reported, got {visible:?}"
+    );
+    for (case, fpga_image_id) in &foreign {
+        let shown = visible.contains(fpga_image_id);
+        let expected = !case.contains("private");
+        assert_eq!(
+            shown, expected,
+            "case {case:?}: expected DescribeFpgaImages to report it={expected}, got {visible:?}"
+        );
+    }
+
+    // The caller's OWN AFI is described, whichever attribute is asked for.
+    for (attribute, _) in ATTRIBUTE_MEMBERS {
+        let (status, body) = describe(&router, &own, attribute).await;
+        assert_eq!(
+            status, 200,
+            "case \"the owner's own AFI, {attribute}\": expected HTTP 200, got {status} with \
+             body {body}"
+        );
+        assert_eq!(
+            attribute_member("the owner's own AFI", &body, "fpgaImageId"),
+            Some(own.clone()),
+            "case \"the owner's own AFI, {attribute}\": expected the AFI's own id, got {body}"
+        );
+    }
+
+    // Every AFI the account does NOT own resolves to nothing here, whichever attribute is
+    // asked for and however the AFI became visible.
+    for (fpga_image_id, alias) in &not_owned {
+        for (attribute, _) in ATTRIBUTE_MEMBERS {
+            let case = format!("the AFI {fpga_image_id} (owner alias {alias:?}), {attribute}");
+            let (status, body) = describe(&router, fpga_image_id, attribute).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code, "InvalidFpgaImageID.NotFound",
+                "case {case:?}: expected InvalidFpgaImageID.NotFound, got {code:?} in {body}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message,
+                format!("The fpga-image ID '{fpga_image_id}' does not exist"),
+                "case {case:?}: expected this operation's missing-id sentence naming the id \
+                 the request carried, got {message:?}"
+            );
+        }
+    }
+
+    // A refused read changes nothing: the AFIs it refused are still stored, still owned by
+    // whoever owned them, and still reported by the report of what the caller can see.
+    assert_eq!(
+        stored_afis_the_caller_does_not_own(&engine),
+        not_owned,
+        "a refused attribute read leaves every AFI the caller does not own as it was"
+    );
+    assert_eq!(
+        visible_fpga_image_ids(&router).await,
+        visible,
+        "a refused attribute read changes nothing a later report carries"
+    );
 }

@@ -45,8 +45,11 @@ const UNKNOWN_FPGA_IMAGE_ID: &str = "afi-00000000000000000";
 
 /// How an AFI another account owns came to be visible to this caller: what rule 2 has to hold
 /// over.
+///
+/// Shared with the attribute-describe suite ([`super::describe_fpga_image_attribute`]), whose
+/// owner-scoped read has to hold over the same three cases.
 #[derive(Debug, Clone, Copy)]
-enum Visibility {
+pub(super) enum Visibility {
     /// Loadable by every account — the `all` group in its load permissions.
     Public,
     /// Shared with this account alone — a load permission naming it.
@@ -81,7 +84,7 @@ async fn described_ids(
 
 /// Seed one AFI owned by `OTHER_ACCOUNT` with the visibility `visibility` describes, and
 /// answer its id.
-fn seed_foreign_fpga_image(
+pub(super) fn seed_foreign_fpga_image(
     engine: &engine::InMemoryEngine,
     name: &str,
     visibility: Visibility,

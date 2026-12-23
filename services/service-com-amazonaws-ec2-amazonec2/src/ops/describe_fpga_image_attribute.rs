@@ -6,11 +6,14 @@
 //!
 //! "Describes the specified attribute of the specified Amazon FPGA Image (AFI)": the result
 //! carries the AFI's own id and the ONE member of `FpgaImageAttribute` the request's
-//! `Attribute` names, and nothing else. The refusals keep the same order as every other
-//! FPGA-image operation of this crate: a malformed id (`InvalidFpgaImageID.Malformed`), then
-//! `DryRun` (`DryRunOperation`), then an id the account holds no AFI for
-//! (`InvalidFpgaImageID.NotFound`, worded with the sentence THIS operation is recorded
-//! answering — `crate::state::fpga_image_attribute_id_not_found`).
+//! `Attribute` names, and nothing else. The read is OWNER-SCOPED: an AFI's attribute is the
+//! owner's view of it, so the id is resolved among the AFIs the CALLING ACCOUNT owns
+//! (`crate::state::own_fpga_image`) rather than over every AFI the store holds, which includes
+//! the public catalog published under an owner alias. The refusals keep the same order as
+//! every other FPGA-image operation of this crate: a malformed id
+//! (`InvalidFpgaImageID.Malformed`), then `DryRun` (`DryRunOperation`), then an id the account
+//! holds no AFI of its own for (`InvalidFpgaImageID.NotFound`, worded with the sentence THIS
+//! operation is recorded answering — `crate::state::fpga_image_attribute_id_not_found`).
 //!
 //! ## Shape of an operation
 //!
@@ -139,7 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             dry_run_operation, fpga_image_attribute_id_not_found,
             fpga_image_id_is_well_formed, internal_error, invalid_fpga_image_id_malformed,
-            require_service_state, unknown_attribute_parameter_value,
+            own_fpga_image, require_service_state, unknown_attribute_parameter_value,
         };
 
         // An AFI carries no Region member of its own, so nothing here depends on the Region
@@ -172,7 +175,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // due instant on every report of it rather than written here, so two calls answer
         // the same attribute and a read cannot change what a later caller sees.
         let store = state.lock();
-        let Some(record) = store.fpga_images.get(&input.fpga_image_id) else {
+        // The AFI is resolved among THE AFIs THIS ACCOUNT OWNS
+        // ([`crate::state::own_fpga_image`]): an attribute of an AFI is the owner's view of it,
+        // so an id naming an AFI published or shared by another account resolves to nothing
+        // here, exactly as an id naming no AFI at all does.
+        let Some(record) = own_fpga_image(&store, &input.fpga_image_id) else {
             // An id inside the issued form that names no AFI of this account: worded with
             // the sentence THIS operation is recorded answering
             // ([`crate::state::fpga_image_attribute_id_not_found`]), which is EC2's

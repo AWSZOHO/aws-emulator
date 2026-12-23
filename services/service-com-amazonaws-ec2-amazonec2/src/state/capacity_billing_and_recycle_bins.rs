@@ -820,11 +820,49 @@ pub fn fpga_image_is_public(record: &FpgaImageRecord) -> bool {
 /// refusals of what it may not act on cannot disagree about one AFI.
 pub fn fpga_image_is_visible(record: &FpgaImageRecord, account: &str) -> bool {
     fpga_image_is_public(record)
-        || record.view.owner_id.as_deref() == Some(account)
+        || fpga_image_is_owned_by(record, account)
         || record
             .load_permissions
             .iter()
             .any(|permission| permission.user_id.as_deref() == Some(account))
+}
+
+/// Does `account` OWN this AFI — is it "the ID of the Amazon Web Services account that owns
+/// the AFI" (`FpgaImage$OwnerId`)?
+///
+/// The crate's ONE reading of that question, shared by the owner rule below and by the
+/// owner-scoped resolution an AFI's ATTRIBUTE read applies ([`own_fpga_image`]), so the two
+/// cannot disagree about who owns one AFI.
+pub fn fpga_image_is_owned_by(record: &FpgaImageRecord, account: &str) -> bool {
+    record.view.owner_id.as_deref() == Some(account)
+}
+
+/// The AFI `fpga_image_id` names AMONG THE AFIs THIS ACCOUNT OWNS, and nothing else.
+///
+/// Reporting an AFI's ATTRIBUTE is OWNER-SCOPED where reporting the AFIs an account can see is
+/// not: "Describes the Amazon FPGA Images (AFIs) available to you. These include public AFIs,
+/// private AFIs that you own, and AFIs owned by other Amazon Web Services accounts for which
+/// you have load permissions" (`DescribeFpgaImages`) lists three populations, but one AFI's
+/// attribute — its name, its description, its product codes, or "the load permissions"
+/// (`FpgaImageAttribute$LoadPermissions`), the accounts and groups that may load it — is the
+/// OWNER's view of that AFI. So an id naming an AFI this account does not own resolves to
+/// nothing here and is answered the asking operation's own NOT-FOUND refusal, exactly as an id
+/// naming no AFI at all is: the catalog this emulator publishes under an owner alias
+/// ([`published_fpga_image_specs`]) is owned by its publisher accounts rather than by the
+/// caller, so a caller that owns no AFI resolves none of it through an attribute read.
+///
+/// This is the resolution a REPORTING attribute read applies. The operations that CHANGE an
+/// AFI resolve it the other way round ([`require_own_fpga_image`]): an AFI they can SEE and do
+/// not own exists, so they are refused the permission they lack rather than told the resource
+/// is missing.
+pub fn own_fpga_image<'store>(
+    store: &'store ComAmazonawsEc2Amazonec2State,
+    fpga_image_id: &str,
+) -> Option<&'store FpgaImageRecord> {
+    store
+        .fpga_images
+        .get(fpga_image_id)
+        .filter(|record| fpga_image_is_owned_by(record, ::engine::emulator_account_id()))
 }
 
 /// The owner rule an operation that CHANGES an AFI follows, asked of an AFI it has already
@@ -852,7 +890,7 @@ pub fn require_own_fpga_image<E>(
     if !fpga_image_is_visible(record, account) {
         return Err(not_found(fpga_image_id));
     }
-    if record.view.owner_id.as_deref() != Some(account) {
+    if !fpga_image_is_owned_by(record, account) {
         return Err(not_authorized_for_image(fpga_image_id));
     }
     Ok(())
