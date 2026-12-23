@@ -18,6 +18,9 @@
 //!    (`SchemaDefinitionString`, length 1..170000) is the operation's own
 //!    `InvalidInputException` naming the PARAMETER and echoing nothing of the document, while
 //!    a definition AT the maximum is accepted and stored byte for byte.
+//! 4. A `Description` outside the length its modelled type declares (`DescriptionString`,
+//!    length 0..2048) is the same refusal, at every operation of this surface that carries
+//!    one, while a description AT the maximum is accepted and stored byte for byte.
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: which form
 //! the `SchemaId` addressed the set by, which listing operation is called, the page size asked
@@ -39,6 +42,10 @@ const MAX_MAX_RESULTS: i64 = 100;
 /// The published maximum of `SchemaDefinition`: `SchemaDefinitionString`, length 1..170000
 /// (`smithy_query operation=CreateSchema`).
 const MAX_DEFINITION_LENGTH: usize = 170_000;
+
+/// The published maximum of every `Description` of this surface: `DescriptionString`, length
+/// 0..2048 (`smithy_query operation=CreateRegistry,UpdateRegistry,CreateSchema,UpdateSchema`).
+const MAX_DESCRIPTION_LENGTH: usize = 2048;
 
 /// The schema set every suite here addresses.
 const SCHEMA: &str = "payments";
@@ -387,4 +394,97 @@ async fn a_definition_outside_the_published_length_is_the_registrys_own_refusal(
             );
         }
     }
+}
+
+/// A `Description` outside the length its modelled type declares (`DescriptionString`, length
+/// 0..2048) is the registry's own input refusal too, naming that PARAMETER and echoing nothing
+/// of the text — the same sentence this surface refuses every member it holds to a modelled
+/// length with, in the operation's own `InvalidInputException` and never in the cross-service
+/// `ValidationException`, which none of these operations models.
+///
+/// The rows differ along the operation carrying the member (a registry create and update, a
+/// schema create and update — every operation of this surface the model gives a `Description`)
+/// and along how far past the maximum the text reaches: the maximum itself, one character past
+/// it, and far past the framework walk's own value-echo ceiling.
+#[tokio::test]
+async fn a_description_outside_the_published_length_is_the_registrys_own_refusal() {
+    let router = emulator();
+    given_schema(&router).await;
+    ok(&router, "CreateRegistry", &json!({ "RegistryName": "described" })).await;
+
+    // (the operation, the request members it needs beside `Description`)
+    let carriers: [(&str, Value); 4] = [
+        ("CreateRegistry", json!({ "RegistryName": "with-a-description" })),
+        (
+            "UpdateRegistry",
+            json!({ "RegistryId": { "RegistryName": "described" } }),
+        ),
+        (
+            "CreateSchema",
+            json!({
+                "SchemaName": "described-schema",
+                "DataFormat": "AVRO",
+                "Compatibility": "NONE",
+                "SchemaDefinition": AVRO_BASE,
+            }),
+        ),
+        (
+            "UpdateSchema",
+            json!({
+                "SchemaId": { "RegistryName": DEFAULT_REGISTRY_NAME, "SchemaName": SCHEMA },
+            }),
+        ),
+    ];
+
+    let expected = messages::parameter_length_outside_range("description");
+    for (operation, base) in &carriers {
+        for length in [MAX_DESCRIPTION_LENGTH + 1, MAX_DESCRIPTION_LENGTH + 1_024] {
+            let case = format!("{operation} with a description of {length} characters");
+            let mut body = base.clone();
+            body["Description"] = json!("d".repeat(length));
+            let (status, refused) = call(&router, operation, &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} with a body of {} bytes",
+                refused.to_string().len()
+            );
+            assert!(
+                error_code(&refused).contains("InvalidInputException"),
+                "case {case:?}: expected InvalidInputException, got {}",
+                error_code(&refused)
+            );
+            assert_eq!(
+                error_message(&refused),
+                expected,
+                "case {case:?}: expected the registry's own sentence, got {}",
+                error_message(&refused)
+            );
+        }
+    }
+
+    // The maximum itself is accepted, and the registry reads its description back byte for
+    // byte: the refusals above are about the length and not about the member.
+    let at_maximum = "d".repeat(MAX_DESCRIPTION_LENGTH);
+    let created = ok(
+        &router,
+        "CreateRegistry",
+        &json!({ "RegistryName": "at-the-maximum", "Description": at_maximum }),
+    )
+    .await;
+    assert_eq!(
+        created["Description"].as_str(),
+        Some(at_maximum.as_str()),
+        "case \"the published maximum\": the create must report the description it stored"
+    );
+    let read = ok(
+        &router,
+        "GetRegistry",
+        &json!({ "RegistryId": { "RegistryName": "at-the-maximum" } }),
+    )
+    .await;
+    assert_eq!(
+        read["Description"].as_str(),
+        Some(at_maximum.as_str()),
+        "case \"the published maximum\": the description must read back byte for byte"
+    );
 }

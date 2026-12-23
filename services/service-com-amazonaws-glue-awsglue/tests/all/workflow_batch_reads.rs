@@ -24,7 +24,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, names_in, ok};
+use crate::wire::{call, emulator, error_code, error_message, names_in, ok};
 
 /// The largest batch the model accepts, and also the largest answer either output member
 /// can carry: "len 1..25" on `WorkflowNames` and on `Workflows`
@@ -518,9 +518,9 @@ async fn a_batch_read_changes_nothing() {
 // The modelled batch bound
 // ---------------------------------------------------------------------------
 
-/// `Names` is bounded `length 1..25`: a batch at the bound is served, and one on either
-/// side of it — empty, or one name too many — is refused at the request boundary with the
-/// constraint validator's `ValidationException` and 400.
+/// `Names` is bounded `length 1..25`: a batch at the bound is served, and one past the
+/// modelled maximum is refused at the request boundary with the constraint validator's
+/// `ValidationException` and 400.
 #[tokio::test]
 async fn a_batch_outside_the_modelled_bound_is_refused() {
     let router = emulator();
@@ -535,32 +535,56 @@ async fn a_batch_outside_the_modelled_bound_is_refused() {
     );
 
     let past_bound: Vec<String> = (0..=MAX_BATCH).map(|index| format!("bulk-{index:02}")).collect();
-    for (case, names) in [
-        ("an empty batch", Vec::new()),
-        ("one name past the modelled maximum", past_bound),
-    ] {
-        let (status, body) = batch_call(&router, &names, None).await;
-        assert_eq!(
-            status, 400,
-            "case {case}: expected 400 for {} names, got {status} with {body}",
-            names.len()
-        );
-        assert!(
-            error_code(&body).ends_with("ValidationException"),
-            "case {case}: expected the boundary's ValidationException, got {} in {body}",
-            error_code(&body)
-        );
-    }
-
-    // `Names` is required, so a request that carries none is refused the same way.
-    let (status, body) = call(&router, "BatchGetWorkflows", &json!({})).await;
+    let (status, body) = batch_call(&router, &past_bound, None).await;
     assert_eq!(
         status, 400,
-        "case no Names member: expected 400, got {status} with {body}"
+        "case one name past the modelled maximum: expected 400 for {} names, got {status} with \
+         {body}",
+        past_bound.len()
     );
     assert!(
         error_code(&body).ends_with("ValidationException"),
-        "case no Names member: expected the boundary's ValidationException, got {} in {body}",
+        "case one name past the modelled maximum: expected the boundary's ValidationException, \
+         got {} in {body}",
         error_code(&body)
     );
+}
+
+/// A batch that names NO workflow — the member left out, or supplied as the empty list — is
+/// the operation's own modelled `InvalidInputException` stating the requirement, never the
+/// cross-service `ValidationException`, which this operation does not model
+/// (`smithy_query operation=BatchGetWorkflows` declares InternalServiceException,
+/// InvalidInputException and OperationTimeoutException).
+///
+/// The rows differ along the two ways a request carries no value for the member: both are the
+/// same "you gave me none" to the service, so both earn the one sentence.
+#[tokio::test]
+async fn a_batch_that_names_no_workflow_is_the_operations_own_refusal() {
+    let router = emulator();
+    stored_workflows(&router).await;
+
+    for (case, request) in [
+        ("no Names member", json!({})),
+        ("an empty Names list", json!({ "Names": [] })),
+        (
+            "an empty Names list beside an IncludeGraph",
+            json!({ "Names": [], "IncludeGraph": true }),
+        ),
+    ] {
+        let (status, body) = call(&router, "BatchGetWorkflows", &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {} in {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            error_message(&body),
+            "WorkflowNames are required for batchGetWorkflows",
+            "case {case:?}: expected the batch read's own sentence, got {body}"
+        );
+    }
 }

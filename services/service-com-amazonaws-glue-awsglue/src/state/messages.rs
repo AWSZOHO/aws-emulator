@@ -193,6 +193,17 @@ pub fn schedule_not_a_cron_expression(expression: &str) -> String {
 /// No trailing full stop, as recorded.
 pub const CRAWLER_TARGETS_NOT_DEFINED: &str = "Targets are not defined";
 
+/// `BatchGetCrawlers` whose `CrawlerNames` asks for a number of crawlers this surface does not
+/// serve in one call ([`crate::ops::batch_get_crawlers::REQUESTED_CRAWLERS_MINIMUM`] to
+/// [`crate::ops::batch_get_crawlers::REQUESTED_CRAWLERS_MAXIMUM`]).
+///
+/// RECORDED template: the fixed sentence plus the two bounds, which are the SERVICE's own and
+/// not values read off the request — the count the request sent is withheld, so one wording
+/// answers every batch outside the bound. No trailing full stop, as recorded.
+pub fn requested_crawlers_outside_range(minimum: usize, maximum: usize) -> String {
+    format!("Number of requested crawlers must be between {minimum} and {maximum}")
+}
+
 /// `CreateCrawler` whose recrawl policy asks for an incremental crawl while its
 /// schema-change policy asks for what that crawl finds to be written into the catalog's
 /// tables ([`super::incremental_crawl_rewrites_tables`]).

@@ -99,6 +99,18 @@ pub enum BatchGetCrawlersErrorModeled {
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
 pub type BatchGetCrawlersError = crate::scaffolded::Scaffolded<BatchGetCrawlersErrorModeled>;
 
+/// The fewest crawlers one call of this batch read serves.
+///
+/// RECORDED bound, and the service's own rather than the member's: `CrawlerNameList` declares
+/// `@length 0..100` (`smithy_query(query="operation",operation="BatchGetCrawlers")`), and this
+/// surface serves a batch only between the two bounds here — which is also what the sentence it
+/// refuses every other count with states
+/// ([`crate::state::messages::requested_crawlers_outside_range`]).
+pub const REQUESTED_CRAWLERS_MINIMUM: usize = 1;
+
+/// The most crawlers one call of this batch read serves. See [`REQUESTED_CRAWLERS_MINIMUM`].
+pub const REQUESTED_CRAWLERS_MAXIMUM: usize = 25;
+
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
@@ -146,6 +158,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The COUNT of crawlers one call asks for is this surface's own bound, not the
+        // member's: `CrawlerNameList` is declared `length 0..100`, and the service serves a
+        // batch only of between [`REQUESTED_CRAWLERS_MINIMUM`] and
+        // [`REQUESTED_CRAWLERS_MAXIMUM`] names — so a request naming more crawlers than it
+        // serves, and one naming none at all, are both refused in this operation's own
+        // modelled `InvalidInputException` stating those bounds, rather than answered with a
+        // batch nothing read. It is asked FIRST, before the store is reached: no part of a
+        // refused batch is looked up.
+        //
+        // A batch past the MEMBER's own modelled maximum never reaches here at all: the
+        // boundary walk answers that constraint in the cross-service validator's envelope, as
+        // this API's other batch count maxima are recorded answering it.
+        let requested = input.crawler_names.len();
+        if !(REQUESTED_CRAWLERS_MINIMUM..=REQUESTED_CRAWLERS_MAXIMUM).contains(&requested) {
+            return Err(BatchGetCrawlersErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::requested_crawlers_outside_range(
+                        REQUESTED_CRAWLERS_MINIMUM,
+                        REQUESTED_CRAWLERS_MAXIMUM,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models no server fault, so an unreachable store is reported
             // as its own timeout error — the way the single-crawler read reports it
@@ -158,14 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `CrawlerNameList` is bounded `length 0..100`, and each of its elements
-        // `length 1..255` with a pattern, so a batch too large to serve and a name too
-        // long or too short to address a crawler are both refused at the request
-        // boundary: reaching here, the only question per name is whether the account
-        // holds a crawler of that name. The walk keeps the request's order and its
-        // repeats — one answer per REQUESTED name, not per distinct name — and runs in a
-        // critical section scoped to the lookups alone, bounded above by that modelled
-        // list length, with the guard dropped before the answer is built.
+        // Each element of `CrawlerNameList` is bounded `length 1..255` with a pattern, so a
+        // name too long or too short to address a crawler is refused at the request boundary,
+        // and the COUNT is held to this surface's own bound above: reaching here, the only
+        // question per name is whether the account holds a crawler of that name. The walk keeps
+        // the request's order and its repeats — one answer per REQUESTED name, not per distinct
+        // name — and runs in a critical section scoped to the lookups alone, bounded above by
+        // [`REQUESTED_CRAWLERS_MAXIMUM`], with the guard dropped before the answer is built.
         let (crawlers, crawlers_not_found) = {
             let now = ::std::time::SystemTime::now();
             let mut store = state.lock();

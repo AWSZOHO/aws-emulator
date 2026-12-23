@@ -1219,6 +1219,35 @@ pub(crate) fn member_required_for(member: &str, operation: &str) -> String {
     format!("{member} is required for {operation}")
 }
 
+/// The sentence the WORKFLOW batch read states its `Names` requirement with.
+///
+/// RECORDED constant, and the whole message: it names the LIST SHAPE that member targets
+/// (`WorkflowNames`, `smithy_query(query="operation",operation="BatchGetWorkflows")`) and the
+/// operation as this API spells one in prose, and nothing of the request — there is no value to
+/// name. It answers a request that named NO workflow either way the service reads one: the
+/// member left out, and the member supplied as the empty list.
+const WORKFLOW_NAMES_REQUIRED: &str = "WorkflowNames are required for batchGetWorkflows";
+
+/// The operations whose API states a member they were given no value for as
+/// `<parameter> is required` ([`parameter_required`]): the LINEAGE node read, whose
+/// `Identifier` is the whole of its input.
+///
+/// RECORDED, per surface, for the reason [`MEMBER_REQUIRED_OPERATIONS`] is keyed by its own
+/// family: which words a surface states a requirement in is that surface's, so it cannot be
+/// read off the model. The lineage EVENT write is not among them — no recording words a
+/// requirement of its own, so it keeps the boundary's constraint envelope.
+const PARAMETER_REQUIRED_OPERATIONS: [&str; 1] = ["GetLineageNode"];
+
+/// The sentence [`PARAMETER_REQUIRED_OPERATIONS`] state a requirement with: the member the
+/// request supplied no value for, then the requirement.
+///
+/// RECORDED template: fixed text after ONE variable part, the member, spelled as that surface's
+/// API spells a PARAMETER (lowerCamel) — which is how the framework's walk spells a violation
+/// path, so the member is read off the refusal rather than restated.
+fn parameter_required(parameter: &str) -> String {
+    format!("{parameter} is required")
+}
+
 /// A TOP-LEVEL violation path as the MODEL spells the member it names: the path's own
 /// spelling with its first letter upper-cased, which is the inverse of the lowerCamel casing
 /// the framework's walk applies to a member name
@@ -1294,6 +1323,22 @@ const SCHEMA_DEFINITION_PATH: &str = "schemaDefinition";
 /// (`RegistryId$RegistryName`, `SchemaId$SchemaName`, `SchemaId$RegistryName`), and the
 /// registry names the MEMBER either way.
 const SCHEMA_REGISTRY_NAME_PATHS: [&str; 2] = ["registryName", "schemaName"];
+
+/// Whether the registry holds the member `path` names to the `@length` the type it targets
+/// declares, and therefore words a value outside it itself
+/// ([`crate::state::messages::parameter_length_outside_range`]).
+///
+/// The set is the registry's own addressing and describing members: the names a registry and a
+/// schema set are NAMED by ([`SCHEMA_REGISTRY_NAME_PATHS`]) and the DESCRIPTION either of them
+/// carries, which targets `DescriptionString`
+/// (`smithy_query(query="shape",shape="DescriptionString")`, length 0..2048) wherever this
+/// surface declares one. What the sentence states is that the value was outside the length its
+/// member admits, so it reads alike for every member of the set, and the member it names is
+/// read off the refusal ([`named_member`]) rather than restated per operation.
+fn is_registry_length_member(path: &str) -> bool {
+    let member = named_member(path);
+    SCHEMA_REGISTRY_NAME_PATHS.contains(&member) || member == DESCRIPTION_PARAMETER
+}
 
 /// The operations whose registry and schema NAMES the registry holds to that length itself:
 /// the schema-registry operations that address a REGISTRY or a SCHEMA SET by one of
@@ -1382,12 +1427,13 @@ fn registry_bound_message(operation: &str, violation: &Violation) -> Option<Stri
         ) if SCHEMA_DEFINITION_OPERATIONS.contains(&operation) => Some(
             crate::state::messages::parameter_length_outside_range(SCHEMA_DEFINITION_PATH),
         ),
-        // A registry's or a schema set's NAME past the length the type they are named by
-        // declares, stated with the member the request carried it at. A member carrying NO
-        // value is the other layer's refusal (see the block below), so only the maximum is
-        // worded here.
+        // A member the registry holds to the length the type it targets declares — a registry's
+        // or a schema set's NAME, or the DESCRIPTION either of them carries
+        // ([`is_registry_length_member`]) — past that length, stated with the member the
+        // request carried it at. A member carrying NO value is the other layer's refusal (see
+        // the block below), so only the maximum is worded here.
         (path, ViolationKind::MaxLength(_))
-            if SCHEMA_REGISTRY_NAME_PATHS.contains(&named_member(path))
+            if is_registry_length_member(path)
                 && SCHEMA_REGISTRY_NAME_OPERATIONS.contains(&operation) =>
         {
             Some(crate::state::messages::parameter_length_outside_range(
@@ -1685,6 +1731,9 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::cancel_ml_task_run::CancelMLTaskRun<Eng>>(
         &mut refusals,
     );
+    // The LINEAGE node read, which states the requirement of the identifier it addresses a node
+    // by in its own words ([`PARAMETER_REQUIRED_OPERATIONS`]).
+    register_input_validation::<crate::ops::get_lineage_node::GetLineageNode<Eng>>(&mut refusals);
     // Judges no member of its own: wrapped so a clause about its BATCH member quotes the
     // collection the request carried ([`as_submitted`]), which the refusal seam cannot state
     // because it is handed the violations and not the request.
@@ -2452,9 +2501,26 @@ fn required_member_message(operation: &str, path: &str) -> Option<String> {
         ("StartDataQualityRulesetEvaluationRun", "rulesetNames") => {
             Some(AT_LEAST_ONE_RULESET_NAME.to_string())
         }
+        // The WORKFLOW batch read, which states the requirement of the batch itself: a request
+        // that named no workflow addresses nothing, so it is refused rather than answered with
+        // an empty batch.
+        ("BatchGetWorkflows", "names") => Some(WORKFLOW_NAMES_REQUIRED.to_string()),
+        // The CRAWLER batch read, which states that requirement as the COUNT of crawlers it
+        // serves ([`crate::ops::batch_get_crawlers::REQUESTED_CRAWLERS_MINIMUM`]): a batch that
+        // named none is outside that count, whether the member was left out or supplied as the
+        // empty list, so one sentence answers the check wherever the count is judged — here for
+        // the member the model requires, and in the operation itself for every count the
+        // boundary admits.
+        ("BatchGetCrawlers", "crawlerNames") => {
+            Some(crate::state::messages::requested_crawlers_outside_range(
+                crate::ops::batch_get_crawlers::REQUESTED_CRAWLERS_MINIMUM,
+                crate::ops::batch_get_crawlers::REQUESTED_CRAWLERS_MAXIMUM,
+            ))
+        }
         _ if MEMBER_REQUIRED_OPERATIONS.contains(&operation) => {
             Some(member_required_for(&as_modelled_member(path)?, operation))
         }
+        _ if PARAMETER_REQUIRED_OPERATIONS.contains(&operation) => Some(parameter_required(path)),
         // The CATALOG's own name sentences, which several operations share and which are
         // asked last: an operation stating its own requirement above states that one, and
         // the catalog's `databaseName` is not every surface's `DatabaseName`.

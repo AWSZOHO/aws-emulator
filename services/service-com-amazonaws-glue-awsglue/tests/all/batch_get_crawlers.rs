@@ -18,17 +18,27 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_glue_awsglue::ops::batch_get_crawlers::{
+    REQUESTED_CRAWLERS_MAXIMUM, REQUESTED_CRAWLERS_MINIMUM,
+};
 use service_com_amazonaws_glue_awsglue::ops::types::CreateCrawlerInput;
-use service_com_amazonaws_glue_awsglue::state::{ComAmazonawsGlueAwsglueState, CrawlerEntry};
+use service_com_amazonaws_glue_awsglue::state::{messages, ComAmazonawsGlueAwsglueState, CrawlerEntry};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, emulator_on, error_code, ok, ACCOUNT_ID};
+use crate::wire::{call, emulator, emulator_on, error_code, error_message, ok, ACCOUNT_ID};
 
 /// The largest `CrawlerNames` list the model accepts.
 ///
 /// Source: `smithy_query(query="shape",shape="CrawlerNameList")`, whose `length` is
 /// `0..100`; the same bound is on the response's `CrawlersNotFound`.
 const MAX_CRAWLER_NAMES: usize = 100;
+
+/// The bounds on the NUMBER of crawlers one batch read serves, which are the SERVICE's own
+/// rather than the member's: this surface refuses any other count in its own
+/// `InvalidInputException`, naming these two bounds
+/// ([`service_com_amazonaws_glue_awsglue::ops::batch_get_crawlers::REQUESTED_CRAWLERS_MINIMUM`]).
+const MIN_REQUESTED: usize = REQUESTED_CRAWLERS_MINIMUM;
+const MAX_REQUESTED: usize = REQUESTED_CRAWLERS_MAXIMUM;
 
 /// The role every crawler here is created with.
 const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/AWSGlueServiceRole-batch";
@@ -137,14 +147,6 @@ async fn every_requested_name_is_reported_exactly_once() {
             vec!["absent", "absent"],
             vec![],
             vec!["absent", "absent"],
-        ),
-        (
-            // A batch with nothing in it: both lists are present and empty. `0` is the
-            // modelled minimum length of `CrawlerNameList`.
-            "an empty batch",
-            vec![],
-            vec![],
-            vec![],
         ),
     ];
 
@@ -379,20 +381,20 @@ async fn names_outside_the_modeled_bounds_are_refused() {
     );
 }
 
-/// A batch AT the modelled ceiling is served in full, whatever its names are: the bound
-/// is a bound, not a smaller page.
+/// A batch AT the count this surface serves is served in full, whatever its names are: the
+/// bound is a bound, not a smaller page.
 ///
-/// The rows differ along the batch's size (one, a middling batch, the ceiling exactly)
+/// The rows differ along the batch's size (one, a middling batch, the served ceiling exactly)
 /// and along what the names are: distinct stored crawlers, one stored name repeated, and
 /// unknown names.
 #[tokio::test]
-async fn a_batch_at_the_modeled_ceiling_is_served_in_full() {
+async fn a_batch_at_the_served_ceiling_is_served_in_full() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(engine.clone());
 
     // Enough distinct crawlers to fill a batch at the ceiling. Seeded directly: filling
     // the store over the wire would exercise the create path, which has its own suite.
-    let stored: Vec<String> = (0..MAX_CRAWLER_NAMES)
+    let stored: Vec<String> = (0..MAX_REQUESTED)
         .map(|index| format!("batched-{index:03}"))
         .collect();
     {
@@ -409,7 +411,7 @@ async fn a_batch_at_the_modeled_ceiling_is_served_in_full() {
         }
     }
 
-    for size in [1usize, 25, MAX_CRAWLER_NAMES] {
+    for size in [MIN_REQUESTED, 10, MAX_REQUESTED] {
         let distinct: Vec<&str> = stored.iter().take(size).map(String::as_str).collect();
         let (found, missing) = batch_get(&router, &distinct).await;
         assert_eq!(
@@ -502,4 +504,82 @@ async fn the_batch_follows_the_store() {
         missing.is_empty(),
         "case \"re-created\": a re-created crawler is not missing, got {missing:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The count of crawlers one call serves
+// ---------------------------------------------------------------------------
+
+/// A batch asking for a number of crawlers outside the count this surface serves is refused in
+/// the operation's own modelled `InvalidInputException` stating those bounds — never answered
+/// with a batch nothing read, and never reported as misses.
+///
+/// The rows differ along the count asked for: none at all (the member absent, and the member
+/// supplied as the empty list), one past the served ceiling, and far past it up to the member's
+/// own modelled maximum. Some rows name the stored crawler, so what is refused is the COUNT and
+/// not what the names resolve to.
+#[tokio::test]
+async fn a_batch_outside_the_served_count_is_refused() {
+    let router = emulator();
+    ok(&router, "CreateCrawler", &crawler_body("alpha")).await;
+
+    let expected =
+        messages::requested_crawlers_outside_range(REQUESTED_CRAWLERS_MINIMUM, REQUESTED_CRAWLERS_MAXIMUM);
+    let one_too_many: Vec<String> = (0..=MAX_REQUESTED)
+        .map(|index| format!("absent-{index}"))
+        .collect();
+    let mut one_too_many_with_a_stored_name = one_too_many.clone();
+    one_too_many_with_a_stored_name[0] = "alpha".to_string();
+    let at_the_members_maximum: Vec<String> = (0..MAX_CRAWLER_NAMES)
+        .map(|index| format!("absent-{index}"))
+        .collect();
+
+    for (case, request) in [
+        ("no CrawlerNames member", json!({})),
+        ("an empty batch", json!({ "CrawlerNames": [] })),
+        (
+            "one name past the served ceiling",
+            json!({ "CrawlerNames": one_too_many }),
+        ),
+        (
+            "one name past the served ceiling, a stored crawler among them",
+            json!({ "CrawlerNames": one_too_many_with_a_stored_name }),
+        ),
+        (
+            "a batch at the member's own modelled maximum",
+            json!({ "CrawlerNames": at_the_members_maximum }),
+        ),
+    ] {
+        let (status, answer) = call(&router, "BatchGetCrawlers", &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {answer}"
+        );
+        assert!(
+            error_code(&answer).ends_with("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {} in {answer}",
+            error_code(&answer)
+        );
+        assert_eq!(
+            error_message(&answer),
+            expected,
+            "case {case:?}: expected the batch read's own sentence, got {answer}"
+        );
+    }
+
+    // Each end of the served count is served: the bounds the sentence names are bounds the
+    // service keeps.
+    for size in [MIN_REQUESTED, MAX_REQUESTED] {
+        let names: Vec<String> = (0..size).map(|index| format!("absent-{index}")).collect();
+        let requested: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (found, missing) = batch_get(&router, &requested).await;
+        assert!(
+            found.is_empty(),
+            "case a batch of {size}: no name is stored, got {found:?}"
+        );
+        assert_eq!(
+            missing, names,
+            "case a batch of {size}: every name must be reported missing, got {missing:?}"
+        );
+    }
 }
