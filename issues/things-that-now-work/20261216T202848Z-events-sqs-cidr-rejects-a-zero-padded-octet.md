@@ -53,3 +53,53 @@ Cause 1: TestEventPattern a {'cidr': '10.8.0.0/16'} pattern against detail.clien
 Cause 2: TestEventPattern {'equals-ignore-case': 'straße'} against 'STRASSE'/'StraSSe' and {'equals-ignore-case': 'été'} against 'ÉTÉ'.
 Cause 3: create a custom bus, several rules each targeting its own queue, put events and read every queue.
 Cause 4: attach an aws:SourceIp Deny for the caller's address to the queue policy, SendMessage directly (expect a refusal) and put an event through the rule (expect delivery).
+
+## Resolution
+
+Causes 1, 2 and 4 are FIXED; cause 3 is DECLINED as a per-run wall-clock artifact (below).
+
+Cause 1 — the `cidr` operator read its addresses with the standard library's address reader,
+which refuses a zero-padded octet, so a host written `10.008.3.4` was read as no address at all
+and was inside no block. The reading is now the language's own
+(`services/common/src/event_pattern.rs`'s `read_address`): an IPv4 address is four DECIMAL
+octets, so a leading zero is padding of the octet it stands in, while text carrying anything
+beside those four octets — a port, a prefix length, surrounding space, an octet past 255, a
+count of octets other than four, another base, or a single number for the whole address — is no
+address and is inside no block, and an address of one family is never inside a block of the
+other. The same reading is used for the operand's own block, so a block written with padded
+octets is the block its canonical spelling names. Pinned by
+`services/service-com-amazonaws-eventbridge-awsevents/tests/all/cidr_address_spellings.rs`.
+
+Cause 2 — `equals-ignore-case` compared with `eq_ignore_ascii_case`, which folds ASCII letters
+and nothing else. The comparison now holds where every character of the operand stands in the
+value as one of THAT CHARACTER's own case forms, its own lower-case or upper-case form taken in
+full: `ß` is matched by itself and by `SS` and by neither `ss` nor `sS` nor `ẞ`, `é` by itself
+and by `É` and not by `e` or by the decomposed spelling. The same comparison, anchored at one
+end, is what a `prefix`/`suffix` operand handed through `equals-ignore-case` asks for, and what
+`anything-but` negates around one. Pinned by `tests/all/case_folded_operator_forms.rs`.
+
+Cause 4 — a delivery EventBridge makes to a rule's target is a call this service makes on behalf
+of a rule, so AWS fills none of the global keys naming where a request came FROM
+(`aws:SourceIp`, `aws:VpcSourceIp`, `aws:SourceVpc`, `aws:SourceVpce`). The target-invocation
+request did not DECLARE those keys, so a clause over one of them could not be decided and was
+read fail-closed: an address-scoped `Deny` applied to every delivery and the queue received
+nothing. The invocation now declares them as keys it carries no value for, which is what IAM's
+absence rule decides a clause on — a positive address comparison does not hold, its negated and
+`…IfExists` spellings do, and `Null` answers the absence — so one document refuses the caller's
+own `SendMessage` and admits the rule's delivery. Pinned by
+`tests/all/network_path_conditions_on_a_queue_target.rs`.
+
+Cause 3 — DECLINED. No answer of the emulator's diverges in this scenario: the fan-out it calls
+unobservable is served, and served promptly. In this checkout the three suites that pin it —
+`tests/all/bulk_fan_out.rs` (the thousand-event workload across the four matcher families),
+`tests/all/concurrent_fan_out_is_at_least_once.rs` (publishers overlapping on one bus) and
+`tests/all/fan_out_warm_up_barrier.rs` (the barrier this report hypothesises never confirms) —
+pass together in 8.2 s, each queue holding every event its own pattern selects, nothing missing
+and nothing foreign, with the complementary pair partitioning the match-everything slice. What
+remains is the replayed check's own wall clock against the harness's 60 s cap, of which the
+recorded client's EMPTY long polls are the larger part and which nothing in the emulator may
+shorten: Amazon SQS "sends an empty response only if the polling wait time expires". That is a
+per-run measurement of the host the replay ran on rather than a value this emulator computes,
+which is why it is declined here rather than answered with a changed response. The same check
+has been reported five times before against this measurement
+(20261111T221227Z, 20261116T101400Z, 20261125T162859Z, 20261204T181635Z, 20261212T025642Z).

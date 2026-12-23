@@ -1978,7 +1978,9 @@ fn match_operator(operator: &str, argument: &Value, leaf: &Value) -> bool {
         "prefix" => with_string_argument(argument, leaf, Affix::Prefix),
         "suffix" => with_string_argument(argument, leaf, Affix::Suffix),
         "equals-ignore-case" => match (leaf.as_str(), argument.as_str()) {
-            (Some(text), Some(wanted)) => text.eq_ignore_ascii_case(wanted),
+            (Some(text), Some(wanted)) => {
+                ::service_common::event_pattern::equals_in_case_forms(text, wanted)
+            }
             _ => false,
         },
         "wildcard" => match (leaf.as_str(), argument.as_str()) {
@@ -1986,7 +1988,7 @@ fn match_operator(operator: &str, argument: &Value, leaf: &Value) -> bool {
             _ => false,
         },
         "cidr" => match (
-            leaf.as_str().and_then(|text| text.parse::<IpAddr>().ok()),
+            leaf.as_str().and_then(::service_common::event_pattern::read_address),
             argument.as_str().and_then(|block| parse_cidr(block).ok()),
         ) {
             (Some(address), Some((network, bits))) => in_cidr(address, network, bits),
@@ -2035,30 +2037,16 @@ fn with_string_argument(argument: &Value, leaf: &Value, affix: Affix) -> bool {
 /// Deliberately not `text.to_lowercase()`: folding the whole leaf would
 /// allocate a copy of it — up to a whole event's `Detail` — for every term
 /// of every rule, while only the argument's own length is ever compared.
+///
+/// What ignoring case means is the whole-value compare's own rule, asked of one
+/// end of the leaf: every character of the argument stands in the leaf as one of
+/// that character's own case forms
+/// ([`::service_common::event_pattern::equals_in_case_forms`]).
 fn matches_folded_affix(text: &str, wanted: &str, affix: Affix) -> bool {
     match affix {
-        Affix::Prefix => {
-            let mut found = text.chars();
-            wanted
-                .chars()
-                .all(|expected| found.next().is_some_and(|actual| folds_to(actual, expected)))
-        }
-        Affix::Suffix => {
-            let mut found = text.chars().rev();
-            wanted
-                .chars()
-                .rev()
-                .all(|expected| found.next().is_some_and(|actual| folds_to(actual, expected)))
-        }
+        Affix::Prefix => ::service_common::event_pattern::starts_with_case_forms(text, wanted),
+        Affix::Suffix => ::service_common::event_pattern::ends_with_case_forms(text, wanted),
     }
-}
-
-/// Whether two characters are equal ignoring case.
-fn folds_to(left: char, right: char) -> bool {
-    left == right
-        || left
-            .to_lowercase()
-            .eq(right.to_lowercase())
 }
 
 /// What `anything-but` negates: a value, any member of a list of values, or
@@ -2215,13 +2203,17 @@ const ONE_MASK_SEPARATOR: &str = "Malformed CIDR, one '/' required";
 /// the prefix are masked off and the operand stands for that containing
 /// block, so a block written from any address inside it compares exactly as
 /// the same block written canonically does.
+///
+/// The address itself is read the way this language reads every address
+/// ([`::service_common::event_pattern::read_address`]), so a block and the
+/// values compared against it admit the same spellings of one host.
 fn parse_cidr(block: &str) -> Result<(IpAddr, u8), CidrRefusal> {
     let mut written = block.split('/');
     let (Some(address), Some(length), None) = (written.next(), written.next(), written.next())
     else {
         return Err(CidrRefusal::Notation(ONE_MASK_SEPARATOR));
     };
-    let Ok(address) = address.parse::<IpAddr>() else {
+    let Some(address) = ::service_common::event_pattern::read_address(address) else {
         return Err(CidrRefusal::NotABlock);
     };
     let Ok(bits) = length.parse::<u8>() else {

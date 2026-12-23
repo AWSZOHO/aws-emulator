@@ -2824,13 +2824,37 @@ pub const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
 /// The condition key naming the ACCOUNT that resource belongs to.
 pub const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
 
+/// The condition keys naming the NETWORK PATH a request was made over — AWS's
+/// global keys for the address a caller reached the service from and the VPC
+/// route it came in on.
+///
+/// A target invocation is a call this SERVICE makes on behalf of a rule, not a
+/// call a client made over a network path of its own, so AWS fills none of them
+/// for it: an invocation carries no value for any of these keys. They are
+/// DECLARED on the request all the same ([`TARGET_INVOCATION_CONDITION_KEYS`]),
+/// because that absence is KNOWN rather than unmodelled — which is what decides a
+/// clause written over one of them. A statement conditioned on the caller's
+/// address therefore does not apply to a delivery: an `IpAddress` clause over a
+/// key the request carries no value for does not hold, so a `Deny` scoped to a
+/// client's own address refuses that client's own calls and leaves this
+/// service's deliveries alone, while its negated spelling holds for them as
+/// IAM's absence rule states.
+const NETWORK_PATH_CONDITION_KEYS: [&str; 4] = [
+    "aws:SourceIp",
+    "aws:VpcSourceIp",
+    "aws:SourceVpc",
+    "aws:SourceVpce",
+];
+
 /// Every condition key ONE target invocation carries a value for.
 ///
 /// They are DECLARED on the request
 /// ([`::service_common::iam_authorization::Request::with_published_keys`]),
 /// because this invocation knows each of them exactly: a statement asking
 /// whether one is PRESENT — rather than what it equals — is therefore decided
-/// rather than left undecided.
+/// rather than left undecided. The network-path keys are declared beside them
+/// for the same reason, as keys the invocation knows it carries NO value for
+/// ([`NETWORK_PATH_CONDITION_KEYS`]).
 const TARGET_INVOCATION_CONDITION_KEYS: [&str; 2] =
     [SOURCE_ARN_CONDITION_KEY, SOURCE_ACCOUNT_CONDITION_KEY];
 
@@ -2943,9 +2967,14 @@ fn target_invocation_request<T>(
     let (action, resource) = (attempt.action, attempt.resource);
     let principals = [SERVICE_PRINCIPAL.to_string()];
     let context = target_invocation_condition_context(rule_arn);
+    // The keys this invocation carries a value for, and the network-path keys it
+    // knows it carries none for: both are DECLARED, so a clause over either is
+    // decided rather than left undecided.
+    let mut published: Vec<&str> = TARGET_INVOCATION_CONDITION_KEYS.to_vec();
+    published.extend(NETWORK_PATH_CONDITION_KEYS);
     let request = ::service_common::iam_authorization::Request::new(action, resource, &principals)
         .with_context(&context)
-        .with_published_keys(&TARGET_INVOCATION_CONDITION_KEYS);
+        .with_published_keys(&published);
     ask(&request)
 }
 

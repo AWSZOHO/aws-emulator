@@ -798,7 +798,7 @@ fn filter_matches(filter: &Map<String, Value>, observed: &Value, budget: &mut Ma
                 if !budget.spend(wanted.len()) {
                     return false;
                 }
-                observed.eq_ignore_ascii_case(wanted)
+                equals_in_case_forms(observed, wanted)
             }
             _ => false,
         },
@@ -869,10 +869,19 @@ fn affix_matches(
     if !budget.spend(wanted.len()) {
         return false;
     }
+    // A case-insensitive affix is compared character by character against the
+    // argument's own case forms ([`equals_in_case_forms`]), which is what lets a
+    // letter whose upper-case form is longer than itself be matched by that
+    // form; a case-SENSITIVE one is the bytes themselves, and a slice that would
+    // not fit is simply absent.
+    if ignore_case {
+        return match affix {
+            Affix::Prefix => starts_with_case_forms(observed, wanted),
+            Affix::Suffix => ends_with_case_forms(observed, wanted),
+        };
+    }
     let wanted = wanted.as_bytes();
     let observed = observed.as_bytes();
-    // Compared as bytes, so a case-insensitive affix needs no lowercased copy
-    // of the observed value. A slice that would not fit is simply absent.
     let candidate = match affix {
         Affix::Prefix => observed.get(..wanted.len()),
         Affix::Suffix => observed
@@ -880,14 +889,7 @@ fn affix_matches(
             .checked_sub(wanted.len())
             .and_then(|at| observed.get(at..)),
     };
-    let Some(candidate) = candidate else {
-        return false;
-    };
-    if ignore_case {
-        candidate.eq_ignore_ascii_case(wanted)
-    } else {
-        candidate == wanted
-    }
+    candidate == Some(wanted)
 }
 
 /// Whether `observed` matches the wildcard pattern `pattern`.
@@ -988,19 +990,207 @@ fn excluded(argument: &Value, observed: &Value, budget: &mut MatchBudget) -> boo
     }
 }
 
+/// The ADDRESS text a `cidr` term compares, read the way this language reads
+/// one — the one reading of it, so the block an operand names and the value an
+/// event carries are read alike.
+///
+/// An IPv4 address is written as four DECIMAL octets, so a leading zero is
+/// padding of the octet it stands in rather than a different value and
+/// `10.008.3.4` names the host `10.8.3.4` names. Text carrying anything beside
+/// those four octets names no address at all — a port after it, a prefix length,
+/// surrounding space, a single number standing for the whole address — and so is
+/// inside no block. An IPv6 address is read as its own notation writes it, and an
+/// address of one family is never inside a block of the other
+/// ([`cidr_matches`]), which is what withholds an IPv4 host written in the
+/// IPv4-mapped IPv6 form from an IPv4 block.
+///
+/// `pub` because the EventBridge crate matches the same language against the same
+/// operands: one reading, so the two cannot disagree about which hosts a block
+/// holds.
+#[must_use]
+pub fn read_address(text: &str) -> Option<IpAddr> {
+    if let Some(address) = read_dotted_quad(text) {
+        return Some(IpAddr::V4(address));
+    }
+    // Not four octets: the remaining notation is IPv6's own, which the standard
+    // reader reads. It reads a dotted quad too, under the stricter rule that
+    // refuses a padded octet, so the quad above is tried first.
+    text.parse::<IpAddr>().ok().filter(IpAddr::is_ipv6)
+}
+
+/// The four octets of an IPv4 address, or `None` when `text` is not written as
+/// four of them.
+fn read_dotted_quad(text: &str) -> Option<::std::net::Ipv4Addr> {
+    let mut octets = [0u8; 4];
+    let mut written = text.split('.');
+    for octet in &mut octets {
+        *octet = read_octet(written.next()?)?;
+    }
+    written
+        .next()
+        .is_none()
+        .then(|| ::std::net::Ipv4Addr::from(octets))
+}
+
+/// One octet: the decimal number its digits spell, with leading zeros read as the
+/// padding they are.
+///
+/// Nothing else is an octet — no sign, no space, no empty field, no digits in
+/// another base, and no figure past the 255 one octet holds.
+fn read_octet(written: &str) -> Option<u8> {
+    if written.is_empty() || !written.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    match written.trim_start_matches('0') {
+        // Every digit was a zero, which is the octet zero however many of them
+        // were written.
+        "" => Some(0),
+        digits => digits.parse::<u8>().ok(),
+    }
+}
+
+/// How many characters ONE case form of one character is written as, at most: a
+/// full Unicode case mapping expands one character to no more than three (the
+/// `ffi` ligature's upper-case form is the three letters `FFI`).
+const LONGEST_CASE_FORM: usize = 3;
+
+/// One case form of one character, as the characters that form is written as.
+struct CaseForm {
+    written: [char; LONGEST_CASE_FORM],
+    length: usize,
+}
+
+impl CaseForm {
+    /// The form a case mapping writes, or `None` for a mapping longer than any
+    /// case mapping is — which no character has, and which is read as a form
+    /// nothing is written in rather than as a form truncated to fit.
+    fn of(mapping: impl Iterator<Item = char>) -> Option<Self> {
+        let mut written = ['\0'; LONGEST_CASE_FORM];
+        let mut length = 0;
+        for character in mapping {
+            *written.get_mut(length)? = character;
+            length += 1;
+        }
+        Some(Self { written, length })
+    }
+
+    /// The characters this form is written as.
+    fn characters(&self) -> &[char] {
+        self.written.get(..self.length).unwrap_or_default()
+    }
+}
+
+/// Which end of a value a case-folded comparison walks from.
+#[derive(Clone, Copy)]
+enum CaseWalk {
+    /// From the start, which is what a whole-value and a `prefix` compare need.
+    Front,
+    /// From the end, which is what a `suffix` compare needs.
+    Back,
+}
+
+/// Whether `text` writes `wanted` in its own letters' case forms: EVERY character
+/// of `wanted` stands in `text` as either its own lower-case or its own
+/// upper-case form, each taken in FULL.
+///
+/// That is what ignoring case means here, and it is a statement about each
+/// letter rather than about the text: a letter whose upper-case form is two
+/// letters (`ß` upper-cases to `SS`) is matched by that whole form and by its own
+/// lower-case form, and by no other spelling — neither the lower-case letters its
+/// upper-case form is made of nor another letter that happens to fold to the
+/// same text. A letter outside ASCII is compared by its own forms exactly as an
+/// ASCII one is, so an accented letter matches its accented upper-case form and
+/// not the unaccented letter.
+///
+/// `pub` for the reason [`read_address`] is: one reading of the comparison for
+/// every implementation of this language.
+#[must_use]
+pub fn equals_in_case_forms(text: &str, wanted: &str) -> bool {
+    walk_case_forms(text, wanted, CaseWalk::Front).is_some_and(str::is_empty)
+}
+
+/// Whether `text` STARTS with `wanted` written in its own letters' case forms —
+/// the comparison [`equals_in_case_forms`] makes, anchored at the start and
+/// reading no more of `text` than `wanted`'s own forms cover.
+#[must_use]
+pub fn starts_with_case_forms(text: &str, wanted: &str) -> bool {
+    walk_case_forms(text, wanted, CaseWalk::Front).is_some()
+}
+
+/// Whether `text` ENDS with `wanted` written in its own letters' case forms.
+#[must_use]
+pub fn ends_with_case_forms(text: &str, wanted: &str) -> bool {
+    walk_case_forms(text, wanted, CaseWalk::Back).is_some()
+}
+
+/// What is left of `text` once the case forms of `wanted`'s characters have been
+/// taken off the end `walk` names, or `None` where one character of `wanted`
+/// stands there in neither of its forms.
+///
+/// Only `wanted`'s own characters are walked, so a comparison costs the ARGUMENT
+/// rather than the value — a whole event's detail is never copied to compare an
+/// affix of it. Each character is taken in its lower-case form where that is
+/// written there and in its upper-case form otherwise: the two forms of a
+/// character begin with different characters wherever they differ at all, so
+/// whichever one stands there is the only one that could.
+fn walk_case_forms<'a>(text: &'a str, wanted: &str, walk: CaseWalk) -> Option<&'a str> {
+    let mut rest = text;
+    match walk {
+        CaseWalk::Front => {
+            for character in wanted.chars() {
+                rest = strip_case_form(rest, character, walk)?;
+            }
+        }
+        CaseWalk::Back => {
+            for character in wanted.chars().rev() {
+                rest = strip_case_form(rest, character, walk)?;
+            }
+        }
+    }
+    Some(rest)
+}
+
+/// `text` with one case form of `character` taken off the end `walk` names.
+fn strip_case_form(text: &str, character: char, walk: CaseWalk) -> Option<&str> {
+    let lowered = CaseForm::of(character.to_lowercase());
+    let raised = CaseForm::of(character.to_uppercase());
+    [lowered, raised]
+        .into_iter()
+        .flatten()
+        .find_map(|form| strip_characters(text, form.characters(), walk))
+}
+
+/// `text` with `characters` taken off the end `walk` names, or `None` when they
+/// are not written there.
+fn strip_characters<'a>(text: &'a str, characters: &[char], walk: CaseWalk) -> Option<&'a str> {
+    let mut rest = text;
+    match walk {
+        CaseWalk::Front => {
+            for expected in characters {
+                rest = rest.strip_prefix(*expected)?;
+            }
+        }
+        CaseWalk::Back => {
+            for expected in characters.iter().rev() {
+                rest = rest.strip_suffix(*expected)?;
+            }
+        }
+    }
+    Some(rest)
+}
+
 /// The network and prefix length of a CIDR block, or `None` when `spec` is not
 /// one.
 fn parse_cidr(spec: &str) -> Option<(IpAddr, u32)> {
     let (network, length) = spec.split_once('/')?;
-    let network: IpAddr = network.parse().ok()?;
+    let network = read_address(network)?;
     let length: u32 = length.parse().ok()?;
     let width = if network.is_ipv4() { 32 } else { 128 };
     (length <= width).then_some((network, length))
 }
 
 fn cidr_matches(spec: &str, observed: &str) -> bool {
-    let (Some((network, length)), Ok(address)) = (parse_cidr(spec), observed.parse::<IpAddr>())
-    else {
+    let (Some((network, length)), Some(address)) = (parse_cidr(spec), read_address(observed)) else {
         return false;
     };
     match (network, address) {
