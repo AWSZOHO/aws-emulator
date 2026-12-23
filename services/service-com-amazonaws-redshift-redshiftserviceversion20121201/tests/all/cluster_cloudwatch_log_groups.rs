@@ -95,7 +95,10 @@ async fn enable_logging(
 
 /// The log group names Amazon CloudWatch Logs holds under `cluster`'s own
 /// prefix, sorted, as a client reading them back sees them.
-async fn held_log_groups(emulator: &Emulator, case: &str, cluster: &str) -> Vec<String> {
+///
+/// `pub(crate)` so a sibling suite under `tests/all/` reads a cluster's groups
+/// back the same way instead of writing a second copy of this read.
+pub(crate) async fn held_log_groups(emulator: &Emulator, case: &str, cluster: &str) -> Vec<String> {
     held_under_prefix(emulator, case, &state::cloudwatch_log_group_prefix(cluster)).await
 }
 
