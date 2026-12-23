@@ -163,6 +163,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // An edit that rebinds the trigger may not name a standard object type the SERVICE
+        // defines: those are not types a caller's trigger watches, so naming one is a fault
+        // of the request rather than a type the domain could define later. Asked before the
+        // store is reached, so the request is refused for what it carries.
+        if let Some(object_type_name) = &input.object_type_name {
+            if crate::state::is_standard_object_type(object_type_name) {
+                return Err(bad_request(crate::state::unsupported_object_type(
+                    object_type_name,
+                )));
+            }
+        }
+
         // A domain is a regional resource, so it is reached only through the Region it was
         // created in.
         let region = crate::state::request_region(ctx);
@@ -193,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .event_triggers
             .get_mut(&input.event_trigger_name)
             .ok_or_else(|| {
-                not_found(crate::state::event_trigger_not_found(
+                not_found(crate::state::updated_event_trigger_not_found(
                     &input.event_trigger_name,
                 ))
             })?;
@@ -244,6 +256,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// request names is not stored.
 fn not_found(message: String) -> UpdateEventTriggerError {
     UpdateEventTriggerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The request is invalid — HTTP 400, the error code a client branches on to learn that the
+/// trigger cannot be edited as asked, whatever the domain holds.
+fn bad_request(message: String) -> UpdateEventTriggerError {
+    UpdateEventTriggerErrorModeled::BadRequestException(BadRequestException {
         message: Some(message),
     })
     .into()

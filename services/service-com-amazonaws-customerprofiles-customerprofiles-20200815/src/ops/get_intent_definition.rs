@@ -166,6 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.intent_domain)
             .ok_or_else(|| {
                 not_found(crate::state::intent_definition_not_found(
+                    &input.domain_name,
                     &input.intent_domain,
                 ))
             })?;

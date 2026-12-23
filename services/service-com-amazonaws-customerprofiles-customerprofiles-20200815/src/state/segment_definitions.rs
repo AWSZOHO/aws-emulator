@@ -147,13 +147,27 @@ pub fn segment_definition_arn(
 /// hold, as the service words that refusal: the resource kind as the service spells it in
 /// prose and "is not found", whose only variable part is the name the request's
 /// `{SegmentDefinitionName}` label carried. The domain is the one the request addressed,
-/// so it is not restated. Shared by the operations that address one definition directly —
-/// the read of one and its delete; the snapshot surface
-/// ([`super::snapshot_segment_definition_not_found`]) and the membership read
+/// so it is not restated. This is the sentence the READ of one definition words that
+/// absence with; its DELETE ([`deleted_segment_definition_not_found`]), the snapshot
+/// surface ([`super::snapshot_segment_definition_not_found`]) and the membership read
 /// ([`super::membership_segment_definition_not_found`]) each word the same absence their
 /// own way.
 pub fn segment_definition_not_found(segment_definition_name: &str) -> String {
     format!("Segment definition {segment_definition_name} is not found")
+}
+
+/// The `ResourceNotFoundException` message for a segment definition a domain does not hold,
+/// as its DELETE words that refusal: the resource kind, the name "with name", and "could
+/// not be found", whose only variable part is the name the request's
+/// `{SegmentDefinitionName}` label carried. The domain is the one the request addressed, so
+/// it is not restated.
+///
+/// Each operation of this surface words the absence of one definition in its OWN sentence —
+/// the read's is [`segment_definition_not_found`] and the snapshot surface's is
+/// [`super::snapshot_segment_definition_not_found`] — so the delete keeps this sentence of
+/// its own rather than borrowing one of theirs.
+pub fn deleted_segment_definition_not_found(segment_definition_name: &str) -> String {
+    format!("Segment definition with name {segment_definition_name} could not be found")
 }
 
 /// The `BadRequestException` message for a create that carries NEITHER kind of criteria:

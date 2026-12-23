@@ -774,13 +774,25 @@ async fn an_absent_domain_or_event_trigger_is_not_found() {
         ("a trigger that was never created", "Absent"),
         ("a trigger whose name differs in case", "stored"),
     ] {
-        for (operation, (status, refused)) in [
-            ("GetEventTrigger", get(&emulator, "here", name).await),
+        // Each operation of this surface words the absent trigger in its OWN fixed text:
+        // the read and the delete spell the resource "Event trigger", the edit spells it
+        // "Event Trigger".
+        for (operation, expected, (status, refused)) in [
+            (
+                "GetEventTrigger",
+                format!("Event trigger with name {name} not found"),
+                get(&emulator, "here", name).await,
+            ),
             (
                 "UpdateEventTrigger",
+                format!("Event Trigger with name {name} not found"),
                 update(&emulator, "here", name, json!({ "Description": "anything" })).await,
             ),
-            ("DeleteEventTrigger", delete(&emulator, "here", name).await),
+            (
+                "DeleteEventTrigger",
+                format!("Event trigger with name {name} not found"),
+                delete(&emulator, "here", name).await,
+            ),
         ] {
             assert_eq!(
                 status, 404,
@@ -792,7 +804,6 @@ async fn an_absent_domain_or_event_trigger_is_not_found() {
                 "case {case:?}: expected ResourceNotFoundException from {operation}, got \
                  {refused:?}"
             );
-            let expected = format!("Event trigger with name {name} not found");
             assert_eq!(
                 error_message(&refused),
                 expected,

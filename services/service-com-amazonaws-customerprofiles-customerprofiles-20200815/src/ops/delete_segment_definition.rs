@@ -157,12 +157,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whether a profile belongs to the segment is derived from them on every read
         // (`crate::state::segment_membership`), so no other record of the domain says that a
         // profile is a member of this one. A name the domain does not hold is the absent
-        // resource the request addressed, worded as the reads of one definition word it.
+        // resource the request addressed, worded as the DELETE of one definition words it
+        // (`crate::state::deleted_segment_definition_not_found`), which is its own sentence
+        // and not the one the reads of a definition answer with.
         domain
             .segment_definitions
             .remove(&input.segment_definition_name)
             .ok_or_else(|| {
-                not_found(crate::state::segment_definition_not_found(
+                not_found(crate::state::deleted_segment_definition_not_found(
                     &input.segment_definition_name,
                 ))
             })?;

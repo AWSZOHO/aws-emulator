@@ -172,6 +172,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
+        // A standard object type the SERVICE defines is not one a caller's trigger watches,
+        // so naming one is a fault of the request rather than a type the domain could define
+        // later: it is refused as invalid input, before the domain's own types are consulted.
+        if crate::state::is_standard_object_type(&input.object_type_name) {
+            return Err(bad_request(crate::state::unsupported_object_type(
+                &input.object_type_name,
+            )));
+        }
+
         let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 

@@ -141,12 +141,24 @@ impl StoredEventTrigger {
 }
 
 /// The `ResourceNotFoundException` message for an event trigger a domain does not hold, as
-/// this surface words that refusal: the resource kind as the API spells it, the name the
-/// request's `{EventTriggerName}` label carried, and "not found". The domain is the one the
-/// request addressed, so it is not restated. Shared by every operation addressing one
-/// trigger, so the same absent name reads the same whichever of them was called.
+/// the READ and the DELETE of one word that refusal: the resource kind as those operations
+/// spell it, the name the request's `{EventTriggerName}` label carried, and "not found". The
+/// domain is the one the request addressed, so it is not restated. The EDIT of one words the
+/// same absence its own way ([`updated_event_trigger_not_found`]).
 pub fn event_trigger_not_found(event_trigger_name: &str) -> String {
     format!("Event trigger with name {event_trigger_name} not found")
+}
+
+/// The `ResourceNotFoundException` message for an event trigger a domain does not hold, as
+/// the EDIT of one words that refusal: the resource kind as `UpdateEventTrigger` spells it —
+/// each word capitalised, as the model names the resource — the name the request's
+/// `{EventTriggerName}` label carried, and "not found".
+///
+/// One operation of this surface words the absence of one trigger in its own sentence, so
+/// the edit keeps this one rather than the sentence the read and the delete share
+/// ([`event_trigger_not_found`]); the two differ in fixed text alone.
+pub fn updated_event_trigger_not_found(event_trigger_name: &str) -> String {
+    format!("Event Trigger with name {event_trigger_name} not found")
 }
 
 /// The `BadRequestException` message for an event trigger name the domain already holds:
@@ -178,4 +190,20 @@ pub fn event_trigger_domain_not_found(domain_name: &str) -> String {
 /// trigger was created or edited.
 pub fn event_trigger_object_type_not_found(object_type_name: &str) -> String {
     format!("Object type with name {object_type_name} not found")
+}
+
+/// The `BadRequestException` message an event-trigger WRITE words an object type no trigger
+/// can watch with: the fixed phrase and the `ObjectTypeName` the request body carried as its
+/// only variable part.
+///
+/// One of the service's OWN standard object types ([`super::is_standard_object_type`]) is not
+/// a type a caller's trigger watches, so a write naming one states something about the
+/// REQUEST rather than about the domain's contents: it is refused as invalid input (HTTP
+/// 400), before the domain's own types are consulted, and not as the missing resource
+/// [`event_trigger_object_type_not_found`] reports for a CUSTOM name the domain has not
+/// defined (HTTP 404, which reads as "define that type first" — impossible for a name the
+/// service defines itself). Shared by the writes that bind a trigger to an object type, so
+/// the same name reads the same whether the trigger was created or edited.
+pub fn unsupported_object_type(object_type_name: &str) -> String {
+    format!("Unsupported object type: {object_type_name}")
 }

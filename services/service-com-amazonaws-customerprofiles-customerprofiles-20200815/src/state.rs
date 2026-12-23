@@ -100,8 +100,9 @@ pub use intent_definitions::{
 pub mod object_type_templates;
 
 pub use object_type_templates::{
-    invalid_object_type_template, object_type_template, object_type_template_catalog,
-    object_type_template_not_found, object_type_templates, ObjectTypeMapping, ObjectTypeTemplate,
+    invalid_object_type_template, is_standard_object_type, object_type_template,
+    object_type_template_catalog, object_type_template_not_found, object_type_templates,
+    standard_object_type_names, ObjectTypeMapping, ObjectTypeTemplate,
 };
 
 /// The calculated attribute definitions the SERVICE provides: the catalog every domain is
@@ -152,8 +153,8 @@ pub mod event_triggers;
 
 pub use event_triggers::{
     event_trigger_domain_not_found, event_trigger_exists, event_trigger_not_found,
-    event_trigger_object_type_not_found, ReportedEventTrigger, StoredEventTrigger,
-    MAX_EVENT_TRIGGERS_PER_DOMAIN,
+    event_trigger_object_type_not_found, unsupported_object_type, updated_event_trigger_not_found,
+    ReportedEventTrigger, StoredEventTrigger, MAX_EVENT_TRIGGERS_PER_DOMAIN,
 };
 
 /// The segment membership event stream a domain publishes to: the destination it was
@@ -179,9 +180,9 @@ pub use segment_streams::{
 };
 
 pub use segment_definitions::{
-    segment_criteria_required, segment_definition_arn, segment_definition_exists,
-    segment_definition_not_found, StoredSegmentDefinition, MAX_SEGMENT_DEFINITIONS_PER_DOMAIN,
-    SEGMENT_TYPE_CLASSIC, SEGMENT_TYPE_ENHANCED,
+    deleted_segment_definition_not_found, segment_criteria_required, segment_definition_arn,
+    segment_definition_exists, segment_definition_not_found, StoredSegmentDefinition,
+    MAX_SEGMENT_DEFINITIONS_PER_DOMAIN, SEGMENT_TYPE_CLASSIC, SEGMENT_TYPE_ENHANCED,
 };
 
 /// The segment definitions the SERVICE provisions: the catalog every domain holds from the

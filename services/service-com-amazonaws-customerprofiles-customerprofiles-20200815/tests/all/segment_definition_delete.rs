@@ -26,10 +26,17 @@ use crate::domain_profile_lifecycle::{error_code, error_message, Emulator};
 /// places deliberately.
 const DELETE_ACKNOWLEDGEMENT: &str = "Deleted";
 
-/// The sentence a read of a segment definition the domain does not hold is refused with:
-/// the service's fixed text, whose one variable part is the name the request carried.
-fn not_found_message(name: &str) -> String {
+/// The sentence a READ of a segment definition the domain does not hold is refused with:
+/// the fixed text that surface words it in, whose one variable part is the name the request
+/// carried.
+fn read_not_found_message(name: &str) -> String {
     format!("Segment definition {name} is not found")
+}
+
+/// The sentence a DELETE of a segment definition the domain does not hold is refused with:
+/// the delete's own fixed text, whose one variable part is the name the request carried.
+fn delete_not_found_message(name: &str) -> String {
+    format!("Segment definition with name {name} could not be found")
 }
 
 /// `CreateSegmentDefinition` over the wire:
@@ -195,7 +202,7 @@ async fn a_deleted_definition_is_absent_from_every_later_read() {
             "case {case:?}: expected GetSegmentDefinition 404 ResourceNotFoundException, \
              got {status} {refused:?}"
         );
-        let expected = not_found_message(deleted);
+        let expected = read_not_found_message(deleted);
         assert_eq!(
             error_message(&refused),
             expected,
@@ -203,13 +210,15 @@ async fn a_deleted_definition_is_absent_from_every_later_read() {
             error_message(&refused)
         );
 
-        // A second delete of the same name reports the same absence.
+        // A second delete of the same name reports the same absence, in the delete's own
+        // wording.
         let (status, refused) = delete(&emulator, &domain, deleted).await;
         assert_eq!(
             (status, error_code(&refused)),
             (404, "ResourceNotFoundException"),
             "case {case:?}: expected a repeated delete to be 404, got {status} {refused:?}"
         );
+        let expected = delete_not_found_message(deleted);
         assert_eq!(
             error_message(&refused),
             expected,
@@ -355,7 +364,7 @@ async fn a_delete_of_an_absent_resource_is_not_found_and_removes_nothing() {
             (404, "ResourceNotFoundException"),
             "case {case:?}: expected 404 ResourceNotFoundException, got {status} {refused:?}"
         );
-        let expected = not_found_message(&name);
+        let expected = delete_not_found_message(&name);
         assert_eq!(
             error_message(&refused),
             expected,

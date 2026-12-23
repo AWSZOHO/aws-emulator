@@ -208,22 +208,28 @@ pub fn intent_definition_arn(region: &str, domain_name: &str, intent_domain: &st
 }
 
 /// The `ResourceNotFoundException` message for an intent definition a domain does not hold,
-/// as the service words that refusal: the resource kind as the API spells it and "is not
-/// found", whose only variable part is the `IntentDomain` the request's URI label carried.
-/// The Customer Profiles domain is the one the request addressed, so it is not restated —
-/// the form [`super::segment_definition_not_found`] and
-/// [`super::recommender_schema_not_found`] take for the other resources addressed under a
-/// domain by a second label. Shared by every operation addressing one definition, so the
-/// same absence reads the same whichever of them was called.
-pub fn intent_definition_not_found(intent_domain: &str) -> String {
-    format!("IntentDefinition {intent_domain} is not found")
+/// as this surface words that refusal: the resource kind as the API spells it, "not found
+/// for domain", and both identifiers the definition is addressed by — each quoted, and the
+/// sentence closed by a full stop. Its variable parts are the `DomainName` and the
+/// `IntentDomain` the request's two URI labels carried
+/// (`smithy_query(query="operation", operation="GetIntentDefinition")`), so the refusal says
+/// WHICH domain lacked the definition rather than leaving it to be inferred from the
+/// request — unlike the surfaces that word an absence by the second label alone
+/// ([`super::segment_definition_not_found`], [`super::recommender_schema_not_found`]).
+/// Shared by every operation addressing one definition, so the same absence reads the same
+/// whichever of them was called.
+pub fn intent_definition_not_found(domain_name: &str, intent_domain: &str) -> String {
+    format!("IntentDefinition not found for domain '{domain_name}' and intentDomain '{intent_domain}'.")
 }
 
 /// The `BadRequestException` message for a write whose `Intents` list configures one intent
-/// type twice: the rule `PutIntentDefinition$Intents` documents ("each intent type can
-/// appear at most once"), with the type the list repeated as its only variable part.
+/// type twice, as this surface words that refusal: one sentence naming what the request did
+/// — the repeated type, quoted, and "appears more than once in the request." — rather than
+/// restating the rule `PutIntentDefinition$Intents` documents ("each intent type can appear
+/// at most once"), which is what the check itself reads. The type the list repeated is its
+/// only variable part.
 pub fn intent_type_configured_twice(intent_type: &str) -> String {
-    format!("Each intent type can appear at most once. Intent type {intent_type} appears more than once")
+    format!("Intent type '{intent_type}' appears more than once in the request.")
 }
 
 /// The `BadRequestException` message for a write whose `Intents` list enables nothing: the

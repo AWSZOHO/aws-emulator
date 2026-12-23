@@ -438,9 +438,7 @@ async fn a_write_that_breaks_a_documented_rule_is_refused_and_persists_nothing()
                     (INTENT_TYPE_PRICE_SENSITIVITY, true),
                 ]),
             }),
-            "Each intent type can appear at most once. Intent type PRICE_SENSITIVITY appears \
-             more than once"
-                .to_string(),
+            "Intent type 'PRICE_SENSITIVITY' appears more than once in the request.".to_string(),
         ),
         (
             "a repeat separated by another type, disagreeing on Enabled",
@@ -452,9 +450,7 @@ async fn a_write_that_breaks_a_documented_rule_is_refused_and_persists_nothing()
                     (INTENT_TYPE_LAST_SEARCH_INTENT, false),
                 ]),
             }),
-            "Each intent type can appear at most once. Intent type LAST_SEARCH_INTENT appears \
-             more than once"
-                .to_string(),
+            "Intent type 'LAST_SEARCH_INTENT' appears more than once in the request.".to_string(),
         ),
         (
             "one type, disabled",
@@ -644,7 +640,10 @@ async fn an_absent_domain_or_intent_definition_is_not_found() {
             "case \"a domain holding no definition\": expected ResourceNotFoundException from \
              {operation}, got {refused:?}"
         );
-        let expected_message = format!("IntentDefinition {INTENT_DOMAIN_DEFAULT} is not found");
+        let expected_message = format!(
+            "IntentDefinition not found for domain 'here' and intentDomain \
+             '{INTENT_DOMAIN_DEFAULT}'."
+        );
         assert_eq!(
             error_message(&refused),
             expected_message,

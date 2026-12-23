@@ -35,10 +35,10 @@
 //! property of the API SURFACE the operation belongs to rather than of the member, the
 //! binding or the constraint class:
 //!
-//! * the form its recommender surface answers — the operations bound under the recommender
-//!   resources ([`states_no_value`]) — names the member and the requirement and states NO
-//!   value: `Value at 'maxResults' failed to satisfy constraint: Member must have value less
-//!   than or equal to 100`;
+//! * the form its recommender and Predictive Intent surfaces answer — the operations bound
+//!   under the recommender resources and under the intent resources ([`states_no_value`]) —
+//!   names the member and the requirement and states NO value: `Value at 'maxResults' failed
+//!   to satisfy constraint: Member must have value less than or equal to 100`;
 //! * the form every other operation answers quotes the value the request carried in front of
 //!   the member: `Value '0' at 'maxResults' failed to satisfy constraint: Member must have
 //!   value greater than or equal to 1`.
@@ -83,7 +83,7 @@ pub fn published_pattern(modelled: &str) -> String {
 /// Whether the clause for `violation` states NO value, for an operation this service does not
 /// know — the service-level seam a request no wrapped operation served falls through to: only
 /// a member the model marks `@sensitive` (see the module docs), whatever constraint class it
-/// broke, which is the form all but one of this service's surfaces answer in.
+/// broke, which is the form most of this service's surfaces answer in.
 ///
 /// Every modelled operation IS served behind that wrapper
 /// (`super::modelled_refusal::REFUSED_AS_MODELLED`, pinned against the model by this crate's
@@ -115,14 +115,21 @@ const RECOMMENDATION_SEGMENTS: &[&str] = &["recommendations", "recommenders"];
 /// entry above.
 const RECOMMENDER_OF_SEGMENT_PREFIX: &str = "recommender-";
 
-/// The operations of this service's recommender surface, by the operation shape name the
-/// routing key resolves — read off the model's own `@http` URIs rather than listed here, so a
-/// recommender operation the model gains needs no entry anywhere.
+/// The path segments the Predictive Intent resources of this service are reached under, as
+/// the model spells them: the intent definition of an intent domain and everything addressed
+/// under it, and the catalogue of intent types a definition can configure
+/// (`smithy_query(query="operation", operation="PutIntentDefinition,ListIntentTypes")`).
+const INTENT_SEGMENTS: &[&str] = &["intents", "intent-types"];
+
+/// The operations of the surfaces of this service whose clauses state no value, by the
+/// operation shape name the routing key resolves — read off the model's own `@http` URIs
+/// rather than listed here, so an operation the model gains on one of those surfaces needs no
+/// entry anywhere.
 static VALUELESS_REPORT_FORM: LazyLock<BTreeSet<String>> =
-    LazyLock::new(|| recommender_surface(super::modelled_refusal::model_json()));
+    LazyLock::new(|| valueless_surfaces(super::modelled_refusal::model_json()));
 
 /// Whether `operation` answers the report form whose clauses state NO value: the operations
-/// of this service's recommender surface (see the module docs).
+/// of this service's recommender and Predictive Intent surfaces (see the module docs).
 #[must_use]
 pub fn states_no_value(operation: &str) -> bool {
     VALUELESS_REPORT_FORM.contains(operation)
@@ -141,12 +148,28 @@ fn names_a_recommender_resource(uri: &str) -> bool {
     })
 }
 
-/// Every operation `model` binds to a URI naming a recommender resource, by its shape name
-/// without the namespace — the key the routing table and the refusal wrapper use.
+/// Whether `uri` — a modelled `@http` URI — names one of this service's Predictive Intent
+/// resources, which is what puts the operation bound to it on the intent surface.
+///
+/// Read off the URI's segments exactly as [`names_a_recommender_resource`] reads the
+/// recommender ones, so a segment that merely opens with the same letters names no intent
+/// resource.
+fn names_an_intent_resource(uri: &str) -> bool {
+    uri.split('/')
+        .any(|segment| INTENT_SEGMENTS.contains(&segment))
+}
+
+/// Whether `uri` names a resource of a surface whose clauses state no value.
+fn names_a_valueless_surface_resource(uri: &str) -> bool {
+    names_a_recommender_resource(uri) || names_an_intent_resource(uri)
+}
+
+/// Every operation `model` binds to a URI naming a resource of one of those surfaces, by its
+/// shape name without the namespace — the key the routing table and the refusal wrapper use.
 ///
 /// A model this cannot read leaves the set EMPTY, which is the fail-safe direction: every
-/// clause then states its value, the form all but this one surface answer in.
-fn recommender_surface(model: &str) -> BTreeSet<String> {
+/// clause then states its value, the form this service's other surfaces answer in.
+fn valueless_surfaces(model: &str) -> BTreeSet<String> {
     let Ok(document) = serde_json::from_str::<Value>(model) else {
         return BTreeSet::new();
     };
@@ -160,7 +183,7 @@ fn recommender_surface(model: &str) -> BTreeSet<String> {
             shape
                 .pointer("/traits/smithy.api#http/uri")
                 .and_then(Value::as_str)
-                .is_some_and(names_a_recommender_resource)
+                .is_some_and(names_a_valueless_surface_resource)
         })
         .map(|(id, _)| id.rsplit('#').next().unwrap_or(id).to_string())
         .collect()
@@ -267,17 +290,19 @@ mod tests {
         }
     }
 
-    /// RULE: the operations of this service's recommender surface state a clause in the
-    /// valueless report form; every other operation quotes the value.
+    /// RULE: the operations of this service's recommender and Predictive Intent surfaces
+    /// state a clause in the valueless report form; every other operation quotes the value.
     ///
-    /// The surface is read off the model's own `@http` URIs
+    /// Each surface is read off the model's own `@http` URIs
     /// (`smithy_query(query="operation", operation="ListRecommenders,ListRecommenderSchemas,
     /// ListRecommenderFilters,ListRecommenderRecipes,GetRecommender,SearchRecommendations,
-    /// GetProfileRecommendations")`), so the rows below span the four recommender resources
-    /// — the recommenders, their schemas, their filters, the recipes catalogue — and the two
-    /// recommendation paths, beside operations of every other surface of this service.
+    /// GetProfileRecommendations,ListIntentTypes,PutIntentDefinition,GetIntentDefinition,
+    /// DeleteIntentDefinition,BatchGetIntentForProfile")`), so the rows below span the four
+    /// recommender resources — the recommenders, their schemas, their filters, the recipes
+    /// catalogue — the two recommendation paths and both intent resources, beside operations
+    /// of every other surface of this service.
     #[test]
-    fn the_recommender_surface_is_the_one_that_states_no_value() {
+    fn the_recommender_and_intent_surfaces_are_the_ones_that_state_no_value() {
         // (the operation, whether its clauses state no value)
         for (operation, states_none) in [
             ("ListRecommenders", true),
@@ -290,6 +315,11 @@ mod tests {
             ("ListRecommenderRecipes", true),
             ("SearchRecommendations", true),
             ("GetProfileRecommendations", true),
+            ("ListIntentTypes", true),
+            ("PutIntentDefinition", true),
+            ("GetIntentDefinition", true),
+            ("DeleteIntentDefinition", true),
+            ("BatchGetIntentForProfile", true),
             ("ListDomains", false),
             ("CreateDomain", false),
             ("UpdateDomain", false),
@@ -298,6 +328,8 @@ mod tests {
             ("ListRuleBasedMatches", false),
             ("CreateProfile", false),
             ("ListProfileObjectTypes", false),
+            ("ListEventTriggers", false),
+            ("ListSegmentDefinitions", false),
             ("AnOperationThisModelDoesNotDeclare", false),
         ] {
             assert_eq!(
@@ -310,13 +342,13 @@ mod tests {
     }
 
     /// The surface is decided by the resource the URI names, not by the operation's name: a
-    /// path segment that IS a recommender resource puts the operation bound to it on the
-    /// surface, wherever in the path it sits, and no other segment does — a segment that only
-    /// opens with the same letters included.
+    /// path segment that IS a resource of one of those surfaces puts the operation bound to
+    /// it on the surface, wherever in the path it sits, and no other segment does — a segment
+    /// that only opens with the same letters included.
     #[test]
-    fn a_recommender_resource_is_recognised_from_the_path_it_is_reached_under() {
-        // (case, the modelled URI, whether it names a recommender resource)
-        for (case, uri, recommender) in [
+    fn a_valueless_surface_is_recognised_from_the_path_it_is_reached_under() {
+        // (case, the modelled URI, whether it names a resource of one of those surfaces)
+        for (case, uri, valueless) in [
             ("the domain's recommenders", "/domains/{DomainName}/recommenders", true),
             (
                 "one recommender",
@@ -332,6 +364,17 @@ mod tests {
                 "/domains/{DomainName}/profiles/{ProfileId}/recommendations",
                 true,
             ),
+            ("the intent-type catalogue", "/intent-types", true),
+            (
+                "one intent definition",
+                "/domains/{DomainName}/intents/{IntentDomain}",
+                true,
+            ),
+            (
+                "the intents of a profile, deepest in the path",
+                "/domains/{DomainName}/intents/{IntentDomain}/batch-get-for-profile",
+                true,
+            ),
             ("the domains collection", "/domains", false),
             ("a domain's profiles", "/domains/{DomainName}/profiles", false),
             (
@@ -345,12 +388,17 @@ mod tests {
                 "/domains/{DomainName}/recommenderless",
                 false,
             ),
+            (
+                "a segment that only opens with the intent letters",
+                "/domains/{DomainName}/intentions",
+                false,
+            ),
         ] {
             assert_eq!(
-                names_a_recommender_resource(uri),
-                recommender,
-                "case {case:?} ({uri}): expected the URI {} a recommender resource",
-                if recommender { "to name" } else { "not to name" }
+                names_a_valueless_surface_resource(uri),
+                valueless,
+                "case {case:?} ({uri}): expected the URI {} a resource of a valueless surface",
+                if valueless { "to name" } else { "not to name" }
             );
         }
     }

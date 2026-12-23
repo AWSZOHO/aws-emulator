@@ -294,6 +294,30 @@ pub fn object_type_template(template_id: &str) -> Option<ObjectTypeTemplate> {
         .flatten()
 }
 
+/// Whether `object_type_name` names one of the service's OWN standard object types rather
+/// than one a caller defined: a `TemplateId` of [`STANDARD_TEMPLATE_CATALOG`], the set of
+/// standard objects the service defines one type per.
+///
+/// `typeName` admits those names (`@pattern ^[a-zA-Z_][a-zA-Z_0-9-]*$`), so a request can
+/// carry one, and the operations that only a CALLER's own object type is meaningful for ask
+/// this before they look a name up. A custom type merely spelled with the leading underscore
+/// the service writes its own names behind is not one of them: the published set decides,
+/// not the spelling.
+pub fn is_standard_object_type(object_type_name: &str) -> bool {
+    STANDARD_TEMPLATE_CATALOG
+        .iter()
+        .any(|standard| standard.template_id == object_type_name)
+}
+
+/// Every standard object type the service defines, by name, in the order the catalog
+/// publishes them — the set [`is_standard_object_type`] answers for.
+pub fn standard_object_type_names() -> Vec<&'static str> {
+    STANDARD_TEMPLATE_CATALOG
+        .iter()
+        .map(|standard| standard.template_id)
+        .collect()
+}
+
 /// The `ResourceNotFoundException` message the template READ words an identifier the
 /// service publishes no template for with: the resource kind as the model spells the shape
 /// (`ProfileObjectTypeTemplate`), the `TemplateId` the request's URI label carried, and
