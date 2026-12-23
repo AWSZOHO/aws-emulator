@@ -18,7 +18,11 @@ pub struct GetProjectDataRetentionStorageInput {
     pub model_provider: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrock#GetProjectDataRetentionStorageResponse")]
+/// `GetProjectDataRetentionStorageResponse`. Its schema and codec come from
+/// [`bedrock_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `updatedAt` targets a shape the model marks `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="Timestamp")`), which the derive does not put on a
+/// member schema — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct GetProjectDataRetentionStorageOutput {
     pub scope: String,
@@ -30,4 +34,41 @@ pub struct GetProjectDataRetentionStorageOutput {
     pub s3_bucket_status: Option<String>,
     pub project_arn: String,
 }
+
+bedrock_schema_and_codec!(
+    GetProjectDataRetentionStorageOutput,
+    GET_PROJECT_DATA_RETENTION_STORAGE_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrock#GetProjectDataRetentionStorageResponse",
+    "com.amazonaws.bedrock",
+    "GetProjectDataRetentionStorageResponse",
+    (M_SCOPE, scope, "scope", 0, req, string),
+    (M_MODEL_PROVIDER, model_provider, "modelProvider", 1, req, string),
+    (
+        M_STORAGE_DESTINATION,
+        storage_destination,
+        "storageDestination",
+        2,
+        req,
+        string
+    ),
+    (
+        M_STORAGE_CONFIGURATION,
+        storage_configuration,
+        "storageConfiguration",
+        3,
+        opt,
+        struct_of(DataRetentionStorageConfiguration)
+    ),
+    (M_UPDATED_AT, updated_at, "updatedAt", 4, req, date_time),
+    (M_KMS_KEY_STATUS, kms_key_status, "kmsKeyStatus", 5, opt, string),
+    (
+        M_S3_BUCKET_STATUS,
+        s3_bucket_status,
+        "s3BucketStatus",
+        6,
+        opt,
+        string
+    ),
+    (M_PROJECT_ARN, project_arn, "projectArn", 7, req, string),
+);
 

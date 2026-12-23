@@ -142,6 +142,12 @@
 //! with — each with the display name and the data-retention mode the request that named it
 //! carried, so a project created by one request is the project every later request sees.
 //!
+//! And it holds the retention storage record each of those projects has stored for a model
+//! provider ([`data_retention_storage`]) — where that scope's retained data is delivered,
+//! which `ops/put_project_data_retention_storage.rs` writes and
+//! `ops/get_project_data_retention_storage.rs` reads back, so the destination one request
+//! stores is the destination the next request reports.
+//!
 //! And it holds the enrollment preference each scope of this account has stored for a
 //! TRUSTED ACCESS PROGRAM ([`trusted_access_programs`]) — the organization's, the account's
 //! and a named project's — beside the programs Amazon Bedrock publishes itself, which are
@@ -249,6 +255,7 @@ use crate::ops::types::{
     EvaluationInferenceConfigSummary, EvaluationModelConfigSummary, EvaluationModelConfig,
     EvaluationPrecomputedRagSourceConfig, EvaluationRagConfigSummary, EvaluationSummary,
     EvaluatorModelConfig, KnowledgeBaseConfig, RAGConfig,
+    DataRetentionStorageConfiguration,
     FoundationModelLifecycle, FoundationModelSummary, GuardrailAutomatedReasoningPolicy,
     GuardrailAutomatedReasoningPolicyConfig,
     GuardrailContentFilter, GuardrailContentFilterConfig, GuardrailContentFiltersTier,
@@ -411,6 +418,19 @@ pub use records::*;
 /// one projection every project-returning operation reports it through.
 mod projects;
 pub use projects::*;
+
+/// The retention storage family: the record a scope's write stores for a model provider, the
+/// cross-member rule every such write is held to, and the one projection every
+/// retention-storage-returning operation reports it through.
+mod data_retention_storage;
+pub use data_retention_storage::*;
+
+/// Whether the destination resources a `customer_managed` retention storage configuration
+/// names are ones this service could deliver into. Beside this module for the reason
+/// [`model_source`] is: deciding it means asking the services that OWN buckets and keys,
+/// while the record the answer is reported beside lives here.
+mod data_retention_destinations;
+pub use data_retention_destinations::*;
 
 /// The trusted access program family: the programs this emulator publishes, the enrollment
 /// preference each scope of the account can store for one, and the participation a read

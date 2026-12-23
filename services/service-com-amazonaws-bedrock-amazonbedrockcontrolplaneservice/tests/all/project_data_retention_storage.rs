@@ -1,0 +1,778 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! A project's retention storage record end to end: `PutProjectDataRetentionStorage` then
+//! `GetProjectDataRetentionStorage` over HTTP, through the same `MultiServiceRouter` the
+//! emulator boots.
+//!
+//! # The rule
+//!
+//! A write stores the COMPLETE retention storage record of one project for one model
+//! provider — "The request replaces the complete stored configuration. The last successful
+//! write wins" (`smithy_query(query="doc",shape="PutProjectDataRetentionStorage")`) — and
+//! reports back exactly the record it stored, which is the record every later read of that
+//! (project, provider) pair reports: the scope addressed (`project`), the provider, the
+//! destination, the configuration and the two destination statuses for a `customer_managed`
+//! record and none of the three for an `amazon_managed` one, the instant of the write, and
+//! the ARN of the project addressed — whichever spelling of a `ProjectIdentifier` named it.
+//!
+//! The refusals, in the order they are answered:
+//!
+//! * the two members that decide each other are read from the REQUEST alone, so a
+//!   `customer_managed` destination carrying no `storageConfiguration` and an
+//!   `amazon_managed` one carrying a configuration are refused `ValidationException` whatever
+//!   project the request addresses — an active one, an archived one, or one this account does
+//!   not hold at all;
+//! * the account's DEFAULT project is a scope the account-level operations serve rather than
+//!   this one ("The default project is not supported; use the account-level retention storage
+//!   operations instead"), in either spelling it is named by;
+//! * an ARN of another account, Region or partition names a project no request to this
+//!   endpoint can address, and an identifier naming no project of this endpoint is reported
+//!   absent — `ResourceNotFoundException`, since "a missing or unowned project returns
+//!   ResourceNotFoundException";
+//! * an ARCHIVED project is refused `ValidationException`, and its stored record stays
+//!   READABLE ("You can read the archived project's stored configuration until Amazon Bedrock
+//!   purges the project").
+//!
+//! Every refusal stores nothing, so the record a project held before one is the record it
+//! holds after.
+//!
+//! # What the tables below generalise over
+//!
+//! [`every_written_record_is_what_a_later_read_reports`] drives one row per combination of
+//! the provider (every value `DataRetentionStorageModelProvider` publishes) and the
+//! destination (every value `DataRetentionStorageDestination` publishes, each with the
+//! configuration its own rule asks for), and reads each one back through BOTH spellings of
+//! the project's identifier.
+//! [`a_request_whose_destination_and_configuration_disagree_is_refused_before_the_project_is_judged`]
+//! drives the two ways those members can disagree against an active project, an archived one
+//! and an identifier naming no project at all.
+//! [`the_state_of_a_configured_destination_is_the_one_its_own_service_answers`] drives the
+//! bucket and the key over the three answers their services can give: resources those
+//! services hold, resources they answer they hold none of, and no such service mounted to
+//! ask at all.
+
+use serde_json::{json, Value};
+use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
+
+use crate::support::{
+    emulator, emulator_with_objects_and_keys, label, wall_clock_seconds, Emulator, Reply, ACCOUNT,
+    REGION,
+};
+
+/// Every value `DataRetentionStorageModelProvider` publishes
+/// (`smithy_query(query="shape",shape="DataRetentionStorageModelProvider")`), which is the set
+/// a `modelProvider` path label can name.
+const MODEL_PROVIDERS: &[&str] = &["anthropic", "openai"];
+
+/// `DataRetentionStorageDestination` — "Retained data uses Amazon-managed storage. Do not
+/// provide `storageConfiguration`".
+const AMAZON_MANAGED: &str = "amazon_managed";
+
+/// `DataRetentionStorageDestination` — "Stores retained data in the Amazon S3 bucket you
+/// specify and encrypts it with the AWS KMS key you specify. You must provide
+/// `storageConfiguration`".
+const CUSTOMER_MANAGED: &str = "customer_managed";
+
+/// `DataRetentionStorageScope` — the scope the project-scoped operations address.
+const SCOPE_PROJECT: &str = "project";
+
+/// The sentence a `customer_managed` write carrying no `storageConfiguration` is refused
+/// with. Spelled out here rather than read off the handler, so a re-wording of it fails this
+/// suite instead of following it; it carries no part of the request.
+const CONFIGURATION_REQUIRED: &str =
+    "You must provide a storage configuration when the storage destination is \
+     customer_managed.";
+
+/// The sentence an `amazon_managed` write carrying a `storageConfiguration` is refused with:
+/// the same rule's other half, worded as that sentence's own negative.
+const CONFIGURATION_NOT_SUPPORTED: &str =
+    "You must not provide a storage configuration when the storage destination is \
+     amazon_managed.";
+
+/// The sentence a write naming the account's default project is refused with.
+const DEFAULT_PROJECT_SENTENCE: &str = "The default project is not supported. Use the \
+                                        account-level retention storage operations instead.";
+
+/// The sentence a write addressing an archived project is refused with.
+const ARCHIVED_PROJECT_SENTENCE: &str =
+    "You cannot modify the retention storage configuration of an archived project.";
+
+/// The sentence an identifier naming no project of this account is refused with — the project
+/// family's own, carrying no identifier, account or region.
+const PROJECT_NOT_FOUND_SENTENCE: &str = "The requested project was not found.";
+
+/// The sentence an ARN this endpoint does not serve is refused with.
+const ARN_INVALID_SENTENCE: &str = "The provided ARN is invalid.";
+
+/// The `ProjectResourceId` of the account's default project: `ProjectResourceId` documents
+/// "the account's default project uses `default`".
+const DEFAULT_PROJECT_ID: &str = "default";
+
+/// The signing name AWS KMS claims its requests by.
+const KMS_SIGNING_NAME: &str = "kms";
+
+/// A bucket name inside `DataRetentionStorageBucketArn`'s own pattern
+/// (`^arn:aws(-[^:]+)?:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`).
+const BUCKET: &str = "retained-model-data";
+
+/// A key id of the width `KmsKeyArn` admits (`key/[a-zA-Z0-9-]{36}`), for the rows whose rule
+/// is not about what AWS KMS answers.
+const KEY_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+/// `POST /projects`, answering the `(id, arn)` of the project it minted.
+async fn given_project(emu: &Emulator, name: &str) -> (String, String) {
+    let reply = emu
+        .call("POST", "/projects", Some(json!({ "name": name })))
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "case {name:?}: CreateProject must answer 200, got {} {:?}",
+        reply.status, reply.body
+    );
+    (reply.text("id"), reply.text("arn"))
+}
+
+/// Move the project `project_arn` to `archived` in the very store the handlers read, so a row
+/// whose rule is about an archived project drives one without depending on `ArchiveProject`.
+fn given_archived(emu: &Emulator, project_arn: &str) {
+    let state = bedrock::state::service_state(&*emu.engine)
+        .expect("the shared engine carries this service's store");
+    let mut store = state.lock();
+    let project = store
+        .projects
+        .get_mut(project_arn)
+        .expect("the project this suite created is in the store");
+    project.status = bedrock::state::PROJECT_STATUS_ARCHIVED;
+    project.archived_at = Some(::std::time::SystemTime::now());
+}
+
+/// The URI the project-scoped retention storage operations are bound to
+/// (`smithy_query(query="operation",operation="PutProjectDataRetentionStorage")`), the
+/// identifier percent-encoded the way an SDK writes it into a path label.
+fn storage_uri(identifier: &str, model_provider: &str) -> String {
+    format!(
+        "/v1/projects/{}/data_retention/storage/{model_provider}",
+        label(identifier)
+    )
+}
+
+/// `PUT` of one retention storage record.
+async fn put_storage(
+    emu: &Emulator,
+    identifier: &str,
+    model_provider: &str,
+    body: Value,
+) -> Reply {
+    emu.call("PUT", &storage_uri(identifier, model_provider), Some(body))
+        .await
+}
+
+/// `GET` of one retention storage record.
+async fn get_storage(emu: &Emulator, identifier: &str, model_provider: &str) -> Reply {
+    emu.call("GET", &storage_uri(identifier, model_provider), None)
+        .await
+}
+
+/// The `storageConfiguration` a `customer_managed` write carries: the bucket retained data is
+/// delivered into, the key it is encrypted under, and the account that owns the bucket.
+fn configuration(bucket: &str, key_arn: &str) -> Value {
+    json!({
+        "s3BucketArn": format!("arn:aws:s3:::{bucket}"),
+        "kmsKeyArn": key_arn,
+        "s3BucketOwner": ACCOUNT,
+    })
+}
+
+/// A key ARN of this account and Region naming `key_id`.
+fn key_arn(key_id: &str) -> String {
+    format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/{key_id}")
+}
+
+/// The reply's body with `updatedAt` taken out of it, and that instant on its own — so a row
+/// can compare the WHOLE record it was answered with against the projection it expects and
+/// bound the instant against the clock separately.
+fn record_and_instant(case: &str, reply: &Reply) -> (Value, f64) {
+    let mut body = reply.body.clone();
+    let instant = reply.instant("updatedAt");
+    body.as_object_mut()
+        .unwrap_or_else(|| panic!("case {case}: the response body is an object: {:?}", reply.body))
+        .remove("updatedAt");
+    (body, instant)
+}
+
+/// The whole projection a stored record is reported through, for the row that wrote it.
+fn expected_record(
+    project_arn: &str,
+    model_provider: &str,
+    storage_destination: &str,
+    storage_configuration: Option<Value>,
+    resource_status: &str,
+) -> Value {
+    let mut record = json!({
+        "scope": SCOPE_PROJECT,
+        "modelProvider": model_provider,
+        "storageDestination": storage_destination,
+        "projectArn": project_arn,
+    });
+    if let Some(storage_configuration) = storage_configuration {
+        record["storageConfiguration"] = storage_configuration;
+        record["s3BucketStatus"] = json!(resource_status);
+        record["kmsKeyStatus"] = json!(resource_status);
+    }
+    record
+}
+
+/// Every retention storage record a project holds, read off the very store the handlers
+/// write — so a row asserting that a REFUSED write stored nothing asserts it about the store.
+fn stored_record_count(emu: &Emulator) -> usize {
+    let state = bedrock::state::service_state(&*emu.engine)
+        .expect("the shared engine carries this service's store");
+    let count = state.lock().project_data_retention_storage.len();
+    count
+}
+
+/// RULE: a write stores the complete record of one (project, provider) pair and reports back
+/// exactly what it stored, and that is the record every later read reports — through either
+/// spelling of the project's identifier.
+///
+/// The rows span the providers the model publishes and both destinations, each carrying the
+/// configuration its own half of the rule asks for. Nothing answers about the bucket or the
+/// key in this emulator, so a configured destination's two statuses are `pending` — the rule
+/// [`the_state_of_a_configured_destination_is_the_one_its_own_service_answers`] drives over
+/// all three answers.
+#[tokio::test]
+async fn every_written_record_is_what_a_later_read_reports() {
+    let emu = emulator();
+    let (project_id, project_arn) = given_project(&emu, "retention-storage-round-trip").await;
+
+    for model_provider in MODEL_PROVIDERS {
+        for (destination, storage_configuration) in [
+            (AMAZON_MANAGED, None),
+            (
+                CUSTOMER_MANAGED,
+                Some(configuration(BUCKET, &key_arn(KEY_ID))),
+            ),
+        ] {
+            let case = format!("{model_provider} {destination}");
+            let mut body = json!({ "storageDestination": destination });
+            if let Some(storage_configuration) = storage_configuration.clone() {
+                body["storageConfiguration"] = storage_configuration;
+            }
+
+            let before = wall_clock_seconds();
+            let written = put_storage(&emu, &project_id, model_provider, body).await;
+            let after = wall_clock_seconds();
+            assert_eq!(
+                written.status, 200,
+                "case {case}: the write must answer 200, got {} {:?}",
+                written.status, written.body
+            );
+
+            let expected = expected_record(
+                &project_arn,
+                model_provider,
+                destination,
+                storage_configuration.clone(),
+                "pending",
+            );
+            let (record, instant) = record_and_instant(&case, &written);
+            assert_eq!(
+                record, expected,
+                "case {case}: expected the write to report {expected:?}, got {record:?}"
+            );
+            assert!(
+                instant >= before - 1.0 && instant <= after + 1.0,
+                "case {case}: updatedAt must be the instant of the write, expected within \
+                 [{before}, {after}], got {instant}"
+            );
+
+            // Both spellings of the identifier address the one record, and a read reports the
+            // record the write stored, instant included.
+            for (spelling, identifier) in
+                [("the id", &project_id), ("the ARN", &project_arn)]
+            {
+                let read = get_storage(&emu, identifier, model_provider).await;
+                assert_eq!(
+                    read.status, 200,
+                    "case {case} read by {spelling}: expected 200, got {} {:?}",
+                    read.status, read.body
+                );
+                assert_eq!(
+                    read.body, written.body,
+                    "case {case} read by {spelling}: expected the written record {:?}, got {:?}",
+                    written.body, read.body
+                );
+            }
+        }
+    }
+
+    // One record per (project, provider) pair, however many writes reached it: the second
+    // write of a provider REPLACED the first rather than adding a record beside it.
+    let stored = stored_record_count(&emu);
+    assert_eq!(
+        stored,
+        MODEL_PROVIDERS.len(),
+        "case the store: expected one record per provider ({}), got {stored}",
+        MODEL_PROVIDERS.len()
+    );
+}
+
+/// RULE: a write replaces the COMPLETE stored record of the pair it addresses, and leaves
+/// every other pair alone.
+#[tokio::test]
+async fn a_write_replaces_the_whole_record_of_the_pair_it_addresses() {
+    let emu = emulator();
+    let (project_id, project_arn) = given_project(&emu, "retention-storage-replacement").await;
+    let storage_configuration = configuration(BUCKET, &key_arn(KEY_ID));
+
+    for model_provider in MODEL_PROVIDERS {
+        let reply = put_storage(
+            &emu,
+            &project_id,
+            model_provider,
+            json!({
+                "storageDestination": CUSTOMER_MANAGED,
+                "storageConfiguration": storage_configuration,
+            }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {model_provider} customer_managed: expected 200, got {} {:?}",
+            reply.status, reply.body
+        );
+    }
+
+    // The replacement drops the destination the first write named along with everything that
+    // destination carried: a record is replaced whole rather than merged into.
+    let replaced = put_storage(
+        &emu,
+        &project_id,
+        MODEL_PROVIDERS[0],
+        json!({ "storageDestination": AMAZON_MANAGED }),
+    )
+    .await;
+    assert_eq!(
+        replaced.status, 200,
+        "case the replacement: expected 200, got {} {:?}",
+        replaced.status, replaced.body
+    );
+
+    for (case, model_provider, destination, carried) in [
+        (
+            "the replaced provider",
+            MODEL_PROVIDERS[0],
+            AMAZON_MANAGED,
+            None,
+        ),
+        (
+            "the untouched provider",
+            MODEL_PROVIDERS[1],
+            CUSTOMER_MANAGED,
+            Some(storage_configuration.clone()),
+        ),
+    ] {
+        let read = get_storage(&emu, &project_arn, model_provider).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case}: expected 200, got {} {:?}",
+            read.status, read.body
+        );
+        let expected = expected_record(
+            &project_arn,
+            model_provider,
+            destination,
+            carried,
+            "pending",
+        );
+        let (record, _) = record_and_instant(case, &read);
+        assert_eq!(
+            record, expected,
+            "case {case}: expected {expected:?}, got {record:?}"
+        );
+    }
+}
+
+/// RULE: the destination and the configuration decide each other, and a request that breaks
+/// their rule is refused from the request alone — before the project it addresses is judged at
+/// all, so an archived project and an identifier naming no project are refused the same way an
+/// active project is, and nothing is stored.
+#[tokio::test]
+async fn a_request_whose_destination_and_configuration_disagree_is_refused_before_the_project_is_judged(
+) {
+    let emu = emulator();
+    let (active_id, _) = given_project(&emu, "retention-storage-active").await;
+    let (archived_id, archived_arn) = given_project(&emu, "retention-storage-archived").await;
+    given_archived(&emu, &archived_arn);
+
+    // (case, the body's destination, whether it carries a configuration, the sentence)
+    let bodies = [
+        (
+            "customer_managed without a configuration",
+            CUSTOMER_MANAGED,
+            false,
+            CONFIGURATION_REQUIRED,
+        ),
+        (
+            "amazon_managed with a configuration",
+            AMAZON_MANAGED,
+            true,
+            CONFIGURATION_NOT_SUPPORTED,
+        ),
+    ];
+    // The projects the same request is sent to: one active, one archived, and an id that
+    // names no project of this account.
+    let projects = [
+        ("the active project", active_id.clone()),
+        ("the archived project", archived_id.clone()),
+        ("a project this account does not hold", "proj_absent".to_string()),
+    ];
+
+    for (body_case, destination, carries, sentence) in bodies {
+        for (project_case, identifier) in &projects {
+            let case = format!("{body_case} on {project_case}");
+            let mut body = json!({ "storageDestination": destination });
+            if carries {
+                body["storageConfiguration"] = configuration(BUCKET, &key_arn(KEY_ID));
+            }
+            let reply = put_storage(&emu, identifier, MODEL_PROVIDERS[0], body).await;
+            assert_eq!(
+                (reply.status, reply.error.as_deref()),
+                (400, Some("ValidationException")),
+                "case {case}: expected 400 ValidationException, got {} {:?} {:?}",
+                reply.status,
+                reply.error,
+                reply.body
+            );
+            let message = reply.get("message");
+            assert_eq!(
+                message.as_str(),
+                Some(sentence),
+                "case {case}: expected {sentence:?}, got {message:?}"
+            );
+        }
+    }
+
+    let stored = stored_record_count(&emu);
+    assert_eq!(
+        stored, 0,
+        "case the store: a refused write stores nothing, got {stored} record(s)"
+    );
+}
+
+/// RULE: the account's DEFAULT project is a scope these project-scoped operations do not
+/// serve — in either spelling a `ProjectIdentifier` names it by — and an identifier naming no
+/// project of this endpoint is reported absent, while an ARN of another account, Region or
+/// partition is a request to fix.
+#[tokio::test]
+async fn the_project_the_identifier_names_decides_which_refusal_a_write_gets() {
+    let emu = emulator();
+    let _ = given_project(&emu, "retention-storage-identifiers").await;
+
+    // (case, the identifier, the wire error code, the sentence)
+    let rows = [
+        (
+            "the default project's id",
+            DEFAULT_PROJECT_ID.to_string(),
+            "ValidationException",
+            DEFAULT_PROJECT_SENTENCE,
+        ),
+        (
+            "the default project's ARN",
+            format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:project/{DEFAULT_PROJECT_ID}"),
+            "ValidationException",
+            DEFAULT_PROJECT_SENTENCE,
+        ),
+        (
+            "an ARN of another account",
+            format!("arn:aws:bedrock:{REGION}:210987654321:project/proj_abcdefghijklmnopqrst"),
+            "ValidationException",
+            ARN_INVALID_SENTENCE,
+        ),
+        (
+            "an ARN of another Region",
+            format!("arn:aws:bedrock:eu-central-1:{ACCOUNT}:project/proj_abcdefghijklmnopqrst"),
+            "ValidationException",
+            ARN_INVALID_SENTENCE,
+        ),
+        (
+            "an id this account never minted",
+            "proj_abcdefghijklmnopqrst".to_string(),
+            "ResourceNotFoundException",
+            PROJECT_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "a bare word",
+            "no-such-project".to_string(),
+            "ResourceNotFoundException",
+            PROJECT_NOT_FOUND_SENTENCE,
+        ),
+    ];
+
+    for (case, identifier, code, sentence) in rows {
+        let reply = put_storage(
+            &emu,
+            &identifier,
+            MODEL_PROVIDERS[0],
+            json!({ "storageDestination": AMAZON_MANAGED }),
+        )
+        .await;
+        let expected_status = if code == "ResourceNotFoundException" {
+            404
+        } else {
+            400
+        };
+        assert_eq!(
+            (reply.status, reply.error.as_deref()),
+            (expected_status, Some(code)),
+            "case {case}: expected {expected_status} {code}, got {} {:?} {:?}",
+            reply.status,
+            reply.error,
+            reply.body
+        );
+        let message = reply.get("message");
+        assert_eq!(
+            message.as_str(),
+            Some(sentence),
+            "case {case}: expected {sentence:?}, got {message:?}"
+        );
+    }
+
+    let stored = stored_record_count(&emu);
+    assert_eq!(
+        stored, 0,
+        "case the store: a refused write stores nothing, got {stored} record(s)"
+    );
+}
+
+/// RULE: an archived project's record stops being WRITABLE and stays READABLE — the write is
+/// refused and leaves the stored record exactly as the last admitted write left it.
+#[tokio::test]
+async fn an_archived_project_stops_being_written_and_stays_readable() {
+    let emu = emulator();
+    let (project_id, project_arn) = given_project(&emu, "retention-storage-archival").await;
+    let storage_configuration = configuration(BUCKET, &key_arn(KEY_ID));
+
+    let written = put_storage(
+        &emu,
+        &project_id,
+        MODEL_PROVIDERS[0],
+        json!({
+            "storageDestination": CUSTOMER_MANAGED,
+            "storageConfiguration": storage_configuration,
+        }),
+    )
+    .await;
+    assert_eq!(
+        written.status, 200,
+        "case the write on the active project: expected 200, got {} {:?}",
+        written.status, written.body
+    );
+    let (stored_record, _) = record_and_instant("the active project", &written);
+    assert!(
+        stored_record.get("storageConfiguration").is_some(),
+        "case the write on the active project: expected the stored record to carry the \
+         configuration, got {stored_record:?}"
+    );
+
+    given_archived(&emu, &project_arn);
+
+    let refused = put_storage(
+        &emu,
+        &project_id,
+        MODEL_PROVIDERS[0],
+        json!({ "storageDestination": AMAZON_MANAGED }),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error.as_deref()),
+        (400, Some("ValidationException")),
+        "case the write on the archived project: expected 400 ValidationException, got {} {:?} \
+         {:?}",
+        refused.status,
+        refused.error,
+        refused.body
+    );
+    let message = refused.get("message");
+    assert_eq!(
+        message.as_str(),
+        Some(ARCHIVED_PROJECT_SENTENCE),
+        "case the write on the archived project: expected {ARCHIVED_PROJECT_SENTENCE:?}, got \
+         {message:?}"
+    );
+
+    let read = get_storage(&emu, &project_id, MODEL_PROVIDERS[0]).await;
+    assert_eq!(
+        read.status, 200,
+        "case the read of the archived project: expected 200, got {} {:?}",
+        read.status, read.body
+    );
+    let (read_record, _) = record_and_instant("the archived project", &read);
+    assert_eq!(
+        read_record, stored_record,
+        "case the read of the archived project: expected {stored_record:?}, got {read_record:?}"
+    );
+    assert_eq!(
+        read.body, written.body,
+        "case the read of the archived project: the record stays exactly as the last admitted \
+         write left it, expected {:?}, got {:?}",
+        written.body, read.body
+    );
+}
+
+/// RULE: a read reports a record only where there is one — the project the identifier names
+/// holding a record for the provider asked about — and reports the project family's own
+/// absence sentence otherwise.
+#[tokio::test]
+async fn a_read_of_a_pair_that_holds_no_record_reports_it_absent() {
+    let emu = emulator();
+    let (project_id, _) = given_project(&emu, "retention-storage-absent").await;
+
+    let written = put_storage(
+        &emu,
+        &project_id,
+        MODEL_PROVIDERS[0],
+        json!({ "storageDestination": AMAZON_MANAGED }),
+    )
+    .await;
+    assert_eq!(
+        written.status, 200,
+        "case the write: expected 200, got {} {:?}",
+        written.status, written.body
+    );
+
+    // (case, the identifier, the provider) — a provider this project stored nothing for, a
+    // project that stored nothing at all, and an identifier naming no project.
+    let rows = [
+        ("a provider with no record", project_id.clone(), MODEL_PROVIDERS[1]),
+        (
+            "a project with no record",
+            given_project(&emu, "retention-storage-unconfigured").await.0,
+            MODEL_PROVIDERS[0],
+        ),
+        (
+            "a project this account does not hold",
+            "proj_abcdefghijklmnopqrst".to_string(),
+            MODEL_PROVIDERS[0],
+        ),
+    ];
+    for (case, identifier, model_provider) in rows {
+        let reply = get_storage(&emu, &identifier, model_provider).await;
+        assert_eq!(
+            (reply.status, reply.error.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {case}: expected 404 ResourceNotFoundException, got {} {:?} {:?}",
+            reply.status,
+            reply.error,
+            reply.body
+        );
+        let message = reply.get("message");
+        assert_eq!(
+            message.as_str(),
+            Some(PROJECT_NOT_FOUND_SENTENCE),
+            "case {case}: expected {PROJECT_NOT_FOUND_SENTENCE:?}, got {message:?}"
+        );
+    }
+}
+
+/// RULE: the validation state a stored record reports for its bucket and its key is the one
+/// the service that OWNS that resource answers — `active` for a resource it holds, and
+/// `access_denied` for one it answers it holds none of, since Amazon Bedrock validates "the
+/// caller's and service's access to the bucket and key" and a resource that is not there
+/// grants neither. Where no such service answers at all, nothing is established and the state
+/// stays `pending`.
+#[tokio::test]
+async fn the_state_of_a_configured_destination_is_the_one_its_own_service_answers() {
+    // Amazon S3 and AWS KMS mounted beside this control plane, each holding the resource the
+    // configuration names.
+    let with_resources = emulator_with_objects_and_keys();
+    let bucket = with_resources.call_s3("PUT", &format!("/{BUCKET}"), &[]).await;
+    assert_eq!(
+        bucket.status, 200,
+        "case the staged bucket: CreateBucket must answer 200, got {} {:?}",
+        bucket.status, bucket.body
+    );
+    let key = with_resources
+        .call_awsjson(KMS_SIGNING_NAME, "TrentService.CreateKey", json!({}))
+        .await;
+    assert_eq!(
+        key.status, 200,
+        "case the staged key: CreateKey must answer 200, got {} {:?}",
+        key.status, key.body
+    );
+    let held_key_arn = key
+        .get("KeyMetadata")
+        .get("Arn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("CreateKey reported no Arn: {:?}", key.body))
+        .to_string();
+
+    // The same two services, asked about resources they hold none of.
+    let without_resources = emulator_with_objects_and_keys();
+    // This service alone: nothing answers about either resource, which is the grounding half
+    // of the rule.
+    let nothing_mounted = emulator();
+
+    for (case, emu, bucket, configured_key, expected) in [
+        (
+            "resources their services hold",
+            &with_resources,
+            BUCKET,
+            held_key_arn.clone(),
+            "active",
+        ),
+        (
+            "resources their services answer they hold none of",
+            &without_resources,
+            "retained-model-data-absent",
+            key_arn(KEY_ID),
+            "access_denied",
+        ),
+        (
+            "no service mounted to answer",
+            &nothing_mounted,
+            BUCKET,
+            key_arn(KEY_ID),
+            "pending",
+        ),
+    ] {
+        let (project_id, project_arn) = given_project(emu, "retention-storage-destinations").await;
+        let storage_configuration = configuration(bucket, &configured_key);
+        let reply = put_storage(
+            emu,
+            &project_id,
+            MODEL_PROVIDERS[0],
+            json!({
+                "storageDestination": CUSTOMER_MANAGED,
+                "storageConfiguration": storage_configuration,
+            }),
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case}: expected 200, got {} {:?}",
+            reply.status, reply.body
+        );
+        let expected_record = expected_record(
+            &project_arn,
+            MODEL_PROVIDERS[0],
+            CUSTOMER_MANAGED,
+            Some(storage_configuration),
+            expected,
+        );
+        let (record, _) = record_and_instant(case, &reply);
+        assert_eq!(
+            record, expected_record,
+            "case {case}: expected {expected_record:?}, got {record:?}"
+        );
+
+        // The state is stored with the record rather than recomputed per read, so the read
+        // reports what the write established.
+        let read = get_storage(emu, &project_arn, MODEL_PROVIDERS[0]).await;
+        let (read_record, _) = record_and_instant(case, &read);
+        assert_eq!(
+            read_record, expected_record,
+            "case {case} read back: expected {expected_record:?}, got {read_record:?}"
+        );
+    }
+}

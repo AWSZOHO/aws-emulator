@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutProjectDataRetentionStorage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutProjectDataRetentionStorage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Creates or replaces one project's retention storage record for a model provider, and
+//! reports back the record it stored — the same projection
+//! [`crate::ops::get_project_data_retention_storage`] reads back, so what the caller is told
+//! is what the next read reports.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutProjectDataRetentionStorage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! # The order the refusals are answered in
+//!
+//! The two members that decide each other are read FIRST, from the request alone: a
+//! `customer_managed` destination carrying no `storageConfiguration`, and an `amazon_managed`
+//! one carrying a configuration, are refused
+//! ([`crate::state::broken_storage_destination_rule`]) before the project the request
+//! addresses is resolved at all — such a request describes no write this service could make,
+//! whichever project it names, including an archived one.
+//!
+//! Then the project: the account's DEFAULT project is a scope the account-level operations
+//! serve rather than this one, an ARN of another account, Region or partition names a project
+//! no request to this endpoint can address, a project this endpoint does not hold is reported
+//! absent, and an ARCHIVED project is one whose stored configuration stays readable and stops
+//! being writable.
 //!
 //! ## Shape of an operation
 //!
@@ -190,18 +200,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutProjectDataRetentionStorage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutProjectDataRetentionStorageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutProjectDataRetentionStorage"))
+        let now = ::std::time::SystemTime::now();
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                PutProjectDataRetentionStorageErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "project retention storage state is not available on this engine"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let region = crate::state::request_region(ctx.parts());
+
+        // The destination and the configuration decide each other, and the request carries
+        // both: a request that breaks their rule describes no write this service could make,
+        // whichever project it addresses, so it is refused ahead of every question about that
+        // project.
+        if let Some(sentence) = crate::state::broken_storage_destination_rule(
+            &input.storage_destination,
+            input.storage_configuration.as_ref(),
+        ) {
+            return Err(PutProjectDataRetentionStorageErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(sentence.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "The default project is not supported; use the account-level retention storage
+        // operations instead", so the project every account holds without having created one
+        // is a request this operation will not serve rather than a project to write for.
+        if crate::state::names_the_default_project(&input.project_identifier, &region) {
+            return Err(PutProjectDataRetentionStorageErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(
+                        crate::state::DEFAULT_PROJECT_RETENTION_STORAGE_NOT_SUPPORTED.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // An ARN of another account, Region or partition names a project no request to this
+        // endpoint can address — a request to fix, rather than a resource that may appear or
+        // may have gone — so it is refused the way every such ARN of this service is.
+        if crate::state::project_arn_names_another_endpoint(&input.project_identifier, &region) {
+            return Err(PutProjectDataRetentionStorageErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::PROVIDED_ARN_INVALID.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // What the stored record reports about the destination it names, resolved by asking
+        // the services that OWN the bucket and the key. Resolved with NO store held, because
+        // it awaits — and it decides no refusal, so asking it before the project is resolved
+        // cannot change which answer a request gets.
+        let (s3_bucket_status, kms_key_status) = crate::state::resolved_destination_statuses(
+            ctx,
+            &region,
+            input.storage_configuration.as_ref(),
+        )
+        .await;
+
+        let mut store = state.lock();
+
+        // "The project must be active in this AWS Region and owned by the calling account. A
+        // missing or unowned project returns ResourceNotFoundException; an archived project
+        // returns ValidationException." Both spellings a `ProjectIdentifier` admits resolve to
+        // the one stored project, and the record is keyed by that project's own ARN.
+        let Some(project_arn) = store.project_arn_of(&input.project_identifier, &region) else {
+            return Err(
+                PutProjectDataRetentionStorageErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::project_not_found_message()),
+                    },
+                )
+                .into(),
+            );
+        };
+        if store
+            .projects
+            .get(&project_arn)
+            .is_some_and(|project| project.status == crate::state::PROJECT_STATUS_ARCHIVED)
+        {
+            return Err(PutProjectDataRetentionStorageErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(
+                        crate::state::ARCHIVED_PROJECT_RETENTION_STORAGE_NOT_WRITABLE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // "The request replaces the complete stored configuration. The last successful write
+        // wins", so the record this write leaves behind is the whole of what the project holds
+        // for this provider — and the response is read back out of THAT record, so what the
+        // caller is told is exactly what the next read reports.
+        let stored = store.store_project_data_retention_storage(
+            &project_arn,
+            &input.model_provider,
+            crate::state::DataRetentionStorageRecord {
+                storage_destination: input.storage_destination,
+                storage_configuration: input.storage_configuration,
+                s3_bucket_status,
+                kms_key_status,
+                updated_at: now,
+            },
+        );
+        let view = crate::state::data_retention_storage_view(
+            crate::state::DATA_RETENTION_STORAGE_SCOPE_PROJECT,
+            &input.model_provider,
+            stored,
+        );
+
+        Ok(PutProjectDataRetentionStorageOutput {
+            scope: view.scope,
+            model_provider: view.model_provider,
+            storage_destination: view.storage_destination,
+            storage_configuration: view.storage_configuration,
+            updated_at: view.updated_at,
+            kms_key_status: view.kms_key_status,
+            s3_bucket_status: view.s3_bucket_status,
+            project_arn,
+        })
     }
 }

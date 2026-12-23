@@ -151,6 +151,11 @@ use super::*;
 ///   accepted, and a second acceptance of one model is a `ConflictException` rather than a
 ///   second entry.
 ///
+/// * `project_data_retention_storage` holds at most one entry per (project, PUBLISHED model
+///   provider) pair: the providers are the fixed set
+///   `DataRetentionStorageModelProvider` publishes and `projects` caps the projects, so a
+///   further retention storage write replaces the entry it addresses rather than adding one.
+///
 /// * `trusted_access_enrollments` holds at most one entry per (writable scope, PUBLISHED
 ///   program) pair: the programs are the fixed catalog [`TRUSTED_ACCESS_PROGRAMS`], and the
 ///   writable scopes are the organization, the account and the account's projects — which
@@ -516,6 +521,16 @@ pub struct ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     pub projects: HashMap<String, ProjectRecord>,
     /// How many project ids this store has minted; the uniqueness half of a minted id.
     pub minted_projects: u64,
+    /// Every retention storage record a project of this account holds, keyed by the
+    /// `(ProjectArn, modelProvider)` pair it is held for — the project's canonical spelling,
+    /// so both spellings of a `ProjectIdentifier` reach one record, and the provider the
+    /// record is about.
+    ///
+    /// Bounded by `projects` — which [`MAX_PROJECTS_PER_ACCOUNT`] caps — times the fixed set
+    /// of providers `DataRetentionStorageModelProvider` publishes: a write "replaces the
+    /// complete stored configuration", so a further write to one pair replaces the entry it
+    /// addresses rather than adding one.
+    pub project_data_retention_storage: BTreeMap<(String, String), DataRetentionStorageRecord>,
     /// Every enrollment preference stored for a trusted access program, keyed by the
     /// `(scope, programId)` pair it was stored at — the scopes
     /// `TrustedAccessProgramScope` names as writable ([`TrustedAccessEnrollmentScope`]) and

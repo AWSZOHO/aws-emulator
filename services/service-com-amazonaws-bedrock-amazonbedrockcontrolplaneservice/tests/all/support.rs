@@ -1174,6 +1174,27 @@ pub fn emulator_with_kms() -> Emulator {
     Emulator { router, engine }
 }
 
+/// The same emulator with Amazon S3 and AWS KMS mounted beside this control plane on the one
+/// shared engine, exactly as `core/router` assembles them.
+///
+/// The form a suite drives when its rule is about the DESTINATION resources a request names —
+/// the Amazon S3 bucket retained data is delivered into and the AWS KMS key it is encrypted
+/// under — so what this control plane resolves them against are resources those services
+/// really hold. Requests to Amazon S3 go through [`Emulator::call_s3`] and to AWS KMS through
+/// [`Emulator::call_awsjson`].
+pub fn emulator_with_objects_and_keys() -> Emulator {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = smithy_server_runtime::MultiServiceRouter::new();
+    router.register_service(bedrock::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(::service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    router.register_service(
+        ::service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
+    );
+    Emulator { router, engine }
+}
+
 impl Emulator {
     /// One request signed for [`REGION`], the region these suites address.
     pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Reply {
@@ -1261,6 +1282,27 @@ impl Emulator {
             .body(bytes::Bytes::from(
                 serde_json::to_vec(&body).expect("a serializable request body"),
             ))
+            .expect("a well-formed request");
+        reply_of(self.router.dispatch(request).await)
+    }
+
+    /// One PATH-STYLE request to the emulator's Amazon S3 front door — `PUT /<bucket>` is a
+    /// `CreateBucket` — so the bucket and the key live in the URI and the body is the object's
+    /// own bytes rather than a modelled input. The credential scope names `s3`, which is what
+    /// routes the request to the object store, and `us-east-1`, the one Region whose
+    /// `CreateBucket` needs no `LocationConstraint` of its own — the same scope this crate's
+    /// other object-store suites stage their buckets through.
+    pub async fn call_s3(&self, method: &str, path: &str, body: &[u8]) -> Reply {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://s3.{REGION}.amazonaws.com{path}"))
+            .header("host", format!("s3.{REGION}.amazonaws.com"))
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/s3/aws4_request, \
+                 SignedHeaders=host, Signature=00",
+            )
+            .body(bytes::Bytes::copy_from_slice(body))
             .expect("a well-formed request");
         reply_of(self.router.dispatch(request).await)
     }
