@@ -2056,43 +2056,6 @@ impl UserPool {
         names_an_sms_delivery_path(self.sms_configuration.as_ref(), Some(&self.lambda_config))
     }
 
-    /// The `ChallengeNameType` values this pool SUPPORTS as a first
-    /// authentication factor, in the order the service's own catalog lists them
-    /// ([`SELECTABLE_FIRST_AUTH_CHALLENGES`]).
-    ///
-    /// `SignInPolicyType.AllowedFirstAuthFactors` is "the sign-in methods that a
-    /// user pool supports as the first factor" (this service's model), read as
-    /// CONFIGURED — a factor the pool lists is one it supports, whether or not
-    /// this emulator can deliver a message for it, which is a question about
-    /// serving the challenge rather than about supporting the factor
-    /// ([`UserPool::allows_first_auth_factor`] asks that one). Each factor is
-    /// reported as the CHALLENGES that present it
-    /// ([`first_auth_challenges_of`]), since what a caller selects is a
-    /// challenge: the password factor is supported through two of them.
-    ///
-    /// A PURE read of the stored pool, with no user in it: which of these a given
-    /// user may really present is the narrower
-    /// [`UserPool::available_first_auth_challenges`].
-    pub fn supported_first_auth_challenges(&self) -> Vec<String> {
-        let configured = self
-            .policies
-            .sign_in_policy
-            .as_ref()
-            .and_then(|policy| policy.allowed_first_auth_factors.as_ref());
-        let Some(configured) = configured else {
-            return Vec::new();
-        };
-        SELECTABLE_FIRST_AUTH_CHALLENGES
-            .iter()
-            .filter(|challenge| {
-                configured.iter().any(|factor| {
-                    first_auth_challenges_of(factor).contains(&&***challenge)
-                })
-            })
-            .map(|challenge| (*challenge).to_string())
-            .collect()
-    }
-
     /// Whether `factor` is a first authentication factor this pool admits:
     /// `SignInPolicyType.AllowedFirstAuthFactors` is "the sign-in methods that a
     /// user pool supports as the first factor" (this service's model), and a pool
