@@ -17,9 +17,14 @@
 //! old it is, and a cap no record is past discards nothing.
 //!
 //! The rows differ along what the rule generalises over: the cap the pipe configures (none, the
-//! longest the member admits, its lower bound, and one in between) and the age of the record
-//! against it — one put BEFORE the pipe was created, which therefore has an age by the time the
-//! pipe polls, and one put while the pipe is already running.
+//! longest the member admits, the shortest the service accepts, and one in between) and the age
+//! of the record against it — one put BEFORE the pipe was created, which therefore has an age by
+//! the time the pipe polls, and one put while the pipe is already running. Every row configures
+//! a cap the service ACCEPTS, so no row here is past its cap: the shortest cap a pipe can carry
+//! is a minute, and a record a minute old cannot be waited for in a test. The discarding half of
+//! the rule is covered where a record's reported arrival time can be chosen instead of waited
+//! for, over the pipes crate's own Kinesis read
+//! (`services/service-com-amazonaws-pipes-pipes/src/state/data_plane/kinesis_source.rs`).
 //!
 //! The member names are the pipes model's own
 //! (`smithy_query(query="shape", shape="PipeSourceKinesisStreamParameters")`), whose
@@ -55,12 +60,13 @@ const QUIET: Duration = Duration::from_secs(5);
 /// How often a stream, a queue or a pipe is looked at again while waiting for a condition.
 const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
-/// The longest cap the member admits (`@range(max: 604800)`), and its lower bound other than
-/// the infinite default — a cap of no seconds at all, past which every record that has
-/// arrived already is.
+/// The longest cap the member admits (`@range(max: 604800)`), and the shortest the service
+/// accepts: the member's range admits every second from `-1` up, but EventBridge Pipes refuses a
+/// stream source's cap below a minute with a 400 `ValidationException` naming the member, so a
+/// minute is the shortest cap a pipe can be created with over the wire.
 const LONGEST_CAP: i64 = 604_800;
 /// See [`LONGEST_CAP`].
-const SHORTEST_CAP: i64 = 0;
+const SHORTEST_CAP: i64 = 60;
 
 /// Pipes, Kinesis Data Streams and Amazon SQS on ONE engine, exactly as
 /// `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other suite
@@ -353,10 +359,10 @@ async fn a_kinesis_sourced_pipe_discards_the_records_its_maximum_age_puts_past_i
             delivered: true,
         },
         Row {
-            case: "a-cap-the-waiting-record-is-past",
+            case: "the-shortest-cap-the-service-admits",
             cap: Some(SHORTEST_CAP),
             put_at: PutAt::BeforeThePipe,
-            delivered: false,
+            delivered: true,
         },
         Row {
             case: "a-cap-over-a-record-that-arrives-while-the-pipe-runs",
