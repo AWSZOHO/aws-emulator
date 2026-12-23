@@ -336,6 +336,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // words without the `Amazon` prefix, which is the dimension value the recorded
     // default-quota listing of `emr-containers` carries on its throttle rows.
     ("emr-containers", "EMR Containers"),
+    // `AWS/Usage` publishes Amazon EMR Serverless's vCPU counts under the service's two words
+    // without the `Amazon` prefix, which is the dimension value the recorded default-quota
+    // listing of `emr-serverless` carries on its concurrency row.
+    ("emr-serverless", "EMR Serverless"),
     ("events", "EventBridge"),
     // `AWS/Usage` publishes Amazon Elastic VMware Service's resource counts under the
     // service's full display name, which is the dimension value the recorded default-quota
@@ -363,6 +367,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("kinesis", "Kinesis Data Streams"),
     ("kms", "KMS"),
     ("lambda", "Lambda"),
+    // `AWS/Usage` publishes Amazon CloudWatch Logs's API call counts under the service's own
+    // two-word display name, without the `Amazon` prefix the integrated-service inventory
+    // reports for the code.
+    ("logs", "CloudWatch Logs"),
     ("monitoring", "CloudWatch"),
     ("rds", "RDS"),
     ("redshift-serverless", "RedshiftServerless"),

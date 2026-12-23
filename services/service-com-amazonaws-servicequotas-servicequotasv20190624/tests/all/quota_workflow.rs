@@ -400,6 +400,25 @@ pub(crate) const fn classed_resource_count(
     }
 }
 
+/// The count of a resource in use SUMMED rather than taken at its largest: the same series as
+/// [`resource_count`], for a service that publishes a concurrency plane that way.
+///
+/// `pub(crate)` beside [`resource_count`], which is this count at its maximum, so the suites
+/// that pin such a row share ONE construction of the series.
+pub(crate) const fn summed_resource_count(
+    usage_service: &'static str,
+    resource: &'static str,
+) -> Metric {
+    Metric {
+        metric_name: "ResourceCount",
+        statistic: "Sum",
+        usage_service,
+        class: "None",
+        resource,
+        usage_type: "Resource",
+    }
+}
+
 /// The call count of ONE API: a rate is the calls added up over the window, so `Sum` is
 /// the statistic recommended for it.
 pub(crate) const fn call_count(usage_service: &'static str, api: &'static str) -> Metric {
