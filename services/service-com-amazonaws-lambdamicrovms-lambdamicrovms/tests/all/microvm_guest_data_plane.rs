@@ -536,6 +536,37 @@ pub(crate) async fn through_endpoint(
     (status, body)
 }
 
+/// One authenticated request whose answer must be the GUEST's own, asked again while the
+/// proxy answers for a guest it reached nothing inside ([`NO_GUEST_RESPONSE_STATUS`]).
+///
+/// A guest answers inside a process slot this emulator holds a BOUNDED number of
+/// (`state::guest_runtime::MAX_LIVE_GUESTS`), over every MicroVM of the process — so a
+/// request that arrives while every slot is held by another MicroVM reached no guest at all,
+/// however fast the host is. What the cases below are about is what a guest ANSWERS, so each
+/// looks again until one does, under a deadline far longer than a run takes.
+pub(crate) async fn guest_answer(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    microvm_id: &str,
+    path: &str,
+    token: &str,
+) -> (u16, Value) {
+    let deadline = std::time::Instant::now() + GUEST_ANSWER_DEADLINE;
+    let mut answered = through_endpoint(router, engine, microvm_id, path, token).await;
+    while answered.0 == NO_GUEST_RESPONSE_STATUS && std::time::Instant::now() < deadline {
+        tokio::time::sleep(BETWEEN_ASKS).await;
+        answered = through_endpoint(router, engine, microvm_id, path, token).await;
+    }
+    answered
+}
+
+/// How long such a case waits for a guest to answer at all — far longer than one run of a
+/// guest takes, so a host running every other case at the same time still reaches it.
+const GUEST_ANSWER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long it waits between asking again.
+const BETWEEN_ASKS: std::time::Duration = std::time::Duration::from_millis(25);
+
 /// Everything the suites below stand up once: the network, the connector, the staged
 /// guest and the two MicroVMs it runs.
 struct Standing {
@@ -586,11 +617,12 @@ async fn guest_connect(
     port: i32,
 ) -> Value {
     let token = auth_token(&standing.router, &microvm.0).await;
-    let (status, body) = through_endpoint(
+    let path = format!("/connect?host={address}&port={port}");
+    let (status, body) = guest_answer(
         &standing.router,
         &standing.engine,
         &microvm.0,
-        &format!("/connect?host={address}&port={port}"),
+        &path,
         &token,
     )
     .await;
@@ -650,7 +682,7 @@ async fn a_published_endpoint_answers_with_the_guests_own_response() {
 
     for (case, microvm, path, status, expected) in rows {
         let token = auth_token(&standing.router, &microvm.0).await;
-        let (actual_status, actual) = through_endpoint(
+        let (actual_status, actual) = guest_answer(
             &standing.router,
             &standing.engine,
             &microvm.0,
@@ -1100,7 +1132,7 @@ async fn a_python_guests_own_response_is_what_the_endpoint_answers() {
         let token = auth_token(&router, &microvm.0).await;
         for (path, status, expected) in &paths {
             let (actual_status, actual) =
-                through_endpoint(&router, &engine, &microvm.0, path, &token).await;
+                guest_answer(&router, &engine, &microvm.0, path, &token).await;
             assert_eq!(
                 actual_status, *status,
                 "case {form:?} on {path:?}: expected the guest's status {status}, got \
@@ -1442,8 +1474,7 @@ async fn a_guest_the_builds_own_steps_wrote_is_the_guest_that_runs() {
         .await;
         let microvm = running_microvm(&router, &image, &[internet_egress_arn()]).await;
         let token = auth_token(&router, &microvm.0).await;
-        let (status, body) =
-            through_endpoint(&router, &engine, &microvm.0, "/probe", &token).await;
+        let (status, body) = guest_answer(&router, &engine, &microvm.0, "/probe", &token).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected the guest's own answer, got {status} {body}"

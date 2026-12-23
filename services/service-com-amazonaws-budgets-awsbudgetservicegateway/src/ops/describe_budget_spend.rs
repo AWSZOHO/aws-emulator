@@ -292,17 +292,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DescribeBudgetSpendOutput {
             budget_limit: budget.budget_limit.clone(),
-            budget_limit_dimensions: budget.budget_limit_dimensions.clone(),
-            // "The grouping that the response uses" — left out where the answer is grouped
-            // by nothing, like every other optional collection a read has nothing to report
-            // for.
-            group_definitions: (!grouping.is_empty()).then_some(grouping),
-            spend_by_group: (!page.is_empty()).then_some(page),
+            // "The dimension that the budget limit applies to", "the grouping that the
+            // response uses" and "the rows of spend for the current period" — each the set
+            // it is, EMPTY for a budget that carries no dimension, an answer grouped by
+            // nothing and a period with no rows, rather than left out: the recorded answers
+            // carry all three as lists.
+            budget_limit_dimensions: Some(
+                budget.budget_limit_dimensions.clone().unwrap_or_default(),
+            ),
+            group_definitions: Some(grouping),
+            spend_by_group: Some(page),
             time_period: crate::state::current_period(&budget, now),
             // "The time when Amazon Web Services Budgets last updated the spend for the
-            // current period": no run of this service updates a spend figure — every read
-            // reports the sum over the usage it holds — so there is no such instant.
-            last_updated_time: None,
+            // current period" (`crate::state::spend_last_updated`) — the one instant the
+            // budget's own `SpendSummary` dates the same figures by.
+            last_updated_time: crate::state::spend_last_updated(&budget),
             next_token,
         })
     }

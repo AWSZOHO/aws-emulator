@@ -128,7 +128,9 @@ pub(crate) fn caller_account() -> String {
 /// `wanted` for a type that takes any amount, and the single documented value for the
 /// four utilization or coverage types — "RI and Savings Plans utilization or coverage
 /// budgets default to `100`. This is the only valid value for RI or Savings Plans
-/// utilization or coverage budgets" (`Budget$BudgetLimit`).
+/// utilization or coverage budgets" (`Budget$BudgetLimit`), written in the decimal form a
+/// read reports an amount in (`tests/all/budget_history_period_amounts.rs`), so a suite
+/// that only round-trips the limit compares one spelling with itself.
 ///
 /// The budget types and the value are written out here from that sentence rather than
 /// read out of the service's own constants, so a suite that uses this helper still states
@@ -139,7 +141,7 @@ pub(crate) fn caller_account() -> String {
 pub(crate) fn limit_amount_for<'a>(budget_type: &str, wanted: &'a str) -> &'a str {
     match budget_type {
         "RI_UTILIZATION" | "RI_COVERAGE" | "SAVINGS_PLANS_UTILIZATION"
-        | "SAVINGS_PLANS_COVERAGE" => "100",
+        | "SAVINGS_PLANS_COVERAGE" => "100.0",
         _ => wanted,
     }
 }
@@ -176,11 +178,14 @@ struct Row {
 fn lifecycle_rows() -> Vec<Row> {
     vec![
         Row {
-            // The case the issue recorded.
+            // The case the issue recorded, with the limit written in the decimal form
+            // every answer reports an amount in
+            // (`tests/all/budget_history_period_amounts.rs`), so the round trip below
+            // compares one spelling with itself.
             case: "monthly cost budget with one notification",
             budget: json!({
                 "BudgetName": "monthly-cost",
-                "BudgetLimit": {"Amount": "100", "Unit": "USD"},
+                "BudgetLimit": {"Amount": "100.0", "Unit": "USD"},
                 "TimeUnit": "MONTHLY",
                 "BudgetType": "COST"
             }),
@@ -195,7 +200,7 @@ fn lifecycle_rows() -> Vec<Row> {
             }]),
             updated: json!({
                 "BudgetName": "monthly-cost",
-                "BudgetLimit": {"Amount": "250", "Unit": "USD"},
+                "BudgetLimit": {"Amount": "250.0", "Unit": "USD"},
                 "TimeUnit": "MONTHLY",
                 "BudgetType": "COST"
             }),
@@ -216,7 +221,7 @@ fn lifecycle_rows() -> Vec<Row> {
             notifications: json!([]),
             updated: json!({
                 "BudgetName": "daily usage/hours",
-                "BudgetLimit": {"Amount": "7", "Unit": "GB"},
+                "BudgetLimit": {"Amount": "7.0", "Unit": "GB"},
                 "TimeUnit": "DAILY",
                 "BudgetType": "USAGE",
                 "TimePeriod": {"Start": 1_704_067_200, "End": 3_502_828_800_i64}
@@ -227,8 +232,8 @@ fn lifecycle_rows() -> Vec<Row> {
             budget: json!({
                 "BudgetName": "planned-quarterly",
                 "PlannedBudgetLimits": {
-                    "1704067200": {"Amount": "10", "Unit": "USD"},
-                    "1711929600": {"Amount": "20", "Unit": "USD"}
+                    "1704067200": {"Amount": "10.0", "Unit": "USD"},
+                    "1711929600": {"Amount": "20.0", "Unit": "USD"}
                 },
                 "TimeUnit": "QUARTERLY",
                 "BudgetType": "COST",
@@ -272,7 +277,7 @@ fn lifecycle_rows() -> Vec<Row> {
             ]),
             updated: json!({
                 "BudgetName": "planned-quarterly",
-                "PlannedBudgetLimits": {"1704067200": {"Amount": "11", "Unit": "USD"}},
+                "PlannedBudgetLimits": {"1704067200": {"Amount": "11.0", "Unit": "USD"}},
                 "TimeUnit": "QUARTERLY",
                 "BudgetType": "COST"
             }),
@@ -281,7 +286,7 @@ fn lifecycle_rows() -> Vec<Row> {
             case: "annual savings-plans budget filtered by expression and metric",
             budget: json!({
                 "BudgetName": "sp-coverage",
-                "BudgetLimit": {"Amount": "100", "Unit": "PERCENT"},
+                "BudgetLimit": {"Amount": "100.0", "Unit": "PERCENT"},
                 "TimeUnit": "ANNUALLY",
                 "BudgetType": "SAVINGS_PLANS_COVERAGE",
                 "FilterExpression": {
@@ -306,7 +311,7 @@ fn lifecycle_rows() -> Vec<Row> {
                 "BudgetName": "sp-coverage",
                 // A coverage budget's limit has one valid amount, so this update varies
                 // its UNIT, which `Budget$BudgetLimit` leaves unconstrained.
-                "BudgetLimit": {"Amount": "100", "Unit": "PERCENTAGE"},
+                "BudgetLimit": {"Amount": "100.0", "Unit": "PERCENTAGE"},
                 "TimeUnit": "ANNUALLY",
                 "BudgetType": "SAVINGS_PLANS_COVERAGE",
                 "FilterExpression": {"Not": {"Tags": {"Key": "team", "Values": ["platform"]}}},
@@ -317,7 +322,7 @@ fn lifecycle_rows() -> Vec<Row> {
             case: "custom time unit, RI utilization",
             budget: json!({
                 "BudgetName": "ri-util",
-                "BudgetLimit": {"Amount": "100", "Unit": "PERCENT"},
+                "BudgetLimit": {"Amount": "100.0", "Unit": "PERCENT"},
                 "TimeUnit": "CUSTOM",
                 "BudgetType": "RI_UTILIZATION",
                 "TimePeriod": {"Start": 1_704_067_200}
@@ -332,7 +337,7 @@ fn lifecycle_rows() -> Vec<Row> {
             }]),
             updated: json!({
                 "BudgetName": "ri-util",
-                "BudgetLimit": {"Amount": "100", "Unit": "PERCENT"},
+                "BudgetLimit": {"Amount": "100.0", "Unit": "PERCENT"},
                 "TimeUnit": "CUSTOM",
                 "BudgetType": "RI_COVERAGE"
             }),
@@ -359,13 +364,9 @@ pub(crate) fn carries(expected: &Value, actual: &Value) -> bool {
 }
 
 /// Assert that `read` carries every member of `sent`, plus a `LastUpdatedTime` the
-/// service stamped. `FilterExpression` is excluded: it is only returned when the
-/// caller sets `ShowFilterExpression`, which its own test covers.
+/// service stamped.
 fn assert_read_back(case: &str, sent: &Value, read: &Value) {
     for (member, expected) in sent.as_object().expect("the sent budget is an object") {
-        if member == "FilterExpression" {
-            continue;
-        }
         let actual = read.get(member).unwrap_or(&Value::Null);
         assert!(
             carries(expected, actual),
@@ -624,7 +625,7 @@ async fn every_modelled_time_unit_and_budget_type_round_trips() {
                 "BudgetName": &name,
                 // The amount a budget of this type may carry ([`limit_amount_for`]):
                 // this table is about the type and the time unit, not about the limit.
-                "BudgetLimit": {"Amount": limit_amount_for(budget_type, "1"), "Unit": "USD"},
+                "BudgetLimit": {"Amount": limit_amount_for(budget_type, "1.0"), "Unit": "USD"},
                 "TimeUnit": time_unit,
                 "BudgetType": budget_type
             });
@@ -1674,10 +1675,11 @@ async fn an_account_cannot_exceed_its_budget_quota() {
     }
 }
 
-/// RULE: a budget's `FilterExpression` is returned only when the caller asks for it
-/// with `ShowFilterExpression`; every other member is returned either way.
+/// RULE: the `FilterExpression` a budget was created with is part of the budget every read
+/// reports — the recorded `DescribeBudget` answer carries it on a read that did not ask for
+/// it — so `ShowFilterExpression` withholds nothing, whatever it is set to.
 #[tokio::test]
-async fn the_filter_expression_is_returned_only_when_asked_for() {
+async fn the_filter_expression_is_reported_whatever_the_flag_says() {
     let router = router();
     let account_id = caller_account();
     let expression = json!({
@@ -1714,7 +1716,6 @@ async fn the_filter_expression_is_returned_only_when_asked_for() {
     );
 
     for show in [None, Some(false), Some(true)] {
-        let expected_present = show == Some(true);
         for operation in ["DescribeBudget", "DescribeBudgets"] {
             let mut request = json!({"AccountId": &account_id});
             if operation == "DescribeBudget" {
@@ -1733,20 +1734,12 @@ async fn the_filter_expression_is_returned_only_when_asked_for() {
             } else {
                 body["Budgets"][0].clone()
             };
-            let seen = read.get("FilterExpression").cloned();
-            if expected_present {
-                let seen = seen.unwrap_or(Value::Null);
-                assert!(
-                    same(&expression, &seen),
-                    "case {operation} show={show:?}: expected the stored FilterExpression \
-                     {expression}, got {seen}"
-                );
-            } else {
-                assert!(
-                    seen.as_ref().is_none_or(Value::is_null),
-                    "case {operation} show={show:?}: expected no FilterExpression, got {seen:?}"
-                );
-            }
+            let seen = read.get("FilterExpression").cloned().unwrap_or(Value::Null);
+            assert!(
+                same(&expression, &seen),
+                "case {operation} show={show:?}: expected the stored FilterExpression \
+                 {expression}, got {seen}"
+            );
             // The rest of the budget is reported either way.
             assert_eq!(
                 read["Metrics"],

@@ -132,13 +132,18 @@ struct SummaryRow {
     amount: &'static str,
     metric: Option<&'static str>,
     attribution: Option<&'static str>,
+    /// Whether the budget carries the `BudgetLimitDimensions` keyed by its attribution, so
+    /// that its limit applies to each principal separately — a budget may attribute its
+    /// spend per principal and still hold ONE limit for the whole budget.
+    limits_each_principal: bool,
     summary: Option<Value>,
 }
 
 /// The summary table. The rows differ along the metric the budget is aggregated by (so along
-/// whether it is user-based at all), whether the budget limits each principal separately (so
-/// along whether the two counts are reported), the kind of principal it attributes spend to,
-/// and the limit the total spend is summarised against.
+/// whether it is user-based at all), whether the budget attributes its spend per principal (so
+/// along whether the count of principals is reported), whether it limits each principal
+/// separately (so along whether the count of limits reached is), the kind of principal it
+/// attributes spend to, and the limit the total spend is summarised against.
 fn summary_rows() -> Vec<SummaryRow> {
     let total = |amount: &str| json!({"TotalSpend": {"Amount": amount, "Unit": "USD"}});
     vec![
@@ -147,13 +152,26 @@ fn summary_rows() -> Vec<SummaryRow> {
             amount: "500",
             metric: Some(user_based_metric()),
             attribution: None,
+            limits_each_principal: false,
             summary: Some(total(ATTRIBUTED_SPEND_AMOUNT)),
+        },
+        SummaryRow {
+            case: "a user-based budget attributed per principal, with one limit for all",
+            amount: "750",
+            metric: Some(user_based_metric()),
+            attribution: Some("IAM_PRINCIPAL"),
+            limits_each_principal: false,
+            summary: Some(json!({
+                "TotalSpend": {"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"},
+                "PrincipalsWithSpend": 0,
+            })),
         },
         SummaryRow {
             case: "a user-based budget with a limit for each IAM principal",
             amount: "100",
             metric: Some(user_based_metric()),
             attribution: Some("IAM_PRINCIPAL"),
+            limits_each_principal: true,
             summary: Some(json!({
                 "TotalSpend": {"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"},
                 "PrincipalsWithSpend": 0,
@@ -165,6 +183,7 @@ fn summary_rows() -> Vec<SummaryRow> {
             amount: "0",
             metric: Some(USER_BASED_METRICS[1]),
             attribution: Some("IDENTITY_CENTER_USER"),
+            limits_each_principal: true,
             summary: Some(json!({
                 "TotalSpend": {"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"},
                 "PrincipalsWithSpend": 0,
@@ -176,6 +195,7 @@ fn summary_rows() -> Vec<SummaryRow> {
             amount: "250",
             metric: Some(other_metric()),
             attribution: None,
+            limits_each_principal: false,
             summary: None,
         },
         SummaryRow {
@@ -183,13 +203,16 @@ fn summary_rows() -> Vec<SummaryRow> {
             amount: "250",
             metric: None,
             attribution: None,
+            limits_each_principal: false,
             summary: None,
         },
     ]
 }
 
 /// RULE 1: every read of a user-based budget reports the service's summary of its spend for
-/// the period in progress, and no read of any other budget reports one.
+/// the period in progress — the count of principals for a budget that attributes spend per
+/// principal, the count of limits reached for one that limits each principal separately, and
+/// the instant those figures were last updated — and no read of any other budget reports one.
 #[tokio::test]
 async fn a_user_based_budget_is_read_with_the_summary_of_its_spend() {
     let router = router();
@@ -198,13 +221,13 @@ async fn a_user_based_budget_is_read_with_the_summary_of_its_spend() {
     for (index, row) in summary_rows().into_iter().enumerate() {
         let case = row.case;
         let name = format!("summary-{index}");
-        create(
-            &router,
-            &account_id,
-            case,
-            &budget(&name, row.amount, row.metric, row.attribution),
-        )
-        .await;
+        let mut body = budget(&name, row.amount, row.metric, row.attribution);
+        if !row.limits_each_principal {
+            body.as_object_mut()
+                .expect("a budget is an object")
+                .remove("BudgetLimitDimensions");
+        }
+        create(&router, &account_id, case, &body).await;
 
         // The single read and the account-wide listing report the same summary: it is the
         // service's own figure for one budget, so the two reads cannot disagree.
@@ -216,11 +239,21 @@ async fn a_user_based_budget_is_read_with_the_summary_of_its_spend() {
             ),
         ] {
             match &row.summary {
-                Some(expected) => assert!(
-                    same(&reported["SpendSummary"], expected),
-                    "case {case:?}: expected {read} to report the summary {expected}, got {}",
-                    reported["SpendSummary"]
-                ),
+                Some(expected) => {
+                    let (figures, dated) = summary_figures(&reported);
+                    assert!(
+                        same(&figures, expected),
+                        "case {case:?}: expected {read} to report the summary {expected}, got {}",
+                        reported["SpendSummary"]
+                    );
+                    // The figures are dated by the instant the budget they are measured
+                    // from was last written.
+                    assert!(
+                        same(&dated, &reported["LastUpdatedTime"]),
+                        "case {case:?}: expected {read} to date the summary {}, got {dated}",
+                        reported["LastUpdatedTime"]
+                    );
+                }
                 None => assert!(
                     reported.get("SpendSummary").is_none(),
                     "case {case:?}: expected {read} to report no summary, got {}",
@@ -229,6 +262,17 @@ async fn a_user_based_budget_is_read_with_the_summary_of_its_spend() {
             }
         }
     }
+}
+
+/// The `SpendSummary` of `budget` split into the FIGURES it states and the instant it dates
+/// them by, so a table can state the figures without naming an instant the service stamps.
+fn summary_figures(budget: &Value) -> (Value, Value) {
+    let mut summary = budget["SpendSummary"].clone();
+    let dated = summary
+        .as_object_mut()
+        .map(|members| members.remove("LastUpdatedTime").unwrap_or(Value::Null))
+        .unwrap_or(Value::Null);
+    (summary, dated)
 }
 
 /// RULE 1's other half: `SpendSummary` is read-only — "you can't set it in `CreateBudget` or
@@ -256,8 +300,9 @@ async fn a_request_cannot_set_the_summary_of_a_budgets_spend() {
         "LimitsReached": 0,
     });
     let after_create = describe(&router, &account_id, name).await;
+    let (figures, _) = summary_figures(&after_create);
     assert!(
-        same(&after_create["SpendSummary"], &expected),
+        same(&figures, &expected),
         "expected the create to drop the claimed summary and report {expected}, got {}",
         after_create["SpendSummary"]
     );
@@ -275,8 +320,9 @@ async fn a_request_cannot_set_the_summary_of_a_budgets_spend() {
         "expected UpdateBudget to answer 200, got {status} {body}"
     );
     let after_update = describe(&router, &account_id, name).await;
+    let (figures, _) = summary_figures(&after_update);
     assert!(
-        same(&after_update["SpendSummary"], &expected),
+        same(&figures, &expected),
         "expected the update to drop the claimed summary and report {expected}, got {}",
         after_update["SpendSummary"]
     );

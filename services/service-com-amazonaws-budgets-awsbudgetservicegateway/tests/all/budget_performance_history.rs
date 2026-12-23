@@ -265,7 +265,7 @@ async fn a_history_spans_the_retained_periods_of_the_budgets_time_unit() {
             "BudgetName": name,
             "BudgetType": row.budget_type,
             "TimeUnit": row.time_unit,
-            "BudgetLimit": {"Amount": "250", "Unit": row.unit},
+            "BudgetLimit": {"Amount": "250.0", "Unit": row.unit},
             "TimePeriod": {"Start": civil_secs(LONG_RUNNING_START)},
         });
         for (member, value) in row.scoping.as_object().expect("an object of members") {
@@ -331,7 +331,7 @@ async fn a_history_spans_the_retained_periods_of_the_budgets_time_unit() {
         for record in &reported {
             assert_eq!(
                 record["BudgetedAmount"],
-                json!({"Amount": "250", "Unit": row.unit}),
+                json!({"Amount": "250.0", "Unit": row.unit}),
                 "case {case}: expected the limit in force as the budgeted amount, got {record}"
             );
             assert_eq!(
@@ -693,7 +693,7 @@ async fn each_record_carries_the_limit_in_force_for_its_own_period() {
     // (`Budget$PlannedBudgetLimits`): a limit for the month three back, one for the month
     // one back, and one for the month in progress — so a record falls before the first
     // entry, between two entries, and on an entry.
-    let planned = [(-3_i32, "30"), (-1, "60"), (0, "90")];
+    let planned = [(-3_i32, "30.0"), (-1, "60.0"), (0, "90.0")];
     let mut limits = serde_json::Map::new();
     for (months, amount) in planned {
         limits.insert(

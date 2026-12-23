@@ -20,10 +20,10 @@
 //! The second table spans the same rule over the instants a read projection is asked
 //! about, including ones no host clock value can name.
 //!
-//! The third and fourth tables span the FORM those two figures are reported in: each is a
-//! figure the record MEASURES over a period that has run, not an echo of a `Spend$Amount` a
-//! request spelled, so it is reported as the value it is — in the shortest exact decimal
-//! naming that value. Their rows differ along where a written spelling's insignificant
+//! The third and fourth tables span the FORM those two figures are reported in: every
+//! `Spend$Amount` an answer carries names the VALUE it is, in the shortest exact decimal
+//! naming that value, written with a fractional part — the same form the budget's own read
+//! reports its limit in. Their rows differ along where a written spelling's insignificant
 //! zeros sit, how many digits it carries, and whether the limit was written as one
 //! `BudgetLimit` or as the `PlannedBudgetLimits` entry of the period in progress.
 //!
@@ -79,9 +79,9 @@ fn rows() -> Vec<Row> {
             end: None,
             members: json!({
                 "BudgetType": "USAGE",
-                "BudgetLimit": {"Amount": "2048", "Unit": "GB"},
+                "BudgetLimit": {"Amount": "2048.0", "Unit": "GB"},
             }),
-            budgeted: Some(("2048", "GB")),
+            budgeted: Some(("2048.0", "GB")),
         },
         Row {
             case: "a start before the Unix epoch",
@@ -89,9 +89,9 @@ fn rows() -> Vec<Row> {
             end: None,
             members: json!({
                 "BudgetType": "COST",
-                "BudgetLimit": {"Amount": "100", "Unit": "USD"},
+                "BudgetLimit": {"Amount": "100.0", "Unit": "USD"},
             }),
-            budgeted: Some(("100", "USD")),
+            budgeted: Some(("100.0", "USD")),
         },
         Row {
             case: "a start exactly at the Unix epoch",
@@ -109,9 +109,9 @@ fn rows() -> Vec<Row> {
             end: Some(month_start_offset(2)),
             members: json!({
                 "BudgetType": "COST",
-                "BudgetLimit": {"Amount": "100", "Unit": "USD"},
+                "BudgetLimit": {"Amount": "100.0", "Unit": "USD"},
             }),
-            budgeted: Some(("100", "USD")),
+            budgeted: Some(("100.0", "USD")),
         },
         Row {
             case: "a start in the month in progress",
@@ -121,7 +121,7 @@ fn rows() -> Vec<Row> {
                 "BudgetType": "RI_COVERAGE",
                 "BudgetLimit": {"Amount": "100", "Unit": "PERCENTAGE"},
             }),
-            budgeted: Some(("100", "PERCENTAGE")),
+            budgeted: Some(("100.0", "PERCENTAGE")),
         },
         Row {
             // The one case that reports neither figure: an auto-adjusting budget's amount
@@ -285,7 +285,8 @@ async fn every_period_reports_the_amounts_the_budgets_own_read_reports() {
 /// entry, keyed by the start of a month — "The `key` is the start of the month, `UTC` in
 /// epoch seconds" (`Budget$PlannedBudgetLimits`). A unit per entry, so an assertion cannot
 /// pass on one limit the projection reports for every instant.
-const PLANNED: [(i32, &str, &str); 3] = [(-3, "30", "USD"), (-1, "60", "EUR"), (0, "90", "GBP")];
+const PLANNED: [(i32, &str, &str); 3] =
+    [(-3, "30.0", "USD"), (-1, "60.0", "EUR"), (0, "90.0", "GBP")];
 
 /// RULE: the read projection answers for the instant it is ASKED about, whatever instant
 /// that is — reporting the planned limit in force then, and the attributed spend in that
@@ -405,25 +406,26 @@ fn the_read_projection_answers_for_every_instant_it_is_asked_about() {
     }
 }
 
-/// One row of the measured-form tables: a `Spend$Amount` as a request WRITES it, and the
-/// canonical decimal that names the same value. Every spelling here is one the
-/// `NumericValue` `@pattern ^([0-9]*\.)?[0-9]+$` admits
+/// One row of the reported-form tables: a `Spend$Amount` as a request WRITES it, and the
+/// decimal that names the same value. Every spelling here is one the `NumericValue`
+/// `@pattern ^([0-9]*\.)?[0-9]+$` admits
 /// (`smithy_query(query="shape",shape="com.amazonaws.budgets#NumericValue")`), and each
-/// canonical form is written out rather than computed, so the table cannot drift into
+/// reported form is written out rather than computed, so the table cannot drift into
 /// agreeing with a wrong implementation.
-const MEASURED_AMOUNTS: &[(&str, &str)] = &[
-    // Already canonical: the form the figure is reported in is the one it was written in.
-    ("250", "250"),
+const REPORTED_AMOUNTS: &[(&str, &str)] = &[
+    // Already in that form: what is reported is what was written.
     ("0.5", "0.5"),
-    ("0", "0"),
-    // A fraction that is nothing but zeros is no fraction at all.
-    ("250.0", "250"),
-    ("250.00", "250"),
+    ("250.0", "250.0"),
+    // An integral amount is still reported in decimal form.
+    ("250", "250.0"),
+    ("0", "0.0"),
+    // A fraction of nothing but zeros names no fractional digit.
+    ("250.00", "250.0"),
     // Insignificant zeros before the value, after it, and on both sides of it.
-    ("007", "7"),
+    ("007", "7.0"),
     ("0.10", "0.1"),
     ("0300.50", "300.5"),
-    ("000.000", "0"),
+    ("000.000", "0.0"),
     // No integer part written at all: the value still has one.
     (".5", "0.5"),
     (".500", "0.5"),
@@ -455,13 +457,13 @@ async fn measured(router: &MultiServiceRouter, case: &str, name: &str) -> Vec<Va
     reported
 }
 
-/// RULE: every record of a performance history reports the figures it measures in canonical
-/// decimal form — the shortest exact decimal naming the value — whatever spelling of that
-/// same value the budget's limit was written in, while the budget's own read still echoes
-/// the spelling it was written in.
+/// RULE: every amount an answer carries — the limit the budget's own read reports and the
+/// figures a performance-history record states — is the shortest exact decimal naming the
+/// value, written with a fractional part, whatever spelling of that same value the budget's
+/// limit was written in.
 #[tokio::test]
-async fn a_measured_amount_is_reported_in_canonical_decimal_form() {
-    for (written, canonical) in MEASURED_AMOUNTS {
+async fn an_amount_is_reported_in_decimal_form() {
+    for (written, reported) in REPORTED_AMOUNTS {
         // One store per row, so rows cannot see each other's budgets: every request names
         // the one account this service serves.
         let router = router();
@@ -479,20 +481,20 @@ async fn a_measured_amount_is_reported_in_canonical_decimal_form() {
         )
         .await;
 
-        // The store holds the spelling the request wrote, and the budget's own read reports
-        // it: the canonical form below is the measurement's form, not the store's.
+        // The budget's own read reports the value the written amount names, in the one form
+        // every answer states it in.
         let stored = read(&router, written, name).await;
         assert_eq!(
             stored["BudgetLimit"],
-            json!({"Amount": written, "Unit": "USD"}),
-            "case {written:?}: expected the limit to read back as written, got {stored}"
+            json!({"Amount": reported, "Unit": "USD"}),
+            "case {written:?}: expected the limit reported as {reported:?}, got {stored}"
         );
 
         for record in &measured(&router, written, name).await {
             assert_eq!(
                 record["BudgetedAmount"],
-                json!({"Amount": canonical, "Unit": "USD"}),
-                "case {written:?}: expected the budgeted amount {canonical:?}, got {record}"
+                json!({"Amount": reported, "Unit": "USD"}),
+                "case {written:?}: expected the budgeted amount {reported:?}, got {record}"
             );
             assert_eq!(
                 record["ActualAmount"],
@@ -505,11 +507,11 @@ async fn a_measured_amount_is_reported_in_canonical_decimal_form() {
 }
 
 /// RULE: the same form is reported for a limit written as a `PlannedBudgetLimits` entry —
-/// the figure's form follows from its being measured, not from which member the limit it
-/// was measured against was written in.
+/// the form follows from the value, not from which member of the budget the amount was
+/// written in.
 #[tokio::test]
-async fn a_planned_entrys_measured_amount_takes_the_same_form() {
-    for (written, canonical) in MEASURED_AMOUNTS {
+async fn a_planned_entrys_amount_takes_the_same_form() {
+    for (written, reported) in REPORTED_AMOUNTS {
         let router = router();
         let name = "planned-measured-amount";
         // "The key is the start of the month, UTC in epoch seconds"
@@ -531,16 +533,16 @@ async fn a_planned_entrys_measured_amount_takes_the_same_form() {
         let stored = read(&router, written, name).await;
         assert_eq!(
             stored["PlannedBudgetLimits"][&key],
-            json!({"Amount": written, "Unit": "USD"}),
-            "case {written:?}: expected the planned entry to read back as written, got \
+            json!({"Amount": reported, "Unit": "USD"}),
+            "case {written:?}: expected the planned entry reported as {reported:?}, got \
              {stored}"
         );
 
         for record in &measured(&router, written, name).await {
             assert_eq!(
                 record["BudgetedAmount"],
-                json!({"Amount": canonical, "Unit": "USD"}),
-                "case {written:?}: expected the budgeted amount {canonical:?}, got {record}"
+                json!({"Amount": reported, "Unit": "USD"}),
+                "case {written:?}: expected the budgeted amount {reported:?}, got {record}"
             );
         }
     }

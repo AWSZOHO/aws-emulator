@@ -14,7 +14,9 @@
 //!    that has spend where it is grouped. Nothing spends behind a budget in this emulator,
 //!    so a grouped read reports no rows at all and the one total row reports the attributed
 //!    zero in the unit the budget's limit names, `LIMIT_REACHED` exactly where that zero has
-//!    reached the limit.
+//!    reached the limit. Each of those three members is reported as the LIST it is — empty
+//!    for a budget with no dimension, an answer grouped by nothing and a grouping with no
+//!    rows — beside the instant the spend it reports was last updated.
 //! 2. The per-principal read reports an item for a USER-BASED budget of the account — one
 //!    whose metric is `PublicOnDemandCost` or `EstimatedContractedCost` — only once the
 //!    principal HAS spend in it, which is exactly the budgets whose own grouped read reports
@@ -164,6 +166,9 @@ struct SpendRow {
     case: &'static str,
     time_unit: &'static str,
     amount: &'static str,
+    /// The `Spend$Amount` every read reports that limit as: the value `amount` names, in
+    /// decimal form (`tests/all/budget_history_period_amounts.rs`).
+    reported_amount: &'static str,
     metric: Option<&'static str>,
     attribution: Option<&'static str>,
     /// The `GroupBy` the request names, or `None` for a request that names none.
@@ -183,6 +188,7 @@ fn spend_rows() -> Vec<SpendRow> {
             case: "a user-based budget with one limit for the whole budget",
             time_unit: "MONTHLY",
             amount: "500",
+            reported_amount: "500.0",
             metric: Some(user_based_metric()),
             attribution: None,
             group_by: None,
@@ -192,6 +198,7 @@ fn spend_rows() -> Vec<SpendRow> {
             case: "the same budget at a limit the attributed zero has reached",
             time_unit: "MONTHLY",
             amount: "0",
+            reported_amount: "0.0",
             metric: Some(user_based_metric()),
             attribution: None,
             group_by: None,
@@ -201,6 +208,7 @@ fn spend_rows() -> Vec<SpendRow> {
             case: "a budget aggregated by a metric that is not user-based",
             time_unit: "DAILY",
             amount: "12.50",
+            reported_amount: "12.5",
             metric: Some(other_metric()),
             attribution: None,
             group_by: None,
@@ -210,6 +218,7 @@ fn spend_rows() -> Vec<SpendRow> {
             case: "a budget that selects no metric at all",
             time_unit: "WEEKLY",
             amount: "250",
+            reported_amount: "250.0",
             metric: None,
             attribution: None,
             group_by: None,
@@ -219,6 +228,7 @@ fn spend_rows() -> Vec<SpendRow> {
             case: "a budget with a limit for each IAM principal",
             time_unit: "QUARTERLY",
             amount: "100",
+            reported_amount: "100.0",
             metric: Some(user_based_metric()),
             attribution: Some("IAM_PRINCIPAL"),
             group_by: None,
@@ -228,6 +238,7 @@ fn spend_rows() -> Vec<SpendRow> {
             case: "a budget with a limit for each Identity Center user, grouped by that key",
             time_unit: "ANNUALLY",
             amount: "100",
+            reported_amount: "100.0",
             metric: Some(user_based_metric()),
             attribution: Some("IDENTITY_CENTER_USER"),
             group_by: Some(json!([{"Type": "DIMENSION", "Key": "IDENTITY_CENTER_USER"}])),
@@ -237,6 +248,7 @@ fn spend_rows() -> Vec<SpendRow> {
             case: "a budget with a limit for each IAM principal, grouped by that key",
             time_unit: "MONTHLY",
             amount: "500",
+            reported_amount: "500.0",
             metric: Some(user_based_metric()),
             attribution: Some("IAM_PRINCIPAL"),
             group_by: Some(json!([{"Type": "DIMENSION", "Key": "IAM_PRINCIPAL"}])),
@@ -247,7 +259,8 @@ fn spend_rows() -> Vec<SpendRow> {
 
 /// RULE 1: a spend read reports the budget's own limit and dimension, the grouping the
 /// answer uses, and the rows of spend under that grouping — the budget's total spend where
-/// nothing groups it, and one row per principal with spend where something does.
+/// nothing groups it, and one row per principal with spend where something does — each
+/// collection as the list it is, beside the instant those figures were last updated.
 #[tokio::test]
 async fn a_spend_read_reports_the_rows_of_the_grouping_it_uses() {
     let router = router();
@@ -280,78 +293,71 @@ async fn a_spend_read_reports_the_rows_of_the_grouping_it_uses() {
         );
 
         // The limit the budget was written with, reported as the budget's own read reports
-        // it — character for character, since a caller's `Spend$Amount` is an opaque
-        // decimal string.
+        // it: the value it names, in the decimal form every answer states an amount in.
         assert!(
-            same(&body["BudgetLimit"], &json!({"Amount": row.amount, "Unit": "USD"})),
-            "case {case:?}: expected the budget's own limit, got {}",
+            same(&body["BudgetLimit"], &json!({"Amount": row.reported_amount, "Unit": "USD"})),
+            "case {case:?}: expected the budget's own limit {}, got {}",
+            row.reported_amount,
             body["BudgetLimit"]
         );
 
-        // The dimension the budget carries, and the grouping the answer uses: the
-        // `GroupBy` the request named, else the budget's own dimension, and no member at
-        // all where the answer is grouped by nothing.
+        // The dimension the budget carries and the grouping the answer uses, each as the
+        // list it is: the `GroupBy` the request named, else the budget's own dimension, and
+        // the EMPTY list where the budget has no dimension or the answer is grouped by
+        // nothing.
         let dimensions = row
             .attribution
-            .map(|key| json!([{"Type": dimension_type(), "Key": key}]));
-        match &dimensions {
-            Some(expected) => assert!(
-                same(&body["BudgetLimitDimensions"], expected),
-                "case {case:?}: expected the budget's dimension {expected}, got {}",
-                body["BudgetLimitDimensions"]
-            ),
-            None => assert!(
-                body.get("BudgetLimitDimensions").is_none(),
-                "case {case:?}: expected no dimension on a budget written without one, got {}",
-                body["BudgetLimitDimensions"]
-            ),
-        }
-        let grouping = row.group_by.clone().or(dimensions);
-        match &grouping {
-            Some(expected) => assert!(
-                same(&body["GroupDefinitions"], expected),
-                "case {case:?}: expected the grouping {expected}, got {}",
-                body["GroupDefinitions"]
-            ),
-            None => assert!(
-                body.get("GroupDefinitions").is_none(),
-                "case {case:?}: expected no grouping member on an answer grouped by nothing, \
-                 got {}",
-                body["GroupDefinitions"]
-            ),
-        }
+            .map(|key| json!([{"Type": dimension_type(), "Key": key}]))
+            .unwrap_or_else(|| json!([]));
+        assert!(
+            same(&body["BudgetLimitDimensions"], &dimensions),
+            "case {case:?}: expected the budget's dimensions {dimensions}, got {}",
+            body["BudgetLimitDimensions"]
+        );
+        let grouping = row
+            .group_by
+            .clone()
+            .unwrap_or_else(|| dimensions.clone());
+        assert!(
+            same(&body["GroupDefinitions"], &grouping),
+            "case {case:?}: expected the grouping {grouping}, got {}",
+            body["GroupDefinitions"]
+        );
 
-        // The rows themselves.
-        match row.limit_status {
-            Some(limit_status) => {
-                let expected = json!([{
-                    "Keys": [],
-                    "Spend": {"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"},
-                    "LimitStatus": limit_status,
-                }]);
-                assert!(
-                    same(&body["SpendByGroup"], &expected),
-                    "case {case:?}: expected the one total-spend row {expected}, got {}",
-                    body["SpendByGroup"]
-                );
-            }
-            None => assert!(
-                body.get("SpendByGroup").is_none(),
-                "case {case:?}: expected no row for a grouping no principal has spend under, \
-                 got {}",
-                body["SpendByGroup"]
-            ),
-        }
+        // The rows themselves — the empty list where no principal has spend under the
+        // grouping, since the rows are the operation's paginated items member.
+        let expected_rows = match row.limit_status {
+            Some(limit_status) => json!([{
+                "Keys": [],
+                "Spend": {"Amount": ATTRIBUTED_SPEND_AMOUNT, "Unit": "USD"},
+                "LimitStatus": limit_status,
+            }]),
+            None => json!([]),
+        };
+        assert!(
+            same(&body["SpendByGroup"], &expected_rows),
+            "case {case:?}: expected the rows {expected_rows}, got {}",
+            body["SpendByGroup"]
+        );
 
-        // The period in progress, and nothing of a spend update that never ran.
+        // The period in progress, and the instant the spend it reports was last updated,
+        // which is the one the budget's own read stamps on the same figures.
         assert!(
             covers(&body["TimePeriod"], at),
             "case {case:?}: expected the period in progress to cover the call, got {}",
             body["TimePeriod"]
         );
+        let budget_stamped = call(
+            &router,
+            "DescribeBudget",
+            &json!({"AccountId": &account_id, "BudgetName": &budget_name}),
+        )
+        .await
+        .1["Budget"]["LastUpdatedTime"]
+            .clone();
         assert!(
-            body.get("LastUpdatedTime").is_none(),
-            "case {case:?}: expected no spend-update instant, got {}",
+            same(&body["LastUpdatedTime"], &budget_stamped),
+            "case {case:?}: expected the spend to be dated {budget_stamped}, got {}",
             body["LastUpdatedTime"]
         );
         assert!(

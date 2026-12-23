@@ -50,8 +50,8 @@ use service_com_amazonaws_budgets_awsbudgetservicegateway::ops::types::{
     Budget, Notification, Spend, Subscriber,
 };
 use service_com_amazonaws_budgets_awsbudgetservicegateway::state::{
-    alerts, budget_as_read, PERCENTAGE_LIMIT_AMOUNT, PERCENTAGE_LIMIT_UNIT,
-    THRESHOLD_TYPE_PERCENTAGE,
+    alerts, budget_as_read, reported_numeric_value, PERCENTAGE_LIMIT_AMOUNT,
+    PERCENTAGE_LIMIT_UNIT, THRESHOLD_TYPE_PERCENTAGE,
 };
 use service_com_amazonaws_sns_amazonsimplenotificationservice::ComAmazonawsSnsAmazonsimplenotificationserviceState;
 
@@ -255,7 +255,13 @@ pub(crate) fn alert(
         "notificationState": "ALARM",
     });
     if let Some((amount, unit)) = limit {
-        expected["budgetLimit"] = json!({"amount": amount, "unit": unit});
+        // The alert carries the budget's limit as a READ of the budget reports it, so the
+        // amount is in the decimal form every answer states one in
+        // (`tests/all/budget_history_period_amounts.rs` pins that form itself); this suite
+        // is about which subscriber is published to, so its rows name the limit in whatever
+        // spelling they like.
+        expected["budgetLimit"] =
+            json!({"amount": reported_numeric_value(amount), "unit": unit});
     }
     expected
 }

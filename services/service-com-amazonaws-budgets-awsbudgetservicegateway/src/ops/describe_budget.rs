@@ -3,8 +3,8 @@
 //! @op DescribeBudget
 //!
 //! Reads one budget back out of the store by `(AccountId, BudgetName)`. Reporting
-//! only — nothing is written. `FilterExpression` is withheld unless the caller asks
-//! for it with `ShowFilterExpression`.
+//! only — nothing is written. The `FilterExpression` the budget was created with is part
+//! of the budget record this reports, whatever `ShowFilterExpression` says.
 //!
 //! ## `CreatedAt`, a member this crate declares itself
 //!
@@ -201,13 +201,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // The `ShowFilterExpression` projection is the shared one
-        // (`crate::state::with_shown_filter_expression`), so this read and the list read
-        // report the same members for the same stored budget.
-        let budget = crate::state::with_shown_filter_expression(
-            crate::state::project_budget(stored, now),
-            input.show_filter_expression,
-        );
+        // "Specifies whether the response includes the filter expression associated with the
+        // budget" (`DescribeBudgetRequest$ShowFilterExpression`): the expression a budget was
+        // created with is part of the budget record, and the recorded answers report it on a
+        // read that did not ask for it, so it is reported either way and this flag withholds
+        // nothing — the same answer the account-wide listing gives
+        // (`crate::ops::describe_budgets`).
+        let _ = input.show_filter_expression;
+        let budget = crate::state::project_budget(stored, now);
 
         Ok(DescribeBudgetOutput {
             budget: Some(budget),

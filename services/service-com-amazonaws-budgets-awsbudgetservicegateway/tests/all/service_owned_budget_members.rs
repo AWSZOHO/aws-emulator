@@ -178,7 +178,7 @@ fn derived_rows() -> Vec<Derived> {
                 "CalculatedSpend": {"ActualSpend": {"Amount": "777", "Unit": "USD"}}
             }),
             dropped: vec![],
-            kept: json!({"BudgetLimit": {"Amount": "100", "Unit": "USD"}}),
+            kept: json!({"BudgetLimit": {"Amount": "100.0", "Unit": "USD"}}),
         },
         Derived {
             case: "usage budget supplying an actual and a forecasted spend",
@@ -205,7 +205,7 @@ fn derived_rows() -> Vec<Derived> {
                 "CalculatedSpend": {"ActualSpend": {"Amount": "9999999", "Unit": "USD"}}
             }),
             dropped: vec![],
-            kept: json!({"PlannedBudgetLimits": {"1704067200": {"Amount": "10", "Unit": "USD"}}}),
+            kept: json!({"PlannedBudgetLimits": {"1704067200": {"Amount": "10.0", "Unit": "USD"}}}),
         },
         Derived {
             case: "RI coverage budget supplying a spend in percent",
@@ -393,7 +393,7 @@ fn modified_rows() -> Vec<Modified> {
                 "BudgetLimit": {"Amount": "250", "Unit": "USD"},
                 "CalculatedSpend": {"ActualSpend": {"Amount": "999999", "Unit": "USD"}}
             }),
-            changed: json!({"BudgetLimit": {"Amount": "250", "Unit": "USD"}}),
+            changed: json!({"BudgetLimit": {"Amount": "250.0", "Unit": "USD"}}),
             dropped: vec![],
             absent_after: vec![],
         },
@@ -417,7 +417,7 @@ fn modified_rows() -> Vec<Modified> {
             }),
             changed: json!({
                 "TimeUnit": "MONTHLY",
-                "BudgetLimit": {"Amount": "7", "Unit": "GB"}
+                "BudgetLimit": {"Amount": "7.0", "Unit": "GB"}
             }),
             dropped: vec![],
             absent_after: vec![],
@@ -441,8 +441,8 @@ fn modified_rows() -> Vec<Modified> {
                 "CalculatedSpend": {"ActualSpend": {"Amount": "5", "Unit": "USD"}}
             }),
             changed: json!({
-                "PlannedBudgetLimits": {"1704067200": {"Amount": "10", "Unit": "USD"}},
-                "BudgetLimit": {"Amount": "10", "Unit": "USD"}
+                "PlannedBudgetLimits": {"1704067200": {"Amount": "10.0", "Unit": "USD"}},
+                "BudgetLimit": {"Amount": "10.0", "Unit": "USD"}
             }),
             dropped: vec![],
             absent_after: vec![],
@@ -548,7 +548,7 @@ fn modified_rows() -> Vec<Modified> {
                 "BudgetLimit": {"Amount": "500", "Unit": "USD"},
                 "CalculatedSpend": {"ActualSpend": {"Amount": "0", "Unit": "USD"}}
             }),
-            changed: json!({"BudgetLimit": {"Amount": "500", "Unit": "USD"}}),
+            changed: json!({"BudgetLimit": {"Amount": "500.0", "Unit": "USD"}}),
             dropped: vec![],
             absent_after: vec![vec!["CostFilters"]],
         },
@@ -658,8 +658,11 @@ async fn a_modifying_update_applies_the_change_and_still_discards_the_derived_me
 /// not cite.
 #[tokio::test]
 async fn a_utilization_or_coverage_budget_defaults_to_the_documented_limit() {
+    // The documented default amount (`PERCENTAGE_LIMIT_AMOUNT` is the `100` that sentence
+    // names), reported in the decimal form every answer states an amount in
+    // (`tests/all/budget_history_period_amounts.rs`).
     let expected_default = json!({
-        "Amount": PERCENTAGE_LIMIT_AMOUNT,
+        "Amount": "100.0",
         "Unit": PERCENTAGE_LIMIT_UNIT
     });
 
@@ -720,16 +723,27 @@ async fn a_utilization_or_coverage_budget_defaults_to_the_documented_limit() {
     }
 }
 
-/// RULE (the other half): a `BudgetLimit` the caller DID send is stored as sent, whatever
-/// the budget type — the default fills an absent limit, it does not overwrite one.
+/// RULE (the other half): a `BudgetLimit` the caller DID send is kept, whatever the budget
+/// type — the default fills an absent limit, it does not overwrite one — and its amount is
+/// reported as the value it names.
 #[tokio::test]
 async fn a_supplied_budget_limit_is_never_replaced_by_the_default() {
     // Amounts spanning the `NumericValue` pattern `^([0-9]*\.)?[0-9]+$`: an integer, a
-    // decimal, and one with no leading digit, each under a different `Spend$Unit`.
+    // decimal, and one with no leading digit, each under a different `Spend$Unit`, paired
+    // with the decimal form a read reports it in.
     let cost_or_usage_limits = [
-        json!({"Amount": "1", "Unit": "USD"}),
-        json!({"Amount": "99.5", "Unit": "GB"}),
-        json!({"Amount": ".25", "Unit": "PERCENT"}),
+        (
+            json!({"Amount": "1", "Unit": "USD"}),
+            json!({"Amount": "1.0", "Unit": "USD"}),
+        ),
+        (
+            json!({"Amount": "99.5", "Unit": "GB"}),
+            json!({"Amount": "99.5", "Unit": "GB"}),
+        ),
+        (
+            json!({"Amount": ".25", "Unit": "PERCENT"}),
+            json!({"Amount": "0.25", "Unit": "PERCENT"}),
+        ),
     ];
     // A utilization or coverage budget's limit has only one valid AMOUNT ("RI and Savings
     // Plans utilization or coverage budgets default to `100`. This is the only valid
@@ -737,16 +751,22 @@ async fn a_supplied_budget_limit_is_never_replaced_by_the_default() {
     // does not constrain and `UnitValue`'s `.*` pattern accepts — rather than pinning
     // acceptance of an amount the documentation calls invalid.
     let percentage_limits = [
-        json!({"Amount": PERCENTAGE_LIMIT_AMOUNT, "Unit": PERCENTAGE_LIMIT_UNIT}),
-        json!({"Amount": PERCENTAGE_LIMIT_AMOUNT, "Unit": "PERCENT"}),
+        (
+            json!({"Amount": PERCENTAGE_LIMIT_AMOUNT, "Unit": PERCENTAGE_LIMIT_UNIT}),
+            json!({"Amount": "100.0", "Unit": PERCENTAGE_LIMIT_UNIT}),
+        ),
+        (
+            json!({"Amount": PERCENTAGE_LIMIT_AMOUNT, "Unit": "PERCENT"}),
+            json!({"Amount": "100.0", "Unit": "PERCENT"}),
+        ),
     ];
     for budget_type in BUDGET_TYPE_VALUES.iter() {
-        let limits: &[Value] = if PERCENTAGE_LIMIT_BUDGET_TYPES.contains(budget_type) {
+        let limits: &[(Value, Value)] = if PERCENTAGE_LIMIT_BUDGET_TYPES.contains(budget_type) {
             &percentage_limits
         } else {
             &cost_or_usage_limits
         };
-        for limit in limits.iter() {
+        for (limit, reported) in limits.iter() {
             let case = format!("{budget_type} created with the limit {limit}");
             let router = router();
             let account_id = caller_account();
@@ -765,8 +785,8 @@ async fn a_supplied_budget_limit_is_never_replaced_by_the_default() {
             .await;
             let actual = &read["BudgetLimit"];
             assert!(
-                carries(limit, actual),
-                "case {case:?}: expected the caller's limit {limit}, got {actual}"
+                carries(reported, actual),
+                "case {case:?}: expected the caller's limit as {reported}, got {actual}"
             );
         }
     }

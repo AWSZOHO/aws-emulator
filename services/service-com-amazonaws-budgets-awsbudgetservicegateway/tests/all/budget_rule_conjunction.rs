@@ -68,11 +68,15 @@ fn spend(amount: &str, unit: &str) -> Value {
 /// value — "RI and Savings Plans utilization or coverage budgets default to `100`. This
 /// is the only valid value for RI or Savings Plans utilization or coverage budgets"
 /// (`Budget$BudgetLimit`) — so those rows send that value rather than a currency amount.
+///
+/// Written in the decimal form a read reports an amount in
+/// (`tests/all/budget_history_period_amounts.rs`), so the round trip below compares one
+/// spelling of the value with itself.
 fn fixed_limit(budget_type: &str) -> Value {
     if BUDGET_TYPES_REQUIRING_A_LIMIT.contains(&budget_type) {
-        spend("100", "USD")
+        spend("100.0", "USD")
     } else {
-        spend("100", "PERCENTAGE")
+        spend("100.0", "PERCENTAGE")
     }
 }
 
@@ -114,7 +118,7 @@ impl LimitSource {
             Self::Fixed => json!({"BudgetLimit": fixed_limit(budget_type)}),
             Self::Planned => json!({
                 "PlannedBudgetLimits": {
-                    planned_period_start(time_unit).to_string(): spend("100", "USD")
+                    planned_period_start(time_unit).to_string(): spend("100.0", "USD")
                 }
             }),
             Self::AutoAdjusting => json!({"AutoAdjustData": {"AutoAdjustType": "FORECAST"}}),
@@ -280,7 +284,7 @@ fn base_request(account_id: &str, name: &str) -> Value {
             "BudgetName": name,
             "TimeUnit": "MONTHLY",
             "BudgetType": "COST",
-            "BudgetLimit": {"Amount": "100", "Unit": "USD"}
+            "BudgetLimit": {"Amount": "100.0", "Unit": "USD"}
         },
         "NotificationsWithSubscribers": [{
             "Notification": {

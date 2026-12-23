@@ -73,7 +73,8 @@ base64 = "0.22"
 # It is also a NATIVE component: `rquickjs-sys` compiles the QuickJS C sources with `cc`
 # at build time, and the binding code is `unsafe` by nature; that is accepted because it is
 # the engine's own interpreter loop, the same one the tree's other embedded-JavaScript
-# services use, and no advisory is recorded against the locked version.
+# services use. Pinned at 0.15, the first release whose vendored QuickJS snapshot carries
+# the upstream memory-safety fixes RUSTSEC-2026-0709 records against every earlier one.
 rquickjs = { version = "0.15", features = ["loader"] }
 # The ECMAScript front end the APPSYNC_JS `code` a resolver or a function is DEFINED by is
 # READ with, as the call that would store one is served: a maintained parser produces the

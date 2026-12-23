@@ -731,6 +731,24 @@ fn unix_secs(at: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
+/// The instant `at`, as a timestamp this service REPORTS: a whole number of seconds since
+/// the epoch.
+///
+/// Every timestamp of this service is a `GenericTimestamp`, which the awsJson protocol
+/// renders as epoch seconds, and the recorded answers carry each of them — a budget's
+/// `CreatedAt` and `LastUpdatedTime`, its `HealthStatus$LastUpdatedTime` — as a whole-second
+/// value, the same form the `TimePeriod` bounds beside them take. A host clock reads finer
+/// than that, so the sub-second part of the reading is dropped here rather than rendered
+/// into the answer as a fraction no AWS answer carries.
+///
+/// The ONE home for that reading, so every instant this service STAMPS on a record
+/// ([`stamp_service_owned`], [`record_action_event`]) takes the same form. A clock reading
+/// the service only COMPARES against — whether a deletion has fallen due, which periods have
+/// begun — is not stamped on anything, so it is read as the instant it is.
+pub(crate) fn stamped_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    ::aws_smithy_types::DateTime::from_secs(unix_secs(at))
+}
+
 /// The wire form a budget timestamp is rendered in and read back from, so the calendar
 /// is the one the runtime's own `DateTime` implements rather than arithmetic written
 /// here: `YYYY-MM-DDThh:mm:ssZ`.
@@ -1074,7 +1092,7 @@ pub(crate) fn stamped_time_period(budget: &Budget, at: SystemTime) -> TimePeriod
 /// * `BudgetLimit` — the documented default of a utilization or coverage budget whose
 ///   request carried none (see [`apply_percentage_limit_default`]).
 pub fn stamp_service_owned(budget: &mut Budget, at: SystemTime, previous: Option<&Budget>) {
-    let stamped = ::aws_smithy_types::DateTime::from(at);
+    let stamped = stamped_instant(at);
     budget.last_updated_time = Some(stamped);
     budget.created_at = previous
         .and_then(|held| held.created_at)
@@ -1964,8 +1982,8 @@ fn planned_limit_in_force_at_epoch(planned: &HashMap<String, Spend>, at: i64) ->
 
 /// The `Budget` a read reports for `stored`, as of `at`.
 ///
-/// Every member is the one the write path stored, except the two the SERVICE computes on
-/// the read:
+/// Every member is the one the write path stored, except those the SERVICE answers for
+/// itself on the read:
 ///
 /// * the `BudgetLimit` of a planned-limit budget: "`DescribeBudget` and `DescribeBudgets`
 ///   response along with `PlannedBudgetLimits` also contain `BudgetLimit` representing the
@@ -1973,7 +1991,13 @@ fn planned_limit_in_force_at_epoch(planned: &HashMap<String, Spend>, at: i64) ->
 ///   (`Budget$PlannedBudgetLimits`). Which entry is in force follows the clock, not
 ///   anything a caller did, so it is derived here and never written back.
 /// * `CalculatedSpend`, the cost or usage the budget tracks (see [`calculated_spend`]),
-///   which no request can set and every read reports.
+///   and `SpendSummary`, the summary of that spend for the period in progress (see
+///   [`spend_summary`]) — neither of which a request can set and both of which every read
+///   reports.
+/// * `BudgetLimitDimensions`, reported as the (possibly empty) set of dimensions the
+///   budget's limit applies to.
+/// * every `Spend$Amount`, reported in the decimal form a read reports an amount in
+///   ([`reported_numeric_value`]).
 pub fn project_budget(stored: &StoredBudget, at: SystemTime) -> Budget {
     budget_as_read(&stored.budget, at)
 }
@@ -2001,31 +2025,45 @@ pub fn budget_as_read_at_epoch(budget: &Budget, at: i64) -> Budget {
             budget.budget_limit = planned_limit_in_force_at_epoch(planned, at);
         }
     }
+    // "If you don't set `BudgetLimitDimensions`, the limit applies to the total spend of
+    // the budget" (`Budget$BudgetLimitDimensions`) — so a budget that carries no dimension
+    // has an EMPTY set of them rather than an unknown one, which is the list the recorded
+    // reads carry for such a budget. Absence and emptiness already mean the same thing to
+    // every rule over this member ([`selection`]), so the read reports the list it is.
+    budget.budget_limit_dimensions = Some(budget.budget_limit_dimensions.unwrap_or_default());
     budget.calculated_spend = calculated_spend(&budget);
     budget.spend_summary = spend_summary(&budget);
+    report_amounts(&mut budget);
     budget
 }
 
-/// `budget` as a read that takes `ShowFilterExpression` reports it: with its
-/// `FilterExpression` only when the caller asked for it.
+/// Report every `Spend$Amount` `budget` carries in the decimal form a read reports it in
+/// ([`reported_numeric_value`]): the fixed limit, each planned entry, the figures the
+/// service computed for the period in progress.
 ///
-/// "Specifies whether the response includes the filter expression associated with the
-/// budget" (`DescribeBudgetRequest$ShowFilterExpression`, and the same sentence on
-/// `DescribeBudgetsRequest$ShowFilterExpression`) — so the member is left out until the
-/// flag is sent true, and a request that omits the flag asked for nothing. Every other
-/// member is reported either way.
-///
-/// The ONE home for that flag, applied on top of [`project_budget`] / [`budget_as_read`]
-/// by each read that models it, so the single read and the list read cannot come to
-/// report different members for the same stored budget.
-pub fn with_shown_filter_expression(
-    mut budget: Budget,
-    show_filter_expression: Option<bool>,
-) -> Budget {
-    if !show_filter_expression.unwrap_or(false) {
-        budget.filter_expression = None;
+/// Applied once, on the projection every read goes through, so one amount has one spelling
+/// in every answer — the budget's own read, the account-wide listing, the spend reads that
+/// state the same limit and the performance history that compares against it.
+fn report_amounts(budget: &mut Budget) {
+    if let Some(limit) = budget.budget_limit.take() {
+        budget.budget_limit = Some(reported_spend(limit));
     }
-    budget
+    if let Some(planned) = budget.planned_budget_limits.as_mut() {
+        for limit in planned.values_mut() {
+            *limit = reported_spend(limit.clone());
+        }
+    }
+    if let Some(calculated) = budget.calculated_spend.as_mut() {
+        calculated.actual_spend = reported_spend(calculated.actual_spend.clone());
+        if let Some(forecast) = calculated.forecasted_spend.take() {
+            calculated.forecasted_spend = Some(reported_spend(forecast));
+        }
+    }
+    if let Some(summary) = budget.spend_summary.as_mut() {
+        if let Some(total) = summary.total_spend.take() {
+            summary.total_spend = Some(reported_spend(total));
+        }
+    }
 }
 
 /// The amount of cost or usage attributed to a budget this emulator holds.
@@ -2033,9 +2071,10 @@ pub fn with_shown_filter_expression(
 /// Nothing in this emulator spends behind a budget — it holds budgets, their
 /// notifications, their actions and their tags, and no usage records — so the amount
 /// attributed to any one of them is the sum over an empty set of usage. That figure is
-/// reported in the budget's own unit (see [`calculated_spend`]), and it satisfies the
-/// `NumericValue` `@pattern` every `Spend$Amount` is validated against.
-pub const ATTRIBUTED_SPEND_AMOUNT: &str = "0";
+/// reported in the budget's own unit (see [`calculated_spend`]), written in the decimal
+/// form every amount a read reports takes ([`reported_numeric_value`]), and it satisfies
+/// the `NumericValue` `@pattern` every `Spend$Amount` is validated against.
+pub const ATTRIBUTED_SPEND_AMOUNT: &str = "0.0";
 
 /// The `CalculatedSpend` a read reports for `budget` — "the actual and forecasted cost or
 /// usage that the budget tracks" (`Budget$CalculatedSpend`).
@@ -2178,6 +2217,9 @@ pub fn page_size(
 /// write path stamps the documented default end ([`stamp_service_owned`]), so only a
 /// budget placed in the store directly can be in that shape.
 fn budget_deletion_due(stored: &StoredBudget, now: SystemTime) -> bool {
+    // The CLOCK's own reading, not a stamp an answer carries ([`stamped_instant`]): a
+    // deletion falls due at the instant it falls due, and a budget whose end date has just
+    // passed is not kept for the rest of the second.
     let now = ::aws_smithy_types::DateTime::from(now);
     stored
         .budget
@@ -2678,25 +2720,25 @@ pub fn covered_periods(budget: &Budget, now: SystemTime) -> Vec<TimePeriod> {
         .collect()
 }
 
-/// `amount` in the CANONICAL decimal form a figure this service MEASURES is reported in:
-/// the shortest exact decimal that names the value — no digits before the first significant
-/// one, no fractional zeros after the last, and no decimal point left with nothing after
-/// it.
+/// `amount` in the DECIMAL form every `Spend$Amount` this service reports takes: the shortest
+/// exact decimal that names the value — no digits before the first significant one, no
+/// fractional zeros after the last — written with a fractional part, so an amount of twenty
+/// five reads `25.0`.
 ///
-/// A `Spend$Amount` a caller WROTE is an opaque `NumericValue` string, and every read that
-/// echoes one back (`Budget$BudgetLimit`, each `Budget$PlannedBudgetLimits` entry) reports
-/// it character for character. A figure the SERVICE arrives at is not an echo of anything a
-/// request spelled: it is the value it measured, so it is reported in the one spelling that
-/// value has — the form the `Spend` docs give for a figure of `3 USD` ("an `Amount` of
-/// `3`").
+/// `NumericValue` is a STRING (`@pattern ^([0-9]*\.)?[0-9]+$`), so a caller can write one
+/// value in many spellings; the recorded answers report a budget whose limit was written
+/// `25` as `25.0`, on the budget's own read and on the spend read that states the same
+/// limit, so what a read reports is the VALUE the amount names rather than the spelling it
+/// was written in. The figures this service MEASURES are reported in the same form, so one
+/// amount has one spelling in every answer.
 ///
 /// The respelling is done on the DIGITS, never through a numeric type, so it is exact for an
 /// amount of any length or precision — including one carrying more significant digits than
 /// a binary floating-point number holds.
 ///
-/// A string that is no `NumericValue` at all (`@pattern ^([0-9]*\.)?[0-9]+$`) names no
-/// decimal value to canonicalise, so it is left exactly as it is.
-pub fn canonical_numeric_value(amount: &str) -> String {
+/// A string that is no `NumericValue` at all names no decimal value to respell, so it is left
+/// exactly as it is.
+pub fn reported_numeric_value(amount: &str) -> String {
     let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
     let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
     // The pattern admits an empty integer part (`.5`) but never an empty fractional one, so
@@ -2712,20 +2754,18 @@ pub fn canonical_numeric_value(amount: &str) -> String {
     let whole = whole.trim_start_matches('0');
     let fraction = fraction.trim_end_matches('0');
     // Every digit of the integer part can be an insignificant zero, and the value then
-    // still has an integer part: the zero itself.
+    // still has an integer part: the zero itself. A value with no significant fractional
+    // digit is still reported in decimal form, which is the `.0` of `25.0`.
     let whole = if whole.is_empty() { "0" } else { whole };
-    if fraction.is_empty() {
-        whole.to_string()
-    } else {
-        format!("{whole}.{fraction}")
-    }
+    let fraction = if fraction.is_empty() { "0" } else { fraction };
+    format!("{whole}.{fraction}")
 }
 
-/// `spend` as a figure this service MEASURED rather than one a caller wrote: the same unit
-/// of measurement, and the amount in the canonical form of [`canonical_numeric_value`].
-fn measured_spend(spend: Spend) -> Spend {
+/// `spend` as a READ reports it: the same unit of measurement, and the amount in the decimal
+/// form of [`reported_numeric_value`].
+fn reported_spend(spend: Spend) -> Spend {
     Spend {
-        amount: canonical_numeric_value(&spend.amount),
+        amount: reported_numeric_value(&spend.amount),
         unit: spend.unit,
     }
 }
@@ -2776,10 +2816,8 @@ fn validate_budget_limit_dimensions(budget: &Budget) -> Result<(), String> {
 ///
 /// Both are figures this record MEASURES over a period that has run, not echoes of a
 /// `Spend$Amount` a request spelled — the record is "the amount of cost or usage that you
-/// created the budget for, COMPARED TO your actual costs or usage" — so each is reported as
-/// the value it is, in the canonical decimal form of [`canonical_numeric_value`]. The
-/// budget's own read is the echo: it reports the `BudgetLimit` and each planned entry in the
-/// spelling the caller wrote.
+/// created the budget for, COMPARED TO your actual costs or usage" — so each is reported in
+/// the decimal form every amount a read reports takes ([`reported_numeric_value`]).
 ///
 /// Neither is reported for a budget whose read reports no limit at all (the auto-adjusting
 /// budget of [`calculated_spend`]): nothing in such a record names a unit of measurement,
@@ -2796,10 +2834,10 @@ pub fn amounts_in_period(stored: &StoredBudget, period: &TimePeriod) -> Budgeted
     let at = period.start.as_ref().map_or(i64::MIN, |start| start.secs());
     let projected = budget_as_read_at_epoch(&stored.budget, at);
     BudgetedAndActualAmounts {
-        budgeted_amount: projected.budget_limit.clone().map(measured_spend),
+        budgeted_amount: projected.budget_limit.clone().map(reported_spend),
         actual_amount: projected
             .calculated_spend
-            .map(|spend| measured_spend(spend.actual_spend)),
+            .map(|spend| reported_spend(spend.actual_spend)),
         time_period: Some(period.clone()),
     }
 }
@@ -3037,7 +3075,7 @@ fn validate_auto_adjust_data(budget: &Budget) -> Result<(), String> {
 /// [`MAX_ACTION_HISTORY_RECORDS`].
 pub fn record_action_event(stored: &mut StoredAction, event_type: &str, at: SystemTime) {
     stored.history.push(ActionHistory {
-        timestamp: ::aws_smithy_types::DateTime::from(at),
+        timestamp: stamped_instant(at),
         status: stored.action.status.clone(),
         event_type: event_type.to_string(),
         action_history_details: ActionHistoryDetails {

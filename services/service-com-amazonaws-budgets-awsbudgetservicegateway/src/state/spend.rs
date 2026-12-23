@@ -10,8 +10,8 @@
 //! So every figure here is read off the one `CalculatedSpend` a budget's own read reports
 //! ([`super::budget_as_read`]) rather than measured a second way — the spend operations and
 //! `DescribeBudget` cannot come to report different spend for one budget — and a figure
-//! nothing measured is left out rather than invented (the time of a usage, the instant the
-//! spend was last updated).
+//! nothing measured is left out rather than invented (the time of a usage that never
+//! happened).
 //!
 //! What the figures are grouped BY is the budget's own dimension. A budget may carry a
 //! `BudgetLimitDimensions`: "when you set a dimension, the `BudgetLimit` applies to each
@@ -105,7 +105,7 @@ pub fn measured_total_spend(budget: &Budget) -> Option<Spend> {
     budget
         .calculated_spend
         .as_ref()
-        .map(|calculated| super::measured_spend(calculated.actual_spend.clone()))
+        .map(|calculated| super::reported_spend(calculated.actual_spend.clone()))
 }
 
 /// `LimitStatus$WITHIN_LIMIT` — the status of spend that has not reached the limit it counts
@@ -152,32 +152,69 @@ pub fn limit_status(spend: &Spend, limit: Option<&Spend>) -> Option<String> {
 /// * `TotalSpend` is "the total spend of the budget in the current period"
 ///   ([`measured_total_spend`]).
 /// * `PrincipalsWithSpend` is "the number of principals that have spend in the current
-///   period", and `LimitsReached` "the number of budget limits that have been reached in the
-///   current period" — each reported only for a budget that HAS a `BudgetLimitDimensions`
-///   ("Amazon Web Services Budgets doesn't return this field for a budget without
-///   `BudgetLimitDimensions`", on both members), because only such a budget has a limit per
-///   principal. Nothing has spent behind a budget here, so no principal has spend and no
-///   per-principal limit has been reached: both counts are zero, which is a count over an
-///   empty set rather than a figure nothing measured.
+///   period" — reported for a budget whose spend is attributed PER PRINCIPAL, which is what
+///   its `SpendAttributions` states ("the kind of principal whose spend counts toward the
+///   budget", `Budget$SpendAttributions`): only such a budget has principals to count spend
+///   for. The recorded answer carries that count for a budget attributed that way which
+///   carries no `BudgetLimitDimensions` at all.
+/// * `LimitsReached` is "the number of budget limits that have been reached in the current
+///   period" — reported only for a budget that HAS a `BudgetLimitDimensions` ("Amazon Web
+///   Services Budgets doesn't return this field for a budget that has no
+///   `BudgetLimitDimensions`"), because only such a budget has a limit per principal, and
+///   the recorded answer carries no such count for a budget without one.
+///
+///   Nothing has spent behind a budget here, so no principal has spend and no per-principal
+///   limit has been reached: both counts are zero, which is a count over an empty set rather
+///   than a figure nothing measured.
 /// * `LastUpdatedTime` is "the time when Amazon Web Services Budgets last updated the spend
-///   for the current period". No run of this service updates a spend figure — every read
-///   reports the sum over the usage it holds — so there is no such instant and the member is
-///   left out, the way an auto-adjusting budget's `LastAutoAdjustTime` is
-///   ([`super::drop_service_derived`]).
+///   for the current period" ([`spend_last_updated`]).
 pub fn spend_summary(budget: &Budget) -> Option<SpendSummary> {
     if !user_based(budget) {
         return None;
     }
-    let per_principal_limits = budget
+    Some(SpendSummary {
+        principals_with_spend: attributed_per_principal(budget).then_some(PRINCIPALS_WITH_SPEND),
+        limits_reached: per_principal_limits(budget).then_some(LIMITS_REACHED),
+        total_spend: measured_total_spend(budget),
+        last_updated_time: spend_last_updated(budget),
+    })
+}
+
+/// Whether `budget` attributes its spend to principals — whether it names the kind of
+/// principal whose spend counts toward it (`Budget$SpendAttributions`), which is what gives
+/// it principals to count spend for at all.
+fn attributed_per_principal(budget: &Budget) -> bool {
+    super::spend_attribution_key(budget).is_some()
+}
+
+/// Whether `budget` carries a limit PER PRINCIPAL — whether it sets the dimension its limit
+/// applies to separately for each value of ("with the `IDENTITY_CENTER_USER` key, each IAM
+/// Identity Center user gets their own limit of `BudgetLimit`",
+/// `Budget$BudgetLimitDimensions`). A budget that sets none has the one limit that applies
+/// to it as a whole.
+pub fn per_principal_limits(budget: &Budget) -> bool {
+    budget
         .budget_limit_dimensions
         .as_deref()
-        .is_some_and(|dimensions| !dimensions.is_empty());
-    Some(SpendSummary {
-        principals_with_spend: per_principal_limits.then_some(PRINCIPALS_WITH_SPEND),
-        limits_reached: per_principal_limits.then_some(LIMITS_REACHED),
-        total_spend: measured_total_spend(budget),
-        last_updated_time: None,
-    })
+        .is_some_and(|dimensions| !dimensions.is_empty())
+}
+
+/// The instant the spend this service reports for `budget`'s current period was last
+/// updated — "the time when Amazon Web Services Budgets last updated the spend for the
+/// current period" (`SpendSummary$LastUpdatedTime`, and the same sentence on
+/// `DescribeBudgetSpendResponse$LastUpdatedTime` and `PerBudgetSpendItem$LastUpdatedTime`).
+///
+/// The spend reported for a budget here is measured off the budget record itself (see the
+/// module docs): there is no usage stream behind it that moves the figure on its own, so the
+/// figure last changed when the budget it is measured from was last written — the instant
+/// every write stamps on it ([`super::stamp_service_owned`]). That makes it ONE instant per
+/// budget, reported the same by the summary of the budget's own read and by both spend
+/// reads, and one that moves exactly when the figures it dates do.
+///
+/// `None` for a budget carrying no such instant, a shape only a budget placed in the store
+/// directly can be in.
+pub fn spend_last_updated(budget: &Budget) -> Option<::aws_smithy_types::DateTime> {
+    budget.last_updated_time
 }
 
 /// How many principals have spend in the period in progress, for every budget this emulator
@@ -207,11 +244,7 @@ const LIMITS_REACHED: i32 = 0;
 /// ([`super::notification_state`]).
 pub fn in_alarm_count(budget: &Budget, notification: &Notification) -> Option<i32> {
     let _ = notification;
-    let per_principal_limits = budget
-        .budget_limit_dimensions
-        .as_deref()
-        .is_some_and(|dimensions| !dimensions.is_empty());
-    (per_principal_limits && user_based(budget)).then_some(LIMITS_IN_ALARM)
+    (per_principal_limits(budget) && user_based(budget)).then_some(LIMITS_IN_ALARM)
 }
 
 /// How many of a budget's per-principal limits are at or above a notification's threshold:
@@ -333,8 +366,10 @@ pub fn principal_spend_row(budget: &Budget, principal_id: &str) -> Option<SpendG
 /// * `Keys` is "the values of the budget's `BudgetLimitDimensions`, in the same order. For a
 ///   budget with a limit for each principal, this is the ID of the principal"
 ///   (`PerBudgetSpendItem$Keys`) — the keys of the row itself.
-/// * `LastUpdatedTime` is the instant the spend was last updated: no run of this service
-///   updates a spend figure, so there is no such instant and the member is left out.
+/// * `BudgetLimitDimensions` is "the dimension that the budget limit applies to", reported as
+///   the (possibly empty) set of them the budget carries ([`super::project_budget`]).
+/// * `LastUpdatedTime` is the instant the spend reported here was last updated
+///   ([`spend_last_updated`]), the same instant the budget's own read dates its summary by.
 pub fn per_budget_spend_item(
     stored: &StoredBudget,
     principal_id: &str,
@@ -349,8 +384,8 @@ pub fn per_budget_spend_item(
         limit_status: row.limit_status,
         spend: row.spend,
         last_usage_time: row.last_usage_time,
-        budget_limit_dimensions: budget.budget_limit_dimensions.clone(),
-        last_updated_time: None,
+        budget_limit_dimensions: Some(budget.budget_limit_dimensions.clone().unwrap_or_default()),
+        last_updated_time: spend_last_updated(&budget),
         keys: row.keys,
     })
 }

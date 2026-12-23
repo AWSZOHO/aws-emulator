@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `ShowFilterExpression` projection, driven through BOTH reads that model the flag
-//! (`DescribeBudget` and `DescribeBudgets`) so the one shared projection
-//! (`crate::state::with_shown_filter_expression`) is what answers either call.
+//! The `FilterExpression` a budget carries, driven through BOTH reads that model
+//! `ShowFilterExpression` (`DescribeBudget` and `DescribeBudgets`) so the one shared
+//! projection (`crate::state::project_budget`) is what answers either call.
 //!
 //! The suite states a RULE and asserts it over a table of filter-expression forms; the
 //! harness (`router`, `call`, `caller_account`, `same`) is the one
@@ -153,11 +153,11 @@ async fn read_budget(
         })
 }
 
-/// RULE: a budget's `FilterExpression` is reported only when the caller asks for it with
-/// `ShowFilterExpression`; the flag governs that member alone, and governs it the same
-/// way in every read that models it — whatever form the stored expression takes.
+/// RULE: the `FilterExpression` a budget was created with is part of the budget every read
+/// reports — whatever form the stored expression takes, and whatever `ShowFilterExpression`
+/// says — and a budget created with none reports none.
 #[tokio::test]
-async fn the_filter_expression_flag_governs_one_member_in_every_read() {
+async fn every_read_reports_the_expression_the_budget_carries() {
     let router = router();
     let account_id = caller_account();
     let rows = rows();
@@ -178,48 +178,38 @@ async fn the_filter_expression_flag_governs_one_member_in_every_read() {
 
     for row in &rows {
         for operation in ["DescribeBudget", "DescribeBudgets"] {
-            let shown =
-                read_budget(&router, operation, row.budget_name, Some(true), row.case).await;
-
-            // Asked for: the stored expression, exactly as it was written.
-            match &row.filter_expression {
-                Some(expression) => {
-                    let seen = shown.get("FilterExpression").cloned().unwrap_or(Value::Null);
-                    assert!(
-                        same(expression, &seen),
-                        "case {:?} {operation} show=true: expected the stored FilterExpression \
-                         {expression}, got {seen}",
-                        row.case
-                    );
-                }
-                None => assert!(
-                    shown.get("FilterExpression").is_none(),
-                    "case {:?} {operation} show=true: a budget that carries no FilterExpression \
-                     must report none, got {shown}",
-                    row.case
-                ),
-            }
-
-            for show in [None, Some(false)] {
-                let withheld =
+            for show in [None, Some(false), Some(true)] {
+                let reported =
                     read_budget(&router, operation, row.budget_name, show, row.case).await;
-                assert!(
-                    withheld.get("FilterExpression").is_none(),
-                    "case {:?} {operation} show={show:?}: expected no FilterExpression, \
-                     got {withheld}",
-                    row.case
-                );
 
-                // The flag governs that member and nothing else: the two responses are the
-                // same budget once the member it governs is taken out of both.
-                let mut expected = shown.clone();
-                if let Some(object) = expected.as_object_mut() {
-                    object.remove("FilterExpression");
+                match &row.filter_expression {
+                    Some(expression) => {
+                        let seen = reported
+                            .get("FilterExpression")
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        assert!(
+                            same(expression, &seen),
+                            "case {:?} {operation} show={show:?}: expected the stored \
+                             FilterExpression {expression}, got {seen}",
+                            row.case
+                        );
+                    }
+                    None => assert!(
+                        reported.get("FilterExpression").is_none(),
+                        "case {:?} {operation} show={show:?}: a budget that carries no \
+                         FilterExpression must report none, got {reported}",
+                        row.case
+                    ),
                 }
+
+                // The flag governs nothing: the answer is the same budget whatever it says.
+                let asked = read_budget(&router, operation, row.budget_name, Some(true), row.case)
+                    .await;
                 assert!(
-                    same(&expected, &withheld),
+                    same(&asked, &reported),
                     "case {:?} {operation} show={show:?}: expected the budget reported with \
-                     show=true minus FilterExpression ({expected}), got {withheld}",
+                     show=true ({asked}), got {reported}",
                     row.case
                 );
             }

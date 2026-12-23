@@ -255,6 +255,13 @@ pub(crate) async fn through_endpoint(
 }
 
 /// The guest's answer to `path`, which must be the guest's own 200.
+///
+/// A guest answers inside a process slot this emulator holds a BOUNDED number of over every
+/// MicroVM of the process (`state::guest_runtime::MAX_LIVE_GUESTS`), and the proxy answers
+/// for a guest it reached nothing inside with [`NO_GUEST_RESPONSE_STATUS`] — so a request
+/// that arrives while every slot is held by another MicroVM reached no guest at all, however
+/// fast the host is. What these cases are about is what a guest ANSWERS, so the endpoint is
+/// asked again until one does, under a deadline far longer than a run takes.
 pub(crate) async fn guest_answer(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -262,7 +269,13 @@ pub(crate) async fn guest_answer(
     path: &str,
     token: &str,
 ) -> Value {
-    let (status, body) = through_endpoint(router, engine, microvm_id, path, token, None).await;
+    let deadline = std::time::Instant::now() + GUEST_ANSWER_DEADLINE;
+    let mut answered = through_endpoint(router, engine, microvm_id, path, token, None).await;
+    while answered.0 == NO_GUEST_RESPONSE_STATUS && std::time::Instant::now() < deadline {
+        tokio::time::sleep(BETWEEN_ASKS).await;
+        answered = through_endpoint(router, engine, microvm_id, path, token, None).await;
+    }
+    let (status, body) = answered;
     assert_eq!(
         status, 200,
         "GET {path} on the endpoint of {microvm_id}: expected the guest's own answer, \
@@ -270,6 +283,13 @@ pub(crate) async fn guest_answer(
     );
     body
 }
+
+/// How long such a case waits for a guest to answer at all — far longer than one run of a
+/// guest takes, so a host running every other case at the same time still reaches it.
+const GUEST_ANSWER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long it waits between asking again.
+const BETWEEN_ASKS: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// Everything these suites stand up: the emulator, the staged guest and the image that
 /// runs it.

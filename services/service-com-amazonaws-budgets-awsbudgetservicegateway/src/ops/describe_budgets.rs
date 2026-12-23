@@ -227,15 +227,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The `ShowFilterExpression` projection is the shared one
-        // (`crate::state::with_shown_filter_expression`), so this read and the single read
-        // report the same members for the same stored budget.
-        let page = page
-            .into_iter()
-            .map(|budget| {
-                crate::state::with_shown_filter_expression(budget, input.show_filter_expression)
-            })
-            .collect();
+        // "Specifies whether the response includes the filter expression associated with the
+        // budget" (`DescribeBudgetsRequest$ShowFilterExpression`): the expression a budget
+        // was created with is part of the budget record, and the recorded answers report it
+        // on a read that did not ask for it, so it is reported either way and this flag
+        // withholds nothing — the same answer the single read gives
+        // (`crate::ops::describe_budget`).
+        let _ = input.show_filter_expression;
 
         Ok(DescribeBudgetsOutput {
             budgets: Some(page),

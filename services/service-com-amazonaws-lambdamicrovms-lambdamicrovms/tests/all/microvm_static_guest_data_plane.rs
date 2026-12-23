@@ -213,6 +213,23 @@ async fn through_endpoint(
     )
 }
 
+/// Look at a MicroVM's published endpoint until its guest ANSWERS through it.
+///
+/// A MicroVM that reports `RUNNING` has had its guest started on the emulator's own clock,
+/// so a request can arrive while the server that guest starts is still coming up — and the
+/// proxy answers for a guest it reached nothing inside with
+/// [`NO_GUEST_RESPONSE_STATUS`]. The rows below are about WHAT such a server answers, so each
+/// endpoint is looked at until it answers for its guest at all, under the suite's own poll
+/// deadline, rather than assumed ready the instant the state read says `RUNNING`.
+async fn serving_guest(standing: &Standing, microvm_id: &str, token: &str) {
+    poll_until(microvm_id, "the guest answers through the endpoint", || async {
+        let (status, _, _) =
+            through_endpoint(standing, microvm_id, "GET", "/", Some(token), None).await;
+        status != NO_GUEST_RESPONSE_STATUS
+    })
+    .await;
+}
+
 /// The three MicroVMs these suites stand up, each from an image whose command starts the
 /// interpreter's own server module a different way.
 struct Standing {
@@ -338,6 +355,13 @@ async fn a_command_that_starts_the_interpreters_server_module_serves_the_images_
         auth_token(&standing.router, &standing.shipped).await,
         auth_token(&standing.router, &standing.pointed).await,
     ];
+    for (microvm, token) in [
+        (&standing.baked, &tokens[0]),
+        (&standing.shipped, &tokens[1]),
+        (&standing.pointed, &tokens[2]),
+    ] {
+        serving_guest(&standing, microvm, token).await;
+    }
     // The rows differ in WHERE the content came from (a build step, the artifact), WHICH
     // directory the command serves (one it changed into, the one it runs in, one it names),
     // the depth and media type of the document, and what the server answers for a path it

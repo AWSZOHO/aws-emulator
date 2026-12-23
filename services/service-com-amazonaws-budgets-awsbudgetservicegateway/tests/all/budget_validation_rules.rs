@@ -22,6 +22,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_budgets_awsbudgetservicegateway::ops::types::{
     BUDGET_TYPE_VALUES, TIME_UNIT_VALUES,
 };
+use service_com_amazonaws_budgets_awsbudgetservicegateway::state::reported_numeric_value;
 
 use super::budget_lifecycle::{
     caller_account, call, carries, civil_secs, is_error, limit_amount_for, router, same,
@@ -50,6 +51,30 @@ fn at(civil: &str) -> i64 {
 /// A `Spend` of `amount` US dollars.
 fn spend(amount: &str) -> Value {
     json!({"Amount": amount, "Unit": "USD"})
+}
+
+/// `budget` with every `Spend$Amount` it carries in the decimal form a read reports an
+/// amount in, which is what an accepted budget reads back as. The form itself is the
+/// service's own ([`reported_numeric_value`]) and is pinned against written-out spellings by
+/// `tests/all/budget_history_period_amounts.rs`; here it only lets a suite about a
+/// VALIDATION rule state its budgets in whatever spelling the rule is about.
+fn as_reported(budget: &Value) -> Value {
+    match budget {
+        Value::Object(members) => Value::Object(
+            members
+                .iter()
+                .map(|(member, value)| {
+                    let reported = match (member.as_str(), value.as_str()) {
+                        ("Amount", Some(amount)) => json!(reported_numeric_value(amount)),
+                        _ => as_reported(value),
+                    };
+                    (member.clone(), reported)
+                })
+                .collect(),
+        ),
+        Value::Array(entries) => Value::Array(entries.iter().map(as_reported).collect()),
+        other => other.clone(),
+    }
 }
 
 /// The valid budget the update path starts from: a monthly cost budget with a fixed
@@ -127,7 +152,7 @@ impl Harness {
                 "case {case:?}: expected CreateBudget to answer 200, got {status} {body}"
             );
             assert!(
-                carries(budget, &read["Budget"]),
+                carries(&as_reported(budget), &read["Budget"]),
                 "case {case:?}: expected the created budget to carry {budget}, got {read}"
             );
         } else {
@@ -170,7 +195,7 @@ impl Harness {
                 "case {case:?}: expected UpdateBudget to answer 200, got {status} {body}"
             );
             assert!(
-                carries(budget, &after),
+                carries(&as_reported(budget), &after),
                 "case {case:?}: expected the updated budget to carry {budget}, got {after}"
             );
         } else {

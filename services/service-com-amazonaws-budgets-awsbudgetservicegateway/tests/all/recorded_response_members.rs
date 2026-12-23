@@ -19,9 +19,10 @@
 //! 3. Every subscriber of a budget ACTION reports the verification state this service
 //!    records for its address, which no request can set; the subscribers of a NOTIFICATION
 //!    report no such member.
-//! 4. A monetary `Spend$Amount` is a decimal STRING, so the budget's own read reports it
-//!    in the spelling the caller wrote it in (what a figure this service MEASURES is
-//!    reported in instead is `tests/all/budget_history_period_amounts.rs`' rule).
+//! 4. A monetary `Spend$Amount` is a decimal STRING, and a read reports the VALUE it names
+//!    in decimal form, whatever spelling of that value the caller wrote (the form itself,
+//!    over the figures this service measures as well, is
+//!    `tests/all/budget_history_period_amounts.rs`' rule).
 //! 5. An optional collection a read has nothing to report for is left out rather than
 //!    reported empty: `ListTagsForResource` answers a resource holding no tags without the
 //!    `ResourceTags` member.
@@ -998,66 +999,70 @@ async fn a_notifications_subscribers_report_no_verification_state() {
     }
 }
 
-/// RULE: a monetary amount a caller WROTE is a decimal STRING, so the budget's own read
-/// reports it in the spelling it was written in — `Spend$Amount` targets `NumericValue`, a
-/// string whose `@pattern ^([0-9]*\.)?[0-9]+$` admits spellings a numeric round trip would
-/// not preserve (a trailing `.0`, trailing zeros, a leading zero), and no read of a stored
-/// limit renders it through a numeric type.
+/// RULE: a monetary amount is a decimal STRING, and a read reports the VALUE it names: the
+/// shortest exact decimal naming that value, written with a fractional part — `Spend$Amount`
+/// targets `NumericValue`, a string whose `@pattern ^([0-9]*\.)?[0-9]+$` admits spellings
+/// that name one value, and the recorded answers report a limit written `25` as `25.0`.
 ///
 /// The rows are those spellings, asserted on the limit the budget's own read reports and on
-/// the planned entry a planned budget's read echoes back. The figures a performance history
-/// MEASURES are not echoes of a written amount, and the form they take is the rule
-/// `tests/all/budget_history_period_amounts.rs` asserts.
+/// the planned entry a planned budget's read reports.
 #[tokio::test]
-async fn every_spelling_of_an_amount_reads_back_exactly_as_it_was_written() {
-    // Each spelling is one `NumericValue` the pattern admits and a float round trip would
-    // respell: `250` would come back `250.0`, `250.00` and `0300.50` would lose their
-    // trailing and leading zeros, and `0.10` its trailing zero.
-    for amount in ["250", "250.0", "250.00", "0300.50", "0.10", "15000000000000"] {
+async fn every_spelling_of_an_amount_reads_back_as_the_value_it_names() {
+    // Each row is one `NumericValue` the pattern admits, with the decimal naming its value:
+    // a whole amount, one already written with a fraction, insignificant zeros before and
+    // after the digits that matter, and more digits than a float carries.
+    for (written, reported) in [
+        ("250", "250.0"),
+        ("250.0", "250.0"),
+        ("250.00", "250.0"),
+        ("0300.50", "300.5"),
+        ("0.10", "0.1"),
+        ("15000000000000", "15000000000000.0"),
+    ] {
         let router = router();
         let account_id = caller_account();
-        let name = format!("amount-{amount}");
-        let budget = cost_budget(&name, "MONTHLY", amount, Some(month_start_offset(-2)));
-        create(&router, amount, &account_id, &budget).await;
+        let name = format!("amount-{written}");
+        let budget = cost_budget(&name, "MONTHLY", written, Some(month_start_offset(-2)));
+        create(&router, written, &account_id, &budget).await;
 
-        let read = describe(&router, amount, &account_id, &name).await;
+        let read = describe(&router, written, &account_id, &name).await;
         assert_eq!(
             read["BudgetLimit"],
-            json!({"Amount": amount, "Unit": "USD"}),
-            "case {amount:?}: expected the limit to read back as written, got {read}"
+            json!({"Amount": reported, "Unit": "USD"}),
+            "case {written:?}: expected the limit reported as {reported:?}, got {read}"
         );
 
         // The same spelling written as the planned entry of the period in progress: "The
         // key is the start of the month, UTC in epoch seconds"
-        // (`Budget$PlannedBudgetLimits`), and the read reports that entry as written, as
-        // well as the `BudgetLimit` it derives from it.
-        let planned_name = format!("planned-amount-{amount}");
+        // (`Budget$PlannedBudgetLimits`), and the read reports that entry, as well as the
+        // `BudgetLimit` it derives from it, as the value it names.
+        let planned_name = format!("planned-amount-{written}");
         let planned_key = month_start_offset(0).to_string();
         create(
             &router,
-            amount,
+            written,
             &account_id,
             &json!({
                 "BudgetName": &planned_name,
                 "TimeUnit": "MONTHLY",
                 "BudgetType": "COST",
                 "PlannedBudgetLimits": {
-                    &planned_key: {"Amount": amount, "Unit": "USD"}
+                    &planned_key: {"Amount": written, "Unit": "USD"}
                 },
             }),
         )
         .await;
-        let planned_read = describe(&router, amount, &account_id, &planned_name).await;
+        let planned_read = describe(&router, written, &account_id, &planned_name).await;
         assert_eq!(
             planned_read["PlannedBudgetLimits"][&planned_key],
-            json!({"Amount": amount, "Unit": "USD"}),
-            "case {amount:?}: expected the planned entry to read back as written, got \
+            json!({"Amount": reported, "Unit": "USD"}),
+            "case {written:?}: expected the planned entry reported as {reported:?}, got \
              {planned_read}"
         );
         assert_eq!(
             planned_read["BudgetLimit"],
-            json!({"Amount": amount, "Unit": "USD"}),
-            "case {amount:?}: expected the planned entry in force as the limit, got \
+            json!({"Amount": reported, "Unit": "USD"}),
+            "case {written:?}: expected the planned entry in force as the limit, got \
              {planned_read}"
         );
     }

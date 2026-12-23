@@ -177,9 +177,10 @@ fn a_planned_key_that_names_no_period_is_skipped_by_the_derivation() {
     }
 }
 
-/// A timestamp member of a read response, in epoch seconds (fractions included: the
-/// awsJson wire form of a timestamp carries them, and two writes inside the same second
-/// differ only there).
+/// A timestamp member of a read response, in epoch seconds. Every timestamp this service
+/// reports is a whole number of seconds since the epoch
+/// (`tests/all/reported_value_forms.rs`), read as a number here so a fraction a read
+/// carried would show up in the comparisons below.
 fn epoch_secs(value: &Value, member: &str) -> Option<f64> {
     value.get(member).and_then(Value::as_f64)
 }
@@ -188,6 +189,22 @@ fn epoch_secs(value: &Value, member: &str) -> Option<f64> {
 fn epoch_whole(value: &Value, member: &str) -> Option<i64> {
     epoch_secs(value, member).map(|seconds| seconds as i64)
 }
+
+/// The host clock, in epoch seconds — what a poll loop below compares a stamped instant
+/// against to see whether the clock has moved past it.
+fn clock_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs_f64())
+        .unwrap_or_default()
+}
+
+/// How long a poll loop below waits for the condition it is waiting on — far longer than
+/// the one second the clock needs to move, so a loaded host still reaches it.
+const POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long such a loop waits between looks.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Create `budget` for `account_id`, then read it back through BOTH read paths and
 /// assert they agree. Returns the `Budget` as read.
@@ -670,7 +687,7 @@ async fn last_updated_time_is_the_stored_write_time_not_the_time_of_the_read() {
             "BudgetName": &name,
             // The amount a budget of this type may carry ([`limit_amount_for`]): this
             // table is about the stored write time, not about the limit.
-            "BudgetLimit": {"Amount": limit_amount_for(budget_type, "1"), "Unit": "USD"},
+            "BudgetLimit": {"Amount": limit_amount_for(budget_type, "1.0"), "Unit": "USD"},
             "TimeUnit": time_unit,
             "BudgetType": budget_type
         });
@@ -680,42 +697,55 @@ async fn last_updated_time_is_the_stored_write_time_not_the_time_of_the_read() {
         let health_stamped = epoch_secs(&read["HealthStatus"], "LastUpdatedTime")
             .unwrap_or_else(|| panic!("case {case:?}: expected a health timestamp, got {read}"));
 
-        // The clock moves between the reads, so a value recomputed per request would
-        // differ from the one stored at create.
+        // Read until the clock itself has moved past the instant the create stamped, so a
+        // value recomputed per request would differ from the one stored at create. The wait
+        // is for that CONDITION, under a deadline far longer than the second it takes.
         let describe = json!({"AccountId": &account_id, "BudgetName": &name});
-        for attempt in 0..2 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let deadline = std::time::Instant::now() + POLL_DEADLINE;
+        loop {
             let (_, body) = call(&router, "DescribeBudget", &describe).await;
             let seen = epoch_secs(&body["Budget"], "LastUpdatedTime");
             assert_eq!(
                 seen,
                 Some(stored),
-                "case {case:?}: read {attempt} must report the stored LastUpdatedTime \
+                "case {case:?}: every read must report the stored LastUpdatedTime \
                  {stored}, got {seen:?}"
             );
+            if clock_secs() > stored || std::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
         }
 
         // An update is a write, so it restamps the budget; the health status it still
-        // reports did not change, so neither did that status's own timestamp.
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let (status, body) = call(
-            &router,
-            "UpdateBudget",
-            &json!({"AccountId": &account_id, "NewBudget": budget}),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected UpdateBudget to answer 200, got {status} {body}"
-        );
-        let (_, body) = call(&router, "DescribeBudget", &describe).await;
-        let updated = epoch_secs(&body["Budget"], "LastUpdatedTime");
+        // reports did not change, so neither did that status's own timestamp. Timestamps are
+        // whole seconds, so the write is repeated until the stamp it leaves is past the
+        // create's — an idempotent write, under the same generous deadline.
+        let deadline = std::time::Instant::now() + POLL_DEADLINE;
+        let (updated, health_after) = loop {
+            let (status, body) = call(
+                &router,
+                "UpdateBudget",
+                &json!({"AccountId": &account_id, "NewBudget": budget.clone()}),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected UpdateBudget to answer 200, got {status} {body}"
+            );
+            let (_, body) = call(&router, "DescribeBudget", &describe).await;
+            let updated = epoch_secs(&body["Budget"], "LastUpdatedTime");
+            let health_after = epoch_secs(&body["Budget"]["HealthStatus"], "LastUpdatedTime");
+            if updated.is_some_and(|seen| seen > stored) || std::time::Instant::now() >= deadline {
+                break (updated, health_after);
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        };
         assert!(
             updated.is_some_and(|seen| seen > stored),
             "case {case:?}: expected the update to restamp LastUpdatedTime past {stored}, \
              got {updated:?}"
         );
-        let health_after = epoch_secs(&body["Budget"]["HealthStatus"], "LastUpdatedTime");
         assert_eq!(
             health_after,
             Some(health_stamped),
@@ -744,38 +774,38 @@ async fn a_planned_limit_budget_reports_the_limit_in_force() {
         (
             "several periods, the latest started one is in force",
             json!({
-                month_start_offset(-3).to_string(): {"Amount": "10", "Unit": "USD"},
-                month_start_offset(-2).to_string(): {"Amount": "20", "Unit": "USD"},
-                month_start_offset(-1).to_string(): {"Amount": "30", "Unit": "USD"},
-                month_start_offset(1).to_string(): {"Amount": "40", "Unit": "USD"}
+                month_start_offset(-3).to_string(): {"Amount": "10.0", "Unit": "USD"},
+                month_start_offset(-2).to_string(): {"Amount": "20.0", "Unit": "USD"},
+                month_start_offset(-1).to_string(): {"Amount": "30.0", "Unit": "USD"},
+                month_start_offset(1).to_string(): {"Amount": "40.0", "Unit": "USD"}
             }),
-            "30",
+            "30.0",
         ),
         (
             "the same periods written in the opposite order",
             json!({
-                month_start_offset(1).to_string(): {"Amount": "40", "Unit": "USD"},
-                month_start_offset(-1).to_string(): {"Amount": "30", "Unit": "USD"},
-                month_start_offset(-2).to_string(): {"Amount": "20", "Unit": "USD"},
-                month_start_offset(-3).to_string(): {"Amount": "10", "Unit": "USD"}
+                month_start_offset(1).to_string(): {"Amount": "40.0", "Unit": "USD"},
+                month_start_offset(-1).to_string(): {"Amount": "30.0", "Unit": "USD"},
+                month_start_offset(-2).to_string(): {"Amount": "20.0", "Unit": "USD"},
+                month_start_offset(-3).to_string(): {"Amount": "10.0", "Unit": "USD"}
             }),
-            "30",
+            "30.0",
         ),
         (
             "the last planned limit continues once the plan runs out",
             json!({
-                month_start_offset(-2).to_string(): {"Amount": "70", "Unit": "USD"},
-                month_start_offset(-1).to_string(): {"Amount": "80", "Unit": "USD"}
+                month_start_offset(-2).to_string(): {"Amount": "70.0", "Unit": "USD"},
+                month_start_offset(-1).to_string(): {"Amount": "80.0", "Unit": "USD"}
             }),
-            "80",
+            "80.0",
         ),
         (
             "every planned period is still in the future",
             json!({
-                month_start_offset(1).to_string(): {"Amount": "90", "Unit": "USD"},
-                month_start_offset(2).to_string(): {"Amount": "95", "Unit": "USD"}
+                month_start_offset(1).to_string(): {"Amount": "90.0", "Unit": "USD"},
+                month_start_offset(2).to_string(): {"Amount": "95.0", "Unit": "USD"}
             }),
-            "90",
+            "90.0",
         ),
     ];
 
