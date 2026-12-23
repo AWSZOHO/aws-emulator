@@ -47,6 +47,8 @@ pub mod batch_update_data_table_value_types;
 pub mod claim_phone_number_types;
 pub mod complete_attached_file_upload_types;
 pub mod create_agent_status_types;
+pub mod create_analytics_dashboard_types;
+pub mod create_analytics_widget_types;
 pub mod create_attached_file_types;
 pub mod create_auth_code_types;
 pub mod create_contact_flow_alias_types;
@@ -90,6 +92,8 @@ pub mod create_workspace_page_types;
 pub mod create_workspace_types;
 pub mod deactivate_evaluation_form_types;
 pub mod delete_all_entity_sessions_types;
+pub mod delete_analytics_dashboard_types;
+pub mod delete_analytics_widget_types;
 pub mod delete_attached_file_types;
 pub mod delete_contact_data_types;
 pub mod delete_contact_evaluation_types;
@@ -132,6 +136,8 @@ pub mod delete_workspace_media_types;
 pub mod delete_workspace_page_types;
 pub mod delete_workspace_types;
 pub mod describe_agent_status_types;
+pub mod describe_analytics_dashboard_types;
+pub mod describe_analytics_widget_types;
 pub mod describe_attached_files_configuration_types;
 pub mod describe_authentication_profile_types;
 pub mod describe_contact_evaluation_types;
@@ -207,8 +213,10 @@ pub mod get_traffic_distribution_types;
 pub mod import_phone_number_types;
 pub mod import_workspace_media_types;
 pub mod list_agent_statuses_types;
+pub mod list_analytics_dashboards_types;
 pub mod list_analytics_data_associations_types;
 pub mod list_analytics_data_lake_data_sets_types;
+pub mod list_analytics_widgets_types;
 pub mod list_approved_origins_types;
 pub mod list_associated_contacts_types;
 pub mod list_attached_files_configurations_types;
@@ -289,6 +297,8 @@ pub mod replicate_instance_types;
 pub mod resume_contact_recording_types;
 pub mod resume_contact_types;
 pub mod search_agent_statuses_types;
+pub mod search_analytics_dashboards_types;
+pub mod search_analytics_widgets_types;
 pub mod search_available_phone_numbers_types;
 pub mod search_contact_evaluations_types;
 pub mod search_contact_flow_modules_types;
@@ -350,6 +360,10 @@ pub mod transfer_contact_types;
 pub mod untag_contact_types;
 pub mod untag_resource_types;
 pub mod update_agent_status_types;
+pub mod update_analytics_dashboard_content_types;
+pub mod update_analytics_dashboard_metadata_types;
+pub mod update_analytics_widget_content_types;
+pub mod update_analytics_widget_metadata_types;
 pub mod update_attached_files_configuration_types;
 pub mod update_authentication_profile_types;
 pub mod update_contact_attributes_types;
@@ -488,6 +502,10 @@ pub use complete_attached_file_upload_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_agent_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_analytics_dashboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_analytics_widget_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_attached_file_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_auth_code_types::*;
@@ -574,6 +592,10 @@ pub use deactivate_evaluation_form_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_all_entity_sessions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_analytics_dashboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_analytics_widget_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_attached_file_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_contact_data_types::*;
@@ -657,6 +679,10 @@ pub use delete_workspace_page_types::*;
 pub use delete_workspace_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_agent_status_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_analytics_dashboard_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_analytics_widget_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_attached_files_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -808,9 +834,13 @@ pub use import_workspace_media_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_agent_statuses_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_analytics_dashboards_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_analytics_data_associations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_analytics_data_lake_data_sets_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_analytics_widgets_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_approved_origins_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -972,6 +1002,10 @@ pub use resume_contact_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use search_agent_statuses_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use search_analytics_dashboards_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use search_analytics_widgets_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use search_available_phone_numbers_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use search_contact_evaluations_types::*;
@@ -1093,6 +1127,14 @@ pub use untag_contact_types::*;
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_agent_status_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_analytics_dashboard_content_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_analytics_dashboard_metadata_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_analytics_widget_content_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_analytics_widget_metadata_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_attached_files_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -1234,3 +1276,10 @@ pub use update_workspace_theme_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_workspace_visibility_types::*;
 
+
+// Hand-written types live in `types_local/`, which nothing generates, so a
+// re-render never touches them. Re-exported here like every generated module.
+#[path = "../types_local/mod.rs"]
+mod local;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use local::*;

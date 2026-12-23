@@ -16,6 +16,8 @@
 //! * A LEAF names a field and a value, and the comparison the model's own enum admits
 //!   (`smithy_query(query="shape",shape="StringComparisonType")` -> STARTS_WITH, CONTAINS,
 //!   EXACT) decides how the two are compared, on the value as the resource holds it.
+//! * A DATETIME leaf, where the criteria shape models one, names a date property and the
+//!   bounds it is compared against, read the same way ([`date_time_condition_admits`]).
 //! * `AndConditions` is "a list of conditions which would be applied together with an AND
 //!   condition" and `OrConditions` the same with OR
 //!   (`smithy_query(query="doc",shape="QuickConnectSearchCriteria",member="AndConditions")`),
@@ -30,8 +32,11 @@
 //! than widening it to everything.
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
-use crate::ops::types::{ControlPlaneTagFilter, StringCondition, TagCondition};
+use crate::ops::types::{
+    ControlPlaneTagFilter, DateTimeCondition, StringCondition, TagCondition,
+};
 
 /// The comparison a `StringCondition` that names none is read as: the prefix match, the
 /// comparison a search of a resource by the opening of its name makes
@@ -50,6 +55,18 @@ pub const SEARCH_CRITERIA_DEPTH: usize = 16;
 /// resource carries none (an absent description is a field no condition on it admits).
 pub type SearchableFields<'a> = &'a [(&'a str, Option<&'a str>)];
 
+/// A resource's searchable DATE fields, read the same way: each datetime property name paired
+/// with the instant this resource holds for it, or `None` where it holds none. A resource
+/// whose search criteria models no datetime leaf publishes none of these.
+pub type SearchableDates<'a> = &'a [(&'a str, Option<SystemTime>)];
+
+/// The comparison a `DateTimeCondition` that names none is read as: the range the condition's
+/// own two bounds describe (`com.amazonaws.connect#DateTimeComparisonType`, whose member the
+/// model leaves optional and documents no default for, declares `RANGE` for exactly that
+/// reading), so a condition carrying both bounds admits the instants between them and one
+/// carrying a single bound admits on that bound alone.
+pub const DEFAULT_DATE_TIME_COMPARISON: &str = "RANGE";
+
 /// One node of a search criteria tree, as every `Search*` criteria shape of this service is
 /// modelled: sub-conditions joined by AND, sub-conditions joined by OR, and a string
 /// condition leaf. Each search's own criteria type implements it, so the walk below is
@@ -63,6 +80,12 @@ pub trait SearchCriteria: Sized {
     fn or_conditions(&self) -> &[Self];
     /// The leaf condition this node compares a field by, where it carries one.
     fn string_condition(&self) -> Option<&StringCondition>;
+    /// The leaf condition this node compares a DATETIME property by, where the criteria shape
+    /// models one at all and the node carries it. A criteria shape the model gives no
+    /// datetime leaf carries none, which is what this default says.
+    fn date_time_condition(&self) -> Option<&DateTimeCondition> {
+        None
+    }
 }
 
 /// Whether `criteria` admits a resource whose searchable fields are `fields`.
@@ -72,12 +95,31 @@ pub trait SearchCriteria: Sized {
 /// a listing of the collection.
 #[must_use]
 pub fn criteria_admits<C: SearchCriteria>(criteria: &C, fields: SearchableFields<'_>) -> bool {
-    admits(criteria, fields, SEARCH_CRITERIA_DEPTH)
+    criteria_admits_dated(criteria, fields, &[])
 }
 
-/// [`criteria_admits`] with the depth still left to walk; a node past
+/// [`criteria_admits`] for a resource that publishes DATETIME properties as well: the same
+/// walk, with the node's datetime leaf read against `dates`.
+///
+/// The two entry points are one rule: a resource whose criteria shape models no datetime leaf
+/// publishes no date fields and reaches this through [`criteria_admits`] with none.
+#[must_use]
+pub fn criteria_admits_dated<C: SearchCriteria>(
+    criteria: &C,
+    fields: SearchableFields<'_>,
+    dates: SearchableDates<'_>,
+) -> bool {
+    admits(criteria, fields, dates, SEARCH_CRITERIA_DEPTH)
+}
+
+/// [`criteria_admits_dated`] with the depth still left to walk; a node past
 /// [`SEARCH_CRITERIA_DEPTH`] admits nothing.
-fn admits<C: SearchCriteria>(criteria: &C, fields: SearchableFields<'_>, budget: usize) -> bool {
+fn admits<C: SearchCriteria>(
+    criteria: &C,
+    fields: SearchableFields<'_>,
+    dates: SearchableDates<'_>,
+    budget: usize,
+) -> bool {
     let Some(deeper) = budget.checked_sub(1) else {
         return false;
     };
@@ -86,8 +128,18 @@ fn admits<C: SearchCriteria>(criteria: &C, fields: SearchableFields<'_>, budget:
     criteria
         .string_condition()
         .is_none_or(|condition| string_condition_admits(condition, fields))
-        && (and.is_empty() || and.iter().all(|child| admits(child, fields, deeper)))
-        && (or.is_empty() || or.iter().any(|child| admits(child, fields, deeper)))
+        && criteria
+            .date_time_condition()
+            .is_none_or(|condition| date_time_condition_admits(condition, dates))
+        && (and
+            .is_empty()
+            || and
+                .iter()
+                .all(|child| admits(child, fields, dates, deeper)))
+        && (or.is_empty()
+            || or
+                .iter()
+                .any(|child| admits(child, fields, dates, deeper)))
 }
 
 /// Whether the leaf `condition` admits a resource whose searchable fields are `fields`.
@@ -127,6 +179,93 @@ pub fn string_condition_admits(
         // value but the three above by the time a handler asks this.
         _ => false,
     }
+}
+
+/// Whether the datetime leaf `condition` admits a resource whose date properties are `dates`.
+///
+/// Read exactly as the string leaf above is read, on the instant the resource holds rather
+/// than on a string: the property is the one the condition names, matched without regard to
+/// case; a condition naming no property, or one this resource does not publish or holds no
+/// instant for, admits nothing. The comparison the condition names
+/// (`smithy_query(query="shape",shape="DateTimeComparisonType")` -> GREATER_THAN, LESS_THAN,
+/// GREATER_THAN_OR_EQUAL_TO, LESS_THAN_OR_EQUAL_TO, EQUAL_TO, RANGE) decides which of its two
+/// bounds it is compared against, and a comparison that needs a bound the condition does not
+/// carry admits nothing. A condition naming no comparison is read as
+/// [`DEFAULT_DATE_TIME_COMPARISON`].
+///
+/// Both sides are compared at the MILLISECOND the wire carries: a stored instant reaches the
+/// wire truncated to milliseconds ([`super::to_date_time`]), so the comparison is made on the
+/// same value a read of the resource reports.
+#[must_use]
+pub fn date_time_condition_admits(
+    condition: &DateTimeCondition,
+    dates: SearchableDates<'_>,
+) -> bool {
+    let Some(field_name) = condition.field_name.as_deref() else {
+        return false;
+    };
+    let Some((_, held)) = dates
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(field_name))
+    else {
+        return false;
+    };
+    let Some(held) = held.map(epoch_millis) else {
+        return false;
+    };
+    let minimum = condition.min_value.as_deref().and_then(parse_date_time);
+    let maximum = condition.max_value.as_deref().and_then(parse_date_time);
+    match condition
+        .comparison_type
+        .as_deref()
+        .unwrap_or(DEFAULT_DATE_TIME_COMPARISON)
+    {
+        "GREATER_THAN" => minimum.is_some_and(|minimum| held > minimum),
+        "GREATER_THAN_OR_EQUAL_TO" => minimum.is_some_and(|minimum| held >= minimum),
+        "LESS_THAN" => maximum.is_some_and(|maximum| held < maximum),
+        "LESS_THAN_OR_EQUAL_TO" => maximum.is_some_and(|maximum| held <= maximum),
+        "EQUAL_TO" => minimum.is_some_and(|minimum| held == minimum),
+        // The range the condition's own bounds describe: each bound it carries has to admit
+        // the instant, and a range carrying neither describes no range at all.
+        "RANGE" => {
+            (minimum.is_some() || maximum.is_some())
+                && minimum.is_none_or(|minimum| held >= minimum)
+                && maximum.is_none_or(|maximum| held <= maximum)
+        }
+        // The member targets an enum, so the request boundary has already refused every value
+        // but those above by the time a handler asks this.
+        _ => false,
+    }
+}
+
+/// An instant as the milliseconds since the epoch the wire carries it as.
+fn epoch_millis(at: SystemTime) -> i64 {
+    let since_epoch = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// A `DateTimeFormat` bound as the milliseconds since the epoch it names, or `None` for one
+/// this service cannot read as an instant.
+///
+/// The modelled pattern leaves the zone designator optional
+/// (`smithy_query(query="shape",shape="DateTimeCondition")` ->
+/// `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z?$`), and the instants it names are UTC, so
+/// a value sent without it is read as the UTC instant it spells. The parsing itself is the
+/// timestamp reader of the SDK's own types rather than a hand-written one.
+fn parse_date_time(value: &str) -> Option<i64> {
+    let utc = if value.ends_with('Z') {
+        value.to_string()
+    } else {
+        format!("{value}Z")
+    };
+    let parsed = ::aws_smithy_types::DateTime::from_str(
+        &utc,
+        ::aws_smithy_types::date_time::Format::DateTime,
+    )
+    .ok()?;
+    parsed.to_millis().ok()
 }
 
 /// Whether the tag conditions `filter` carries admit a resource carrying `tags`.
@@ -176,6 +315,8 @@ pub fn tag_condition_admits(condition: &TagCondition, tags: &BTreeMap<String, St
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::ops::types::QuickConnectSearchCriteria;
 
@@ -329,6 +470,102 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected admitted={expected}, got {actual}"
+            );
+        }
+    }
+
+    /// RULE: a datetime leaf admits a resource when the property it names holds an instant the
+    /// comparison it names admits of the bounds it carries, and nothing else does.
+    ///
+    /// The rows cross the six comparisons the model's enum declares with an instant below, at
+    /// and above the bound, plus a comparison whose bound the condition does not carry, a
+    /// condition naming no comparison, a property the resource does not publish and one it
+    /// holds no instant for. The bound is spelled both with and without the zone designator
+    /// the modelled pattern leaves optional.
+    #[test]
+    fn a_date_time_condition_admits_what_its_comparison_admits() {
+        let at = |millis: u64| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+        // 2020-01-01T00:00:00Z, and the instants either side of it.
+        let bound_millis = 1_577_836_800_000;
+        let held: [(&str, Option<SystemTime>); 2] =
+            [("createdTime", Some(at(bound_millis))), ("endedTime", None)];
+        let leaf = |comparison: Option<&str>, minimum: Option<&str>, maximum: Option<&str>| {
+            DateTimeCondition {
+                field_name: Some("createdTime".to_string()),
+                min_value: minimum.map(str::to_string),
+                max_value: maximum.map(str::to_string),
+                comparison_type: comparison.map(str::to_string),
+            }
+        };
+        let earlier = "2019-12-31T23:59:59Z";
+        let same = "2020-01-01T00:00:00Z";
+        let same_without_zone = "2020-01-01T00:00:00";
+        let later = "2020-01-02T00:00:00Z";
+
+        let cases: [(&str, DateTimeCondition, bool); 14] = [
+            ("greater than an earlier bound", leaf(Some("GREATER_THAN"), Some(earlier), None), true),
+            ("greater than the same instant", leaf(Some("GREATER_THAN"), Some(same), None), false),
+            (
+                "greater than or equal to the same instant",
+                leaf(Some("GREATER_THAN_OR_EQUAL_TO"), Some(same), None),
+                true,
+            ),
+            (
+                "greater than or equal to a later bound",
+                leaf(Some("GREATER_THAN_OR_EQUAL_TO"), Some(later), None),
+                false,
+            ),
+            ("less than a later bound", leaf(Some("LESS_THAN"), None, Some(later)), true),
+            ("less than the same instant", leaf(Some("LESS_THAN"), None, Some(same)), false),
+            (
+                "less than or equal to the same instant",
+                leaf(Some("LESS_THAN_OR_EQUAL_TO"), None, Some(same)),
+                true,
+            ),
+            ("equal to the same instant", leaf(Some("EQUAL_TO"), Some(same), None), true),
+            (
+                "equal to the same instant without its zone designator",
+                leaf(Some("EQUAL_TO"), Some(same_without_zone), None),
+                true,
+            ),
+            ("equal to a later bound", leaf(Some("EQUAL_TO"), Some(later), None), false),
+            (
+                "a range the instant sits inside",
+                leaf(Some("RANGE"), Some(earlier), Some(later)),
+                true,
+            ),
+            (
+                "a range that ends before it",
+                leaf(Some("RANGE"), Some(earlier), Some(earlier)),
+                false,
+            ),
+            (
+                "a comparison whose bound the condition does not carry",
+                leaf(Some("GREATER_THAN"), None, Some(later)),
+                false,
+            ),
+            ("no comparison at all, inside the bounds", leaf(None, Some(earlier), Some(later)), true),
+        ];
+        for (case, condition, expected) in cases {
+            let actual = date_time_condition_admits(&condition, &held);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected admitted={expected}, got {actual} for {condition:?}"
+            );
+        }
+
+        // A property the resource does not publish, and one it holds no instant for, admit
+        // nothing however the condition compares them.
+        for field in ["startedTime", "endedTime"] {
+            let condition = DateTimeCondition {
+                field_name: Some(field.to_string()),
+                min_value: Some(earlier.to_string()),
+                max_value: Some(later.to_string()),
+                comparison_type: Some("RANGE".to_string()),
+            };
+            assert!(
+                !date_time_condition_admits(&condition, &held),
+                "case {field:?}: a property with no instant admits nothing"
             );
         }
     }

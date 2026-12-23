@@ -75,3 +75,10 @@ the snapshot alone and the snapshot declares no `IsDefault`. Drop the rendered d
 and leave the re-export of the local one in its place, then restate in
 `local-additions.json` whatever members the refreshed snapshot added, which is what the
 overlay test above asks for.
+
+A refresh also renders a declaration of the hand-written module into the `@generated`
+`types/mod.rs` itself (`mod local;` beside `pub use local::*;`). That is the same module
+`src/service.rs` declares, so the files below it are loaded under two module paths and
+`clippy::duplicate_mod` fires; the declaration in `src/service.rs` carries the `allow` for it
+and says why. Do not delete that declaration in favour of the generated one: it is what keeps
+the crate building through a later refresh that renders no declaration of its own.

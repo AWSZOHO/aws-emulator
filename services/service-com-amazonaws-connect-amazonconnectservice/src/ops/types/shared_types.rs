@@ -344,6 +344,201 @@ pub struct PostAcceptTimeoutConfig {
     pub duration_in_seconds: i32,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsDataSegment")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsDataSegment {
+    pub id: Option<String>,
+    pub time_range: Option<AnalyticsTimeRangeSegment>,
+    pub filters: Option<AnalyticsFilterSearchCriteria>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsTimeRangeSegment")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsTimeRangeSegment {
+    pub start: String,
+    pub end: Option<String>,
+    pub timezone: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsFilterSearchCriteria")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsFilterSearchCriteria {
+    pub or_conditions: Option<Vec<AnalyticsFilterSearchCriteria>>,
+    pub and_conditions: Option<Vec<AnalyticsFilterSearchCriteria>>,
+    pub number_condition: Option<AnalyticsNumberFilterCondition>,
+    pub string_condition: Option<AnalyticsStringFilterCondition>,
+    pub boolean_condition: Option<AnalyticsBooleanFilterCondition>,
+    pub metric_condition: Option<AnalyticsMetricFilterCondition>,
+    pub tag_condition: Option<AnalyticsTagFilterCondition>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsNumberFilterCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsNumberFilterCondition {
+    pub key: String,
+    pub comparison: String,
+    pub values: Vec<f64>,
+    pub filter_key_type: Option<String>,
+    pub unit: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsStringFilterCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsStringFilterCondition {
+    pub key: String,
+    pub comparison: String,
+    pub values: Option<Vec<String>>,
+    pub filter_key_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsBooleanFilterCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsBooleanFilterCondition {
+    pub key: String,
+    pub comparison: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsMetricFilterCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsMetricFilterCondition {
+    pub metric_alias: String,
+    pub comparison: String,
+    pub values: Option<Vec<f64>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsTagFilterCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsTagFilterCondition {
+    pub resource_type: String,
+    pub values: Option<Vec<AnalyticsTagFilterValue>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsTagFilterValue")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsTagFilterValue {
+    pub key: String,
+    pub value: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsFilterOption")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsFilterOption {
+    pub id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsDashboardWidget")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsDashboardWidget {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub presentation: Option<String>,
+    pub filter_options: Option<Vec<AnalyticsFilterOption>>,
+    pub metric_configuration: Option<AnalyticsDashboardMetricConfiguration>,
+    pub template_type: Option<String>,
+    pub template_version: Option<i32>,
+    pub ref_id: Option<String>,
+    pub overrides: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsDashboardMetricConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsDashboardMetricConfiguration {
+    pub data_segments: Option<Vec<AnalyticsDataSegment>>,
+    pub groupings: Option<Vec<AnalyticsWidgetGrouping>>,
+    pub metrics: Option<Vec<AnalyticsWidgetMetric>>,
+    pub sort_order: Option<AnalyticsWidgetSortOrder>,
+    pub filters: Option<AnalyticsFilterSearchCriteria>,
+    pub default_resource_type: Option<String>,
+    pub overrides: Option<AnalyticsMetricConfigurationOverrides>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsWidgetGrouping")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsWidgetGrouping {
+    pub id: Option<String>,
+    pub display_properties: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsWidgetMetric")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsWidgetMetric {
+    pub metric_definition: AnalyticsMetricDefinition,
+    pub display_properties: Option<String>,
+    pub overrides: Option<AnalyticsWidgetMetricOverrides>,
+    pub visibility: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsMetricDefinition")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsMetricDefinition {
+    pub metric_id: Option<String>,
+    pub metric_expression: Option<String>,
+    pub metric_expression_components: Option<Vec<AnalyticsMetricExpressionComponent>>,
+    pub segment_id: Option<String>,
+    pub alias: Option<String>,
+    pub metric_filters: Option<Vec<MetricFilterV2>>,
+    pub thresholds: Option<Vec<MetricThreshold>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsMetricExpressionComponent")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsMetricExpressionComponent {
+    pub metric_id: Option<String>,
+    pub segment_id: Option<String>,
+    pub alias: Option<String>,
+    pub thresholds: Option<Vec<MetricThreshold>>,
+    pub metric_filters: Option<Vec<MetricFilterV2>>,
+    pub drop_last_grouping: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#MetricThreshold")]
+#[derive(Debug, Clone, Default)]
+pub struct MetricThreshold {
+    pub comparison: String,
+    pub threshold_value: f64,
+    pub unit: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#MetricFilterV2")]
+#[derive(Debug, Clone, Default)]
+pub struct MetricFilterV2 {
+    pub metric_filter_key: Option<String>,
+    pub metric_filter_values: Option<Vec<String>>,
+    pub negate: bool,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsWidgetMetricOverrides")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsWidgetMetricOverrides {
+    pub name: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsWidgetSortOrder")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsWidgetSortOrder {
+    pub metric_alias: Option<String>,
+    pub direction: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsMetricConfigurationOverrides")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsMetricConfigurationOverrides {
+    pub sort_order: Option<AnalyticsWidgetSortOrder>,
+    pub filters: Option<AnalyticsFilterSearchCriteria>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsWidgetMetricConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsWidgetMetricConfiguration {
+    pub metrics: Vec<AnalyticsWidgetMetric>,
+    pub data_segments: Option<Vec<AnalyticsDataSegment>>,
+    pub groupings: Option<Vec<AnalyticsWidgetGrouping>>,
+    pub sort_order: Option<AnalyticsWidgetSortOrder>,
+    pub filters: Option<AnalyticsFilterSearchCriteria>,
+    pub default_resource_type: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#Reference")]
 #[derive(Debug, Clone, Default)]
 pub struct Reference {
@@ -1554,6 +1749,52 @@ pub struct AgentStatus {
     pub last_modified_region: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsDashboardDefinition")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsDashboardDefinition {
+    pub arn: String,
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub status: String,
+    pub owner_id: Option<String>,
+    pub r#type: String,
+    pub template_type: Option<String>,
+    pub template_version: Option<i32>,
+    pub data_segments: Vec<AnalyticsDataSegment>,
+    pub filter_options: Option<Vec<AnalyticsFilterOption>>,
+    pub filters: Option<AnalyticsFilterSearchCriteria>,
+    pub widgets: Vec<AnalyticsDashboardWidget>,
+    pub created_time: Option<::aws_smithy_types::DateTime>,
+    pub created_user: Option<CreatedByInfo>,
+    pub last_modified_region: Option<String>,
+    pub last_modified_time: Option<::aws_smithy_types::DateTime>,
+    pub last_modified_user: Option<CreatedByInfo>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#AnalyticsWidgetDefinition")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalyticsWidgetDefinition {
+    pub arn: String,
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub status: String,
+    pub r#type: String,
+    pub category: Option<String>,
+    pub presentation: String,
+    pub metric_configuration: AnalyticsWidgetMetricConfiguration,
+    pub created_time: Option<::aws_smithy_types::DateTime>,
+    pub created_user: Option<CreatedByInfo>,
+    pub last_modified_region: Option<String>,
+    pub last_modified_time: Option<::aws_smithy_types::DateTime>,
+    pub last_modified_user: Option<CreatedByInfo>,
+    pub template_type: Option<String>,
+    pub template_version: Option<i32>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ExtensionConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct ExtensionConfiguration {
@@ -1672,11 +1913,12 @@ pub struct EvaluationNote {
     pub value: Option<String>,
 }
 
-// `ContactFlow` is NOT rendered here: a flow read answers with one member the snapshot
-// does not declare, so the type is generated from this crate's overlay model in
-// `crate::service::types_local::contact_flow_wire` (see `smithy-model/LOCAL-ADDITIONS.md`).
-// Re-exported so `use super::types::*` resolves it exactly as it resolves a rendered shape.
-pub use crate::service::types_local::contact_flow_wire::ContactFlow;
+// `ContactFlow` is declared in `contact_flow_wire.rs`, from the overlay model beside the
+// snapshot, because a flow read carries one member the snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`). The declaration the generator renders here is
+// dropped in favour of a re-export of that one, so this module and `types/mod.rs` resolve
+// the same single type.
+pub use super::local::contact_flow_wire::ContactFlow;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#ContactFlowModule")]
 #[derive(Debug, Clone, Default)]
@@ -1964,16 +2206,14 @@ pub struct HierarchyGroupSummary {
     pub last_modified_region: Option<String>,
 }
 
-// `skip_validation` names the two RESOURCE lists a v1 metric filter narrows by, because the
-// maximum each of them admits is one Amazon Connect states in its own published sentence
-// (`crate::state::filter_resource_refusal`), naming the kind of resource whose list is over the
-// limit and the limit itself — while the boundary's generic walk would report the whole document
-// as one it could not read, under a shape this model declares for no operation, for a body that
-// parsed perfectly well and is only one list too long. Only those two members' own constraints
-// come off: `Channels` keeps its, because the model's own enum rules its VALUES out, so that
-// member is read against the model at the boundary and its count bound stays with it (the limit
-// the endpoint publishes for it, 3, is not the maximum the model declares, 4, so there is no
-// published maximum to state), and every other list keeps the constraints its ELEMENTS declare.
+// `skip_validation` names the two resource lists both v1 metric endpoints judge themselves: how
+// many queues or routing profiles one metric request may narrow by, and that a filter has to name
+// a queue at all, are limits this service states its own sentence for
+// (`crate::state::filter_resource_refusal`, `crate::state::queue_filter_refusal`), which the
+// request boundary cannot state — it reports only the member path and the rule it broke, in a
+// framework `ValidationException` these operations do not model. `skip_validation` drops only
+// those members' constraint traits; every other member of this shape, the channel enum included,
+// keeps its own.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#Filters",
     skip_validation = ["Queues", "RoutingProfiles"]
@@ -2126,6 +2366,23 @@ pub struct StringCondition {
     pub comparison_type: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#ControlPlaneTagFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct ControlPlaneTagFilter {
+    pub or_conditions: Option<Vec<Vec<TagCondition>>>,
+    pub and_conditions: Option<Vec<TagCondition>>,
+    pub tag_condition: Option<TagCondition>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.connect#DateTimeCondition")]
+#[derive(Debug, Clone, Default)]
+pub struct DateTimeCondition {
+    pub field_name: Option<String>,
+    pub min_value: Option<String>,
+    pub max_value: Option<String>,
+    pub comparison_type: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#NumberCondition")]
 #[derive(Debug, Clone, Default)]
 pub struct NumberCondition {
@@ -2140,23 +2397,6 @@ pub struct NumberCondition {
 pub struct BooleanCondition {
     pub field_name: Option<String>,
     pub comparison_type: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#DateTimeCondition")]
-#[derive(Debug, Clone, Default)]
-pub struct DateTimeCondition {
-    pub field_name: Option<String>,
-    pub min_value: Option<String>,
-    pub max_value: Option<String>,
-    pub comparison_type: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#ControlPlaneTagFilter")]
-#[derive(Debug, Clone, Default)]
-pub struct ControlPlaneTagFilter {
-    pub or_conditions: Option<Vec<Vec<TagCondition>>>,
-    pub and_conditions: Option<Vec<TagCondition>>,
-    pub tag_condition: Option<TagCondition>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#HoursOfOperationSearchFilter")]
@@ -2287,8 +2527,48 @@ pub const AI_USE_CASE_VALUES: &[&str] = &["AgentAssistance", "SelfService"];
 pub const ALLOWED_USER_ACTION_VALUES: &[&str] = &["CALL", "DISCARD"];
 
 
+/// The values `AnalyticsBooleanConditionComparison` accepts on the wire.
+pub const ANALYTICS_BOOLEAN_CONDITION_COMPARISON_VALUES: &[&str] = &["IS_FALSE", "IS_TRUE"];
+
+
+/// The values `AnalyticsDashboardStatus` accepts on the wire.
+pub const ANALYTICS_DASHBOARD_STATUS_VALUES: &[&str] = &["PUBLISHED", "SAVED"];
+
+
+/// The values `AnalyticsDashboardType` accepts on the wire.
+pub const ANALYTICS_DASHBOARD_TYPE_VALUES: &[&str] = &["AWS_MANAGED", "CUSTOMER_MANAGED"];
+
+
+/// The values `AnalyticsMetricConditionComparison` accepts on the wire.
+pub const ANALYTICS_METRIC_CONDITION_COMPARISON_VALUES: &[&str] = &["EQUAL", "GREATER", "GREATER_OR_EQUAL", "LESSER", "LESSER_OR_EQUAL", "NOT_APPLICABLE"];
+
+
 /// The values `AnalyticsMode` accepts on the wire.
 pub const ANALYTICS_MODE_VALUES: &[&str] = &["AutomatedInteraction", "ContactLens", "PostContact", "RealTime"];
+
+
+/// The values `AnalyticsNumberConditionComparison` accepts on the wire.
+pub const ANALYTICS_NUMBER_CONDITION_COMPARISON_VALUES: &[&str] = &["BETWEEN", "EQUAL", "GREATER", "GREATER_OR_EQUAL", "LESSER", "LESSER_OR_EQUAL"];
+
+
+/// The values `AnalyticsStringConditionComparison` accepts on the wire.
+pub const ANALYTICS_STRING_CONDITION_COMPARISON_VALUES: &[&str] = &["MATCHES_ANY", "NOT_EXISTS"];
+
+
+/// The values `AnalyticsWidgetSortDirection` accepts on the wire.
+pub const ANALYTICS_WIDGET_SORT_DIRECTION_VALUES: &[&str] = &["ASC", "DESC"];
+
+
+/// The values `AnalyticsWidgetStatus` accepts on the wire.
+pub const ANALYTICS_WIDGET_STATUS_VALUES: &[&str] = &["PUBLISHED", "SAVED"];
+
+
+/// The values `AnalyticsWidgetType` accepts on the wire.
+pub const ANALYTICS_WIDGET_TYPE_VALUES: &[&str] = &["AWS_MANAGED", "CUSTOMER_MANAGED"];
+
+
+/// The values `AnalyticsWidgetUnit` accepts on the wire.
+pub const ANALYTICS_WIDGET_UNIT_VALUES: &[&str] = &["DAYS", "HOURS", "MINUTES", "SECONDS"];
 
 
 /// The values `AnsweringMachineDetectionStatus` accepts on the wire.
@@ -2737,6 +3017,10 @@ pub const METRIC_FILTER_STRING_CONDITION_COMPARISON_VALUES: &[&str] = &["MATCHES
 
 /// The values `MetricStatus` accepts on the wire.
 pub const METRIC_STATUS_VALUES: &[&str] = &["PUBLISHED", "SAVED"];
+
+
+/// The values `MetricThresholdComparison` accepts on the wire.
+pub const METRIC_THRESHOLD_COMPARISON_VALUES: &[&str] = &["GREATER", "LESSER", "LESSER_OR_EQUAL"];
 
 
 /// The values `MetricType` accepts on the wire.

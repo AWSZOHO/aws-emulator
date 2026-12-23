@@ -11,21 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-// `skip_validation` names the two list members this operation judges itself, because the service
-// states its own sentence for each:
-//
-// * a `Filters` list that names the same `FilterKey` twice is refused by NAMING that key
-//   (`crate::state::duplicate_filter`), and that rule is checked AHEAD of the list's own modelled
-//   bound — an order the boundary cannot take, since it would refuse the length first and tell a
-//   caller repeating a key to shorten its list instead of de-duplicating it — while a list
-//   outside that bound is named as the list it is
-//   (`crate::state::invalid_filter_list`);
-// * a `Groupings` list past the bound this endpoint admits is this endpoint's own sentence for
-//   that limit (`crate::state::too_many_groupings_v2`), which is not the one the v1 endpoints
-//   state for theirs.
-//
-// Only those members' own constraints come off: `FilterV2`'s members keep theirs, because that
-// structure's schema is declared below in its own right.
+// `skip_validation` names the filter and the grouping list, because this operation judges each
+// itself: a filter list naming the same key twice is refused by NAMING that key, ahead of the
+// list's own modelled bound, and a list outside that bound — or a grouping list past the maximum
+// this endpoint admits — is this endpoint's own published sentence
+// (`crate::state::filters_refusal`, `crate::state::groupings_v2_refusal`), neither of which the
+// request boundary can state: it reports only the member path and the rule it broke, in a
+// framework `ValidationException` this operation does not model. `skip_validation` drops only
+// those members' constraint traits; every other member of this shape keeps its own.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#GetMetricDataV2Request",
     skip_validation = ["Filters", "Groupings"]
@@ -78,14 +71,6 @@ pub struct MetricV2 {
 pub struct ThresholdV2 {
     pub comparison: Option<String>,
     pub threshold_value: Option<f64>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#MetricFilterV2")]
-#[derive(Debug, Clone, Default)]
-pub struct MetricFilterV2 {
-    pub metric_filter_key: Option<String>,
-    pub metric_filter_values: Option<Vec<String>>,
-    pub negate: bool,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connect#GetMetricDataV2Response")]

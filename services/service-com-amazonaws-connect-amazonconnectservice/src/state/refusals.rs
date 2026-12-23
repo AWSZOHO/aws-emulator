@@ -50,7 +50,12 @@
 //!   nothing at all ([`invalid_request`]) — or one longer than the identifier's modelled
 //!   `@length` maximum ([`instance_id_is_not_valid`]);
 //! * a page size below the minimum its member's modelled `@range` declares
-//!   ([`page_size_below_minimum`]), which names the member and that minimum.
+//!   ([`page_size_below_minimum`]), which names the member and that minimum;
+//! * a resource `Name` the collection it is created in already holds
+//!   ([`analytics_name_already_taken`] for a create, [`analytics_name_already_exists`] for a
+//!   rename, each in the sentence the shape THAT operation models documents), and a resource
+//!   a delete cannot drop because something still references it ([`resource_in_use`], which
+//!   reports the ARN of the resource that is in use).
 //!
 //! Beside them is the identifier form a path label must have, which lives on
 //! [`super::is_resource_id`] beside the minter it is the companion of. A handler asks
@@ -60,7 +65,7 @@
 
 use crate::ops::types::{
     DuplicateResourceException, InvalidParameterException, InvalidRequestException,
-    ResourceNotFoundException,
+    ResourceConflictException, ResourceInUseException, ResourceNotFoundException,
 };
 
 use super::ComAmazonawsConnectAmazonconnectserviceState;
@@ -831,6 +836,75 @@ pub const QUEUE_MAX_CONTACTS_PARAMETER: &str = "QueueMaxContacts";
 /// (`smithy_query(query="shape",shape="QueueMaxContacts")` -> range min 0): a queue cannot
 /// be capped below no contacts at all, and the shape declares no maximum.
 pub const QUEUE_MAX_CONTACTS_MINIMUM: i32 = 0;
+
+/// The `Message` Connect's analytics plane states for a widget or dashboard `Name` the
+/// instance already holds, as the error shape the CREATES of that plane model for it
+/// documents it (`smithy_query(query="shape",shape="ResourceConflictException")` -> "A
+/// resource already has that name.").
+///
+/// Entirely fixed text: the sentence states that the name is taken and does not quote the
+/// name back.
+pub const ANALYTICS_NAME_ALREADY_TAKEN_MESSAGE: &str = "A resource already has that name.";
+
+/// Connect's refusal for an analytics widget or dashboard `Name` the instance already holds,
+/// raised by the CREATES of that plane: the modelled `ResourceConflictException` (HTTP 409)
+/// carrying [`ANALYTICS_NAME_ALREADY_TAKEN_MESSAGE`].
+///
+/// A widget's and a dashboard's name is unique within its instance, so both creates state this
+/// one sentence; the METADATA updates of the same resources model a different shape for the
+/// same cause and state its own sentence ([`analytics_name_already_exists`]).
+#[must_use]
+pub fn analytics_name_already_taken() -> ResourceConflictException {
+    ResourceConflictException {
+        message: Some(ANALYTICS_NAME_ALREADY_TAKEN_MESSAGE.to_string()),
+    }
+}
+
+/// The `Message` the metadata updates of the analytics plane state for a `Name` the instance
+/// already holds, as the error shape THEY model for it documents it
+/// (`smithy_query(query="shape",shape="DuplicateResourceException")` -> "A resource with the
+/// specified name already exists."). Entirely fixed text, like the sentence above.
+pub const ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE: &str =
+    "A resource with the specified name already exists.";
+
+/// Connect's refusal for a rename of an analytics widget or dashboard onto a `Name` the
+/// instance already holds: the modelled `DuplicateResourceException` (HTTP 409) carrying
+/// [`ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE`].
+#[must_use]
+pub fn analytics_name_already_exists() -> DuplicateResourceException {
+    DuplicateResourceException {
+        message: Some(ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE.to_string()),
+    }
+}
+
+/// The `Message` Connect states for a resource a delete cannot drop because something still
+/// references it, as the error shape documents the remedy
+/// (`smithy_query(query="shape",shape="ResourceInUseException")` -> "That resource is already
+/// in use … If you are trying to delete a resource …, remove its reference from related
+/// resources and then try again.").
+///
+/// Fixed text: what the caller has to do is the whole sentence, and the references that hold
+/// the resource are reported by the member below rather than quoted into it.
+pub const RESOURCE_IN_USE_MESSAGE: &str = "That resource is already in use. Remove its \
+     reference from related resources and then try again.";
+
+/// Connect's refusal for a delete of a resource another resource still references: the
+/// modelled `ResourceInUseException` (HTTP 409) carrying [`RESOURCE_IN_USE_MESSAGE`] and the
+/// ARN of the resource that is in use.
+///
+/// `ResourceId` targets `ARN` (`smithy_query(query="shape",shape="ResourceInUseException")`),
+/// so it carries the resource's ARN as the store holds it rather than the path label the
+/// request spelled. `ResourceType` names one of the kinds the model's own `ResourceType` enum
+/// declares, and that enum declares none for the analytics plane, so a refusal from it reports
+/// no type at all rather than a kind the enum does not admit.
+#[must_use]
+pub fn resource_in_use(resource_arn: &str) -> ResourceInUseException {
+    ResourceInUseException {
+        message: Some(RESOURCE_IN_USE_MESSAGE.to_string()),
+        resource_type: None,
+        resource_id: Some(resource_arn.to_string()),
+    }
+}
 
 #[cfg(test)]
 mod tests {

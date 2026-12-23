@@ -197,7 +197,8 @@ pub use phone_number_syntax::{
 /// `crate::state` like everything else here.
 mod refusals;
 pub use refusals::{
-    addressed_instance_not_found, at_least_rule, at_most_rule, constraint_violation,
+    addressed_instance_not_found, analytics_name_already_exists, analytics_name_already_taken,
+    at_least_rule, at_most_rule, constraint_violation,
     contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
     duplicate_routing_profile_name,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
@@ -209,11 +210,12 @@ pub use refusals::{
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
     not_null_rule, page_size_below_minimum, prompt_not_found,
-    referenced_resource_not_found, resource_not_found, resource_not_found_of_type,
+    referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
     specified_resource_not_found, storage_config_not_found, storage_type_not_supported,
     value_above_maximum_length,
     value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
+    ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE, ANALYTICS_NAME_ALREADY_TAKEN_MESSAGE,
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
     INVALID_DATE_MESSAGE,
     INVALID_NEXT_TOKEN_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE,
@@ -222,6 +224,7 @@ pub use refusals::{
     QUEUE_NAME_MAX_LENGTH,
     QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, REFERENCED_RESOURCE_NOT_FOUND_MESSAGE,
     RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+    RESOURCE_IN_USE_MESSAGE,
     STORAGE_CONFIG_NOT_FOUND_MESSAGE,
 };
 
@@ -345,8 +348,30 @@ pub use security_profiles::{
 /// through `crate::state` like everything else here.
 mod resource_search;
 pub use resource_search::{
-    criteria_admits, string_condition_admits, tag_condition_admits, tag_filter_admits,
-    SearchCriteria, SearchableFields, DEFAULT_STRING_COMPARISON, SEARCH_CRITERIA_DEPTH,
+    criteria_admits, criteria_admits_dated, date_time_condition_admits, string_condition_admits,
+    tag_condition_admits, tag_filter_admits, SearchCriteria, SearchableDates, SearchableFields,
+    DEFAULT_DATE_TIME_COMPARISON, DEFAULT_STRING_COMPARISON, SEARCH_CRITERIA_DEPTH,
+};
+
+/// The analytics widgets an instance holds — the visualizations its dashboards render — and
+/// the projections a read, a listing and a search of them report: one concern of its own, so
+/// its own file, re-exported so a handler reaches it through `crate::state` like everything
+/// else here.
+mod analytics_widgets;
+pub use analytics_widgets::{
+    AnalyticsWidgetRecord, ANALYTICS_TYPE_CUSTOMER_MANAGED, ANALYTICS_WIDGETS_DEFAULT_PAGE_SIZE,
+    ANALYTICS_WIDGETS_PER_INSTANCE_QUOTA, ANALYTICS_WIDGET_SEARCH_DATE_FIELDS,
+    ANALYTICS_WIDGET_SEARCH_FIELDS, ANALYTICS_WIDGET_SEGMENT,
+};
+
+/// The analytics dashboards an instance holds, the widgets they link and the projections a
+/// read, a listing and a search of them report: one concern of its own, so its own file,
+/// re-exported so a handler reaches it through `crate::state` like everything else here.
+mod analytics_dashboards;
+pub use analytics_dashboards::{
+    AnalyticsDashboardRecord, ANALYTICS_DASHBOARDS_DEFAULT_PAGE_SIZE,
+    ANALYTICS_DASHBOARDS_PER_INSTANCE_QUOTA, ANALYTICS_DASHBOARD_SEARCH_DATE_FIELDS,
+    ANALYTICS_DASHBOARD_SEARCH_FIELDS, ANALYTICS_DASHBOARD_SEGMENT,
 };
 
 use crate::ops::types::{
@@ -1452,6 +1477,16 @@ pub struct InstanceRecord {
     /// `CreateSecurityProfile` writes and `DescribeSecurityProfile` projects. Bounded by
     /// [`SECURITY_PROFILES_PER_INSTANCE_QUOTA`].
     pub security_profiles: BTreeMap<String, SecurityProfileRecord>,
+    /// This instance's analytics widgets, keyed by widget id — the records
+    /// `CreateAnalyticsWidget` writes and `DescribeAnalyticsWidget` projects. Bounded by
+    /// [`ANALYTICS_WIDGETS_PER_INSTANCE_QUOTA`].
+    pub analytics_widgets: BTreeMap<String, AnalyticsWidgetRecord>,
+    /// This instance's analytics dashboards, keyed by dashboard id — the records
+    /// `CreateAnalyticsDashboard` writes and `DescribeAnalyticsDashboard` projects. The
+    /// widgets a dashboard LINKS are the ones above, so a dashboard cannot be stored naming a
+    /// widget this instance does not hold. Bounded by
+    /// [`ANALYTICS_DASHBOARDS_PER_INSTANCE_QUOTA`].
+    pub analytics_dashboards: BTreeMap<String, AnalyticsDashboardRecord>,
 }
 
 impl InstanceRecord {
@@ -1503,6 +1538,8 @@ impl InstanceRecord {
             quick_connects: BTreeMap::new(),
             routing_profiles: BTreeMap::new(),
             security_profiles: BTreeMap::new(),
+            analytics_widgets: BTreeMap::new(),
+            analytics_dashboards: BTreeMap::new(),
         }
     }
 

@@ -60,9 +60,16 @@ pub mod absent_required_query_parameter;
 
 /// The type modules this crate writes by hand rather than rendering from the model.
 ///
-/// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model update
-/// rewrites it with only the modules the generator rendered, dropping a hand-written
-/// module's `mod` line. See `src/ops/types_local/mod.rs`.
+/// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model update may
+/// rewrite it with only the modules the generator rendered, dropping a hand-written module's
+/// `mod` line. See `src/ops/types_local/mod.rs`.
+///
+/// The generator currently renders a declaration of the same module into that file as well,
+/// so the files below are loaded under two module paths — this one, which a handler names,
+/// and the generated re-export through `crate::ops::types`. That is the point of declaring it
+/// here (a refresh that stops rendering its own declaration leaves this one standing), so the
+/// duplicate load is deliberate rather than an oversight.
+#[allow(clippy::duplicate_mod)]
 #[path = "ops/types_local/mod.rs"]
 pub mod types_local;
 
