@@ -41,7 +41,10 @@
 //!    list carries for it ([`crate::state::INVALID_ACCESS_KEY_ID_CODE`]) and that code's
 //!    fixed sentence, naming neither the key nor the account: the code is terminal, telling
 //!    an SDK's credential provider to stop using the credential, where an authorization
-//!    denial says the credential stands and only the grant is missing.
+//!    denial says the credential stands and only the grant is missing. It is answered only
+//!    where the key id is one this process cannot resolve at all: the layer underneath reports
+//!    its generic unresolved-credential code for conditions that are not about the credential,
+//!    and a request whose key id DOES resolve must not be told to discard it.
 //! 5. The credential DOES resolve, so the caller is known and what failed is the signature
 //!    computed under that credential's secret.
 //!    S3's answer to that one carries, beside the code and the sentence, the SIGNING
@@ -599,9 +602,10 @@ impl Signing {
     ///
     /// This is the canonical request S3 builds, so it is the only one a signature of this
     /// request verifies against: a signature taken over any other reading of a signed value —
-    /// its white space folded otherwise, its bytes re-encoded as the text they spell — is the
-    /// signature of some other string, which is what [`super::sigv4_verification`] answers
-    /// such a request for.
+    /// its white space folded otherwise, its bytes re-encoded as the text they spell, or its
+    /// PATH's raw `+` read as a plus rather than as the space it stands for — is the signature
+    /// of some other string, which is what [`super::sigv4_verification`] answers such a request
+    /// for.
     pub(super) fn canonical_request(&self) -> Vec<u8> {
         let mut request = Vec::new();
         request.extend_from_slice(self.method.as_bytes());
@@ -635,6 +639,18 @@ impl Signing {
         self.headers
             .iter()
             .all(|(_, value)| canonical_value(value) == *value && value.is_ascii())
+    }
+
+    /// Whether the PATH this request signed is read one way too: the reading that takes a raw
+    /// `+` as the SPACE it stands for and the reading that takes it as a plus build the same
+    /// canonical URI, so every reader builds the same canonical request from it.
+    ///
+    /// `false` is the other class of request whose canonical request two readers build
+    /// differently — one whose path carries a raw `+` — and for it the canonical URI S3 fixes
+    /// is the one with the space ([`canonical_uri`]), so a signature taken over any other
+    /// spelling of the same path is the signature of some other request.
+    pub(super) fn path_is_read_one_way(&self) -> bool {
+        re_encoded_uri(&self.path) == canonical_uri(&self.path)
     }
 
     /// Whether `name` — a lower-case header name — is one the request's signed-header list
@@ -723,22 +739,32 @@ fn payload_hash(request: &Request, presigned: bool) -> String {
     }
 }
 
-/// The canonical form of a request's URI path: percent-encoded ONCE over the unreserved
-/// characters, with `/` left as a separator, and never path-normalized — the encoding S3's
-/// own endpoint rules select (`disableDoubleEncoding`). So a path arrives already encoded and
-/// is encoded once, not twice: a key whose name carries an encoded separator canonicalises as
-/// the path it names.
+/// The canonical form of a request's URI path for Amazon S3: the path as sent, decoded once
+/// and encoded once over the unreserved characters with `/` left as a separator — the encoding
+/// S3's own endpoint rules select (`disableDoubleEncoding`), so a path arrives already encoded
+/// and is not encoded again — with one reading applied before it: a RAW `+` is the SPACE it
+/// stands for ([`wire::raw_plus_as_space`]), which is also the key such a request addresses.
 ///
-/// This is the SAME canonicalisation the emulator's own signature verification performs
-/// before it signs a request again (the S3 branch of its signable path, which decodes the
-/// wire path and encodes it once over this set), which is what makes the canonical request
-/// this module reports the one the compared signature was taken over rather than a second
-/// reading of it.
-///
-/// WHICH of the two encodings a signing name uses is the only part of the canonical URI that is
-/// this endpoint's; the encoding itself is the tree's
-/// ([`::service_common::sigv4_sent_bytes::canonical_uri`]).
+/// An empty path stands for the root, which is the one path a request target can leave out.
 fn canonical_uri(path: &str) -> String {
+    let path = match path.is_empty() {
+        true => "/",
+        false => path,
+    };
+    match wire::raw_plus_as_space(path) {
+        Some(spaced) => re_encoded_uri(&spaced),
+        None => re_encoded_uri(path),
+    }
+}
+
+/// The OTHER reading of that path — the same decode-and-encode over the path exactly as sent,
+/// its raw `+` left as a plus, which is the reading the signature boundary underneath takes
+/// ([`::service_common::sigv4_sent_bytes::canonical_uri`]).
+///
+/// The two agree for every path carrying no raw `+`, and differ for one that does: a plus left
+/// unescaped is the one character two readers of a path read differently, which is why
+/// [`Signing::path_is_read_one_way`] names it.
+fn re_encoded_uri(path: &str) -> String {
     ::service_common::sigv4_sent_bytes::canonical_uri(
         path,
         ::service_common::sigv4_sent_bytes::PathEncoding::EncodedOnce,
@@ -932,7 +958,21 @@ pub(super) fn refusal_for(
     // resolution with its own code for it, which is terminal: it tells a credential provider
     // to stop using the credential, where an authorization denial says the credential stands
     // and only the grant is missing.
+    //
+    // Only for a key id this process really cannot resolve. The layer's generic
+    // unresolved-credential code is the one it reports for several conditions that are not
+    // about the credential at all, and answering any of them as an unknown access key would
+    // tell a client to throw away a credential that is perfectly good — the most expensive
+    // thing a refusal can say wrongly. Where the key id IS one this process holds the secret
+    // of ([`::service_common::sigv4_sent_bytes::published_secret`], the same reading the
+    // signature verification of this service is narrowed by), the refusal is not this one and
+    // this module declines to word it, which keeps the layer's own statement of what refused
+    // the request.
     if reported == REPORTED_UNRESOLVED_CREDENTIAL {
+        if ::service_common::sigv4_sent_bytes::published_secret(&presented.access_key_id).is_some()
+        {
+            return None;
+        }
         return Some(AuthRefusal {
             code: crate::state::INVALID_ACCESS_KEY_ID_CODE,
             status: crate::state::INVALID_ACCESS_KEY_ID_STATUS,

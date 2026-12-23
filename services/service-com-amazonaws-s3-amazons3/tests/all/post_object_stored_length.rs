@@ -33,7 +33,7 @@ use serde_json::json;
 
 use super::object_event_notifications::{queue_arn, Answer, Destination, Emulator};
 use super::post_object_form_upload::{
-    authentication_fields, form_document, form_media_type, permissive_policy,
+    authentication_fields, form_document, form_media_type, permissive_policy_over,
 };
 
 /// The bucket whose two creation paths this suite posts to, the queues its events reach and
@@ -69,7 +69,10 @@ async fn post_form(emulator: &Emulator, key: &str, bytes: &[u8]) -> Answer {
         ("key".to_string(), key.to_string()),
         ("success_action_status".to_string(), "201".to_string()),
     ];
-    fields.extend(authentication_fields(&permissive_policy()));
+    fields.extend(authentication_fields(&permissive_policy_over(&[
+        "key",
+        "success_action_status",
+    ])));
     let submitted: Vec<(&str, &str)> = fields
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))

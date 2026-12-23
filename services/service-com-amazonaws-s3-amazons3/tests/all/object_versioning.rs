@@ -1416,10 +1416,14 @@ async fn a_version_listing_answers_for_an_unversioned_bucket_and_refuses_what_it
             200,
         ),
         (
+            // The optional attributes name what the listing reports PER ENTRY, and the one
+            // attribute they can name is the restoration state this store records per version,
+            // so the listing is served — `tests/all/restore_status_in_listings.rs` pins what it
+            // then reports.
             "optional object attributes",
             "",
             &[("x-amz-optional-object-attributes", "RestoreStatus")][..],
-            501,
+            200,
         ),
         ("a negative page size", "&max-keys=-1", &[][..], 400),
     ] {

@@ -629,6 +629,101 @@ fn condition_refusal(matcher: &str, field: &str, value: &str) -> Refusal {
     ))
 }
 
+/// The sentence a refusal of a form field the policy does not cover carries, after
+/// [`INVALID_ACCORDING_TO_POLICY`] and before the field's own name: "each form field that you
+/// specify in a form … must appear in the list of conditions" (Amazon S3 User Guide, *Creating
+/// a POST policy*), so a field the conditions do not name is an EXTRA input the signed policy
+/// never stood behind.
+const EXTRA_INPUT_FIELDS: &str = "Extra input fields: ";
+
+/// The prefix a form field carries to say the policy need not cover it: "field names that have
+/// an `x-ignore-` prefix" are the one class a form may add freely (same guide page).
+const IGNORED_FIELD_PREFIX: &str = "x-ignore-";
+
+/// Whether `name` is a field the signed policy is not expected to cover: the policy document
+/// itself, the fields that carry the SIGNATURE over it in either presentation, the attached
+/// file, and the `x-ignore-` class — "except `AWSAccessKeyId`, `signature`, `file`, `policy`,
+/// and field names that have an `x-ignore-` prefix" (Amazon S3 User Guide, *Creating a POST
+/// policy*), with the SigV4 presentation's own fields standing in for `AWSAccessKeyId` and
+/// `signature` there.
+///
+/// None of them can be covered by the policy at all: the policy is what is signed, so the
+/// algorithm, the credential scope, the signing instant and the signature itself are part of
+/// the presentation of that signature rather than part of what it authorizes.
+fn travels_outside_the_policy(name: &str) -> bool {
+    const UNCOVERED_FIELDS: [&str; 8] = [
+        POLICY_FIELD,
+        SIGNATURE_FIELD,
+        ALGORITHM_FIELD,
+        CREDENTIAL_FIELD,
+        DATE_FIELD,
+        LEGACY_SIGNATURE_FIELD,
+        LEGACY_CREDENTIAL_FIELD,
+        FILE_FIELD,
+    ];
+    UNCOVERED_FIELDS
+        .iter()
+        .any(|uncovered| uncovered.eq_ignore_ascii_case(name))
+        || name
+            .to_ascii_lowercase()
+            .starts_with(IGNORED_FIELD_PREFIX)
+}
+
+/// The names `policy`'s conditions COVER: the field each one is written over, in either form
+/// the grammar states — the keys of a map condition (`{"acl": "private"}`) and the `$`-prefixed
+/// variable of a list one (`["starts-with", "$key", "uploads/"]`).
+///
+/// A `content-length-range` names no field at all — it is a condition on the file's SIZE — so
+/// it covers nothing, and a condition whose field element is not text names nothing either.
+fn covered_field_names(policy: &::serde_json::Map<String, ::serde_json::Value>) -> Vec<String> {
+    let mut covered: Vec<String> = Vec::new();
+    for condition in policy
+        .get(POLICY_CONDITIONS)
+        .and_then(::serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        match condition {
+            ::serde_json::Value::Object(members) => covered.extend(members.keys().cloned()),
+            ::serde_json::Value::Array(elements) => {
+                let matcher = elements
+                    .first()
+                    .and_then(::serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if matcher.eq_ignore_ascii_case(CONTENT_LENGTH_RANGE) {
+                    continue;
+                }
+                if let Some(field) = elements.get(1).and_then(::serde_json::Value::as_str) {
+                    covered.push(field.trim_start_matches('$').to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    covered
+}
+
+/// The first field the submitted `form` carries that `policy` covers nothing of, or `None`
+/// when every field it submitted is one the policy stands behind.
+///
+/// The comparison is case-insensitive, the way every other reading of a form field's name here
+/// is ([`Form::value`]).
+fn uncovered_form_field<'f>(
+    policy: &::serde_json::Map<String, ::serde_json::Value>,
+    form: &'f Form,
+) -> Option<&'f str> {
+    let covered = covered_field_names(policy);
+    form.fields
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .find(|name| {
+            !travels_outside_the_policy(name)
+                && !covered
+                    .iter()
+                    .any(|condition| condition.eq_ignore_ascii_case(name))
+        })
+}
+
 /// Why the submitted form is not what `policy` allows, or `None` when the policy allows
 /// it.
 ///
@@ -637,6 +732,9 @@ fn condition_refusal(matcher: &str, field: &str, value: &str) -> Refusal {
 /// submitted, and the file's size has to lie inside the `content-length-range` it names.
 /// A document that states no `expiration`, or states one that names no instant, is no
 /// policy document rather than an expired policy ([`invalid_policy_refusal`]).
+///
+/// What the FIELDS the form carried must satisfy is the same decision read the other way
+/// round, and is asked beside this one ([`uncovered_field_rejection`]).
 fn policy_rejection(
     policy: &::serde_json::Map<String, ::serde_json::Value>,
     form: &Form,
@@ -689,6 +787,21 @@ fn policy_rejection(
         }
     }
     None
+}
+
+/// Why the FIELDS the form submitted are not fields `policy` allows, or `None` when every one
+/// of them is covered — the other half of the same decision [`policy_rejection`] takes: the
+/// policy's list of conditions IS the list of fields a form may carry.
+///
+/// Without it the field allow-list bounds nothing, and a browser handed a presigned form could
+/// add any field the write reads — its metadata, its ACL, its storage class — to an upload the
+/// policy's signer never allowed.
+fn uncovered_field_rejection(
+    policy: &::serde_json::Map<String, ::serde_json::Value>,
+    form: &Form,
+) -> Option<Refusal> {
+    let uncovered = uncovered_form_field(policy, form)?;
+    Some(policy_refusal(format!("{EXTRA_INPUT_FIELDS}{uncovered}")))
 }
 
 /// Why the submitted form does not satisfy ONE condition stated in the list form, or
@@ -1538,6 +1651,12 @@ impl<Eng: Send + Sync + 'static> PostObject<Eng> {
                 file_bytes.len(),
                 SystemTime::now(),
             ) {
+                return Err(refusal);
+            }
+            // And the fields the form submitted that the policy's conditions cover nothing of,
+            // which the signed policy therefore never stood behind
+            // ([`uncovered_field_rejection`]).
+            if let Some(refusal) = uncovered_field_rejection(&policy, form) {
                 return Err(refusal);
             }
             match signature_verdict(form, presented, encoded) {

@@ -73,6 +73,9 @@ pub mod authorization;
 // cross-origin call — from the bucket's own cors configuration; see
 // `service/cors_preflight.rs`.
 pub mod cors_preflight;
+// The refusal a request earns for the REGION its SigV4 credential scope names, when that is
+// not the Region of the bucket it addressed — see `service/credential_scope_region.rs`.
+pub mod credential_scope_region;
 // How the body of a write ARRIVED — the `aws-chunked` framing an SDK streams an object's
 // bytes in, and the checksum trailer it declares — see `service/chunked_upload.rs`.
 pub mod chunked_upload;
@@ -723,12 +726,22 @@ fn with_path_style_address(
     req: &aws_smithy_runtime_api::http::Request,
     bucket: &str,
 ) -> Option<aws_smithy_runtime_api::http::Request> {
-    let uri = req.uri();
-    let path = wire::request_path(uri);
-    let query = wire::request_query(uri);
+    with_request_path(req, &path_with_bucket(bucket, wire::request_path(req.uri())))
+}
+
+/// `req` with `path` as its URI path, keeping the query, the method and the headers the route
+/// is decided by — the routable copy a lookup over a NORMALIZED address is made from.
+///
+/// `None` when the rewritten URI is not one the HTTP layer can hold, which leaves the
+/// request to the generated routing table rather than failing the lookup.
+fn with_request_path(
+    req: &aws_smithy_runtime_api::http::Request,
+    path: &str,
+) -> Option<aws_smithy_runtime_api::http::Request> {
+    let query = wire::request_query(req.uri());
     let rewritten = match query.is_empty() {
-        true => path_with_bucket(bucket, path),
-        false => format!("{}?{query}", path_with_bucket(bucket, path)),
+        true => path.to_string(),
+        false => format!("{path}?{query}"),
     };
     // The body is not read by a route lookup (this service's protocol routes on the method,
     // the path, the query and the presence of bound headers), so an empty one stands in for
@@ -1776,6 +1789,27 @@ fn addresses_object(path: &str) -> bool {
     }
 }
 
+/// Whether the `{Key+}` `path` carries below its bucket segment is made ONLY of path
+/// separators (`/`, `//`, …) — a key that is nothing but slashes.
+///
+/// An object key is "a sequence of Unicode characters whose UTF-8 encoding is at most 1,024
+/// bytes long" (`smithy_query(query="doc",shape="ObjectKey")`) and `/` is one of them, so
+/// such a suffix addresses an OBJECT of that name exactly as any other suffix does. It needs
+/// naming because it is the one key shape whose SEGMENTS are all empty: a route lookup that
+/// matches a greedy label by segments finds nothing to bind it to and falls back to the
+/// bucket-level operation bound to the same method and the bare path — which would answer a
+/// read of an object with a bucket's metadata and a delete of an object as a delete of the
+/// BUCKET. See [`wire::key_trailing_slashes_escaped`] for the address such a request is
+/// resolved and bound from.
+fn addresses_separator_only_key(path: &str) -> bool {
+    match path.strip_prefix('/').and_then(|rest| rest.split_once('/')) {
+        Some((bucket, key)) => {
+            !bucket.is_empty() && !key.is_empty() && key.bytes().all(|byte| byte == b'/')
+        }
+        None => false,
+    }
+}
+
 /// Whether a request addresses the S3 Select data plane: the `select` subresource of an
 /// object, read from `query` and from `path` — the request's address in PATH-STYLE form
 /// ([`EmulatedService::path_style_path`]), so a Select request resolves the same whether
@@ -2366,6 +2400,15 @@ fn front_door<Eng: Send + Sync + 'static>(
         expected_bucket_owner::REFUSE_EXPECTED_BUCKET_OWNER,
         Box::new(expected_bucket_owner::RefuseExpectedBucketOwner::new()),
     );
+    // And the refusal a request earns for the REGION its credential scope names, when that is
+    // not the Region whose endpoint serves the bucket it addressed
+    // ([`credential_scope_region`]): held here for the same reason and under a key of the same
+    // kind, because the scope stands in front of every operation of this service that addresses
+    // a bucket.
+    table.add_operation(
+        credential_scope_region::REFUSE_CREDENTIAL_SCOPE_REGION,
+        Box::new(credential_scope_region::RefuseCredentialScopeRegion::new()),
+    );
     // And the refusal it earns when that value is a well-formed account id that is not the
     // owner of the bucket it addressed ([`expected_bucket_owner::RefuseForeignBucketOwner`]):
     // held here for the same reason and under a key of the same kind, because the guard stands
@@ -2598,6 +2641,80 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         access_point_addressed_path(method, path, &|address| {
             crate::state::access_points::addressed_access_point_in(&*self.engine, address)
         })
+    }
+
+    /// The refusal `req` earns for the REGION its SigV4 credential scope names, served as the
+    /// operation that answers it ([`credential_scope_region`]), or `None` for a request this
+    /// rule has nothing to say about.
+    ///
+    /// A bucket is served at the endpoint of the Region it was created in, and a credential
+    /// scope names the Region its signature was derived for — so a scope naming another Region
+    /// than the addressed bucket's is a request built for an endpoint that is not this one, and
+    /// S3 refuses it for the authorization header. The bucket is read in the PATH-STYLE form
+    /// every route of this service is bound in ([`Self::path_style_path`]), so a
+    /// virtual-hosted-style request and an access point's address are judged about the bucket
+    /// they reach.
+    ///
+    /// Four requests are not judged: one presenting no credential scope this emulator can read
+    /// (the ANONYMOUS caller, which names no Region at all), one addressing no bucket this
+    /// emulator holds (there is no Region to compare, and the operation's own bucket-absent
+    /// refusal answers it), one addressed to the GLOBAL endpoint, which is "not an endpoint
+    /// for any one Region" ([`crate::state::host_addresses_global_endpoint`]) and so expects no
+    /// Region of its own, and one whose credential travels in its QUERY rather than in an
+    /// `Authorization` header. Nor is any request whose signature this process cannot
+    /// reproduce, for the reason the body states.
+    ///
+    /// Read-only: the guard is taken, the bucket's Region is read, and nothing is written.
+    fn refuses_the_credential_scope_region(
+        &self,
+        req: &RtRequest,
+    ) -> Option<&dyn ErasedOperation> {
+        // A credential that travels in the QUERY is a PRESIGNED URL, which is handed to a
+        // caller already built and which that caller cannot re-sign: the Region in it is the
+        // Region of the call that MINTED it, and the holder of the URL has no scope of its own
+        // to correct. Refusing such a URL would refuse a caller for a choice it never made —
+        // and, for a URL this emulator itself published for a later fetch, would make the
+        // announced address unfetchable. So the Region is held against the one presentation a
+        // client composes per request.
+        req.headers().get(http::header::AUTHORIZATION.as_str())?;
+        // The Region a scope names is part of the SIGNING KEY the signature was derived under,
+        // so holding a request to it is a judgement about that request's SIGNATURE — and this
+        // service takes such a judgement only for a credential whose secret this process can
+        // READ, which is the same narrowing the other signature judgement of this service is
+        // under (`sigv4_verification`'s own module docs state the rule): a signature this
+        // process cannot reproduce is one it cannot establish is the sender's, and with request
+        // authentication off no key pair is published at all, so no request is judged here and
+        // this rule never demands of a request a signature the rest of the emulator does not
+        // verify.
+        let scope = sigv4::request_credential_scope(req)?;
+        ::service_common::sigv4_sent_bytes::published_secret(&scope.access_key_id)?;
+        let signed_for = scope.region;
+        if signed_for.is_empty() {
+            return None;
+        }
+        // The GLOBAL endpoint is "not an endpoint for any one Region", so it expects no Region
+        // of its own and a request addressed to it is left alone.
+        if crate::state::host_addresses_global_endpoint(request_host_of(req).unwrap_or_default()) {
+            return None;
+        }
+        let path = self.path_style_path(req);
+        let bucket = first_path_segment(&path)?;
+        let expected = self.addressed_bucket_region(bucket)?;
+        if signed_for == expected {
+            return None;
+        }
+        credential_scope_region::remember(&signed_for, &expected);
+        self.door
+            .get(credential_scope_region::REFUSE_CREDENTIAL_SCOPE_REGION)
+    }
+
+    /// The Region the bucket `name` was created in, as this store holds it, or `None` for a
+    /// name this emulator holds no bucket under. Read-only: the guard is taken, the Region is
+    /// read, and nothing is written.
+    fn addressed_bucket_region(&self, name: &str) -> Option<String> {
+        let state = crate::state::service_state(&*self.engine)?;
+        let region = state.lock().bucket(name).map(|bucket| bucket.region.clone());
+        region
     }
 
     /// The address `req` names, in the PATH-STYLE form every route of this service is bound
@@ -3542,6 +3659,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if let Some(refusal) = self.refuses_the_bucket_name(req) {
             return Some(refusal);
         }
+        // A request signed for another REGION than the one whose endpoint serves the bucket it
+        // addressed is refused for its authorization header, whichever operation its address
+        // names and before any policy is read: the Region is part of the signing key, so a
+        // scope naming another one was built for another endpoint. After the bucket NAME, which
+        // is part of the address, and before anything about the caller's session. See
+        // [`credential_scope_region`].
+        if let Some(refusal) = self.refuses_the_credential_scope_region(req) {
+            unsigned_request::remember(unsigned_request::Admission::RefusedByThisService);
+            return Some(refusal);
+        }
         // A request naming an EXPECTED BUCKET OWNER that is no account id at all is refused
         // for that value, whichever operation its address names and before any owner is
         // compared; see [`expected_bucket_owner`]. After the bucket NAME, which is part of
@@ -3660,6 +3787,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the required binding the request does not carry.
         if let Some(operation) = self.object_attributes_without_the_header(req) {
             return Some(operation);
+        }
+        // An object key made only of path SEPARATORS addresses an object of that name, and a
+        // route lookup that matches the greedy key label by segments finds nothing to bind it
+        // to — so such a request would resolve to the bucket-level operation bound to the same
+        // method and the bare path. It is resolved here instead, from the address whose
+        // separators are escaped into the last segment, which is the same address the matched
+        // operation binds its key from (`wire::UnwrappedXmlRestXml::deserialize_input`). Read
+        // in the PATH-STYLE form every route of this service is bound in, so the two address
+        // forms resolve alike. See [`addresses_separator_only_key`].
+        if addresses_separator_only_key(&self.path_style_path(req)) {
+            if let Some(rewritten) = wire::key_trailing_slashes_escaped(&self.path_style_path(req))
+                .and_then(|escaped| with_request_path(req, &escaped))
+            {
+                return self
+                    .front_door_operation(&rewritten)
+                    .or_else(|| self.modelled_operation(&rewritten));
+            }
         }
         // A VIRTUAL-HOSTED-STYLE request names its bucket in the host, so its path is the
         // key alone — `GET /key-name` — which the model's routing table cannot name: every
@@ -3842,11 +3986,14 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for EmulatedService<Eng
     }
 
     fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
-        self.entry.routing_error_response(req)
+        // Named as this service's own answer, like every other one it sends: the entry's
+        // renderer knows nothing of the `Server` S3 states on every REST answer
+        // ([`server_header`]).
+        server_header::naming_amazon_s3(self.entry.routing_error_response(req))
     }
 
     fn framework_error_response(&self, error: ProtocolError, req: &RtRequest) -> RtResponse {
-        self.entry.framework_error_response(error, req)
+        server_header::naming_amazon_s3(self.entry.framework_error_response(error, req))
     }
 
     fn refusal_response(
@@ -3901,7 +4048,7 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for EmulatedService<Eng
                 }
             }
         }
-        self.entry.refusal_response(error, chosen, req)
+        server_header::naming_amazon_s3(self.entry.refusal_response(error, chosen, req))
     }
 
     fn wire_protocol(&self, req: &RtRequest) -> smithy_server_runtime::WireProtocol<'_> {

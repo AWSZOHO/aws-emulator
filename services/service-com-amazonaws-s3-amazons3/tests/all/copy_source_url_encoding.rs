@@ -368,11 +368,12 @@ async fn a_version_qualified_copy_source_decodes_its_key_the_same_way() {
     }
 }
 
-/// `key` as a request PATH carries it: the one substitution a path does not make for itself,
-/// the space, written as its escape so the request line is a request line. A plus is left
-/// alone, because a path's plus IS a plus — only the copy-source HEADER reads one as a space.
+/// `key` as a request PATH carries it: the two substitutions a path does not make for itself —
+/// the space, written as its escape so the request line is a request line, and a PLUS, which a
+/// request path reads as a space, so a key that really carries one has to arrive as `%2B`
+/// (the same rule the copy-source header is read by).
 fn percent_encoded_path(key: &str) -> String {
-    key.replace(' ', "%20")
+    key.replace(' ', "%20").replace('+', "%2B")
 }
 
 /// The `x-amz-copy-source` value naming `key` in `bucket`, for a suite whose keys are written

@@ -240,24 +240,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // `OptionalObjectAttributes` asks for restore state, which is an archive tier this
-        // store does not model at all; answering a plain listing would be answering something
-        // the request did not ask for, so it keeps the scaffold's 501 the way the sibling
-        // listings keep it. `encoding-type` IS served (below): it decides how the key-name
-        // elements of this response are written rather than which entries it reports. So is
-        // `RequestPayer`, which only "confirms that the requester knows that they will be
-        // charged for the request" and which "bucket owners need not specify"
-        // (`ListObjectsRequest$RequestPayer`): it selects nothing about the listing, so the
-        // entries reported are the same with it and without it.
-        if input
-            .optional_object_attributes
-            .as_ref()
-            .is_some_and(|attributes| !attributes.is_empty())
-        {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "ListObjects with x-amz-optional-object-attributes",
-            ));
-        }
+        // `OptionalObjectAttributes` names the optional attributes this listing reports per
+        // entry, and its one value asks for each object's RESTORATION STATE, which this store
+        // records per version ([`crate::state::listed_restore_status`]) — so the listing is
+        // served with that state reported, rather than refused. `encoding-type` IS served
+        // (below): it decides how the key-name elements of this response are written rather
+        // than which entries it reports. So is `RequestPayer`, which only "confirms that the
+        // requester knows that they will be charged for the request" and which "bucket owners
+        // need not specify" (`ListObjectsRequest$RequestPayer`): it selects nothing about the
+        // listing, so the entries reported are the same with it and without it.
+        let reports_restore_status = crate::state::listed_restore_status::restore_status_requested(
+            input.optional_object_attributes.as_deref(),
+        );
+        // The instant this listing is answered at, taken once so every entry's restoration
+        // state is read off the same clock reading rather than off one per entry.
+        let answered_at = ::std::time::SystemTime::now();
 
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
@@ -503,8 +500,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .checksum
                         .as_ref()
                         .map(|checksum| checksum.checksum_type.clone()),
-                    // `RestoreStatus` needs an archive tier this store does not model.
-                    ..Object::default()
+                    // "Specifies the restoration status of an object" (`Object$RestoreStatus`):
+                    // the state the restore recorded on the version this entry reports is in,
+                    // reported only for a listing that asked for the attribute and only for a
+                    // version with a restored copy to report — see
+                    // [`crate::state::listed_restore_status`].
+                    restore_status: reports_restore_status
+                        .then(|| {
+                            crate::state::listed_restore_status::reported_restore_status(
+                                object.restore.as_ref(),
+                                answered_at,
+                            )
+                        })
+                        .flatten(),
                 });
             }
         }

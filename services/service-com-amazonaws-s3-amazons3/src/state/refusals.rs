@@ -1374,6 +1374,12 @@ pub fn addressed_global_endpoint(parts: &::http::request::Parts) -> bool {
         .and_then(|value| value.to_str().ok())
         .or_else(|| parts.uri.host())
         .unwrap_or_default();
+    host_addresses_global_endpoint(host)
+}
+
+/// [`addressed_global_endpoint`] over the HOST alone, for the routing seam, which is handed a
+/// runtime request rather than a head and reads the host its own way.
+pub fn host_addresses_global_endpoint(host: &str) -> bool {
     let host = host.rsplit('@').next().unwrap_or(host);
     let host = host.split(':').next().unwrap_or(host);
     host == GLOBAL_ENDPOINT_HOST

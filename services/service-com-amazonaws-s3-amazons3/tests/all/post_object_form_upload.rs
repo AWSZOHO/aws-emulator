@@ -176,7 +176,10 @@ async fn post_form(
     let added: Vec<(String, String)> = match (named("x-amz-signature"), stated_policy) {
         (true, _) => Vec::new(),
         (false, Some(policy)) => signing_fields(&policy),
-        (false, None) => authentication_fields(&encoded_policy(UNEXPIRED, json!([]))),
+        (false, None) => {
+            let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+            authentication_fields(&permissive_policy_over(&names))
+        }
     };
     let mut submitted: Vec<FormField<'_>> = fields.to_vec();
     submitted.extend(
@@ -236,11 +239,31 @@ fn signing_fields(encoded_policy: &str) -> Vec<(String, String)> {
 }
 
 /// The base64-encoded policy a form carries when the row states no conditions of its own:
-/// usable, and stating no condition, so what it allows is every form.
+/// usable, and naming each field the form submits under a `starts-with` whose prefix is empty,
+/// so it constrains no VALUE while still covering every field.
+///
+/// Covering them is what a policy must do — "each form field that you specify in a form …
+/// must appear in the list of conditions" (Amazon S3 User Guide, *Creating a POST policy*) —
+/// and a `starts-with` on the empty string is the condition that names a field and says nothing
+/// about what it carries. The fields that carry the signature's own presentation (`policy`,
+/// `x-amz-algorithm`, `x-amz-credential`, `x-amz-date`, `x-amz-signature`) are not among them:
+/// a policy cannot cover the presentation of the signature over itself.
+///
+/// `pub(crate)` for the same reason as [`authentication_fields`].
+pub(crate) fn permissive_policy_over(fields: &[&str]) -> String {
+    let conditions: Vec<Value> = fields
+        .iter()
+        .map(|name| json!(["starts-with", format!("${name}"), ""]))
+        .collect();
+    encoded_policy(UNEXPIRED, Value::Array(conditions))
+}
+
+/// [`permissive_policy_over`] for a form whose only field is the object's `key`, which is the
+/// smallest form this endpoint serves.
 ///
 /// `pub(crate)` for the same reason as [`authentication_fields`].
 pub(crate) fn permissive_policy() -> String {
-    encoded_policy(UNEXPIRED, json!([]))
+    permissive_policy_over(&["key"])
 }
 
 /// `GET /<bucket>/<key>` — what the upload really stored, which is what makes a served
@@ -324,7 +347,10 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
         Served {
             case: "no status asked for, answered with the default",
             fields: vec![("key", "plain.csv".to_string())],
-            conditions: Some(json!([{ "bucket": "form-uploads" }])),
+            conditions: Some(json!([
+                { "bucket": "form-uploads" },
+                ["starts-with", "$key", ""],
+            ])),
             bytes: FILE_BYTES,
             part_media_type: Some("text/csv"),
             status: 204,
@@ -343,6 +369,7 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
             conditions: Some(json!([
                 { "bucket": "form-uploads" },
                 ["starts-with", "$key", "uploads/"],
+                ["starts-with", "$success_action_status", ""],
                 ["starts-with", "$Content-Type", "text/"],
                 ["starts-with", "$Cache-Control", ""],
                 ["starts-with", "$x-amz-meta-owner", ""],
@@ -362,7 +389,10 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
                 ("key", "two-hundred.bin".to_string()),
                 ("success_action_status", "200".to_string()),
             ],
-            conditions: Some(json!([])),
+            conditions: Some(json!([
+                ["starts-with", "$key", ""],
+                ["starts-with", "$success_action_status", ""],
+            ])),
             bytes: b"\x00\x01\x02",
             part_media_type: Some("application/octet-stream"),
             status: 200,
@@ -375,7 +405,10 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
                 ("key", "two-oh-four.txt".to_string()),
                 ("success_action_status", "204".to_string()),
             ],
-            conditions: Some(json!([])),
+            conditions: Some(json!([
+                ["starts-with", "$key", ""],
+                ["starts-with", "$success_action_status", ""],
+            ])),
             bytes: b"",
             part_media_type: Some("text/plain"),
             status: 204,
@@ -388,7 +421,10 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
                 ("key", "ignored-status.txt".to_string()),
                 ("success_action_status", "302".to_string()),
             ],
-            conditions: Some(json!([])),
+            conditions: Some(json!([
+                ["starts-with", "$key", ""],
+                ["starts-with", "$success_action_status", ""],
+            ])),
             bytes: FILE_BYTES,
             part_media_type: Some("text/csv"),
             status: 204,
@@ -401,7 +437,10 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
                 ("key", "uploads/${filename}".to_string()),
                 ("success_action_status", "201".to_string()),
             ],
-            conditions: Some(json!([["starts-with", "$key", "uploads/"]])),
+            conditions: Some(json!([
+                ["starts-with", "$key", "uploads/"],
+                ["starts-with", "$success_action_status", ""],
+            ])),
             bytes: FILE_BYTES,
             part_media_type: Some("text/csv"),
             status: 201,
@@ -414,7 +453,10 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
                 ("key", "quarter three.csv".to_string()),
                 ("success_action_status", "201".to_string()),
             ],
-            conditions: Some(json!([{ "key": "quarter three.csv" }])),
+            conditions: Some(json!([
+                { "key": "quarter three.csv" },
+                ["starts-with", "$success_action_status", ""],
+            ])),
             bytes: FILE_BYTES,
             part_media_type: Some("text/csv"),
             status: 201,
@@ -422,9 +464,9 @@ async fn a_form_upload_stores_the_file_and_answers_the_status_the_form_asked_for
             content_type: Some("text/csv"),
         },
         Served {
-            case: "a policy stating no conditions at all",
+            case: "a policy whose conditions name nothing but the key",
             fields: vec![("key", "no-conditions.csv".to_string())],
-            conditions: Some(json!([])),
+            conditions: Some(json!([["starts-with", "$key", ""]])),
             bytes: FILE_BYTES,
             part_media_type: Some("text/csv"),
             status: 204,

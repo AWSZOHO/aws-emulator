@@ -632,24 +632,29 @@ async fn a_v1_listing_parameter_this_emulator_cannot_serve_is_refused_not_guesse
         );
     }
 
-    // The one parameter this emulator holds no stored fact for is a HEADER: restore state no
-    // stored object here has. It keeps the 501 that means "nobody has written it yet".
+    // The OPTIONAL OBJECT ATTRIBUTES header is not such a parameter either: it names the
+    // optional attributes the listing reports per entry, and the one attribute it can name is
+    // the restoration state this store records per object version — so the listing is served,
+    // and an object with no restored copy reports no `RestoreStatus` at all ("if the object
+    // hasn't been restored, there is no header response", `RestoreStatus$IsRestoreInProgress`).
+    // What that state IS for a restored version is pinned by
+    // `tests/all/restore_status_in_listings.rs`.
     for (case, header) in [(
         "optional object attributes",
         ("x-amz-optional-object-attributes", "RestoreStatus"),
     )] {
         let answer = list_objects_with(&router, bucket_name, "", &[header]).await;
         assert_eq!(
-            answer.status, 501,
-            "case {case:?}: expected HTTP 501, got {} with body {:?}",
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with body {:?}",
             answer.status,
             text(&answer)
         );
-        assert_eq!(
-            answer.error_code(),
-            "NotImplemented",
-            "case {case:?}: expected NotImplemented, got {:?}",
-            answer.error_code()
+        assert!(
+            !text(&answer).contains("<RestoreStatus>"),
+            "case {case:?}: expected no RestoreStatus for objects that were never restored, got \
+             body {:?}",
+            text(&answer)
         );
     }
 

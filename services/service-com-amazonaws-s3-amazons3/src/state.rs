@@ -52,6 +52,9 @@ pub mod destination_encryption;
 // temporary copy a `RestoreObject` asked for falls due — lives in
 // `state/restore_completions.rs`.
 pub mod restore_completions;
+// The RESTORATION STATE a listing reports about one stored object version, and what asks for
+// it — see `state/listed_restore_status.rs`.
+pub mod listed_restore_status;
 // The request-correlation pair one response carries, which is also what a notification
 // names the call it came of by — see `state/request_ids.rs`.
 pub mod request_ids;

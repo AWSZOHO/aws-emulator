@@ -43,7 +43,7 @@ use super::object_event_dual_destinations::{policy_signature, signing_dates};
 use super::object_event_notifications::{Answer, Emulator, REGION};
 use super::post_object_form_upload::{
     authentication_fields, encoded_policy, form_document_with_files, form_media_type,
-    permissive_policy, pre_file_bytes, UNEXPIRED,
+    permissive_policy, permissive_policy_over, pre_file_bytes, UNEXPIRED,
 };
 
 /// One refusal a row expects: the HTTP status, the `<Code>` and the `<Message>`.
@@ -1003,8 +1003,8 @@ async fn a_form_whose_fields_before_the_file_exceed_twenty_kilobytes_is_refused(
 
     /// The published ceiling on what precedes the file, in bytes.
     const CEILING: usize = 20 * 1024;
-    /// The field the padding travels in: a field of the form that configures nothing, which
-    /// is what every field a policy does not name is.
+    /// The field the padding travels in: a field of the form that configures nothing, named by
+    /// the policy like every other field a form submits.
     const PAD_FIELD: &str = "pad";
 
     // (case, how many bytes the form carries before the file, the status it must answer)
@@ -1015,7 +1015,7 @@ async fn a_form_whose_fields_before_the_file_exceed_twenty_kilobytes_is_refused(
     ];
 
     for (index, (case, carried, status)) in rows.iter().enumerate() {
-        let authentication = authentication_fields(&permissive_policy());
+        let authentication = authentication_fields(&permissive_policy_over(&["key", PAD_FIELD]));
         let key = format!("padded/{index}.csv");
         let mut fields = vec![("key".to_string(), key.clone())];
         fields.extend(authentication);

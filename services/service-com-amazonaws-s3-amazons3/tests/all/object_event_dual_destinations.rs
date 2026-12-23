@@ -585,8 +585,9 @@ async fn an_object_creation_is_routed_by_the_api_that_created_it() {
     // is what S3 serves an upload on.
     let post_key = "paths/posted.txt";
     let media_type = form_media_type();
-    let authentication =
-        super::post_object_form_upload::authentication_fields(&super::post_object_form_upload::permissive_policy());
+    let authentication = super::post_object_form_upload::authentication_fields(
+        &super::post_object_form_upload::permissive_policy_over(&["key", "success_action_status"]),
+    );
     let mut fields = vec![("key", post_key), ("success_action_status", "201")];
     fields.extend(
         authentication

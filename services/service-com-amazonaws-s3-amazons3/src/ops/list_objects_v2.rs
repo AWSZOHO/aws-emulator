@@ -320,21 +320,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::METHOD_NOT_ALLOWED_MESSAGE,
             ));
         }
-        // `OptionalObjectAttributes` asks for restore state, which is an archive tier this
-        // store does not model at all, so it keeps the scaffold's 501: there is no stored
-        // fact for it to report. `fetch-owner` (below) and `encoding-type` (below) both ask
-        // for something this store already holds — the account that owns what it holds, and
-        // how the key-name elements of this response are written — so each is served rather
-        // than refused.
-        if input
-            .optional_object_attributes
-            .as_ref()
-            .is_some_and(|attrs| !attrs.is_empty())
-        {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "ListObjectsV2 with x-amz-optional-object-attributes",
-            ));
-        }
+        // `OptionalObjectAttributes` names the optional attributes this listing reports per
+        // entry, and its one value asks for each object's RESTORATION STATE, which this store
+        // records per version ([`crate::state::listed_restore_status`]) — so the listing is
+        // served with that state reported, rather than refused. `fetch-owner` (below) and
+        // `encoding-type` (below) both ask for something this store already holds — the
+        // account that owns what it holds, and how the key-name elements of this response are
+        // written — so each is served rather than refused too.
+        let reports_restore_status = crate::state::listed_restore_status::restore_status_requested(
+            input.optional_object_attributes.as_deref(),
+        );
+        // The instant this listing is answered at, taken once so every entry's restoration
+        // state is read off the same clock reading rather than off one per entry.
+        let answered_at = ::std::time::SystemTime::now();
 
         // `encoding-type` names the ONE value the model's `EncodingType` enum declares
         // (`url`), and the boundary refuses anything else before this handler runs; this
@@ -671,7 +669,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .checksum
                             .as_ref()
                             .map(|checksum| checksum.checksum_type.clone()),
-                        ..Object::default()
+                        // "Specifies the restoration status of an object"
+                        // (`Object$RestoreStatus`): the state the restore recorded on the
+                        // version this entry reports is in, reported only for a listing that
+                        // asked for the attribute and only for a version with a restored copy
+                        // to report — see [`crate::state::listed_restore_status`].
+                        restore_status: reports_restore_status
+                            .then(|| {
+                                crate::state::listed_restore_status::reported_restore_status(
+                                    object.restore.as_ref(),
+                                    answered_at,
+                                )
+                            })
+                            .flatten(),
                     }),
                     // Unreachable: an entry naming no object that rolls up into no prefix
                     // was stepped over above.

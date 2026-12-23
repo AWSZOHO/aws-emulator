@@ -616,8 +616,10 @@ async fn the_location_names_the_assembled_object_in_the_published_encoding() {
             "quarterly+report+%28final%29.bin",
         ),
         (
+            // A key that really carries a plus has to arrive as `%2B`: a raw `+` in a request
+            // path is the SPACE it stands for.
             "a key carrying a literal plus",
-            "a+b/assembled.bin",
+            "a%2Bb/assembled.bin",
             "a+b/assembled.bin",
             "a%2Bb%2Fassembled.bin",
         ),

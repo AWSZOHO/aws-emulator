@@ -50,7 +50,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::bucket_lifecycle::{router, send_bytes, Answer};
 use super::object_and_tagging_roundtrip::{bucket, text};
 use super::post_object_form_upload::{
-    authentication_fields, form_document, form_media_type, permissive_policy,
+    authentication_fields, form_document, form_media_type, permissive_policy_over,
 };
 
 /// The bucket every row of this suite addresses.
@@ -584,7 +584,10 @@ async fn a_form_upload_stating_an_unsupported_encryption_method_is_refused() {
     let key = "posted/target.txt";
     let media_type = form_media_type();
     // The presentation that authenticates one form upload, which is what S3 serves it on.
-    let authentication = authentication_fields(&permissive_policy());
+    let authentication = authentication_fields(&permissive_policy_over(&[
+        "key",
+        "x-amz-server-side-encryption",
+    ]));
     let mut fields: Vec<(&str, &str)> = vec![("key", key), ("x-amz-server-side-encryption", "AES512")];
     fields.extend(
         authentication

@@ -1220,6 +1220,41 @@ static TARGET_BUCKET: Schema = Schema::new_member(
 )
 .with_xml_name("TargetBucket");
 
+/// The `<HeadersNotSigned>` of an S3 error document: the header a signed request sent that its
+/// own `SignedHeaders` list does not name, so the signature covers nothing that header says.
+///
+/// The sentence of that class names the condition and no header at all, so this member is the
+/// only place such a refusal says WHICH header broke the coverage — which is the one thing a
+/// caller needs to drop it or sign it. See [`BUCKET_NAME`].
+static HEADERS_NOT_SIGNED: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RefusedResource$headersNotSigned",
+        "smithy.framework",
+        "headersNotSigned",
+    ),
+    ShapeType::String,
+    "headersNotSigned",
+    35,
+)
+.with_xml_name("HeadersNotSigned");
+
+/// The `<Region>` of an S3 error document: the Region whose endpoint the request reached, for
+/// a refusal taken because the request's credential scope named another one.
+///
+/// The sentence of that class states both Regions, and this member states the one the caller
+/// has to re-sign for, so a client reads it without parsing the sentence. See [`BUCKET_NAME`].
+static REFUSED_REGION: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RefusedResource$region",
+        "smithy.framework",
+        "region",
+    ),
+    ShapeType::String,
+    "region",
+    36,
+)
+.with_xml_name("Region");
+
 /// The `<Message>` S3 sends with [`crate::state::NOT_IMPLEMENTED_CODE`] when it is a QUERY
 /// PARAMETER that asked for functionality the service does not implement for the resource
 /// addressed: "NotImplemented — A query parameter you provided implies functionality that is
@@ -1488,6 +1523,15 @@ pub enum ErrorDetail {
     /// the bucket the submitted document asked the logs to be delivered to, which is a second
     /// bucket beside the one the request addressed and the one the caller must change.
     TargetBucket(String),
+    /// A SIGNED request refused because a header it sent is not one its own `SignedHeaders`
+    /// list names, named by `<HeadersNotSigned>`: the header whose value the signature covers
+    /// nothing of. The sentence of that class names no header, so this is the only place the
+    /// refusal says which one to sign or drop.
+    HeadersNotSigned(String),
+    /// A request refused because its SigV4 credential scope named a Region other than the one
+    /// whose endpoint serves the bucket it addressed, named by `<Region>`: the Region the
+    /// caller has to re-sign for.
+    Region(String),
 }
 
 /// Which END of a published size range a payload was refused against — see
@@ -1681,6 +1725,8 @@ impl ErrorDetail {
             }
             Self::ContentMd5(value) => s.write_string(&REFUSED_CONTENT_MD5, value),
             Self::TargetBucket(bucket) => s.write_string(&TARGET_BUCKET, bucket),
+            Self::HeadersNotSigned(header) => s.write_string(&HEADERS_NOT_SIGNED, header),
+            Self::Region(region) => s.write_string(&REFUSED_REGION, region),
             Self::Unimplemented(UnimplementedBy::QueryParameter(parameter)) => {
                 s.write_string(&UNIMPLEMENTED_QUERY_PARAMETER, parameter)
             }
@@ -1707,6 +1753,8 @@ impl ErrorDetail {
             | Self::Detail(name)
             | Self::ContentMd5(name)
             | Self::TargetBucket(name)
+            | Self::HeadersNotSigned(name)
+            | Self::Region(name)
             | Self::StorageClass(name) => name.clone(),
             Self::Unimplemented(by) => by.name().to_string(),
             Self::UnimplementedHeaderValue { header, .. } => header.clone(),

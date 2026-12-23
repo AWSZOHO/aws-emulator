@@ -13,7 +13,8 @@
 //!    nothing else, so an `x-amz-` header present on the wire that the list omits is covered
 //!    by nothing: its value can be added or changed in flight without invalidating the
 //!    signature. S3 refuses such a request rather than applying the header
-//!    ([`UNSIGNED_HEADERS`]), which is what makes the metadata, the storage class, the ACL
+//!    ([`UNSIGNED_HEADERS`], whose document NAMES the offending header in
+//!    `<HeadersNotSigned>`), which is what makes the metadata, the storage class, the ACL
 //!    and the encryption a signed write asks for part of what the signature protects.
 //! 2. A request declares the digest of its payload in `x-amz-content-sha256` and SIGNS that
 //!    declaration, so a body that does not hash to it is a body the signature never covered.
@@ -38,7 +39,11 @@
 //!    arrived with). This service verifies both classes of request itself
 //!    ([`Verdict::VerifiedHere`] admits them, [`UNCANONICAL_SIGNATURE`] refuses a signature
 //!    taken over any other reading of a signed value), so the canonicalisation and the bytes
-//!    the request sent decide the answer rather than the reading of the layer underneath.
+//!    the request sent decide the answer rather than the reading of the layer underneath. The
+//!    request's PATH is read the same way: a raw `+` in it is the SPACE it stands for, which
+//!    the reading underneath takes as a plus, so a path carrying one is another class whose
+//!    canonical request two readers build differently and which this surface answers
+//!    ([`Signing::path_is_read_one_way`] names it).
 //!
 //! # What this surface declines to judge
 //!
@@ -117,6 +122,10 @@ pub struct VerificationRefusal {
 pub enum RefusalDocument {
     /// The code and the sentence alone: the condition names no value from the request.
     Message,
+    /// The HEADER whose value the signature covers nothing of, named by `<HeadersNotSigned>`:
+    /// the one thing a caller cannot see from the code or the sentence, since both name the
+    /// condition and no header.
+    HeadersNotSigned,
     /// The SigV4 signing diagnostics, which the refusal of a SIGNATURE carries and no other
     /// refusal does ([`super::sigv4`] states why).
     SigningDiagnostics,
@@ -132,7 +141,7 @@ const UNSIGNED_HEADERS: VerificationRefusal = VerificationRefusal {
     code: crate::state::ACCESS_DENIED_CODE,
     status: crate::state::ACCESS_DENIED_STATUS,
     message: "There were headers present in the request which were not signed",
-    document: RefusalDocument::Message,
+    document: RefusalDocument::HeadersNotSigned,
 };
 
 /// The body does not hash to the digest the request declared and signed.
@@ -226,12 +235,12 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
         computed.eq_ignore_ascii_case(signing.signature.trim())
     };
     // Whether this surface is the one that answers this request's SIGNATURE at all: a request
-    // whose every signed value is read one way is one every reader canonicalises alike, so
-    // the layer underneath answers it; one whose payload that layer verifies chunk by chunk
-    // keeps that layer's answer too ([`streams_signed_chunks`]), as does one signed at an
-    // instant it may not be served at, which that layer is also what checks — so a time
-    // refusal is not re-worded as a signature one.
-    let judged_here = !signing.values_are_read_one_way()
+    // whose every signed value AND whose path are read one way is one every reader
+    // canonicalises alike, so the layer underneath answers it; one whose payload that layer
+    // verifies chunk by chunk keeps that layer's answer too ([`streams_signed_chunks`]), as
+    // does one signed at an instant it may not be served at, which that layer is also what
+    // checks — so a time refusal is not re-worded as a signature one.
+    let judged_here = (!signing.values_are_read_one_way() || !signing.path_is_read_one_way())
         && !streams_signed_chunks(signing)
         && presented.signed_inside_its_window(now);
     // The signature SigV4 fixes for this request: taken over the canonical request S3 builds
@@ -248,7 +257,7 @@ pub(super) fn verdict(req: &RtRequest, now: SystemTime) -> Verdict {
             false => Verdict::NotThisService,
         };
     }
-    if names_an_unsigned_amz_header(req, signing) {
+    if unsigned_amz_header(req, signing).is_some() {
         return Verdict::Refused(REFUSE_UNSIGNED_HEADERS);
     }
     if payload_differs_from_its_digest(req, signing) {
@@ -277,13 +286,19 @@ fn streams_signed_chunks(signing: &Signing) -> bool {
     signing.payload_hash().trim().starts_with(SIGNED_CHUNK_MARKER)
 }
 
-/// Whether `req` carries an `x-amz-` header its signed-header list does not name.
+/// The `x-amz-` header `req` carries that its signed-header list does not name, or `None`
+/// when every one it carries is covered.
 ///
 /// Asked of every header the request SENT: the ones its routing copy carries, and the ones
 /// whose value is not text and so is not in that copy
 /// ([`super::sent_header_bytes`]) — an unsigned header asks a write for something the
 /// signature does not cover whatever its value is made of.
-fn names_an_unsigned_amz_header(req: &RtRequest, signing: &Signing) -> bool {
+///
+/// The NAME is what the refusal of such a request states back
+/// ([`crate::scaffolded::ErrorDetail::HeadersNotSigned`]), so the header the refusal names is
+/// the header the verdict was taken on; the first one found in that order is the one named,
+/// which is the header a caller fixes before the next is reached.
+fn unsigned_amz_header(req: &RtRequest, signing: &Signing) -> Option<String> {
     let unsigned_amz = |name: &str| {
         // `get` rather than a slice: the name is caller text, and a prefix taken by index
         // would be a panic on any value that is not the ASCII it is expected to be.
@@ -293,10 +308,16 @@ fn names_an_unsigned_amz_header(req: &RtRequest, signing: &Signing) -> bool {
                 .is_some_and(|prefix| prefix.eq_ignore_ascii_case(AMZ_HEADER_PREFIX))
             && !signing.signs_header(name)
     };
-    req.headers().iter().any(|(name, _)| unsigned_amz(name))
-        || super::sent_header_bytes::names()
-            .iter()
-            .any(|name| unsigned_amz(name))
+    req.headers()
+        .iter()
+        .find(|(name, _)| unsigned_amz(name))
+        .map(|(name, _)| name.to_string())
+        .or_else(|| {
+            super::sent_header_bytes::names()
+                .iter()
+                .find(|name| unsigned_amz(name))
+                .map(ToString::to_string)
+        })
 }
 
 /// Whether the body of `req` hashes to something other than the digest its signature
@@ -483,6 +504,29 @@ impl SigV4VerificationDenied {
             .unwrap_or_else(|| svc.definition().protocol());
         match self.refusal.document {
             RefusalDocument::Message => {}
+            RefusalDocument::HeadersNotSigned => {
+                // The header the verdict was taken on, re-read from the request the way the
+                // verdict read it, so the refusal names the header it refused rather than a
+                // note some other dispatch could have left.
+                let named = Presented::of(req, None)
+                    .signing
+                    .as_ref()
+                    .and_then(|signing| unsigned_amz_header(req, signing));
+                if let Some(named) = named {
+                    let document = crate::scaffolded::UnmodeledWithDetail {
+                        message: self.refusal.message.to_string(),
+                        detail: crate::scaffolded::ErrorDetail::HeadersNotSigned(named),
+                    };
+                    if let Ok(response) = protocol.serialize_error(
+                        &document,
+                        &crate::scaffolded::UNMODELED_SCHEMA,
+                        self.refusal.code,
+                        self.refusal.status,
+                    ) {
+                        return response;
+                    }
+                }
+            }
             RefusalDocument::SigningDiagnostics => {
                 let refusal = Presented::of(req, None).signature_mismatch();
                 if let Ok(response) = protocol.serialize_error(
@@ -654,7 +698,7 @@ mod tests {
             ];
             all.extend_from_slice(&headers);
             let request = request("PUT", "/bucket/key.txt", &all, b"");
-            let actual = names_an_unsigned_amz_header(&request, &signing_of(&request));
+            let actual = unsigned_amz_header(&request, &signing_of(&request)).is_some();
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"

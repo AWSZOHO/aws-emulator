@@ -666,9 +666,12 @@ async fn a_listing_parameter_this_emulator_cannot_serve_is_refused_not_guessed()
         );
     }
 
-    // The one unsupported parameter is a HEADER rather than a query parameter:
-    // `x-amz-optional-object-attributes` asks for an attribute (restore status) no stored
-    // object here has, so it keeps the 501 too.
+    // `x-amz-optional-object-attributes` is NOT such a parameter: it names the optional
+    // attributes the listing reports per entry, and the one attribute it can name is the
+    // restoration state this store records per object version — so the listing is served, and an
+    // object with no restored copy reports no `RestoreStatus` at all ("if the object hasn't been
+    // restored, there is no header response", `RestoreStatus$IsRestoreInProgress`). What that
+    // state IS for a restored version is pinned by `tests/all/restore_status_in_listings.rs`.
     let with_attributes = send(
         &router,
         "GET",
@@ -678,16 +681,16 @@ async fn a_listing_parameter_this_emulator_cannot_serve_is_refused_not_guessed()
     )
     .await;
     assert_eq!(
-        with_attributes.status, 501,
-        "case x-amz-optional-object-attributes: expected HTTP 501, got {} with body {:?}",
+        with_attributes.status, 200,
+        "case x-amz-optional-object-attributes: expected HTTP 200, got {} with body {:?}",
         with_attributes.status,
         text(&with_attributes)
     );
-    assert_eq!(
-        with_attributes.error_code(),
-        "NotImplemented",
-        "case x-amz-optional-object-attributes: expected NotImplemented, got {:?}",
-        with_attributes.error_code()
+    assert!(
+        !text(&with_attributes).contains("<RestoreStatus>"),
+        "case x-amz-optional-object-attributes: expected no RestoreStatus for objects that were \
+         never restored, got body {:?}",
+        text(&with_attributes)
     );
 
     // The refusals changed nothing: the listing still reports both keys.

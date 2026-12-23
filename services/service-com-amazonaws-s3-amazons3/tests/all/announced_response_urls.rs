@@ -39,7 +39,7 @@ use smithy_server_runtime::{EndpointUrl, MultiServiceRouter, UNSERVED_URL_BASE};
 
 use super::bucket_lifecycle::{send_bytes_signed, Answer};
 use super::post_object_form_upload::{
-    authentication_fields, form_document, form_media_type, permissive_policy,
+    authentication_fields, form_document, form_media_type, permissive_policy_over,
 };
 
 /// The bytes the one part of every upload in this suite carries, and so the bytes the
@@ -204,7 +204,10 @@ pub(crate) async fn complete_upload(
 async fn post_form(router: &MultiServiceRouter, host: &str, bucket: &str, key: &str) -> Answer {
     let media_type = form_media_type();
     // The presentation that authenticates one form upload, which is what S3 serves it on.
-    let authentication = authentication_fields(&permissive_policy());
+    let authentication = authentication_fields(&permissive_policy_over(&[
+        "key",
+        "success_action_status",
+    ]));
     let mut fields = vec![("key", key), ("success_action_status", "201")];
     fields.extend(
         authentication

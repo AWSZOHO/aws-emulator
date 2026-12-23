@@ -44,7 +44,7 @@ use super::bucket_metrics_configuration::{put_metrics, Filter};
 use super::object_and_tagging_roundtrip::put_object;
 use super::object_batch_deletion::delete_objects;
 use super::post_object_form_upload::{
-    authentication_fields, form_document, form_media_type, permissive_policy,
+    authentication_fields, form_document, form_media_type, permissive_policy_over,
 };
 use super::request_metrics::{cloudwatch, emulator, now_secs, total_of, PERIOD_SECS, WINDOW_SECS};
 
@@ -64,7 +64,9 @@ fn submitted_form(fields: &[(&str, &str)]) -> Vec<(String, String)> {
         .iter()
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
         .collect();
-    submitted.extend(authentication_fields(&permissive_policy()));
+    // The policy covers exactly the fields the row submits, which is what a policy must do.
+    let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+    submitted.extend(authentication_fields(&permissive_policy_over(&names)));
     submitted
 }
 

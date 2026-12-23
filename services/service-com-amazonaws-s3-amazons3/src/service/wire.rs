@@ -3659,7 +3659,11 @@ fn element_text(document: &[u8], element: &str) -> Option<String> {
 ///
 /// Nothing else about the path changes, and a path whose key carries no trailing slash is
 /// left exactly as it arrived.
-fn key_trailing_slashes_escaped(path: &str) -> Option<String> {
+///
+/// `pub(super)`: the ROUTING seam resolves a request whose key is made only of separators from
+/// this same escaped address (`super::EmulatedService::override_operation`), so the path a
+/// route is matched on and the path its labels bind from cannot disagree.
+pub(super) fn key_trailing_slashes_escaped(path: &str) -> Option<String> {
     let (bucket, key) = path.strip_prefix('/')?.split_once('/')?;
     if !key.ends_with('/') {
         return None;
@@ -3673,6 +3677,27 @@ fn key_trailing_slashes_escaped(path: &str) -> Option<String> {
 /// the codec's percent-decode reads back as a slash: left literal it would be read as the end
 /// of the path rather than as part of the key.
 const ESCAPED_PATH_SEPARATOR: &str = "%2F";
+
+/// The escape a SPACE travels in a request path as.
+const ESCAPED_SPACE: &str = "%20";
+
+/// `path` with every RAW `+` written as the escape of the space it stands for, or `None` for a
+/// path carrying none — which is every path that needs nothing here.
+///
+/// A `+` that arrives unescaped in a request target's path is read by Amazon S3 as a SPACE:
+/// the canonical URI its signature is taken over carries that space
+/// ([`super::sigv4`] builds it from this same reading), and so does the object key the request
+/// addresses — which is why a presigned upload of a key carrying a `+` that a client sent
+/// unescaped lands on the key with a space in it. A `+` the client DID escape (`%2B`) is an
+/// escape like any other and is left exactly as it arrived, so a key that really carries a `+`
+/// round-trips.
+///
+/// `pub(super)`: the canonical URI and the key the request binds are two readings of one path,
+/// so both are taken from here and cannot disagree.
+pub(super) fn raw_plus_as_space(path: &str) -> Option<String> {
+    path.contains('+')
+        .then(|| path.replace('+', ESCAPED_SPACE))
+}
 
 /// The OBJECT a request addresses, read off its PATH-STYLE path and its query string: the
 /// `{Key+}` label below the bucket segment, decoded the way the codec decodes a path label,
@@ -3695,8 +3720,11 @@ pub(super) fn addressed_object(
     if key.is_empty() {
         return None;
     }
+    // A raw `+` in the path is the SPACE it stands for, read the one way this service reads it
+    // ([`raw_plus_as_space`]).
+    let key = raw_plus_as_space(key).unwrap_or_else(|| key.to_string());
     Some(crate::state::addressed_bucket::AddressedObject {
-        key: super::sigv4::percent_decoded(key),
+        key: super::sigv4::percent_decoded(&key),
         version_id: super::sigv4::query_parameter(query, VERSION_ID_PARAMETER),
     })
 }
@@ -4124,15 +4152,15 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // bucket that was addressed — and a request addressed to an ACCESS POINT binds the
         // bucket that access point fronts. And a key that ENDS in a slash keeps it, as an
         // escape the label's own decode undoes ([`key_trailing_slashes_escaped`]), in either
-        // address form. `None` for a request that needs neither, whose path already IS the
-        // path the labels bind from.
+        // address form. And a RAW `+` anywhere in the path is the SPACE it stands for
+        // ([`raw_plus_as_space`]), which is the key the request addressed. `None` for a request
+        // that needs none of it, whose path already IS the path the labels bind from.
         let addressed_path = self.path_style_path(request);
-        let bound_path = key_trailing_slashes_escaped(
-            addressed_path
-                .as_deref()
-                .unwrap_or_else(|| request_path(request.uri())),
-        )
-        .or(addressed_path);
+        let as_sent = request_path(request.uri());
+        let base = addressed_path.as_deref().unwrap_or(as_sent);
+        let base = raw_plus_as_space(base).unwrap_or_else(|| base.to_string());
+        let bound_path = key_trailing_slashes_escaped(&base)
+            .or_else(|| (base != as_sent).then_some(base));
         // The HEADERS the bound members are read from, normalized where a value the request
         // carried is not one the framework's codec reads as the request meant it — a MODE
         // spelled in another case, a percent-encoded copy source, an HTTP-date, and the one

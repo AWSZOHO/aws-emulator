@@ -442,7 +442,10 @@ pub(crate) fn key_spelling_rows() -> Vec<(&'static str, &'static str, &'static s
         ("an encoded space", "a%20b/c.bin", "a b/c.bin"),
         ("XML metacharacters", "a%3Cb%3E%26c/d.bin", "a<b>&c/d.bin"),
         ("non-ASCII text", "caf%C3%A9/na%C3%AFve.txt", "café/naïve.txt"),
-        ("a plus sign", "a+b/c.bin", "a+b/c.bin"),
+        // A key that really carries a plus arrives as `%2B`: a raw `+` in a request path is the
+        // SPACE it stands for, which is the key such a request addresses.
+        ("an escaped plus sign", "a%2Bb/c.bin", "a+b/c.bin"),
+        ("a raw plus sign, which is a space", "a+b/c.bin", "a b/c.bin"),
     ]
 }
 
