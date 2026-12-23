@@ -331,7 +331,7 @@ fn listed_activities(body: &str) -> Vec<(String, String)> {
 /// The message a termination naming an instance that is not part of the group it NAMED is
 /// refused with: fixed text, with the instance id and the group name from the request.
 fn not_part_of_group_message(instance_id: &str, group_name: &str) -> String {
-    format!("Instance {instance_id} is not part of Auto Scaling group {group_name}.")
+    format!("The instance {instance_id} is not part of Auto Scaling group {group_name}.")
 }
 
 /// The message a termination that names ONE instance and NO group is refused with when no

@@ -72,12 +72,14 @@ pub enum AttachRefusal {
     /// nothing to attach and no instance the group could report.
     UnknownInstance(String),
     /// The instance is not in the `running` state Amazon EC2 reports it has to be in to be
-    /// attached; carries the state it IS in, as Amazon EC2 names it.
+    /// attached; carries the state it IS in, as Amazon EC2 names AND codes it.
     NotRunning {
         /// The instance the request named.
         instance_id: String,
         /// The `InstanceStateName` Amazon EC2 reports for it.
         state: String,
+        /// The `InstanceState$Code` Amazon EC2 reports beside that name.
+        state_code: i32,
     },
     /// The instance is already an instance of an Auto Scaling group; carries the group
     /// that holds it, which may be the one the request named.
@@ -134,9 +136,18 @@ impl AttachRefusal {
             Self::UnknownInstance(instance_id) => {
                 format!("Instance [{instance_id}] is invalid.")
             }
-            Self::NotRunning { instance_id, state } => format!(
-                "Instance {instance_id} is in {state} state, not in {} state, and cannot be \
-                 attached.",
+            // An instance in another state: the refusal names the instance, carries the state
+            // AMAZON EC2 reports it in as that service's own `(Code, Name)` tuple — so an
+            // operator can correlate the refusal with what EC2 describes — and states the one
+            // state an attach may be made from. The tuple is the only variable part beside the
+            // id; the rest is fixed text.
+            Self::NotRunning {
+                instance_id,
+                state,
+                state_code,
+            } => format!(
+                "Instance {instance_id} [{{Code: {state_code},Name: {state}}}] is not in correct \
+                 state. Instance(s) must be in '{}' state.",
                 ec2_instances::running_state()
             ),
             Self::AlreadyInGroup {
@@ -264,6 +275,7 @@ impl AutoScalingState {
                 return Err(AttachRefusal::NotRunning {
                     instance_id: instance_id.clone(),
                     state: instance.state.clone(),
+                    state_code: instance.state_code,
                 });
             }
             if !zones.contains(&instance.availability_zone) {

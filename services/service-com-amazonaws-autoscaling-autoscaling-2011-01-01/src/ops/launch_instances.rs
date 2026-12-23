@@ -306,7 +306,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let group_zones = group.availability_zones.clone();
         let group_identifier = group.vpc_zone_identifier.clone();
         let (desired_capacity, max_size) = (group.desired_capacity, group.max_size);
-        let held = desired_capacity.max(group.active_instance_count());
+        // What the group already holds, in the units its three size parameters are stated in:
+        // a group whose launch source weights its instance types states those sizes "with the
+        // same units that you use for weighting instances"
+        // (`LaunchTemplateOverrides$WeightedCapacity`), so a launch is weighed against the
+        // group's maximum in units too, never in instances.
+        let held = desired_capacity.max(group.active_capacity_units());
+        // What ONE instance of this group's launch source contributes to that capacity, which
+        // is how many units each instance a launch places is worth
+        // ([`crate::state::StoredGroup::launch_capacity_units`]).
+        let capacity_units_per_instance = group
+            .launch_capacity_units()
+            .max(crate::state::UNWEIGHTED_CAPACITY_UNITS);
+        let spans_both_markets = spans_both_markets(group.mixed_instances_policy.as_ref());
 
         // A repeat of one request is ONE launch: the token's first answer is what this
         // answers, and nothing is launched a second time. A token already used for other
@@ -336,29 +348,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(launch_instances_output(&name, &input.client_token, outcome));
         }
 
+        // This operation reports the market each set of instances it launched was bought on
+        // (`InstanceCollection$MarketType`), so the group's mixed instances policy has to
+        // resolve to ONE market for a launch to be made through it at all: a policy that
+        // spreads the capacity above its base over both markets would place instances of two
+        // markets for one request, which this API cannot answer for.
+        if spans_both_markets {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                MIXED_MARKET_MESSAGE,
+            ));
+        }
+
         // A group places instances only in the subnets it was configured with: a subnet
         // outside them is a placement this group could never make, and a request that named
         // a subnet is told about the subnet rather than about the zone it happens to be in.
         let group_subnets: Vec<String> = crate::state::ec2_subnets::subnet_ids(
             group_identifier.as_deref().unwrap_or_default(),
         );
-        if requested_subnets
+        if let Some(subnet_id) = requested_subnets
             .iter()
-            .any(|subnet_id| !group_subnets.contains(subnet_id))
+            .find(|subnet_id| !group_subnets.contains(subnet_id))
         {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                SUBNET_NOT_IN_GROUP_MESSAGE,
+                unrecognized_subnet_message(subnet_id, &group_subnets),
             ));
         }
         // "Must match or be included in the Auto Scaling group's Availability Zone
         // configuration" (`LaunchInstancesRequest$AvailabilityZones`): the same rule for the
-        // zones, whichever spelling the request stated them in.
-        if placement_zones
+        // zones, whichever spelling the request stated them in — and the refusal states the
+        // rejected zone and the group's own zones in THAT spelling, so the caller reads back
+        // the values it sent.
+        if let Some((position, placed_zone)) = placement_zones
             .iter()
-            .any(|zone| !group_zones.contains(zone))
+            .enumerate()
+            .find(|(_, zone)| !group_zones.contains(zone))
         {
+            let stated_by_id = input.availability_zone_ids.is_some();
+            let rejected = if stated_by_id {
+                input
+                    .availability_zone_ids
+                    .as_deref()
+                    .and_then(|ids| ids.get(position).cloned())
+                    .unwrap_or_else(|| placed_zone.clone())
+            } else {
+                placed_zone.clone()
+            };
+            let stated_group_zones: Vec<String> = if stated_by_id {
+                group_zones
+                    .iter()
+                    .map(|zone| {
+                        crate::state::zone_id_of(zone).unwrap_or_else(|| zone.clone())
+                    })
+                    .collect()
+            } else {
+                group_zones.clone()
+            };
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                ZONE_NOT_IN_GROUP_MESSAGE,
+                unrecognized_zone_message(&rejected, &stated_group_zones),
             ));
         }
         // "Either AvailabilityZones or SubnetIds must be specified for groups with multiple
@@ -370,16 +416,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "Although this value can exceed 100 for instance weights, the actual instance
-        // count is limited to 100 instances per launch"
-        // (`LaunchInstancesRequest$RequestedCapacity`).
-        let instances = input
-            .requested_capacity
+        // "The number of instances to launch. Although this value can exceed 100 for instance
+        // weights, the actual instance count is limited to 100 instances per launch"
+        // (`LaunchInstancesRequest$RequestedCapacity`): the capacity asked for is stated in
+        // the group's own capacity UNITS, so the instances it takes to place it is that
+        // capacity divided by what one instance of this group is worth and rounded UP —
+        // "Amazon EC2 Auto Scaling launches instances until the desired capacity is totally
+        // fulfilled, even if this results in an overage"
+        // (`LaunchTemplateOverrides$WeightedCapacity`). It is the INSTANCE COUNT that stops at
+        // the hundred, never the capacity.
+        let requested_units = input.requested_capacity.max(0);
+        let instances = requested_units
+            .saturating_add(capacity_units_per_instance - 1)
+            .saturating_div(capacity_units_per_instance)
             .clamp(0, crate::state::MAX_INSTANCES_PER_LAUNCH);
         // The group's desired capacity rises by what this launch places, and a group never
         // holds a capacity above the maximum it was configured with — so a launch that
-        // would take it past that maximum is refused instead of placing part of it.
-        if held.saturating_add(instances) > max_size {
+        // would take it past that maximum is refused instead of placing part of it. Weighed in
+        // the units both sides are stated in.
+        if held.saturating_add(requested_units) > max_size {
             return Err(crate::scaffolded::Scaffolded::validation_error(format!(
                 "Launching {instances} instance(s) would take the AutoScalingGroup: {name} \
                  above its max size: {max_size}"
@@ -489,18 +544,26 @@ const IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE: &str =
 ///
 /// "Must match or be included in the Auto Scaling group's Availability Zone configuration"
 /// (`smithy_query(query="doc",shape="LaunchInstancesRequest",member="AvailabilityZones")`):
-/// fixed text stating that rule, naming neither the zone nor the group, because a request
-/// may name either spelling of the zone and the group may have several.
-const ZONE_NOT_IN_GROUP_MESSAGE: &str =
-    "The specified Availability Zones must match or be included in the Availability Zone \
-     configuration of the Auto Scaling group";
+/// the sentence states the rejected zone and the zones the group DOES carry, which is what a
+/// caller repairs its request from, both in the spelling the request stated the placement in.
+/// The two lists are comma-separated the way every set of values this service states is
+/// ([`crate::state::joined_values`]).
+fn unrecognized_zone_message(zone: &str, group_zones: &[String]) -> String {
+    format!(
+        "Unrecognized Availability Zone: {zone}. The zones on the Auto Scaling Group are: {}",
+        crate::state::joined_values(group_zones.iter().cloned())
+    )
+}
 
 /// The same rule for the subnets a request names: a group places its instances in the
 /// subnets it was configured with, so one it was not configured with is a placement the
-/// group could never make. Fixed text, for the same reason.
-const SUBNET_NOT_IN_GROUP_MESSAGE: &str =
-    "The specified subnets must be included in the subnet configuration of the Auto Scaling \
-     group";
+/// group could never make. Stated the same way — the rejected subnet and the group's own.
+fn unrecognized_subnet_message(subnet_id: &str, group_subnets: &[String]) -> String {
+    format!(
+        "Unrecognized Subnet: {subnet_id}. The subnets on the Auto Scaling Group are: {}",
+        crate::state::joined_values(group_subnets.iter().cloned())
+    )
+}
 
 /// What a request that states no placement for a group with several Availability Zones is
 /// refused with.
@@ -508,7 +571,32 @@ const SUBNET_NOT_IN_GROUP_MESSAGE: &str =
 /// "Either AvailabilityZones or SubnetIds must be specified for groups with multiple
 /// Availability Zone configurations"
 /// (`smithy_query(query="doc",shape="LaunchInstancesRequest",member="AvailabilityZones")`):
-/// fixed text stating that rule, with nothing of the request in it.
+/// the sentence names the three members ONE of which a placement may be stated through, and
+/// carries nothing of the request.
 const PLACEMENT_REQUIRED_MESSAGE: &str =
-    "Either AvailabilityZones or SubnetIds must be specified for Auto Scaling groups with \
-     multiple Availability Zone configurations";
+    "You must specify 1 of either AvailabilityZones, AvailabilityZoneIds, or Subnets";
+
+/// What a launch on a group whose mixed instances policy buys capacity on BOTH markets is
+/// refused with.
+///
+/// Wholly fixed text: it states the rule and the two values the distribution's percentage may
+/// take for the policy to resolve to one market, and carries nothing of the request or of the
+/// group.
+const MIXED_MARKET_MESSAGE: &str =
+    "Your MixedInstancesPolicy must use a single market option in order to use this API 0 your \
+     OnDemandPercentageAboveBaseCapacity must be either 0 or 100";
+
+/// Whether a mixed instances policy spreads the capacity above its base over BOTH markets.
+///
+/// "The percentages of On-Demand Instances and Spot Instances for your additional capacity
+/// beyond `OnDemandBaseCapacity`" (`InstancesDistribution$OnDemandPercentageAboveBaseCapacity`):
+/// every instance above the base is On-Demand at 100 and Spot at 0, so only those two values
+/// name ONE market; anything between them names a split. A policy stating no percentage takes
+/// the documented default for the member (100), and a group with no policy at all buys its
+/// whole capacity On-Demand — both single markets.
+fn spans_both_markets(mixed_instances_policy: Option<&MixedInstancesPolicy>) -> bool {
+    mixed_instances_policy
+        .and_then(|policy| policy.instances_distribution.as_ref())
+        .and_then(|distribution| distribution.on_demand_percentage_above_base_capacity)
+        .is_some_and(|percentage| percentage != 0 && percentage != 100)
+}

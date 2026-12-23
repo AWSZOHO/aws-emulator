@@ -559,22 +559,24 @@ async fn an_attach_that_cannot_be_made_is_refused_whole() {
             group: name.to_string(),
             ids: vec![stopped.clone()],
             message: format!(
-                "Instance {stopped} is in stopped state, not in running state, and cannot be \
-                 attached."
+                "Instance {stopped} [{{Code: 80,Name: stopped}}] is not in correct state. \
+                 Instance(s) must be in 'running' state."
             ),
         },
         RefusalRow {
             case: "an instance the group already holds",
             group: name.to_string(),
             ids: vec![attached.clone()],
-            message: format!("Instance {attached} is already part of Auto Scaling group {name}."),
+            message: format!(
+                "[The Instance: {attached} is already part of AutoScalingGroup:{name}]"
+            ),
         },
         RefusalRow {
             case: "an instance another group holds",
             group: name.to_string(),
             ids: vec![held_by_other.clone()],
             message: format!(
-                "Instance {held_by_other} is already part of Auto Scaling group {other}."
+                "[The Instance: {held_by_other} is already part of AutoScalingGroup:{other}]"
             ),
         },
         RefusalRow {

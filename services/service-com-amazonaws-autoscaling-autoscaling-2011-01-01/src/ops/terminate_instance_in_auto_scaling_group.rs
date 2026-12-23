@@ -266,7 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         if !foreign.is_empty() {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::instance_not_in_group_message(&foreign, &group_name),
+                crate::state::the_instances_not_in_group_message(&foreign, &group_name),
             ));
         }
 

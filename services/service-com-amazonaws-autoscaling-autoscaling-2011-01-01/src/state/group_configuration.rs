@@ -601,6 +601,58 @@ pub fn launch_template_device_index_error<Eng: Send + Sync + 'static, E>(
         })
 }
 
+/// The detail [`INCOMPATIBLE_LAUNCH_TEMPLATE`] carries for a version naming the DEDICATED HOST
+/// its launches are placed on.
+///
+/// "The ID of the Dedicated Host for the instance"
+/// (`LaunchTemplatePlacementRequest$HostId`) pins every launch of that version to one host the
+/// CALLER allocated, which is a placement Amazon EC2 Auto Scaling does not make on a caller's
+/// behalf: a group's capacity is placed by the service, across the Availability Zones the group
+/// is configured for. Entirely fixed text, naming no value of the request and no member of the
+/// group.
+const TENANCY_HOST_ID_UNSUPPORTED: &str = "Tenancy host ID is not supported for Auto Scaling.";
+
+/// The refusal for a launch source whose launch-template version names the Dedicated Host its
+/// launches go on, or `None` when no version it names one.
+///
+/// Amazon EC2 stores such a version and a launch made against that service directly honours it,
+/// but the group this request would configure launches through Amazon EC2 Auto Scaling, which
+/// places the group's capacity itself — so the request is refused at the API boundary instead
+/// of leaving the group bound to a template its scale-outs could never follow. The code is the
+/// one this service answers a request whose own members are each well-formed but whose
+/// referenced launch source cannot serve the group with
+/// ([`Scaffolded::invalid_query_parameter`]), the same code a version declaring an interface
+/// without a device index is answered ([`launch_template_device_index_error`]).
+///
+/// Asked of every specification the launch source carries, for the reason
+/// [`launch_template_identity_error`] reads them all. `None` covers a version the account does
+/// not hold and an engine carrying no Amazon EC2 store: a refusal has to be grounded in launch
+/// parameters the account's Amazon EC2 state answered with, never assumed.
+pub fn launch_template_host_id_error<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    launch_template: Option<&LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Option<Scaffolded<E>> {
+    super::ec2_instances::specifications(launch_template, mixed_instances_policy)
+        .into_iter()
+        .filter_map(|specification| {
+            super::ec2_instances::launch_template_data(engine, specification)
+        })
+        .any(|data| {
+            data.placement.as_ref().is_some_and(|placement| {
+                placement
+                    .host_id
+                    .as_deref()
+                    .is_some_and(|host_id| !host_id.trim().is_empty())
+            })
+        })
+        .then(|| {
+            Scaffolded::invalid_query_parameter(format!(
+                "{INCOMPATIBLE_LAUNCH_TEMPLATE} {TENANCY_HOST_ID_UNSUPPORTED}"
+            ))
+        })
+}
+
 /// What Amazon EC2 Auto Scaling answers a launch source whose launch-template version names a
 /// key pair the account does not hold, or `None` when every version it names a key pair of the
 /// account's own — and `None` for a reference whose sentence the owning service no longer
@@ -1653,8 +1705,19 @@ pub const CAPACITY_RESERVATION_TARGET_WITHOUT_PREFERENCE_MESSAGE: &str =
     "You can't specify CapacityReservationPreference as default or none and provide a \
      CapacityReservationTarget in the same request.";
 
+/// What Amazon EC2 Auto Scaling answers a Capacity Reservation target that names more than
+/// one reservation to launch into.
+///
+/// A target names the ONE Capacity Reservation a group's instances are launched into — either
+/// a reservation id or a reservation resource group, never a choice between several — so a
+/// target carrying two of either, or one of each, names no single destination. Fixed text
+/// naming the two members and nothing of the request, spelled as the service spells it.
+pub const ONE_CAPACITY_RESERVATION_TARGET_MESSAGE: &str =
+    "Specifying more than one target CapacityReservationIds or \
+     CapacityReservationResoureGroupArns is not supported.";
+
 /// The refusal for a Capacity Reservation specification whose preference and target cannot
-/// hold together, or `None` when they can.
+/// hold together, or whose target names more than one reservation — and `None` when they can.
 ///
 /// "If you specify `open` or `none` for `CapacityReservationPreference`, do not specify a
 /// `CapacityReservationTarget`" (`CapacityReservationSpecification`): a preference that
@@ -1663,6 +1726,12 @@ pub const CAPACITY_RESERVATION_TARGET_WITHOUT_PREFERENCE_MESSAGE: &str =
 /// things about where the group's instances go, so the request is refused rather than stored
 /// as a specification no launch could follow.
 ///
+/// And a target states ONE destination: the targets it carries together are counted across
+/// both of its members, so a request naming two reservation ids, two resource group ARNs, or
+/// one of each is refused for naming more than one
+/// ([`ONE_CAPACITY_RESERVATION_TARGET_MESSAGE`]) instead of stored as a target no launch could
+/// resolve.
+///
 /// Decided from the specification's own MEMBERS, before anything is resolved or stored, so a
 /// refused create leaves no group behind and a refused update leaves the stored specification
 /// exactly as it was.
@@ -1670,7 +1739,24 @@ pub fn capacity_reservation_specification_error<E>(
     specification: Option<&CapacityReservationSpecification>,
 ) -> Option<Scaffolded<E>> {
     let specification = specification?;
-    specification.capacity_reservation_target.as_ref()?;
+    let target = specification.capacity_reservation_target.as_ref()?;
+    let named = target
+        .capacity_reservation_ids
+        .as_deref()
+        .unwrap_or_default()
+        .len()
+        .saturating_add(
+            target
+                .capacity_reservation_resource_group_arns
+                .as_deref()
+                .unwrap_or_default()
+                .len(),
+        );
+    if named > 1 {
+        return Some(Scaffolded::validation_error(
+            ONE_CAPACITY_RESERVATION_TARGET_MESSAGE,
+        ));
+    }
     let preference = specification.capacity_reservation_preference.as_deref()?;
     UNTARGETED_CAPACITY_RESERVATION_PREFERENCES
         .contains(&preference)

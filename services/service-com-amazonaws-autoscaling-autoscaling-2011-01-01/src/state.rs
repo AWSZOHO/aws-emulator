@@ -3177,6 +3177,10 @@ impl AutoScalingState {
             ),
         };
         let tags = group.tags.clone();
+        // The Capacity Reservation the group's instances are launched INTO, when its
+        // specification targets one: the group states where its capacity is reserved, so every
+        // launch it makes reads that statement ([`ec2_instances`]).
+        let capacity_reservation = group.capacity_reservation_specification.clone();
         // The placement group the group launches into, when it names one: "the name of the
         // placement group into which to launch your instances"
         // (`CreateAutoScalingGroup$PlacementGroup`) is the GROUP's placement, so every
@@ -3264,6 +3268,7 @@ impl AutoScalingState {
             selected_instance_type: selected_instance_type.as_deref(),
             selects_by_requirements,
             tags: &tags,
+            capacity_reservation: capacity_reservation.as_ref(),
             service_linked_role_arn: &service_linked_role_arn,
         };
         // A launch is made only from a configuration that CAN produce an instance, asked
@@ -4222,14 +4227,13 @@ pub fn too_many_instance_ids_message() -> String {
     )
 }
 
-/// The clause both of this service's "that instance is not part of that group" refusals
-/// are built around: an instance-scoped request is resolved against the group the
-/// request NAMES, so the refusal names the instance AND that group.
+/// The clause every "that instance is not part of that group" refusal of this service is
+/// built around: an instance-scoped request is resolved against the group the request NAMES,
+/// so the refusal names the instance AND that group.
 ///
-/// THE ONE COPY of that fixed text; each operation supplies the subject its own refusal
-/// opens with ([`instance_not_in_group_message`],
-/// [`the_instance_not_in_group_message`]) and the two variable parts, which both
-/// come from the request.
+/// THE ONE COPY of that fixed text; the subject each refusal opens with is the article form
+/// ([`the_instance_not_in_group_message`]) and the two variable parts both come from the
+/// request.
 const NOT_PART_OF_GROUP_CLAUSE: &str = " is not part of Auto Scaling group ";
 
 /// The same clause in the PLURAL, for the refusal that names several instances together.
@@ -4244,11 +4248,12 @@ const NOT_PART_OF_GROUP_CLAUSE_PLURAL: &str = " are not part of Auto Scaling gro
 /// the group does not hold states this sentence for the FIRST of them in request order, as
 /// the operations that answer it are recorded doing.
 ///
-/// Same class as [`instance_not_in_group_message`], which a TERMINATION answers in its
-/// own operation's wording; the refusal is for the request as a WHOLE either way, so a
-/// call that mixes instances of the group with one that is not part of it changes none
-/// of them. The operations that answer it are the ones that MOVE an instance of a group
-/// without terminating it: a protection update and a standby move.
+/// Same class as [`the_instances_not_in_group_message`], which states this refusal for a
+/// request that named several instances at once; the refusal is for the request as a WHOLE
+/// either way, so a call that mixes instances of the group with one that is not part of it
+/// changes none of them. The operations that answer it are every one that resolves an
+/// instance against the group a request names: a protection update, a standby move, a detach
+/// and a termination.
 pub fn the_instance_not_in_group_message(instance_id: &str, group_name: &str) -> String {
     format!("The instance {instance_id}{NOT_PART_OF_GROUP_CLAUSE}{group_name}.")
 }
@@ -4266,35 +4271,6 @@ pub fn the_instance_not_in_group_message(instance_id: &str, group_name: &str) ->
 pub fn the_instances_not_in_group_message(instance_ids: &[String], group_name: &str) -> String {
     match instance_ids {
         [one] => the_instance_not_in_group_message(one, group_name),
-        several => format!(
-            "The instances {}{NOT_PART_OF_GROUP_CLAUSE_PLURAL}{group_name}.",
-            several.join(", ")
-        ),
-    }
-}
-
-/// The message a TERMINATION request that names instances which are not part of the
-/// Auto Scaling group it terminates from is refused with.
-///
-/// The refusal is for the request as a WHOLE — none of the instances it named is terminated
-/// — and this operation is recorded naming EVERY id the group does not hold, in request
-/// order, rather than only the first the check reached: a caller fixing the call has to be
-/// told which of its ids were rejected, which is the same reason the detach of several target
-/// groups names every one of them ([`unattached_target_groups_message`]). The sentence agrees
-/// in number with the ids it names — `Instance ` / [`NOT_PART_OF_GROUP_CLAUSE`] / `.` for
-/// one, `The instances ` / [`NOT_PART_OF_GROUP_CLAUSE_PLURAL`] / `.` for several — and its
-/// variable parts are those ids and the group name, all from the request.
-///
-/// So this is the answer only where the request NAMED a group to resolve the instances
-/// against. A request that names no group identifies no group the instance could be part of,
-/// and is refused with [`instance_managed_by_no_group_message`] instead: a refusal never
-/// reports a group the request did not supply.
-///
-/// Same class as [`the_instance_not_in_group_message`], which the moves that do not
-/// terminate answer in their own wording.
-pub fn instance_not_in_group_message(instance_ids: &[String], group_name: &str) -> String {
-    match instance_ids {
-        [one] => format!("Instance {one}{NOT_PART_OF_GROUP_CLAUSE}{group_name}."),
         several => format!(
             "The instances {}{NOT_PART_OF_GROUP_CLAUSE_PLURAL}{group_name}.",
             several.join(", ")
@@ -4327,15 +4303,15 @@ pub fn instance_managed_by_no_group_message(instance_id: &str) -> String {
 ///
 /// An Amazon EC2 instance belongs to at most one Auto Scaling group, so the sentence names
 /// the instance and the group that holds it — which may be the group the request itself
-/// named, when a caller attaches the same instance twice. The fixed text is `Instance ` /
-/// [`ALREADY_PART_OF_GROUP_CLAUSE`] / `.`; it is the converse of
-/// [`instance_not_in_group_message`], and worded the same way.
+/// named, when a caller attaches the same instance twice. The whole sentence is BRACKETED and
+/// its two variable parts are labelled, which is the shape this refusal carries on the wire:
+/// `[The Instance: ` / [`ALREADY_PART_OF_GROUP_CLAUSE`] / `]`.
 pub fn instance_already_in_group_message(instance_id: &str, group_name: &str) -> String {
-    format!("Instance {instance_id}{ALREADY_PART_OF_GROUP_CLAUSE}{group_name}.")
+    format!("[The Instance: {instance_id}{ALREADY_PART_OF_GROUP_CLAUSE}{group_name}]")
 }
 
 /// The fixed clause [`instance_already_in_group_message`] is built around, stated once.
-const ALREADY_PART_OF_GROUP_CLAUSE: &str = " is already part of Auto Scaling group ";
+const ALREADY_PART_OF_GROUP_CLAUSE: &str = " is already part of AutoScalingGroup:";
 
 /// The message a termination request that names no instance at all is refused with: the
 /// operation terminates the instances a request names, so one of the two members that

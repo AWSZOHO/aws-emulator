@@ -466,7 +466,7 @@ async fn a_refusal_names_every_instance_the_group_does_not_hold() {
         (
             "one id the group does not hold",
             vec!["i-00000000000000001"],
-            format!("Instance i-00000000000000001 is not part of Auto Scaling group {group}."),
+            format!("The instance i-00000000000000001 is not part of Auto Scaling group {group}."),
         ),
         (
             "two ids the group does not hold",

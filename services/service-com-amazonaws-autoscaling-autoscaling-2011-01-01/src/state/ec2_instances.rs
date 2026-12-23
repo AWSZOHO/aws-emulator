@@ -36,7 +36,9 @@ use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 
 pub use ::service_com_amazonaws_ec2_amazonec2::state::VolumeKeyRefusal;
 
-use crate::ops::types::{LaunchTemplateSpecification, MixedInstancesPolicy, Tag};
+use crate::ops::types::{
+    CapacityReservationSpecification, LaunchTemplateSpecification, MixedInstancesPolicy, Tag,
+};
 use crate::state::{ec2_subnets, group_defaults, StoredInstance, StoredLaunchConfiguration};
 
 /// The tag Amazon EC2 Auto Scaling itself puts on every instance it launches, naming
@@ -87,6 +89,10 @@ pub struct LaunchRequest<'a> {
     pub selects_by_requirements: bool,
     /// The group's tags; the ones marked `PropagateAtLaunch` go on the instances.
     pub tags: &'a [Tag],
+    /// The group's Capacity Reservation specification, when it has one: the group states where
+    /// the capacity its instances run on is reserved, so a launch reads that statement
+    /// ([`targeted_capacity_reservation`]).
+    pub capacity_reservation: Option<&'a CapacityReservationSpecification>,
     /// The service-linked role the group makes the launch under, which is the principal the
     /// authorities over the launch's own references are weighed for — the KMS key the volumes
     /// it creates would be encrypted under ([`super::volume_encryption_keys`]).
@@ -376,6 +382,35 @@ pub fn launch<Eng: Send + Sync + 'static>(
         };
         let (kernel_id, ramdisk_id) =
             store.image_kernel_and_ramdisk(parameters.image_id.as_deref());
+        // Which Capacity Reservation THIS instance runs in: the one the group's specification
+        // targets, when that reservation can still hold an instance of this launch
+        // ([`admitting_capacity_reservation`]). A unit the group buys on the Spot market is not
+        // On-Demand capacity, so no reservation holds it.
+        let targeted_reservation = (!spot)
+            .then(|| {
+                admitting_capacity_reservation(
+                    &store,
+                    targeted_capacity_reservation(request),
+                    &instance_type,
+                    &placement.availability_zone,
+                )
+            })
+            .flatten();
+        // The option sets the group's launch source declares, with the reservation this
+        // instance was placed in beside them: the group's own statement of where its capacity is
+        // reserved stands over whatever the launch-template version names, the way its placement
+        // group does.
+        let mut detail = parameters.detail.clone();
+        if let Some(capacity_reservation_id) = targeted_reservation {
+            // The instance RUNS IN that reservation (`Instance$CapacityReservationId`) and the
+            // launch EXPLICITLY TARGETED it, which is the second fact Amazon EC2 reports beside
+            // it ("the action returns the `capacityReservationTarget` response element if the
+            // instance explicitly targets a specific Capacity Reservation",
+            // `CapacityReservationSpecificationResponse$CapacityReservationTarget`): the group
+            // named the reservation, so both are this launch's own.
+            detail.capacity_reservation_target_id = Some(capacity_reservation_id.clone());
+            detail.capacity_reservation_id = Some(capacity_reservation_id);
+        }
         let instance_id = store.mint_instance_id();
         // Amazon EC2 Auto Scaling launches each instance on its own, so each lands in
         // its own reservation, the unit of state one launch creates.
@@ -456,7 +491,7 @@ pub fn launch<Eng: Send + Sync + 'static>(
             // from the launch-template version this launch reads
             // ([`launch_parameters`]); a source that declares none leaves every one of them
             // at its documented default.
-            detail: parameters.detail.clone(),
+            detail,
             architecture: ec2::architecture_for(&instance_type),
             kernel_id,
             ramdisk_id,
@@ -704,25 +739,35 @@ pub fn terminate<Eng: Send + Sync + 'static>(
     let mut store = state.lock();
     let now = at;
     for instance_id in instance_ids {
-        let Some(instance) = store.instances.get_mut(instance_id) else {
-            continue;
+        let ran_in_reservation = {
+            let Some(instance) = store.instances.get_mut(instance_id) else {
+                continue;
+            };
+            if instance.state.is_terminating() {
+                continue;
+            }
+            instance.state = ec2::InstanceStateName::ShuttingDown;
+            instance.pending_transition = Some(ec2::PendingTransition::starting_at(
+                ec2::InstanceStateName::Terminated,
+                now,
+            ));
+            instance.state_transition_reason = Some(ec2::user_initiated_reason(now));
+            // A scaling activity a caller asked for shut the instance down, so the shutdown
+            // is the client's — the reason Amazon EC2 records for a termination a caller
+            // asked for, which is also what `state_transition_reason` above says.
+            instance.state_reason = Some((
+                TERMINATION_REASON_CODE.to_string(),
+                format!("{TERMINATION_REASON_CODE}: {TERMINATION_REASON_MESSAGE}"),
+            ));
+            instance.detail.capacity_reservation_id.clone()
         };
-        if instance.state.is_terminating() {
-            continue;
+        // An instance on its way out no longer runs in the Capacity Reservation it was launched
+        // into, so that capacity is available again — the same fact Amazon EC2's own termination
+        // records, on the same idempotent arm as the move itself, so a second termination cannot
+        // give the same capacity back twice.
+        if let Some(capacity_reservation_id) = ran_in_reservation {
+            store.release_capacity_reservation_capacity(&capacity_reservation_id);
         }
-        instance.state = ec2::InstanceStateName::ShuttingDown;
-        instance.pending_transition = Some(ec2::PendingTransition::starting_at(
-            ec2::InstanceStateName::Terminated,
-            now,
-        ));
-        instance.state_transition_reason = Some(ec2::user_initiated_reason(now));
-        // A scaling activity a caller asked for shut the instance down, so the shutdown
-        // is the client's — the reason Amazon EC2 records for a termination a caller
-        // asked for, which is also what `state_transition_reason` above says.
-        instance.state_reason = Some((
-            TERMINATION_REASON_CODE.to_string(),
-            format!("{TERMINATION_REASON_CODE}: {TERMINATION_REASON_MESSAGE}"),
-        ));
     }
 }
 
@@ -812,6 +857,10 @@ pub struct HeldInstance {
     pub availability_zone: String,
     /// The `InstanceStateName` Amazon EC2 reports for it, as EC2 names it on the wire.
     pub state: String,
+    /// The numeric `InstanceState$Code` Amazon EC2 reports beside that name, read from EC2's
+    /// own reading of its states ([`ec2::InstanceStateName::code`]) so a refusal that carries
+    /// the state tuple and EC2's own reports can never disagree about it.
+    pub state_code: i32,
     /// What Amazon EC2 launched it as.
     pub instance_type: String,
     /// The AMI it was launched from, when EC2's record holds one.
@@ -866,6 +915,7 @@ pub fn held<Eng: Send + Sync + 'static>(
                 HeldInstance {
                     availability_zone: record.placement_az.clone(),
                     state: record.state.as_str().to_string(),
+                    state_code: record.state.code(),
                     instance_type: record.instance_type.clone(),
                     image_id: record.image_id.clone(),
                     launched_at: record.launch_time,
@@ -1143,6 +1193,63 @@ fn placements(
             .collect();
     }
     placements
+}
+
+/// The ONE Capacity Reservation a group's specification targets, or `None` when it targets
+/// none.
+///
+/// "The target for the Capacity Reservation" (`CapacityReservationSpecification`) names the
+/// reservation the group's instances are launched into, and a target names ONE of them — a
+/// target carrying more than one is refused when the group is configured
+/// ([`super::group_configuration::capacity_reservation_specification_error`]), so the first id
+/// it carries is the one it names. A target carrying only a resource GROUP names no single
+/// reservation to place an instance in, and leaves this `None`.
+fn targeted_capacity_reservation<'a>(request: &'a LaunchRequest<'_>) -> Option<&'a str> {
+    request
+        .capacity_reservation?
+        .capacity_reservation_target
+        .as_ref()?
+        .capacity_reservation_ids
+        .as_deref()?
+        .first()
+        .map(String::as_str)
+        .filter(|capacity_reservation_id| !capacity_reservation_id.is_empty())
+}
+
+/// The targeted Capacity Reservation an instance of `instance_type` placed in
+/// `availability_zone` may run IN, or `None` when no reservation can hold it.
+///
+/// A Capacity Reservation holds the capacity it reserved only while it is ACTIVE, reserves it
+/// for ONE instance type and in ONE Availability Zone (`CapacityReservation$InstanceType`,
+/// `$AvailabilityZone`), and holds only as many instances as it has capacity left for — all of
+/// them read through the owning service's own readings of its own record
+/// ([`ec2::CapacityReservationRecord::holds_capacity_at`],
+/// [`ec2::CapacityReservationRecord::launchable_instance_count_at`]), so this service cannot
+/// disagree with Amazon EC2 about what a reservation can take. An instance the reservation
+/// cannot hold runs as On-Demand capacity outside it, which is what the group's own
+/// `capacity-reservations-first` preference asks for.
+fn admitting_capacity_reservation(
+    store: &ec2::ComAmazonawsEc2Amazonec2State,
+    capacity_reservation_id: Option<&str>,
+    instance_type: &str,
+    availability_zone: &str,
+) -> Option<String> {
+    let capacity_reservation_id = capacity_reservation_id?;
+    let reservation = store.capacity_reservations.get(capacity_reservation_id)?;
+    let now = SystemTime::now();
+    let admits = reservation.holds_capacity_at(now)
+        && reservation.launchable_instance_count_at(now) > 0
+        && reservation
+            .view
+            .instance_type
+            .as_deref()
+            .is_none_or(|reserved| reserved == instance_type)
+        && reservation
+            .view
+            .availability_zone
+            .as_deref()
+            .is_none_or(|reserved| reserved == availability_zone);
+    admits.then(|| capacity_reservation_id.to_string())
 }
 
 /// Whether the unit of a group's capacity at `position` is bought as a SPOT Instance.

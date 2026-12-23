@@ -679,18 +679,20 @@ async fn a_launch_outside_the_groups_configuration_is_refused() {
             params: vec![p("AvailabilityZones.member.1", subnets[1].zone.clone())],
             group: None,
             capacity: 1,
-            expected: "The specified Availability Zones must match or be included in the \
-                       Availability Zone configuration of the Auto Scaling group"
-                .to_string(),
+            expected: format!(
+                "Unrecognized Availability Zone: {}. The zones on the Auto Scaling Group are: {}",
+                subnets[1].zone, subnets[0].zone
+            ),
         },
         Refusal {
             case: "a subnet the group is not configured with",
             params: vec![p("SubnetIds.member.1", subnets[1].id.clone())],
             group: None,
             capacity: 1,
-            expected: "The specified subnets must be included in the subnet configuration of the \
-                       Auto Scaling group"
-                .to_string(),
+            expected: format!(
+                "Unrecognized Subnet: {}. The subnets on the Auto Scaling Group are: {}",
+                subnets[1].id, subnets[0].id
+            ),
         },
         Refusal {
             case: "a capacity above the group's max size",
@@ -716,8 +718,8 @@ async fn a_launch_outside_the_groups_configuration_is_refused() {
             params: Vec::new(),
             group: Some("asg-multi-zone"),
             capacity: 1,
-            expected: "Either AvailabilityZones or SubnetIds must be specified for Auto Scaling \
-                       groups with multiple Availability Zone configurations"
+            expected: "You must specify 1 of either AvailabilityZones, AvailabilityZoneIds, or \
+                       Subnets"
                 .to_string(),
         },
     ];

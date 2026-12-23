@@ -860,6 +860,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
+        // And it must not pin its launches to a Dedicated Host the caller allocated: Amazon EC2
+        // Auto Scaling places the group's capacity itself
+        // ([`crate::state::group_configuration::launch_template_host_id_error`]). Asked before
+        // the group's name is weighed and before anything is stored, so the create leaves no
+        // group behind and the name it asked for stays free.
+        if let Some(refusal) = crate::state::group_configuration::launch_template_host_id_error(
+            &*self.engine,
+            input.launch_template.as_ref(),
+            input.mixed_instances_policy.as_ref(),
+        ) {
+            return Err(refusal);
+        }
         // And the key pair it names has to be one the account holds: a launch into a key pair
         // Amazon EC2 does not have places nothing
         // ([`crate::state::group_configuration::unresolvable_key_pair_error`]).

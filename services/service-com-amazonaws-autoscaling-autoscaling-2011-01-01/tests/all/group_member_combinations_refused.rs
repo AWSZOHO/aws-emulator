@@ -13,7 +13,10 @@
 //!    (`smithy_query(query="shape",shape="CapacityReservationSpecification")`: "if you
 //!    specify `open` or `none` for `CapacityReservationPreference`, do not specify a
 //!    `CapacityReservationTarget`"). The refused create leaves no group and the refused
-//!    update leaves the stored specification exactly as it was.
+//!    update leaves the stored specification exactly as it was. And a target names ONE
+//!    reservation: a target carrying more than one `CapacityReservationIds` entry, more than one
+//!    `CapacityReservationResourceGroupArns` entry, or one of each names no single destination
+//!    and is refused the same way.
 //! 2. `SpotInstancePools` is "valid only when the `SpotAllocationStrategy` is `lowest-price`"
 //!    (`InstancesDistribution$SpotInstancePools`), so a pool count beside any other published
 //!    strategy is refused.
@@ -280,6 +283,179 @@ async fn an_update_refuses_the_same_capacity_reservation_combination() {
             assert_eq!(
                 message, RESERVATION_CONFLICT,
                 "case {case:?}: expected {RESERVATION_CONFLICT:?}, got {message:?}"
+            );
+            let after = reported_reservation(&router, case, &name).await;
+            assert_eq!(
+                after, before,
+                "case {case:?}: the refused update must leave the stored specification as it was"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the update to be served, got {status} with {message:?}"
+        );
+    }
+}
+
+/// The sentence a Capacity Reservation target naming more than one reservation is refused with:
+/// all fixed text, spelled as the service spells it.
+const ONE_TARGET_REFUSAL: &str = "Specifying more than one target CapacityReservationIds or \
+                                  CapacityReservationResoureGroupArns is not supported.";
+
+/// The `CapacityReservationSpecification.*` parameters that name `ids` reservation ids and
+/// `arns` reservation resource groups, under the preference that launches into the target.
+fn target_params(ids: usize, arns: usize) -> Vec<(String, String)> {
+    let mut params = vec![p(
+        "CapacityReservationSpecification.CapacityReservationPreference",
+        "capacity-reservations-only",
+    )];
+    for index in 1..=ids {
+        params.push(p(
+            &format!(
+                "CapacityReservationSpecification.CapacityReservationTarget.\
+                 CapacityReservationIds.member.{index}"
+            ),
+            format!("cr-0000000000000000{index}"),
+        ));
+    }
+    for index in 1..=arns {
+        params.push(p(
+            &format!(
+                "CapacityReservationSpecification.CapacityReservationTarget.\
+                 CapacityReservationResourceGroupArns.member.{index}"
+            ),
+            format!("arn:aws:resource-groups:{REGION}:000000000000:group/reservations-{index}"),
+        ));
+    }
+    params
+}
+
+/// One row of the target-cardinality table: how many reservation ids and resource group ARNs the
+/// target names, and whether the request is refused.
+struct TargetRow {
+    case: &'static str,
+    ids: usize,
+    arns: usize,
+    refused: bool,
+}
+
+/// The cardinality rows, shared by the create and the update: the rule is about the target's own
+/// members, so the two writers of a group answer it identically.
+fn target_rows() -> Vec<TargetRow> {
+    vec![
+        TargetRow {
+            case: "one reservation id",
+            ids: 1,
+            arns: 0,
+            refused: false,
+        },
+        TargetRow {
+            case: "one reservation resource group",
+            ids: 0,
+            arns: 1,
+            refused: false,
+        },
+        TargetRow {
+            case: "two reservation ids",
+            ids: 2,
+            arns: 0,
+            refused: true,
+        },
+        TargetRow {
+            case: "three reservation ids",
+            ids: 3,
+            arns: 0,
+            refused: true,
+        },
+        TargetRow {
+            case: "two reservation resource groups",
+            ids: 0,
+            arns: 2,
+            refused: true,
+        },
+        TargetRow {
+            case: "one of each",
+            ids: 1,
+            arns: 1,
+            refused: true,
+        },
+    ]
+}
+
+/// RULE 1b: a Capacity Reservation target names ONE reservation, so a create whose target names
+/// more than one is refused and leaves no group behind.
+#[tokio::test]
+async fn a_create_refuses_a_target_naming_more_than_one_reservation() {
+    for (index, row) in target_rows().iter().enumerate() {
+        let case = row.case;
+        let (router, _engine) = emulator();
+        let name = format!("asg-reservation-target-{index}");
+        let mut params = base_create(&name);
+        params.extend(target_params(row.ids, row.arns));
+
+        let (status, code, message) = call(&router, "CreateAutoScalingGroup", &params).await;
+        if row.refused {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the create to be refused, got {status} with {message:?}"
+            );
+            assert_eq!(
+                code, "ValidationError",
+                "case {case:?}: expected the ValidationError code, got {code:?}: {message:?}"
+            );
+            assert_eq!(
+                message, ONE_TARGET_REFUSAL,
+                "case {case:?}: expected {ONE_TARGET_REFUSAL:?}, got {message:?}"
+            );
+            assert!(
+                !group_exists(&router, &name).await,
+                "case {case:?}: the refused create must leave no group"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the create to be served, got {status} with {message:?}"
+        );
+        assert!(
+            group_exists(&router, &name).await,
+            "case {case:?}: the served create must leave a group"
+        );
+    }
+}
+
+/// The same rows against the update, which leaves the stored specification exactly as it was.
+#[tokio::test]
+async fn an_update_refuses_a_target_naming_more_than_one_reservation() {
+    for (index, row) in target_rows().iter().enumerate() {
+        let case = row.case;
+        let (router, _engine) = emulator();
+        let name = format!("asg-reservation-target-update-{index}");
+        let mut created = base_create(&name);
+        created.extend(target_params(1, 0));
+        let (status, _, message) = call(&router, "CreateAutoScalingGroup", &created).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the group must be created, got {status} with {message:?}"
+        );
+        let before = reported_reservation(&router, case, &name).await;
+
+        let mut params = vec![p("AutoScalingGroupName", &name)];
+        params.extend(target_params(row.ids, row.arns));
+        let (status, code, message) = call(&router, "UpdateAutoScalingGroup", &params).await;
+        if row.refused {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the update to be refused, got {status} with {message:?}"
+            );
+            assert_eq!(
+                code, "ValidationError",
+                "case {case:?}: expected the ValidationError code, got {code:?}: {message:?}"
+            );
+            assert_eq!(
+                message, ONE_TARGET_REFUSAL,
+                "case {case:?}: expected {ONE_TARGET_REFUSAL:?}, got {message:?}"
             );
             let after = reported_reservation(&router, case, &name).await;
             assert_eq!(

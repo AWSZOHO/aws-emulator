@@ -218,6 +218,11 @@ impl AutoScalingState {
         let desired = group.desired_capacity;
         let max_size = group.max_size;
         let launch_suspended = group.is_process_suspended(PROCESS_LAUNCH);
+        // What one instance of this group's launch source is worth in the units its capacity
+        // is counted in, which is what a unit of the shortfall is worth too.
+        let units_per_instance = group
+            .launch_capacity_units()
+            .max(super::UNWEIGHTED_CAPACITY_UNITS);
         // The instances this request launches are instances coming INTO service, so they
         // settle at the launch span ([`super::LAUNCH_TRANSITION`]).
         let due = now + LAUNCH_TRANSITION;
@@ -255,12 +260,17 @@ impl AutoScalingState {
         };
 
         // The group holds the instances its capacity says it holds, so the capacity rises by
-        // the instances this launch actually placed — never by the ones it could not.
+        // what this launch actually placed — never by what it could not — counted in the units
+        // the group's capacity is stated in: an instance of a weighted type brings its own
+        // weight's worth of capacity with it.
         //
         // The ceiling is never below the floor: a capacity is a count, so the highest the
         // group may be left at is its own `MaxSize` or the capacity it already holds,
         // whichever is greater, and never below zero.
-        let placed = i32::try_from(launched_ids.len()).unwrap_or(i32::MAX);
+        let placed = self
+            .groups
+            .get(request.group_name)
+            .map_or(0, |group| group.capacity_units_of(&launched_ids));
         let ceiling = max_size.max(desired).max(0);
         let new_desired = desired.saturating_add(placed).clamp(0, ceiling);
         let cause =
@@ -271,7 +281,9 @@ impl AutoScalingState {
         // from the whole of the group's configuration rather than from the placement this
         // request named.
         let retried = if request.retry_with_group_configuration && unplaced > 0 {
-            let shortfall = i32::try_from(unplaced).unwrap_or(i32::MAX);
+            let shortfall = i32::try_from(unplaced)
+                .unwrap_or(i32::MAX)
+                .saturating_mul(units_per_instance);
             let ceiling = max_size.max(new_desired).max(0);
             Some(new_desired.saturating_add(shortfall).clamp(0, ceiling))
         } else {
