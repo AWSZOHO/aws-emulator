@@ -199,6 +199,14 @@ impl Provisioner {
             Self::EmrContainersVirtualCluster => {
                 describe_emr_containers_virtual_cluster(ctx, region, physical_resource_id).await
             }
+            // ...and its own reads of the job template and the security configuration, each by the
+            // id inside the ARN the stack published for it.
+            Self::EmrContainersJobTemplate => {
+                describe_emr_containers_job_template(ctx, region, resource).await
+            }
+            Self::EmrContainersSecurityConfiguration => {
+                describe_emr_containers_security_configuration(ctx, region, resource).await
+            }
             Self::IamRole => describe_role(ctx, region, physical_resource_id).await,
             Self::IamInstanceProfile => {
                 describe_instance_profile(ctx, region, physical_resource_id).await

@@ -1317,6 +1317,17 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER => {
             crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER_REPLACEMENT_PROPERTIES
         }
+        // An Amazon EMR on EKS job template and security configuration keep EVERYTHING their
+        // creates made them with: that service publishes no update of either resource at all, and
+        // no call of its tag plane addresses one — so a declaration restating any property of
+        // either, its `Tags` included, asks for a DIFFERENT resource
+        // ([`crate::state::provisioner::emr_containers_estate`]).
+        crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE => {
+            crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE_REPLACEMENT_PROPERTIES
+        }
+        crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_SECURITY_CONFIGURATION => {
+            crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_SECURITY_CONFIGURATION_REPLACEMENT_PROPERTIES
+        }
         // A Kinesis Video stream's encryption key is fixed when that service makes the stream:
         // `KmsKeyId` is a member of `CreateStream` and of no call that reconfigures a stream, so
         // a declaration restating it asks for a different stream. A signaling channel's own TYPE

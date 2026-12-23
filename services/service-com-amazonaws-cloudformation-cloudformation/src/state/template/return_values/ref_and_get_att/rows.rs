@@ -2929,6 +2929,17 @@ pub(crate) fn return_values(
         crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER => {
             super::emr_serverless::virtual_cluster_return_values(region, name, attributes)
         }
+        // ...and the job template and the security configuration of that same control plane,
+        // whose rows live beside it.
+        crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE
+        | crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_SECURITY_CONFIGURATION => {
+            super::emr_serverless::emr_containers_estate_return_values(
+                resource_type,
+                region,
+                name,
+                attributes,
+            )
+        }
         // Amazon Managed Service for Prometheus: the workspace, the anomaly detector inside one
         // and the rule groups namespace inside one, whose rows live beside each other
         // ([`aps_resources`]) rather than inline here. (An `AWS::APS::ResourcePolicy` has no row

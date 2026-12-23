@@ -946,6 +946,16 @@ pub(super) enum Provisioner {
     /// whose `id` that service MINTS — "Ref returns the ID of the virtual cluster" — and
     /// `DeleteVirtualCluster` tears down by ([`emr_containers_virtual_clusters`]).
     EmrContainersVirtualCluster,
+    /// `AWS::EMRContainers::JobTemplate`: the job template Amazon EMR on EKS'
+    /// `CreateJobTemplate` stores the `StartJobRun` values of, whose `arn` that service BUILDS
+    /// around the `id` it minted — the ARN being what this type's `Ref` returns — and
+    /// `DeleteJobTemplate` removes by that id ([`emr_containers_estate`]).
+    EmrContainersJobTemplate,
+    /// `AWS::EMRContainers::SecurityConfiguration`: the security configuration that same
+    /// service's `CreateSecurityConfiguration` stores the in-transit encryption and Lake
+    /// Formation settings of, identified the same way and removed by
+    /// `DeleteSecurityConfiguration` ([`emr_containers_estate`]).
+    EmrContainersSecurityConfiguration,
     IamRole,
     /// `AWS::IAM::InstanceProfile`: the container that lets an Amazon EC2 instance assume
     /// the role it holds. `CreateInstanceProfile` creates it and
@@ -3423,6 +3433,14 @@ use emr_serverless_applications::*;
 /// mints live here, beside the arms that provision it.
 pub(in crate::state) mod emr_containers_virtual_clusters;
 use emr_containers_virtual_clusters::*;
+/// The other two Amazon EMR on EKS arms: the job template an `AWS::EMRContainers::JobTemplate`
+/// declares and the security configuration an `AWS::EMRContainers::SecurityConfiguration`
+/// declares, each created through that service's own create so the ARN the stack publishes is the
+/// one EMR on EKS built. Visible to the rest of this service's state for the reason the virtual
+/// cluster's arm is: each type's own NAME, the attributes it publishes and the form of the
+/// identifier that service mints live here.
+pub(in crate::state) mod emr_containers_estate;
+use emr_containers_estate::*;
 use codebuild_fleets::*;
 use codeartifact_package_groups::*;
 /// The catalogue entries of the Amazon Bedrock AgentCore family, beside that family's own

@@ -100,6 +100,17 @@ impl Provisioner {
             Self::EmrContainersVirtualCluster => {
                 create_emr_containers_virtual_cluster(ctx, region, resource, propagated).await
             }
+            // The job template and the security configuration publish `Tags` too, and each
+            // create takes a tag MAP of its own — which is the ONLY place either resource's tags
+            // can be set, that service's tag plane addressing virtual clusters alone
+            // ([`emr_containers_estate`]).
+            Self::EmrContainersJobTemplate => {
+                create_emr_containers_job_template(ctx, region, resource, propagated).await
+            }
+            Self::EmrContainersSecurityConfiguration => {
+                create_emr_containers_security_configuration(ctx, region, resource, propagated)
+                    .await
+            }
             Self::EcrPublicRepository => {
                 create_public_repository(ctx, region, resource, propagated).await
             }

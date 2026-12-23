@@ -442,6 +442,18 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["Namespace"],
         pattern: r"^[a-zA-Z0-9/\._\-]+$",
     },
+    // `AWS::EMRContainers::JobTemplate`'s `JobTemplateData.ReleaseLabel` is
+    // `JobTemplateData$releaseLabel`, "the release version of Amazon EMR" — a member NESTED inside
+    // the declaration's one structured property, held to the form Amazon EMR on EKS publishes for
+    // it (`smithy_query(query="shape", shape="JobTemplateData")` of the
+    // `com-amazonaws-emrcontainers-awschicagowebservice` model), which this type's schema states
+    // verbatim, anchors and all: a release label over that alphabet, or the `${Parameter}` a job
+    // template parameter is stated as.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE,
+        property: &["JobTemplateData", "ReleaseLabel"],
+        pattern: r"^([\.\-_/A-Za-z0-9]+|\$\{[a-zA-Z]\w*\})$",
+    },
     // `AWS::HealthImaging::Datastore`'s `DatastoreName` is `CreateDatastore$datastoreName`,
     // "the data store name", over the alphabet that member publishes
     // (`@pattern("^[A-Za-z0-9._/#-]+$")` with `@length(1..256)`, the bound being a constraint

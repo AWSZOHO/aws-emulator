@@ -37,7 +37,7 @@
 //!   ([`worker_type_specifications`]);
 //! * `RuntimeConfiguration`'s `Properties` map is keyed by the settings of an application's
 //!   configuration classification, so it too is carried verbatim
-//!   ([`runtime_configuration`]).
+//!   ([`configuration_list`]).
 //!
 //! `Tags` is the usual `[{Key, Value}]` list while that call takes a tag MAP, so the tags
 //! CloudFormation gives the resource travel beside the declaration's own in that shape
@@ -523,7 +523,7 @@ fn carried_members(declared: &Value) -> Result<Map<String, Value>, Refusal> {
     if let Some(value) = properties.get(RUNTIME_CONFIGURATION_PROPERTY) {
         request.insert(
             RUNTIME_CONFIGURATION_MEMBER.to_string(),
-            runtime_configuration(value, 0)?,
+            configuration_list(value, 0)?,
         );
     }
     if let Some(value) = properties.get(WORKER_TYPE_SPECIFICATIONS_PROPERTY) {
@@ -607,15 +607,19 @@ fn cloud_watch_logging_configuration(declared: &Value) -> Result<Value, Refusal>
     Ok(Value::Object(logging))
 }
 
-/// The declared `RuntimeConfiguration` as the `Configuration` list that call takes: the
-/// classification, the properties specified within it and the configurations nested inside it.
+/// The declared `Configuration` list as the one that call takes: each entry's classification, the
+/// properties specified within it and the configurations nested inside it.
+///
+/// BOTH Amazon EMR control planes take this list — an application's `RuntimeConfiguration` here,
+/// and the `ApplicationConfiguration` of a job template's configuration overrides in Amazon EMR on
+/// EKS ([`super::emr_containers_estate`]) — so it is mapped in ONE place.
 ///
 /// The `Properties` map is keyed by the SETTINGS of the classification — the caller's own names,
 /// not members of any shape — so it is carried verbatim, while a nested `Configurations` list is
 /// mapped the same way to the depth the declaration states it. A member of a declared
 /// configuration beyond the three is carried under its own re-cased name, so that operation's own
 /// validation is what refuses it rather than this dropping it.
-fn runtime_configuration(declared: &Value, depth: usize) -> Result<Value, Refusal> {
+pub(super) fn configuration_list(declared: &Value, depth: usize) -> Result<Value, Refusal> {
     if depth >= MAX_PROPERTY_NESTING {
         return Err(too_deeply_nested());
     }
@@ -632,7 +636,7 @@ fn runtime_configuration(declared: &Value, depth: usize) -> Result<Value, Refusa
         for (member, value) in members {
             let carried = match member.as_str() {
                 CLASSIFICATION_PROPERTY | PROPERTIES_PROPERTY => value.clone(),
-                CONFIGURATIONS_PROPERTY => runtime_configuration(value, depth + 1)?,
+                CONFIGURATIONS_PROPERTY => configuration_list(value, depth + 1)?,
                 _ => camel_cased(value, 0)?,
             };
             configuration.insert(lower_initial(member), carried);

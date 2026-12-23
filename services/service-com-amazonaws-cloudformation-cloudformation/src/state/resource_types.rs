@@ -999,6 +999,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // (`super::provisioner::emr_containers_virtual_clusters`), which mints the id every later
     // call on one takes.
     crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER,
+    // ...and the two TEMPLATES a stack declares beside one, each created in the owning service
+    // too (`super::provisioner::emr_containers_estate`): the job template a job run is started
+    // from, and the security configuration a virtual cluster runs under.
+    crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE,
+    crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_SECURITY_CONFIGURATION,
     // Amazon EMR Serverless
     "AWS::EMRServerless::Application",
     // Amazon ElastiCache

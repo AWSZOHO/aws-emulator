@@ -82,6 +82,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER => {
             Some(Provisioner::EmrContainersVirtualCluster)
         }
+        emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE => {
+            Some(Provisioner::EmrContainersJobTemplate)
+        }
+        emr_containers_estate::EMRCONTAINERS_SECURITY_CONFIGURATION => {
+            Some(Provisioner::EmrContainersSecurityConfiguration)
+        }
         IAM_ROLE => Some(Provisioner::IamRole),
         IAM_INSTANCE_PROFILE => Some(Provisioner::IamInstanceProfile),
         IAM_USER => Some(Provisioner::IamUser),

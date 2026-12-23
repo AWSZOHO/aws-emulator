@@ -90,7 +90,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// CloudFormation and every service that OWNS a type the templates here declare, on ONE engine:
 /// the shared harness's router — which carries Amazon EC2 and Amazon EKS — with Amazon EMR on EKS
 /// registered beside them.
-fn emulator() -> MultiServiceRouter {
+///
+/// Shared with the suite that pins the other two `AWS::EMRContainers::*` types
+/// (`emr_containers_estate_provisioning.rs`): one spelling of "CloudFormation beside the EMR on
+/// EKS control plane, on one engine".
+pub(crate) fn emulator() -> MultiServiceRouter {
     let (mut router, engine) = router_with_engine();
     router.register_service(
         service_com_amazonaws_emrcontainers_awschicagowebservice::EmulatedService::new(
@@ -103,7 +107,9 @@ fn emulator() -> MultiServiceRouter {
 /// One Amazon EMR on EKS call over the `restJson1` wire its model declares, on the method and URI
 /// that operation's own `@http` binding names, signed for `emr-containers` — that model's own
 /// `sigv4Name`.
-async fn emr_containers(
+///
+/// Shared with `emr_containers_estate_provisioning.rs`, for the reason [`emulator`] is.
+pub(crate) async fn emr_containers(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -175,8 +181,9 @@ async fn listed_virtual_clusters(router: &MultiServiceRouter, case: &str) -> Vec
 /// `case` and whatever the last look saw.
 ///
 /// What is being waited for is a CONDITION the clock makes true, never an elapsed time, so nothing
-/// here sleeps for a span and then asserts.
-async fn poll_until<F, Fut>(case: &str, waiting_for: &str, mut look: F)
+/// here sleeps for a span and then asserts. Shared with
+/// `emr_containers_estate_provisioning.rs`, for the reason [`emulator`] is.
+pub(crate) async fn poll_until<F, Fut>(case: &str, waiting_for: &str, mut look: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = (bool, String)>,

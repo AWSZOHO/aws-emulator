@@ -311,6 +311,14 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER => {
             crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER_ID_ATTRIBUTE
         }
+        // An Amazon EMR on EKS job template and security configuration, each identified by the ARN
+        // that service built around the id it minted ("Ref returns the ARN"): the id is published
+        // too, but what the type's own `Ref` answers — and so what a client holds the resource by —
+        // is the ARN.
+        crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE
+        | crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_SECURITY_CONFIGURATION => {
+            crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_ARN_ATTRIBUTE
+        }
         // An Agent Registry registry and the record inside one, each identified by the ARN that
         // control plane minted for it ("Ref returns the registry ARN" / "the record ARN") — one
         // of the two forms every `RegistryIdentifier` and `RecordIdentifier` of that service

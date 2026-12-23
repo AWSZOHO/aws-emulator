@@ -177,6 +177,15 @@ impl Provisioner {
             Self::EmrContainersVirtualCluster => {
                 delete_emr_containers_virtual_cluster(ctx, region, physical_resource_id).await
             }
+            // The job template and the security configuration are each addressed by the id EMR on
+            // EKS minted, which is the id inside the ARN that is this resource's physical id and
+            // the `Id` attribute the create published.
+            Self::EmrContainersJobTemplate => {
+                delete_emr_containers_job_template(ctx, region, resource).await
+            }
+            Self::EmrContainersSecurityConfiguration => {
+                delete_emr_containers_security_configuration(ctx, region, resource).await
+            }
             // The role's policies have to go first, and only the resource's own record
             // says which ones there are. Boxed, as the heavy arms of this match are: each of
             // these teardowns reaches IAM through that service's own SDK client, and this

@@ -955,6 +955,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // takes, so the identity in force is the one it answered.
         || resource_type
             == crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER
+        // The JOB TEMPLATE and the SECURITY CONFIGURATION of that same control plane are two more:
+        // neither create takes an identifier either, each answering the `id` it minted and the
+        // `arn` it built around that id — and the ARN is what those types' `Ref` returns and what
+        // addresses the resource, so the identity in force is the one it answered.
+        || resource_type == crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE
+        || resource_type
+            == crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_SECURITY_CONFIGURATION
         // The Agent Registry REGISTRY and the RECORD inside one are two more: `CreateRegistry`
         // takes the registry's name and its configuration and no identifier at all, answering the
         // `registryArn` that service minted — whose resource path carries the 12-to-16 character

@@ -17,6 +17,11 @@
 //! it, and `CreateVirtualCluster` mints the id — so its row lives here beside the application's
 //! and is re-pointed the same way
 //! ([`crate::state::provisioner::emr_containers_virtual_clusters`]).
+//!
+//! The JOB TEMPLATE and the SECURITY CONFIGURATION of that same control plane are two more rows of
+//! that shape, differing in which of the two minted values the type's `Ref` answers: for those it
+//! is the ARN, with the id and the principal that service records published beside it
+//! ([`emr_containers_estate_return_values`]).
 
 use super::*;
 
@@ -95,4 +100,58 @@ pub(super) fn virtual_cluster_return_values(
         virtual_cluster_id.clone(),
     );
     (virtual_cluster_id, attributes)
+}
+
+/// What `Ref` returns for one job template or one security configuration of Amazon EMR on EKS, and
+/// what `Fn::GetAtt` reads off it.
+///
+/// "Ref returns the ARN" for each — the type's primary identifier — with `Fn::GetAtt` reading that
+/// `Arn`, the `Id` inside it and the `CreatedBy` that service records.
+///
+/// That service MINTS the id: neither create takes an identifier at all, each answering the `id` it
+/// drew (`ResourceIdString`, `@pattern ^[0-9a-z]+$`) and the `arn` it built around that id under
+/// its own template (`/jobtemplates/{id}`, `/securityconfigurations/{id}`). So the values here are
+/// STAND-INS of that form, which the deployment re-points at what the create really answered
+/// ([`crate::state::provisioner::emr_containers_estate`]) — including the `CreatedBy`, which is no
+/// value these naming rules can compute at all and so stands in as the document every published
+/// value only the owning service can produce does.
+pub(super) fn emr_containers_estate_return_values(
+    resource_type: &str,
+    region: &str,
+    name: &str,
+    mut attributes: BTreeMap<String, String>,
+) -> (String, BTreeMap<String, String>) {
+    use crate::state::provisioner::emr_containers_estate as emr_containers;
+    let (salt, arn_path) = if resource_type == emr_containers::EMRCONTAINERS_JOB_TEMPLATE {
+        (
+            emr_containers::EMRCONTAINERS_JOB_TEMPLATE_ID_SALT,
+            emr_containers::EMRCONTAINERS_JOB_TEMPLATE_ARN_PATH,
+        )
+    } else {
+        (
+            emr_containers::EMRCONTAINERS_SECURITY_CONFIGURATION_ID_SALT,
+            emr_containers::EMRCONTAINERS_SECURITY_CONFIGURATION_ARN_PATH,
+        )
+    };
+    let id = derived_digits(
+        salt,
+        name,
+        emr_containers::EMRCONTAINERS_RESOURCE_ID_CHARACTERS,
+        Alphabet::Lower,
+    );
+    let arn = ::emulator_server::emulator_arn(
+        crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_SIGNING_NAME,
+        region,
+        &format!("{arn_path}/{id}"),
+    );
+    attributes.insert(
+        emr_containers::EMRCONTAINERS_ARN_ATTRIBUTE.to_string(),
+        arn.clone(),
+    );
+    attributes.insert(emr_containers::EMRCONTAINERS_ID_ATTRIBUTE.to_string(), id);
+    attributes.insert(
+        emr_containers::EMRCONTAINERS_CREATED_BY_ATTRIBUTE.to_string(),
+        service_assigned_document(name, emr_containers::EMRCONTAINERS_CREATED_BY_ATTRIBUTE),
+    );
+    (arn, attributes)
 }

@@ -3342,6 +3342,12 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // its `Ref` returns — and the ARN built around that id, both stood in for by these naming
     // rules until the create has answered.
     crate::state::provisioner::emr_containers_virtual_clusters::EMRCONTAINERS_VIRTUAL_CLUSTER,
+    // The Amazon EMR on EKS JOB TEMPLATE and SECURITY CONFIGURATION, each publishing the ARN that
+    // service built — what its `Ref` returns — the id inside it and the principal it recorded as
+    // having created the resource, the first two stood in for by these naming rules until the
+    // create has answered.
+    crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_JOB_TEMPLATE,
+    crate::state::provisioner::emr_containers_estate::EMRCONTAINERS_SECURITY_CONFIGURATION,
     // The Amazon Application Recovery Controller REGION SWITCH plan, publishing the ARN that
     // service minted for it — which is also what its `Ref` returns — beside the account that
     // owns it and the version it is held at.
