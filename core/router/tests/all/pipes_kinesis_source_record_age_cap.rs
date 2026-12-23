@@ -376,8 +376,7 @@ enum PutAt {
     WhileItRuns,
 }
 
-/// One row of the table: the cap the pipe configures, when its record was put, and whether the
-/// target receives it.
+/// One row of the table: the cap the pipe configures and when its record was put.
 struct Row {
     case: &'static str,
     /// `MaximumRecordAgeInSeconds`, `None` for a pipe whose parameters name none — the
