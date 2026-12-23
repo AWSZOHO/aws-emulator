@@ -23223,6 +23223,7 @@ dependencies = [
  "http",
  "pdf-writer",
  "percent-encoding",
+ "proptest",
  "regex",
  "serde_json",
  "service-com-amazonaws-cloudformation-cloudformation",
