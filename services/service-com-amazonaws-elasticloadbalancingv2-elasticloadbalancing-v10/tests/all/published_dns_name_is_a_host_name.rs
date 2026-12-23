@@ -29,8 +29,8 @@
 //! judged as a name AND as the name this emulator's own resolvers answer with that load
 //! balancer's nodes, and BOTH read again after a configuration change, because neither moves
 //! while the load balancer lives. WHICH values a resolver of this emulator answers at all is
-//! `published_load_balancer_names`' and `dualstack_node_addresses`' subject, and that the
-//! published address itself is no name a resolver answers an address for is
+//! `published_load_balancer_names`' and `dualstack_node_addresses`' subject, and which values
+//! MADE OUT of the published address answer nothing is
 //! `a_published_address_is_no_resolvable_name`'s — so the two values are told apart here by
 //! their FORM — one is an address with a port, the other a name — and not by what resolves.
 //!
@@ -262,11 +262,10 @@ fn assert_is_a_host_name(case: &str, engine: &Arc<engine::InMemoryEngine>, publi
     }
     // And the name is the one every resolver of this emulator answers with this load balancer's
     // nodes, which is what makes it a NAME rather than the address beside it. WHICH values a
-    // resolver answers is not this suite's subject: `state::published_names::published_names`
-    // registers the host NAME alone, and that the published `DNSName` address — port and all —
-    // is no name a resolver answers an address for is
-    // `a_published_address_is_no_resolvable_name`'s. So the two values are told apart here by
-    // their FORM.
+    // resolver answers is not this suite's subject: `state::published_names` answers the host NAME
+    // and the value the control plane published, and which values made out of that address answer
+    // nothing is `a_published_address_is_no_resolvable_name`'s. So the two values are told apart
+    // here by their FORM.
     let register = PublishedResourceNameRegister::of(&**engine)
         .expect("the shared engine vends the published-name register");
     let resolved = register.addresses_of(&name);

@@ -7,40 +7,46 @@
 //! addresses. The DNS name of an Internet-facing load balancer is publicly resolvable to the
 //! public IP addresses of the nodes" (`LoadBalancer$Scheme`), and `LoadBalancer$DNSName` is
 //! "the public DNS name of the load balancer" — so for a load balancer whose nodes carry
-//! public addresses, the set of addresses its node interfaces announce
+//! public addresses, each node interface announces ONE public address of its own
 //! (`NetworkInterface$Association$PublicIp`, one interface per enabled Availability Zone,
-//! described `ELB <family>/<name>/<id>`) is EXACTLY the set the published name resolves to:
-//! the one address this emulator serves that load balancer at, which a connection is
-//! accepted at. The nodes of an internal load balancer "have only private IP addresses", so
-//! they announce none, and a family that carries no scheme at all announces none either.**
+//! described `ELB <family>/<name>/<id>`), no two of them announce the same one, and the set
+//! those interfaces announce is EXACTLY the set the published value resolves to. The nodes of
+//! an internal load balancer "have only private IP addresses", so they announce none, and a
+//! family that carries no scheme at all announces none either.**
 //!
-//! The two values are minted from ONE: a client that resolves the published name and a
-//! client that reads a zonal entry point out of the account's EC2 inventory — the documented
-//! way to find one — are pointed at the same address, instead of at two addresses of which
-//! at most one can be served.
+//! The two values are read off ONE state: a client that resolves what the control plane
+//! published and a client that reads the zonal entry points out of the account's EC2 inventory
+//! — the documented way to find one — are pointed at the same addresses, and a client of this
+//! emulator REACHES the load balancer at every one of them: each is an address of the loopback
+//! interface the core binds its listeners on, and the register that resolves an address such a
+//! client dialled (`service_common::dialable_data_planes`) answers every loopback spelling of
+//! that interface on the plane's own port. So each row dials every announced address through
+//! that register and the published value for real.
 //!
 //! The rows differ along what the rule generalises over: the FAMILY (Application, Network,
 //! and Gateway, which carries no scheme), the SCHEME (`internet-facing`, `internal`, and a
 //! request that spells no scheme out, whose documented default is the public one), and HOW
 //! MANY Availability Zones the load balancer is placed across (one, two) — and the set a row
-//! is judged on is the WHOLE set of its node interfaces, which is what tells one address
-//! shared by every node from an address minted per interface. A later `SetSubnets` is the
-//! same rule over a zone added after the create.
+//! is judged on is the WHOLE set of its node interfaces, which is what tells one address per
+//! node from one address shared by every node. A later `SetSubnets` is the same rule over a
+//! zone added after the create.
 //!
 //! The interfaces are the account's EC2 records, so every read of them goes through EC2's
 //! OWN `DescribeNetworkInterfaces` with that service mounted beside this one on one engine
-//! (`target_security_group_health_check::emulator_with_ec2`), filtered by the description
+//! (`target_security_group_health_check::emulator_with_ec2_engine`), filtered by the description
 //! Elastic Load Balancing gives them; the wire harness (`action`, `call`, `p`) is
 //! `provisioning_loop`'s and the ARN's dimension form is `alb_request_metrics`'s.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
+use service_common::published_resource_names::PublishedResourceNameRegister;
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 use crate::alb_request_metrics::load_balancer_dimension;
 use crate::provisioning_loop::{action, call, p, Reply, REGION};
-use crate::target_security_group_health_check::{ec2_ok, emulator_with_ec2, reported};
+use crate::target_security_group_health_check::{ec2_ok, emulator_with_ec2_engine, reported};
 
 /// The network every row runs in: one VPC with an internet gateway attached — which AWS
 /// requires of a public placement — and three subnets of it, one per zone, so a row can be
@@ -313,25 +319,41 @@ fn served_port(dns_name: &str) -> Option<u16> {
     port.filter(|port| *port > 0)
 }
 
-/// Assert that the address a node ANNOUNCES is the interface this emulator serves the load
-/// balancer on, and that the load balancer really answers there on the port its published
-/// value carries.
+/// Assert that EVERY address a node announces is one a client of this emulator really reaches
+/// that load balancer at, and that the value the load balancer published accepts a connection.
 ///
-/// The announced address is held to the loopback interface the core binds its listeners on
-/// (`EMULATOR_BIND_ADDRESS`, `127.0.0.1` by default) and the dial is made to that same
-/// interface on the published port: that is what makes the two values ONE — a client that read
-/// a zonal entry point out of the account's EC2 inventory reaches the very socket a client that
-/// resolved the published name does, rather than an address at most one of which is served.
-async fn accepts_a_connection(case: &str, address: &str, port: u16) {
-    let announced: std::net::Ipv4Addr = address.parse().unwrap_or_else(|error| {
-        panic!("case {case:?}: expected an announced IPv4 address, got {address:?} ({error})")
-    });
-    assert_eq!(
-        announced,
-        std::net::Ipv4Addr::LOCALHOST,
-        "case {case:?}: expected the node to announce the interface the core binds its listeners \
-         on, got {announced}"
-    );
+/// A client inside the emulated network opens its connection through the register of the planes
+/// this emulator serves, which is what resolves an address it dialled
+/// (`service_common::dialable_data_planes`): every announced node address, on the port the
+/// published value carries, must resolve there to the load balancer's OWN socket — so a node
+/// address no plane of this emulator answers at fails the row. The published value itself is
+/// dialled for real, on the interface the core binds its listeners on, which is where a client
+/// OUTSIDE this process reaches it.
+async fn accepts_a_connection(
+    case: &str,
+    engine: &Arc<engine::InMemoryEngine>,
+    announced: &BTreeSet<String>,
+    served: &str,
+    port: u16,
+) {
+    let planes = ::service_common::dialable_data_planes::DialablePlanes::of(&**engine)
+        .expect("the shared engine vends the register of the planes it serves");
+    for address in announced {
+        let dialed = planes.dialable(address, port).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a client of this emulator dialling the announced node \
+                 address {address}:{port} to reach a plane this emulator serves, got nothing"
+            )
+        });
+        assert_eq!(
+            (dialed.authority.as_str(), dialed.served_by.as_str()),
+            (
+                served,
+                service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::SERVICE_NAMESPACE
+            ),
+            "case {case:?}: expected {address}:{port} to reach this load balancer's own socket"
+        );
+    }
     let dialed = tokio::time::timeout(
         BUDGET,
         tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
@@ -339,15 +361,16 @@ async fn accepts_a_connection(case: &str, address: &str, port: u16) {
     .await;
     assert!(
         matches!(dialed, Ok(Ok(_))),
-        "case {case:?}: expected the announced node address {announced} to accept a connection \
-         on port {port}, got {dialed:?}"
+        "case {case:?}: expected the published address to accept a connection on port {port}, got \
+         {dialed:?}"
     );
 }
 
-/// Judge one row's interfaces: how many there are, and the set of addresses they announce
-/// against the set the published name resolves to.
-async fn assert_nodes_announce_the_published_address(
+/// Judge one row's interfaces: how many there are, the addresses they announce, and the set the
+/// value the load balancer published resolves to.
+async fn assert_nodes_announce_their_own_addresses(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     ec2: &::aws_sdk_ec2::Client,
     case: &str,
     publication: &Published,
@@ -365,20 +388,36 @@ async fn assert_nodes_announce_the_published_address(
     let announced = announced(&interfaces);
     let port = served_port(&publication.dns_name);
     match (public_nodes, port) {
-        // A load balancer whose nodes carry public addresses announces the ONE address this
-        // emulator serves it at — the address its published name resolves to — and that
-        // address answers on the port its published value carries.
+        // A load balancer whose nodes carry public addresses announces ONE address per node and
+        // none shared, each an address of the interface this emulator answers it on — and the
+        // value it published resolves to exactly that set.
         (true, Some(port)) => {
             assert_eq!(
                 announced.len(),
-                1,
-                "case {case:?}: expected the nodes to announce the one address {:?} resolves \
-                 to, got {announced:?}",
-                publication.dns_name
+                zones,
+                "case {case:?}: expected one announced address per node, got {announced:?}"
             );
             for address in &announced {
-                accepts_a_connection(case, address, port).await;
+                assert!(
+                    ::service_common::data_plane_addressing::names_the_loopback_interface(address),
+                    "case {case:?}: expected the node to announce an address of the interface the \
+                     core binds its listeners on, got {address:?}"
+                );
             }
+            let resolved: BTreeSet<String> =
+                PublishedResourceNameRegister::of(&**engine)
+                    .expect("the shared engine vends the published-name register")
+                    .addresses_of(&publication.dns_name)
+                    .into_iter()
+                    .map(|address| address.to_string())
+                    .collect();
+            assert_eq!(
+                resolved, announced,
+                "case {case:?}: expected the published value {:?} to resolve to the addresses its \
+                 nodes announce {announced:?}, got {resolved:?}",
+                publication.dns_name
+            );
+            accepts_a_connection(case, engine, &announced, &publication.dns_name, port).await;
         }
         // A public placement this emulator serves at no address of its own would resolve to
         // the addresses of Amazon's pool its nodes were given, which a client cannot reach:
@@ -409,20 +448,21 @@ async fn assert_nodes_announce_the_published_address(
     );
 }
 
-/// RULE: for every load balancer whose nodes carry public addresses, the set of addresses its
-/// node interfaces announce is exactly the set its published `DNSName` resolves to — the one
-/// address this emulator serves it at, which accepts a connection — and a load balancer whose
-/// nodes carry none announces none.
+/// RULE: for every load balancer whose nodes carry public addresses, those nodes announce ONE
+/// address each and none shared — every one of them an address of the interface this emulator
+/// answers the load balancer on — and the value it published resolves to exactly that set, while
+/// a load balancer whose nodes carry no public address announces none.
 #[tokio::test]
 async fn a_nodes_announced_address_is_the_one_the_published_name_resolves_to() {
-    let router = emulator_with_ec2();
+    let (router, engine) = emulator_with_ec2_engine();
     let network = seed_network(&router).await;
     let ec2 = ec2_client(&router);
 
     for row in ROWS {
         let publication = create(&router, row, &network).await;
-        assert_nodes_announce_the_published_address(
+        assert_nodes_announce_their_own_addresses(
             &router,
+            &engine,
             &ec2,
             row.case,
             &publication,
@@ -434,13 +474,13 @@ async fn a_nodes_announced_address_is_the_one_the_published_name_resolves_to() {
 }
 
 /// RULE, over a zone added AFTER the create: a `SetSubnets` that attaches the load balancer
-/// to a further subnet places a node there too, and that node announces the same published
-/// address as the ones already placed — the name the load balancer publishes is unchanged, so
-/// the two sets stay equal.
+/// to a further subnet places a node there too, and that node announces an address of its own
+/// beside the ones already placed — so the value the load balancer publishes, which the call
+/// leaves where it was, resolves to the whole set again.
 #[tokio::test]
 async fn a_zone_added_later_announces_the_same_published_address() {
     let case = "an internet-facing application load balancer given a third zone";
-    let router = emulator_with_ec2();
+    let (router, engine) = emulator_with_ec2_engine();
     let network = seed_network(&router).await;
     let ec2 = ec2_client(&router);
 
@@ -453,8 +493,8 @@ async fn a_zone_added_later_announces_the_same_published_address() {
         public_nodes: true,
     };
     let publication = create(&router, &row, &network).await;
-    assert_nodes_announce_the_published_address(
-        &router, &ec2, case, &publication, row.zones, true,
+    assert_nodes_announce_their_own_addresses(
+        &router, &engine, &ec2, case, &publication, row.zones, true,
     )
     .await;
 
@@ -470,8 +510,9 @@ async fn a_zone_added_later_announces_the_same_published_address() {
         resubnetted.status, resubnetted.body
     );
 
-    assert_nodes_announce_the_published_address(
+    assert_nodes_announce_their_own_addresses(
         &router,
+        &engine,
         &ec2,
         case,
         &publication,

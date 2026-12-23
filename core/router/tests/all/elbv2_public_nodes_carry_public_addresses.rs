@@ -16,14 +16,17 @@
 //! * THE NODES' ADDRESSES. Each interface of a load balancer carries a private address out of
 //!   its own subnet, and an interface of a load balancer whose nodes carry PUBLIC addresses
 //!   carries an association with one as well — which is what `DescribeNetworkInterfaces`
-//!   reports as `association.publicIp`. WHICH public address that is follows from the second
-//!   rule: "the DNS name of an Internet-facing load balancer is publicly resolvable to the
-//!   public IP addresses of the nodes" (`CreateLoadBalancerInput$Scheme`), so the address a
-//!   node announces is the address the published name resolves to — the one address this
-//!   emulator serves that load balancer at, which every one of its nodes is reached at here.
-//!   The two are therefore ONE value, not two that cannot both be right: a client resolving
-//!   the published name and a client reading a zonal entry point out of the inventory are
-//!   pointed at the same address. An internal load balancer's interfaces carry no such
+//!   reports as `association.publicIp`. WHICH public addresses those are follows from the
+//!   second rule: "the DNS name of an Internet-facing load balancer is publicly resolvable to
+//!   the public IP addresses of the nodes" (`CreateLoadBalancerInput$Scheme`) — the addresses,
+//!   PLURAL, one per node — so each node announces an address of its OWN, no two of them
+//!   announce the same one, and every one of them is an address of the loopback interface the
+//!   core binds this load balancer's own listeners on. That a client of this emulator really
+//!   REACHES the load balancer at each of those addresses is asserted where the register that
+//!   resolves a dialled address can be read, in the ELBv2 crate's own
+//!   `tests/all/node_interface_public_address.rs`. A client resolving the published value and a
+//!   client reading the zonal entry points out of the inventory are therefore pointed at the
+//!   same addresses, and at this process. An internal load balancer's interfaces carry no such
 //!   association, and neither do a Gateway Load Balancer's: "You can't specify a scheme for a
 //!   Gateway Load Balancer".
 //! * THE ADDRESS IT PUBLISHES. `LoadBalancer$DNSName` is "the public DNS name of the load
@@ -280,7 +283,8 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                 );
 
                 // And its nodes: one interface per subnet, each with a private address out of
-                // that subnet, and a public one exactly where the scheme gives it one.
+                // that subnet, and a public one of its own exactly where the scheme gives it
+                // one.
                 let placed = service_interface_ids(&router, &runtime);
                 let mine: Vec<Node> = placed
                     .iter()
@@ -293,6 +297,7 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                     "case {:?}: expected one interface per subnet, got {mine:?}",
                     row.case
                 );
+                let mut announced: Vec<String> = Vec::new();
                 for placed in &mine {
                     let (_, cidr) = subnets
                         .iter()
@@ -322,32 +327,47 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                         row.public_nodes
                     );
                     if let Some(public) = &placed.public_address {
-                        let announced = public.parse::<std::net::Ipv4Addr>().unwrap_or_else(|_| {
-                            panic!(
-                                "case {:?}: expected a public IPv4 address, got {placed:?}",
-                                row.case
-                            )
-                        });
+                        let announced_address =
+                            public.parse::<std::net::Ipv4Addr>().unwrap_or_else(|_| {
+                                panic!(
+                                    "case {:?}: expected a public IPv4 address, got {placed:?}",
+                                    row.case
+                                )
+                            });
                         assert!(
                             !public.starts_with(&prefix),
                             "case {:?}: a public address is not one of the subnet's own, got \
                              {placed:?}",
                             row.case
                         );
-                        // The address the published name resolves to: the node announces the
-                        // interface this emulator serves the load balancer at — the one the core
-                        // binds its listeners on, which the dial above found the socket at —
-                        // rather than an address of its own that nothing answers at.
-                        assert_eq!(
-                            announced,
-                            std::net::Ipv4Addr::LOCALHOST,
-                            "case {:?}: expected the node {} to announce the interface \
-                             {dns_name} is served on, got {placed:?}",
+                        // One of the addresses the published value resolves to: the node
+                        // announces an address of the loopback interface the core binds this
+                        // load balancer's listeners on — the interface the dial above found the
+                        // socket at — rather than an address of its own that nothing here
+                        // answers at. That a client of this emulator reaches the load balancer
+                        // at this very address is the ELBv2 crate suite named in the module
+                        // docs, which can read the register that resolves a dialled address.
+                        assert!(
+                            announced_address.is_loopback(),
+                            "case {:?}: expected the node {} to announce an address of the \
+                             interface {dns_name} is served on, got {placed:?}",
                             row.case,
                             placed.id
                         );
+                        announced.push(public.clone());
                     }
                 }
+                // One address per node and none shared: the published value resolves to as many
+                // addresses as the load balancer has nodes, which is what a client that steers
+                // per node reads.
+                let distinct: std::collections::BTreeSet<&String> = announced.iter().collect();
+                assert_eq!(
+                    distinct.len(),
+                    announced.len(),
+                    "case {:?}: expected every node to announce an address of its own, got \
+                     {announced:?}",
+                    row.case
+                );
             }
         })
         .expect("the sized thread")

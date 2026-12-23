@@ -252,12 +252,14 @@ async fn seed_network(ec2: &::aws_sdk_ec2::Client) -> Network {
     }
 }
 
-/// What one row's load balancer published: its ARN and the name Elastic Load Balancing's own
-/// form gives it, which is the value a client RESOLVES. (The `DNSName` beside it is the address
-/// this emulator serves the load balancer at, which a client dials rather than resolves; the
-/// form of that member is `load_balancer_dns_name_form`'s and `published_dns_name_is_a_host_name`'s.)
+/// What one row's load balancer published: its ARN, the VALUE the control plane published as its
+/// `DNSName` — the one value a client is handed and then resolves — and the name Elastic Load
+/// Balancing's own form gives it, which is kept beside that value. (The FORM of the published
+/// value is `load_balancer_dns_name_form`'s and `published_dns_name_is_a_host_name`'s.)
 struct Published {
     arn: String,
+    /// `LoadBalancer$DNSName` exactly as the create answered it.
+    dns_name: String,
     published_host: String,
 }
 
@@ -293,6 +295,7 @@ async fn create(
             .text("LoadBalancerArn")
             .unwrap_or_else(|| panic!("case {:?}: no LoadBalancerArn in {}", row.case, created.body)),
         published_host: crate::load_balancer_dns_name_form::published_host(engine, &dns_name),
+        dns_name,
     }
 }
 
@@ -529,6 +532,95 @@ async fn the_published_value_answers_a_with_node_ipv4_and_aaaa_with_node_ipv6() 
     }
 }
 
+/// RULE over the value the control plane really PUBLISHED: `LoadBalancer$DNSName` is "the public
+/// DNS name of the load balancer" — the ONE value a client is handed and then RESOLVES — so the
+/// value the create answered, in whatever spelling this emulator publishes it, answers `A` with
+/// the IPv4 addresses of that load balancer's own nodes and `AAAA` with their IPv6 addresses,
+/// each record owned by the value asked about and of the asked type alone.
+///
+/// The rows are [`ROWS`], so the case spans what the rule generalises over: the `IpAddressType`
+/// (a type that gives the nodes IPv6 addresses and one that gives them none), the SCHEME that
+/// decides which IPv4 address a node answers at, the FAMILY and how many zones the load balancer
+/// has a node in. The answer is read both at the seam every resolver of this emulator asks and
+/// over a real DNS exchange with the resolver an execution environment publishes, which is how a
+/// client that was handed the value observes it.
+#[tokio::test]
+async fn the_published_dns_name_resolves_to_its_own_nodes() {
+    use ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::environment_resolver;
+
+    let (router, engine) = emulator_with_ec2_engine();
+    let ec2 = ec2_client(&router);
+    let network = seed_network(&ec2).await;
+    let register = published_names(&engine);
+    let plane = ::service_common::authoritative_dns::AuthoritativeDnsPlane::of(&*engine)
+        .expect("the engine vends the register of published names");
+
+    for row in ROWS {
+        let publication = create(&router, &engine, row, &network).await;
+        let public_nodes = row.scheme == "internet-facing";
+        let addresses = node_addresses(&ec2, row.case, &publication.arn, public_nodes).await;
+        assert!(
+            !addresses.ipv4.is_empty(),
+            "case {:?}: every node answers at an address of its scheme's family, got {:?}",
+            row.case,
+            addresses.ipv4
+        );
+
+        // At the seam every resolver of this emulator asks: the published value stands for every
+        // node the load balancer has.
+        let asked = &publication.dns_name;
+        let resolved: BTreeSet<IpAddr> = register.addresses_of(asked).into_iter().collect();
+        assert_eq!(
+            resolved,
+            addresses.all(),
+            "case {:?}: expected the published value {asked} to resolve to the addresses of every \
+             node, got {resolved:?}",
+            row.case
+        );
+
+        // And over the wire, one family at a time, as a client that was handed the value asks.
+        for (kind, expected) in [
+            (TYPE::A, addresses.ipv4.clone()),
+            (TYPE::AAAA, addresses.ipv6.clone()),
+        ] {
+            let reply =
+                environment_resolver::reply(None, Some(&plane), &query(asked, QTYPE::TYPE(kind)))
+                    .unwrap_or_else(|| {
+                        panic!("case {:?}: the resolver answers the query for {asked:?}", row.case)
+                    });
+            let (code, answers) = answered(&reply);
+            assert_eq!(
+                code,
+                RCODE::NoError,
+                "case {:?}: expected NOERROR for {asked:?} type {kind:?}, got {code:?}",
+                row.case
+            );
+            let kinds: BTreeSet<u16> = answers.iter().map(|answer| u16::from(answer.kind)).collect();
+            assert!(
+                kinds.iter().all(|held| *held == u16::from(kind)),
+                "case {:?}: expected only records of type {kind:?} for {asked:?}, got {answers:?}",
+                row.case
+            );
+            for answer in &answers {
+                assert!(
+                    answer.name.eq_ignore_ascii_case(asked),
+                    "case {:?}: expected every answer to be owned by {asked:?}, got {:?}",
+                    row.case,
+                    answer.name
+                );
+            }
+            let carried: BTreeSet<IpAddr> =
+                answers.iter().filter_map(|answer| answer.address).collect();
+            assert_eq!(
+                carried, expected,
+                "case {:?}: expected the type {kind:?} answer for {asked:?} to carry the node \
+                 addresses {expected:?}, got {carried:?}",
+                row.case
+            );
+        }
+    }
+}
+
 /// RULE, over a type set AFTER the create: a `SetIpAddressType` that gives a load balancer IPv6
 /// addresses gives each of its nodes one out of its own subnet, and one that takes the type back
 /// to `ipv4` leaves its nodes with none — so what its published values resolve to follows the
@@ -651,4 +743,358 @@ fn answered(message: &[u8]) -> (RCODE, Vec<Answer>) {
         })
         .collect();
     (parsed.rcode(), answers)
+}
+
+/// This service, Amazon EC2 and Lambda over ONE shared engine: the rule below is observed from
+/// inside a RUNNING function, which is where a client of this emulator sits, and the nodes it is
+/// compared against are EC2's records.
+fn emulator_with_a_relay() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (mut router, engine) = emulator_with_ec2_engine();
+    router.register_service(
+        ::service_com_amazonaws_lambda_awsgirapiservice::EmulatedService::new(Arc::clone(&engine)),
+    );
+    (router, engine)
+}
+
+/// The handler the relay runs: it reads the NAMESERVER out of the resolver configuration every
+/// POSIX environment publishes — the only conforming way a program asks a question of its own —
+/// and exchanges one DNS message with it ON A CONNECTION, where "the message is prefixed with a
+/// two byte length field which gives the message length" (RFC 1035 §4.2.2), reporting the
+/// response code and the records the answer carried.
+///
+/// Everything is framed and read by the client, so what the rows assert is a real exchange; an
+/// error the sandbox raised is reported instead of a reply, so an assertion can quote it.
+const RELAY_SOURCE: &str = r#"
+import socket
+import struct
+
+# How long one exchange waits for its reply. Generous for an answer served in this same
+# process, and nothing here measures a span: the invocation's own Timeout bounds every wait.
+WAIT = 30
+
+# The port DNS is served at.
+DNS_PORT = 53
+
+# Where a POSIX environment publishes its resolver configuration.
+RESOLV_CONF = "/etc/resolv.conf"
+
+
+def _nameserver():
+    with open(RESOLV_CONF, "r") as published:
+        for line in published:
+            fields = line.split()
+            if len(fields) >= 2 and fields[0] == "nameserver":
+                return fields[1]
+    raise OSError("the resolver configuration names no nameserver")
+
+
+def _name_bytes(name):
+    labels = [label for label in name.rstrip(".").split(".") if label]
+    return b"".join(bytes([len(label)]) + label.encode("ascii") for label in labels) + b"\x00"
+
+
+def _query(name, kind, qid):
+    return (
+        struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+        + _name_bytes(name)
+        + struct.pack(">HH", kind, 1)
+    )
+
+
+def _read_name(data, at):
+    labels = []
+    while True:
+        length = data[at]
+        if length == 0:
+            at += 1
+            break
+        if length & 0xC0 == 0xC0:
+            pointer = ((length & 0x3F) << 8) | data[at + 1]
+            labels.extend(_read_name(data, pointer)[0])
+            at += 2
+            break
+        at += 1
+        labels.append(data[at : at + length].decode("ascii"))
+        at += length
+    return labels, at
+
+
+def _value(data, kind, start, length):
+    if kind == 1:
+        return ".".join(str(octet) for octet in data[start : start + 4])
+    if kind == 28:
+        groups = [data[at] * 256 + data[at + 1] for at in range(start, start + 16, 2)]
+        return ":".join("%04x" % group for group in groups)
+    return data[start : start + length].hex()
+
+
+def _records(data, at, count):
+    read = []
+    for _ in range(count):
+        name, at = _read_name(data, at)
+        kind = int.from_bytes(data[at : at + 2], "big")
+        length = int.from_bytes(data[at + 8 : at + 10], "big")
+        start = at + 10
+        at = start + length
+        read.append({"name": ".".join(name), "type": kind, "value": _value(data, kind, start, length)})
+    return read, at
+
+
+def _exchanged(sock, asked):
+    sock.sendall(struct.pack(">H", len(asked)) + asked)
+    prefix = b""
+    while len(prefix) < 2:
+        more = sock.recv(2 - len(prefix))
+        if not more:
+            raise OSError("the resolver closed the connection before its reply")
+        prefix += more
+    expected = struct.unpack(">H", prefix)[0]
+    reply = b""
+    while len(reply) < expected:
+        more = sock.recv(expected - len(reply))
+        if not more:
+            raise OSError("the resolver closed the connection inside its reply")
+        reply += more
+    return reply
+
+
+def _asked(name, kind, qid):
+    try:
+        server = _nameserver()
+    except OSError as failed:
+        return {"ok": False, "error": "%s: %s" % (type(failed).__name__, failed)}
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(WAIT)
+    try:
+        sock.connect((server, DNS_PORT))
+        reply = _exchanged(sock, _query(name, kind, qid))
+    except OSError as failed:
+        return {"ok": False, "error": "%s: %s" % (type(failed).__name__, failed)}
+    finally:
+        sock.close()
+    at = 12
+    for _ in range(int.from_bytes(reply[4:6], "big")):
+        at = _read_name(reply, at)[1] + 4
+    answers, _at = _records(reply, at, int.from_bytes(reply[6:8], "big"))
+    return {"ok": True, "server": server, "rcode": reply[3] & 0x0F, "answers": answers}
+
+
+def handler(event, context):
+    return {
+        "replies": [
+            _asked(probe["name"], int(probe["type"]), 0x5c0 + index)
+            for index, probe in enumerate(event.get("probes", []))
+        ]
+    }
+"#;
+
+/// The name of the relay, and what it is created with.
+const RELAY: &str = "dualstack-dns-relay";
+/// See [`RELAY`]: the same relay, attached to the load balancer's own VPC.
+const RELAY_IN_VPC: &str = "dualstack-dns-relay-in-vpc";
+/// See [`RELAY`].
+const RELAY_ROLE: &str = "arn:aws:iam::000000000000:role/dualstack-dns-relay";
+/// See [`RELAY`].
+const RELAY_RUNTIME: &str = "python3.12";
+/// See [`RELAY`]. The entry point of the package written below.
+const RELAY_HANDLER: &str = "lambda_function.handler";
+/// See [`RELAY`]. Generous: nothing here measures a span, and this is the only bound on the
+/// handler's own waits.
+const RELAY_TIMEOUT: u64 = 60;
+
+/// The response code a served query is answered with (RFC 1035 §4.1.1).
+const RCODE_NOERROR: u64 = 0;
+
+/// Create the relay through Lambda's own API, ready to be invoked — attached to the subnets
+/// `vpc_subnets` names, and to no VPC at all when that is empty.
+async fn create_relay(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    vpc_subnets: &[String],
+    security_group: &str,
+) {
+    let mut buffer = ::std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = ::zip::ZipWriter::new(&mut buffer);
+        let options: ::zip::write::FileOptions<'_, '_, ()> = ::zip::write::FileOptions::default();
+        writer
+            .start_file("lambda_function.py", options)
+            .expect("the entry starts");
+        ::std::io::Write::write_all(&mut writer, RELAY_SOURCE.as_bytes())
+            .expect("the entry's bytes");
+        writer.finish().expect("a finished archive");
+    }
+    let mut request = ::serde_json::json!({
+        "FunctionName": name,
+        "Role": RELAY_ROLE,
+        "Runtime": RELAY_RUNTIME,
+        "Handler": RELAY_HANDLER,
+        "Timeout": RELAY_TIMEOUT,
+        "Code": { "ZipFile": ::aws_smithy_types::base64::encode(buffer.into_inner()) },
+    });
+    if !vpc_subnets.is_empty() {
+        request["VpcConfig"] = ::serde_json::json!({
+            "SubnetIds": vpc_subnets,
+            "SecurityGroupIds": [security_group],
+        });
+    }
+    let (status, created) = crate::alb_lambda_target_published_address::lambda(
+        router,
+        "POST",
+        "/2015-03-31/functions",
+        request,
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "setup CreateFunction: expected 201, got {status} {created}"
+    );
+    // The activation span Lambda owes a freshly created function, placed rather than slept for.
+    crate::alb_lambda_target_published_address::activate_functions(engine);
+}
+
+/// Ask the relay for `name` of each type in `kinds` and answer the reply it reported for each.
+async fn relayed(
+    router: &MultiServiceRouter,
+    case: &str,
+    relay: &str,
+    name: &str,
+    kinds: &[u16],
+) -> Vec<::serde_json::Value> {
+    let probes: Vec<::serde_json::Value> = kinds
+        .iter()
+        .map(|kind| ::serde_json::json!({ "name": name, "type": kind }))
+        .collect();
+    let (status, answered) = crate::alb_lambda_target_published_address::lambda(
+        router,
+        "POST",
+        &format!("/2015-03-31/functions/{relay}/invocations"),
+        ::serde_json::json!({ "probes": probes }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the invocation to be served, got {status} {answered}"
+    );
+    assert!(
+        answered.get("errorMessage").is_none(),
+        "case {case:?}: expected the handler to run to completion, got {answered}"
+    );
+    let replies: Vec<::serde_json::Value> = answered["replies"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected one reply per probe, got {answered}"))
+        .clone();
+    assert_eq!(
+        replies.len(),
+        kinds.len(),
+        "case {case:?}: expected one reply per probe, got {answered}"
+    );
+    for reply in &replies {
+        assert_eq!(
+            reply["ok"].as_bool(),
+            Some(true),
+            "case {case:?}: expected the relay to exchange the query rather than fail before it \
+             is sent, got {reply}"
+        );
+    }
+    replies
+}
+
+/// The records of one relayed reply that carry an address of `kind`, as `(owner name, value)`.
+fn relayed_records(reply: &::serde_json::Value, kind: u16) -> Vec<(String, String)> {
+    reply["answers"]
+        .as_array()
+        .map(|records| {
+            records
+                .iter()
+                .filter(|record| record["type"].as_u64() == Some(u64::from(kind)))
+                .map(|record| {
+                    (
+                        record["name"].as_str().unwrap_or_default().to_string(),
+                        record["value"].as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// RULE over the WIRE, from where a client sits: a program inside this emulator that resolves the
+/// value the control plane PUBLISHED as a dualstack load balancer's `DNSName` — read through the
+/// nameserver its own environment publishes, on a CONNECTION — is answered `A` with the IPv4
+/// addresses of that load balancer's nodes and `AAAA` with their IPv6 addresses, every record
+/// owned by the value it asked about.
+///
+/// This is the same rule [`the_published_dns_name_resolves_to_its_own_nodes`] reads at the
+/// register seam, observed the only way a client can: the handler reads `/etc/resolv.conf`,
+/// frames the query itself and reads the reply off the wire, so a value the resolvers of this
+/// emulator do not answer fails here however the register is read. Both kinds of client are
+/// asked, because the rule is the same for either: a program attached to NO VPC, and one
+/// attached to the very subnets the load balancer's nodes sit in.
+#[tokio::test]
+async fn a_relay_resolves_the_published_value_to_both_families() {
+    let (router, engine) = emulator_with_a_relay();
+    let ec2 = ec2_client(&router);
+    let network = seed_network(&ec2).await;
+
+    let row = &ROWS[0];
+    let publication = create(&router, &engine, row, &network).await;
+    let addresses = node_addresses(&ec2, row.case, &publication.arn, true).await;
+    assert!(
+        !addresses.ipv4.is_empty() && !addresses.ipv6.is_empty(),
+        "case {:?}: a dualstack load balancer's nodes must hold both families, got {:?} and {:?}",
+        row.case,
+        addresses.ipv4,
+        addresses.ipv6
+    );
+    let subnets: Vec<String> = network
+        .subnets
+        .iter()
+        .map(|(subnet_id, _block)| subnet_id.clone())
+        .collect();
+
+    // (how the row names the client, the relay's own name, the subnets it is attached to)
+    let clients: [(&str, &str, &[String]); 2] = [
+        ("a program attached to no VPC", RELAY, &[]),
+        ("a program inside the load balancer's own VPC", RELAY_IN_VPC, &subnets),
+    ];
+    for (client, relay, attached) in clients {
+        let case = format!("{} resolved by {client}", row.case);
+        create_relay(&router, &engine, relay, attached, &network.security_group).await;
+
+        // The value the control plane handed the client, asked about for each family in one
+        // invocation: type 1 (`A`) and type 28 (`AAAA`), as RFC 1035 §3.2.2 numbers them.
+        let asked = &publication.dns_name;
+        let kinds: [u16; 2] = [u16::from(TYPE::A), u16::from(TYPE::AAAA)];
+        let replies = relayed(&router, &case, relay, asked, &kinds).await;
+        for ((kind, reply), expected) in kinds
+            .iter()
+            .zip(&replies)
+            .zip([addresses.ipv4.clone(), addresses.ipv6.clone()])
+        {
+            assert_eq!(
+                reply["rcode"].as_u64(),
+                Some(RCODE_NOERROR),
+                "case {case:?}: expected the query for {asked:?} type {kind} to be answered, got \
+                 {reply}"
+            );
+            let records = relayed_records(reply, *kind);
+            let carried: BTreeSet<IpAddr> = records
+                .iter()
+                .filter_map(|(_owner, value)| value.parse::<IpAddr>().ok())
+                .collect();
+            assert_eq!(
+                carried, expected,
+                "case {case:?}: expected the type {kind} answer for {asked:?} to carry the node \
+                 addresses {expected:?}, got {records:?}"
+            );
+            for (owner, _value) in &records {
+                assert!(
+                    owner.eq_ignore_ascii_case(asked),
+                    "case {case:?}: expected every answer to be owned by {asked:?}, got {owner:?}"
+                );
+            }
+        }
+    }
 }

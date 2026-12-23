@@ -17,20 +17,21 @@
 //!   a zone with a node from a zone the load balancer is not attached to, which is the whole
 //!   point of resolving a zonal name.
 //!
-//! The value the control plane PUBLISHES is either that name itself — for a load balancer every
-//! client of which is one inside the emulated network, which resolves the names this emulator
-//! publishes — or that name on the PORT this emulator serves the load balancer at, for one whose
-//! clients sit outside this process and resolve none of them
-//! ([`super::load_balancer_endpoint`], which states the reading in full). Either way the value is
-//! one a client was HANDED and then RESOLVES — `DNSName` is "the public DNS name of the load
-//! balancer" — so it stands for this load balancer's NODES exactly as the name Elastic Load
-//! Balancing's own form gives it does ([`super::LoadBalancerRecord::published_host`]): both are
-//! answered here, with the zonal names sitting under each ([`published_names`]). What such a value
-//! never resolves to is ITSELF: the address this emulator serves the load balancer at stands in
-//! for a node only where the value asked about is a NAME, because a resolver asked for an address
-//! answers nothing — an address is dialled as it stands
-//! ([`PublishedLoadBalancerNames::asked`]). The zone a name of this load balancer sits in is that
-//! name's ([`zone_authority`]).
+//! The value the control plane PUBLISHES as `DNSName` is either that name itself — for a load
+//! balancer this emulator could open no socket for — or the `host:port` of the socket it serves
+//! the load balancer at ([`super::load_balancer_endpoint`], which states the reading in full).
+//! Either way the value is one a client was HANDED and then RESOLVES — `DNSName` is "the public
+//! DNS name of the load balancer" — so it stands for this load balancer's NODES exactly as the
+//! name Elastic Load Balancing's own form gives it does
+//! ([`super::LoadBalancerRecord::published_host`]): BOTH are answered here
+//! ([`PublishedLoadBalancerNames::asked`]), so a client that resolves what the control plane
+//! handed it is answered that load balancer's own node addresses — its IPv4 addresses as `A`
+//! records and its IPv6 addresses as `AAAA` records — rather than nothing at all. The published
+//! value is matched AS IT STANDS and carries nothing under it, while the zonal names sit under the
+//! NAME ([`published_names`], [`published_value`]); a value made OUT of the published one — it
+//! stripped of its port, or a label put in front of it — is no value this load balancer published
+//! and resolves to nothing. The zone a name of this load balancer sits in is that name's
+//! ([`zone_authority`]).
 //!
 //! WHICH addresses a node answers at is the SCHEME's and the ADDRESS TYPE's: "the nodes of an
 //! Internet-facing load balancer have public IP addresses. … The DNS name of an Internet-facing
@@ -164,10 +165,23 @@ impl PublishedLoadBalancerNames {
     fn asked(&self, asked: &str) -> Option<Named> {
         let store = self.state.lock();
         for record in store.load_balancers.values() {
-            // Every value this load balancer PUBLISHES for a client to reach it by
-            // ([`published_names`]), because each one is a value a client was handed and then
-            // resolves. The zone every name of this load balancer sits in is the matched
-            // value's ([`zone_authority`]).
+            // The value the control plane PUBLISHED as this load balancer's `DNSName` — "the
+            // public DNS name of the load balancer", the ONE value a client is handed and then
+            // RESOLVES ([`published_value`]) — stands for this load balancer's NODES, exactly as
+            // the name kept beside it does: a client that resolves what it was handed is answered
+            // the addresses of the load balancer it was handed it for, and nothing sits under
+            // that value, because the zonal names of the load balancer sit under its NAME
+            // ([`published_names`]).
+            if published_value(record).is_some_and(|published| published == asked) {
+                return Some(Named::Nodes(
+                    asked.to_string(),
+                    nodes_of(record, every_subnet(record)),
+                ));
+            }
+            // And every NAME this load balancer publishes for a client to reach it by
+            // ([`published_names`]), the zonal names of its own zones sitting under each. The
+            // zone every name of this load balancer sits in is the matched value's
+            // ([`zone_authority`]).
             for published in published_names(record) {
                 let Some(zonal) = (match asked == published {
                     true => Some(None),
@@ -180,11 +194,7 @@ impl PublishedLoadBalancerNames {
                 };
                 let subnets: Vec<String> = match zonal {
                     // The load balancer's own name: every node it has.
-                    None => record
-                        .availability_zones
-                        .iter()
-                        .map(|zone| zone.subnet_id.clone())
-                        .collect(),
+                    None => every_subnet(record),
                     // One zone's name: the node in that zone alone, and nothing at all for a
                     // zone this load balancer is not attached to.
                     Some(label) => record
@@ -199,28 +209,7 @@ impl PublishedLoadBalancerNames {
                     // under: the zone its name sits in is what says so.
                     return Some(Named::Absent(published));
                 }
-                return Some(Named::Nodes(
-                    published,
-                    Asked {
-                        interfaces: record.network_interface_ids.clone(),
-                        subnets,
-                        public_nodes:
-                            super::internet_facing_placement::placement_needs_internet_gateway(
-                                record.family(),
-                                record.scheme.as_deref().unwrap_or_default(),
-                            ),
-                        // The address this emulator serves the load balancer at stands in for a
-                        // node only where the value ASKED about is a NAME: a resolver asked for
-                        // an address answers nothing about it — an address is dialled as it
-                        // stands, and answering it with itself would make the published address
-                        // a name a resolver resolves, which no address is.
-                        served_host: match is_a_host_name(asked) {
-                            true => super::service_interfaces::served_node_address(record)
-                                .and_then(|host| host.parse::<IpAddr>().ok()),
-                            false => None,
-                        },
-                    },
-                ));
+                return Some(Named::Nodes(published, nodes_of(record, subnets)));
             }
         }
         None
@@ -280,13 +269,10 @@ impl PublishedLoadBalancerNames {
 /// compared in ([`normalized`]) and empty for a load balancer that has none: the NAME Elastic
 /// Load Balancing's own form gives it ([`super::LoadBalancerRecord::published_host`]).
 ///
-/// That name is the `DNSName` the control plane hands a client where every client of the load
-/// balancer is one inside the emulated network; where a client sits outside this process, the
-/// control plane hands it that name on the PORT this emulator serves the load balancer at
-/// ([`super::load_balancer_endpoint`]) — and such a value is an ADDRESS rather than a name: a
-/// resolver is asked for a host name, and a name with a port written into it is no host name at
-/// all, so no resolver of this emulator answers it. Each zonal name of the load balancer sits
-/// under its NAME, exactly as it sits under its own name.
+/// Each zonal name of the load balancer sits under that NAME, exactly as the zonal names of
+/// Elastic Load Balancing's own form sit under the name it gives a load balancer. The VALUE the
+/// control plane published as the load balancer's `DNSName` is answered beside them
+/// ([`published_value`]) and carries no name under it.
 fn published_names(record: &super::LoadBalancerRecord) -> Vec<String> {
     let named = normalized(&record.published_host);
     match named.is_empty() {
@@ -295,11 +281,49 @@ fn published_names(record: &super::LoadBalancerRecord) -> Vec<String> {
     }
 }
 
-/// Whether `value` is a host NAME rather than an ADDRESS a client dials: a value carrying no port
-/// and no address literal, which is what a resolver answers an address OF at all.
-fn is_a_host_name(value: &str) -> bool {
-    let host = ::service_common::data_plane_addressing::host_only(value);
-    host == value && !value.starts_with('[') && value.parse::<IpAddr>().is_err()
+/// The VALUE the control plane published as ONE load balancer's `DNSName`, in the form a name is
+/// compared in ([`normalized`]) — and `None` for a load balancer that published none, and for one
+/// whose published value IS the name above, which [`published_names`] already answers.
+///
+/// `LoadBalancer$DNSName` is "the public DNS name of the load balancer": the one value a client is
+/// HANDED and then RESOLVES. This emulator publishes there the `host:port` of the socket it serves
+/// the load balancer at ([`super::load_balancer_endpoint`], which states why), so the value a
+/// client really resolves is that one — and it stands for this load balancer's nodes exactly as
+/// the name kept beside it does, because it is the value the control plane published FOR THEM.
+/// Nothing sits under it: a value carrying a port is one a client was handed whole, so it is
+/// matched as it stands and the zonal names sit under the NAME.
+fn published_value(record: &super::LoadBalancerRecord) -> Option<String> {
+    let published = normalized(&record.dns_name);
+    (!published.is_empty() && published != normalized(&record.published_host)).then_some(published)
+}
+
+/// Every subnet ONE load balancer has a node in, which is what a value naming the WHOLE load
+/// balancer — its own name, and the value the control plane published for it — stands for.
+fn every_subnet(record: &super::LoadBalancerRecord) -> Vec<String> {
+    record
+        .availability_zones
+        .iter()
+        .map(|zone| zone.subnet_id.clone())
+        .collect()
+}
+
+/// What the nodes of `record` in `subnets` come to for the value asked about ([`Asked`]) — the one
+/// reading both the VALUE this load balancer publishes and each NAME it publishes are answered
+/// through, so the two cannot stand for different nodes.
+fn nodes_of(record: &super::LoadBalancerRecord, subnets: Vec<String>) -> Asked {
+    Asked {
+        interfaces: record.network_interface_ids.clone(),
+        subnets,
+        public_nodes: super::internet_facing_placement::placement_needs_internet_gateway(
+            record.family(),
+            record.scheme.as_deref().unwrap_or_default(),
+        ),
+        // The address this emulator serves the load balancer at is where its nodes are reached
+        // here, so it stands in for one wherever the account's inventory holds no interface to
+        // read an address off.
+        served_host: super::service_interfaces::served_node_address(record)
+            .and_then(|host| host.parse::<IpAddr>().ok()),
+    }
 }
 
 /// The IPv6 addresses one interface holds, for a load balancer reached over IPv6 as well: the

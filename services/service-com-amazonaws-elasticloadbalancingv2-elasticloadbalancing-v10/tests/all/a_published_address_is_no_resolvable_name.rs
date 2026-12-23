@@ -1,43 +1,43 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What the resolvers of this emulator answer for the value a load balancer PUBLISHES, and what
-//! they answer for the host NAME kept beside it.
+//! they answer for every value made OUT of it.
 //!
-//! The rule under test: **a value a control plane publishes as an ADDRESS a client dials — a
-//! `host:port`, or an address literal — is no host NAME, so no resolver of this emulator answers
-//! an address for it, in any spelling and under any label somebody prefixes to it; the host NAME
-//! of the resource is the value a resolver answers with the resource's nodes.**
+//! The rule under test: **`LoadBalancer$DNSName` is "the public DNS name of the load balancer" —
+//! the ONE value a client is handed and then RESOLVES — so the value the control plane published
+//! resolves to that load balancer's own nodes, in every spelling a resolver may be handed it in;
+//! a value MADE OUT of it is no value the load balancer published, so no resolver of this
+//! emulator answers an address for one — the address stripped of its port, a label prefixed to it
+//! the way a zonal name is prefixed to a name, and the load balancer's NAME with the socket's
+//! port glued on.**
 //!
-//! The grounds. A resolver is asked for a host name and answers the addresses that name stands
-//! for; a value carrying a port is not a name a question can be asked about at all, and an
-//! address literal is the answer rather than the question. `LoadBalancer$DNSName` is "the public
-//! DNS name of the load balancer"
+//! The grounds. `LoadBalancer$DNSName` is "the public DNS name of the load balancer"
 //! (`smithy_query(query="shape",shape="LoadBalancer",model_path="services/\
 //! service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/smithy-model/\
 //! com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10.json")`) and this emulator
-//! serves every load balancer at a `host:port` of its own, which an internet-facing load balancer
-//! publishes as that member because a client outside this process dials the value as it stands —
-//! so that ADDRESS, whichever member carries it, is held to the rule above, while the NAME
-//! Elastic Load Balancing's own form gives the load balancer is the value a resolver answers
-//! (`state::published_names`, which states both halves).
+//! serves every load balancer at a `host:port` of its own, which it publishes as that member
+//! because a client outside this process dials the value as it stands — so THAT value is the one
+//! a client resolves, and it stands for the load balancer's nodes exactly as the NAME Elastic
+//! Load Balancing's own form gives it does (`state::published_names`, which states both halves).
+//! Nothing sits UNDER the published value: the zonal names of the load balancer sit under its
+//! name, so a label in front of the published address names nothing at all.
 //!
 //! What this suite adds beside its siblings: `published_load_balancer_names` and
-//! `dualstack_node_addresses` pin WHICH names resolve and to which node addresses, and
-//! `published_dns_name_is_a_host_name` pins the two values' FORMS read together. This one pins
-//! the negative half of the same rule — the ADDRESS this emulator serves the load balancer at,
-//! and every value made out of it by prefixing a label or gluing the socket's port onto the name,
-//! resolves to no address — beside the positive half it is told apart from, so a served address
-//! answered as if it were a name of the load balancer fails a row.
+//! `dualstack_node_addresses` pin WHICH names and values resolve and to which node addresses, and
+//! `published_dns_name_is_a_host_name` pins the two values' FORMS read together. This one pins the
+//! boundary of the same rule — the published value resolves, and every value made out of it by
+//! prefixing a label, taking the port off or gluing the socket's port onto the name does not — so
+//! a value the load balancer never published, answered as if it were one of its own, fails a row.
 //!
 //! The rows differ along what the rule generalises over: the FAMILY (every value the model's
 //! `LoadBalancerTypeEnum` names), the SCHEME (`internal`, `internet-facing`, a request naming
 //! none — whose documented default is the public one — and a family that carries none at all),
 //! the shape of the caller's `Name`, how many subnets the load balancer is placed across, and the
 //! Region it is created in; and the value asked about varies over the spellings a resolver may be
-//! handed one in (as it stands, fully qualified, in another case), the address with its port
-//! taken off, a zonal label prefixed to the address, and the NAME with the socket's port glued
-//! on. No row asserts a literal host, port or generated id: the core assigns the address and the
-//! service mints the id.
+//! handed the published value in (as it stands, fully qualified, in another case), the address
+//! with its port taken off, a zonal label prefixed to the address, and the NAME with the socket's
+//! port glued on. No row asserts a literal host, port or generated id: the core assigns the
+//! address and the service mints the id.
 //!
 //! The wire harness (`emulator`, `action`, `call_in_region`, `p`) is `provisioning_loop`'s and
 //! the readings of a published address and of the name beside it (`published_host`,
@@ -173,22 +173,16 @@ async fn described(router: &MultiServiceRouter, region: &str, case: &str, arn: &
         .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {}", read.body))
 }
 
-/// Every value made out of the ADDRESS this emulator serves the load balancer at that a
-/// resolver may be handed, each beside how the row names it: the address as it stands, fully
-/// qualified, in another case, with its port taken off, under a zonal label, and the NAME with
-/// the socket's port glued on.
-fn asked_as_a_name(served: &str, name: &str) -> Vec<(String, String)> {
+/// Every value MADE OUT of the address this emulator serves the load balancer at that a resolver
+/// may be handed — none of which is a value the load balancer published — each beside how the row
+/// names it: the address with its port taken off, the address under a zonal label, and the NAME
+/// with the socket's port glued on.
+fn made_out_of_the_published_address(served: &str, name: &str) -> Vec<(String, String)> {
     let (host, port) = published_host_and_port(served);
     let port = port.unwrap_or_else(|| {
         panic!("the served address {served:?} carries no port the socket answers on")
     });
     vec![
-        ("the served address as it stands".to_string(), served.to_string()),
-        ("the served address fully qualified".to_string(), format!("{served}.")),
-        (
-            "the served address in upper case".to_string(),
-            served.to_ascii_uppercase(),
-        ),
         ("the served address without its port".to_string(), host.to_string()),
         (
             "a zonal label in front of the served address".to_string(),
@@ -201,9 +195,27 @@ fn asked_as_a_name(served: &str, name: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// Every spelling of the value the control plane PUBLISHED that a resolver may be handed it in:
+/// as it stands, fully qualified, and in another case — a name is compared without regard to case
+/// (RFC 4343).
+fn published_spellings(published: &str) -> Vec<(String, String)> {
+    vec![
+        ("the published value as it stands".to_string(), published.to_string()),
+        (
+            "the published value fully qualified".to_string(),
+            format!("{published}."),
+        ),
+        (
+            "the published value in upper case".to_string(),
+            published.to_ascii_uppercase(),
+        ),
+    ]
+}
+
 /// Judge one load balancer's two values at the seam every resolver of this emulator asks: the
-/// NAME answers with its nodes, and nothing made out of the published ADDRESS answers at all.
-fn assert_only_the_name_resolves(
+/// NAME and the VALUE the control plane published each answer with this load balancer's nodes,
+/// and nothing MADE OUT of the published address answers at all.
+fn assert_only_the_published_values_resolve(
     case: &str,
     engine: &Arc<engine::InMemoryEngine>,
     published: &str,
@@ -213,8 +225,8 @@ fn assert_only_the_name_resolves(
     let name = published_host(engine, published);
 
     // The positive half, which is what the negative half is told apart from: the NAME resolves to
-    // this load balancer's nodes, so a row that answers nothing for the address is answering a
-    // question the register can answer at all.
+    // this load balancer's nodes, so a row that answers nothing for a value made out of the
+    // address is answering a question the register can answer at all.
     let resolved = register.addresses_of(&name);
     assert!(
         !resolved.is_empty(),
@@ -222,9 +234,24 @@ fn assert_only_the_name_resolves(
          {resolved:?}"
     );
 
-    // And the negative half: no value made out of the address this emulator serves the load
-    // balancer at is a name a resolver answers an address for.
-    for (asked_as, asked) in asked_as_a_name(&dialable_address(engine, published), &name) {
+    // And the VALUE the control plane published — "the public DNS name of the load balancer", the
+    // one value a client is handed and then resolves — stands for the very same nodes, in every
+    // spelling a resolver may be handed it in.
+    for (asked_as, asked) in published_spellings(published) {
+        let answered = register.addresses_of(&asked);
+        assert_eq!(
+            answered, resolved,
+            "case {case:?} ({asked_as}): expected {asked:?} to resolve to this load balancer's \
+             nodes {resolved:?}, got {answered:?}"
+        );
+    }
+
+    // And the negative half: no value MADE OUT of the address this emulator serves the load
+    // balancer at is a value the load balancer published, so no resolver of this emulator answers
+    // an address for one.
+    for (asked_as, asked) in
+        made_out_of_the_published_address(&dialable_address(engine, published), &name)
+    {
         let answered = register.addresses_of(&asked);
         assert!(
             answered.is_empty(),
@@ -235,10 +262,11 @@ fn assert_only_the_name_resolves(
 }
 
 /// RULE: see the module docs — every family and scheme is served by this emulator at an address
-/// of its own, and no resolver of this emulator answers an address for that value, for it
-/// stripped of its port, for a label prefixed to it or for the load balancer's name with the
-/// socket's port glued on; the NAME is the value a resolver answers with that load balancer's
-/// nodes, before and after a read and a configuration change.
+/// of its own, which it publishes as its `DNSName`: that value resolves to this load balancer's
+/// nodes in every spelling a resolver may be handed it in, while no resolver of this emulator
+/// answers an address for a value MADE OUT of it — it stripped of its port, a label prefixed to
+/// it, or the load balancer's name with the socket's port glued on — before and after a read and
+/// a configuration change.
 #[tokio::test]
 async fn a_published_address_is_no_name_a_resolver_of_this_emulator_answers() {
     for region in REGIONS {
@@ -246,15 +274,15 @@ async fn a_published_address_is_no_name_a_resolver_of_this_emulator_answers() {
         for row in ROWS {
             let case = row.case;
             let (arn, published) = create(&router, region, row).await;
-            assert_only_the_name_resolves(case, &engine, &published);
+            assert_only_the_published_values_resolve(case, &engine, &published);
 
-            // The value a later read reports is the same one, and it is no name either.
+            // The value a later read reports is the same one, and it resolves the same way.
             let reported = described(&router, region, case, &arn).await;
             assert_eq!(
                 reported, published,
                 "case {case:?} in {region}: a read must report the value the create published"
             );
-            assert_only_the_name_resolves(case, &engine, &reported);
+            assert_only_the_published_values_resolve(case, &engine, &reported);
 
             // A configuration change moves neither value, so neither reading changes with it.
             let mut form = action("ModifyLoadBalancerAttributes");
@@ -274,7 +302,7 @@ async fn a_published_address_is_no_name_a_resolver_of_this_emulator_answers() {
                 "case {case:?} in {region}: expected the published value to survive a \
                  configuration change"
             );
-            assert_only_the_name_resolves(case, &engine, &after);
+            assert_only_the_published_values_resolve(case, &engine, &after);
         }
     }
 }

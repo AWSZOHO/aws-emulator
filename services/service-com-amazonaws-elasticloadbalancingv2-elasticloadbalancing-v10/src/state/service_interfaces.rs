@@ -5,10 +5,12 @@
 //! A load balancer is reached at an ADDRESS inside the VPC it is placed in: Elastic Load
 //! Balancing puts one service-managed elastic network interface in each subnet the load
 //! balancer is attached to, takes a private address of that subnet for it — and, for a load
-//! balancer whose nodes carry public addresses, the PUBLIC address its published name
-//! resolves to beside it ([`served_node_address`], [`place_in_subnets`]), plus an IPv6
+//! balancer whose nodes carry public addresses, a PUBLIC address of that node's own beside it,
+//! one per node and none shared ([`node_public_address`], every one of them an address a client
+//! of this emulator reaches that load balancer's listeners at), plus an IPv6
 //! address out of that subnet's own IPv6 range for a load balancer whose `IpAddressType`
-//! gives it IPv6 addresses ([`node_ipv6_address`]) — and those
+//! gives it IPv6 addresses ([`node_ipv6_address`]) — so the value the load balancer publishes
+//! resolves to as many addresses as it has nodes ([`super::published_names`]) — and those
 //! interfaces are ordinary describable EC2 network
 //! interfaces — the model itself carries the
 //! `NetworkInterfaceType` values a load balancer's interface is of
@@ -73,18 +75,16 @@ pub fn interface_description(record: &LoadBalancerRecord) -> String {
     format!("ELB {}", load_balancer_dimension_value(record))
 }
 
-/// The address this emulator SERVES the load balancer `record` at — the address its
-/// published name resolves to — or `None` for a load balancer this emulator serves at no
-/// address of its own, which is one of an engine that vends no listeners.
+/// The address this emulator SERVES the load balancer `record` at — the address a client the
+/// control plane handed its published value dials — or `None` for a load balancer this emulator
+/// serves at no address of its own, which is one of an engine that vends no listeners.
 ///
-/// `LoadBalancer$DNSName` is the NAME a client is handed, and the address that name resolves
-/// to is the socket this emulator opened for the load balancer, recorded beside the name as
-/// the record's `served_authority` ([`super::load_balancer_endpoint`]). A NODE of that load
-/// balancer is reached at the very same place — there is one address the load balancer
-/// answers at here — so the address its name resolves to and the address its node interface
-/// announces are read off that ONE value instead of being minted twice. The port that value
-/// carries belongs to the socket and not to the node, so what a node announces is the HOST
-/// of it.
+/// `LoadBalancer$DNSName` is the value a client is handed, and for every load balancer of this
+/// emulator it is the socket opened for it, recorded beside the name as the record's
+/// `served_authority` ([`super::load_balancer_endpoint`]). The port that value carries belongs
+/// to the socket and not to the node, so what is read off it here is the HOST: the interface
+/// this emulator answers that load balancer on, which is where its nodes' own public addresses
+/// are taken from ([`node_public_address`]).
 #[must_use]
 pub fn served_node_address(record: &LoadBalancerRecord) -> Option<String> {
     let host = ::service_common::data_plane_addressing::host_only(&record.served_authority);
@@ -92,6 +92,62 @@ pub fn served_node_address(record: &LoadBalancerRecord) -> Option<String> {
         .ok()
         .map(|address| address.to_string())
 }
+
+/// The PUBLIC IPv4 address ONE node of `record` announces, free of every public address the
+/// account's interfaces already hold — or `None` for a load balancer this emulator serves at no
+/// address of its own, whose nodes then take an address out of Amazon's own pool as any other
+/// interface of the account does.
+///
+/// "The nodes of an Internet-facing load balancer have public IP addresses. … The DNS name of an
+/// Internet-facing load balancer is publicly resolvable to the public IP addresses of the nodes"
+/// (`CreateLoadBalancerInput$Scheme`) — the addresses, PLURAL, one per node: each node of such a
+/// load balancer announces an address of ITS OWN, and no two of them announce one, so the name
+/// resolves to as many addresses as the load balancer has nodes. That is what this answers, and
+/// it is why the address is taken per interface rather than read off the load balancer once.
+///
+/// WHICH addresses those are is this emulator's, and every one it announces for a resource is an
+/// address a client of this emulator really REACHES that resource at. They are the addresses of
+/// the LOOPBACK interface the core binds its listeners on: the one this load balancer's own socket
+/// answers on ([`served_node_address`]) and the further addresses of that same interface. A client
+/// INSIDE the emulated network — the only client that resolves a name or a value this emulator
+/// published at all — opens its connection through the register of the planes this emulator serves,
+/// which resolves EVERY loopback spelling of that interface on the plane's own port
+/// (`::service_common::dialable_data_planes::DialablePlanes::dialable`), so a connection to any
+/// node's announced address on the load balancer's port reaches that load balancer's listeners; a
+/// client outside this process is handed the socket's own `host:port` instead
+/// ([`super::load_balancer_endpoint`]) and dials that. So the FIRST node announces the very address
+/// the load balancer is served at and each further node the next address of that interface that
+/// nothing else holds.
+fn node_public_address(
+    store: &ec2::ComAmazonawsEc2Amazonec2State,
+    record: &LoadBalancerRecord,
+) -> Option<String> {
+    let served: ::std::net::Ipv4Addr = served_node_address(record)?.parse().ok()?;
+    let held: BTreeSet<String> = store
+        .network_interfaces
+        .values()
+        .filter_map(|interface| {
+            interface
+                .association
+                .as_ref()
+                .and_then(|association| association.public_ip.clone())
+        })
+        .collect();
+    // The interface's own addresses, walked from the one this load balancer is served at: the
+    // search is bounded by the span of that interface's range, so a store that somehow held
+    // every one of them answers no address rather than looping.
+    (0..NODE_ADDRESSES_PER_INTERFACE)
+        .map(|step| ::std::net::Ipv4Addr::from(u32::from(served).wrapping_add(step)).to_string())
+        .filter(|candidate| {
+            ::service_common::data_plane_addressing::names_the_loopback_interface(candidate)
+        })
+        .find(|candidate| !held.contains(candidate))
+}
+
+/// How many addresses of the interface this emulator answers on [`node_public_address`] walks
+/// before giving up: far more than the nodes one account's load balancers hold, and bounded so
+/// one placement cannot walk a whole address range.
+const NODE_ADDRESSES_PER_INTERFACE: u32 = 4096;
 
 /// How many IPv6 addresses ONE node of a load balancer holds: `IpAddressType`'s `dualstack`
 /// is "(IPv4 and IPv6 addresses)" — one address of each family per node — so a name of the
@@ -293,14 +349,11 @@ fn place_in_subnets(
         record.family(),
         record.scheme.as_deref().unwrap_or_default(),
     );
-    // And WHICH public address such a node carries: the address this emulator serves this
-    // load balancer at, which is the address its published name resolves to
-    // ([`served_node_address`]) — so a client that resolves the name and a client that reads
-    // the node's address out of the EC2 inventory are pointed at the one address the load
-    // balancer answers at. `None` for a load balancer this emulator serves at no address of
-    // its own, whose nodes then carry an address out of Amazon's own pool as any other
-    // interface of the account does.
-    let node_address = public_nodes.then(|| served_node_address(record)).flatten();
+    // And WHICH public address such a node carries: an address of its OWN, taken per interface
+    // out of the interface this emulator answers this load balancer on
+    // ([`node_public_address`]) — so a client that resolves the value the control plane published
+    // and a client that reads the nodes' addresses out of the EC2 inventory are pointed at the
+    // same addresses, one per node, and every one of them names this process.
     // Whether this load balancer's nodes are reached over IPv6 as well, which is its
     // `IpAddressType`'s to decide ([`crate::state::carries_ipv6_node_addresses`], this
     // crate's one reading of that pairing).
@@ -371,14 +424,14 @@ fn place_in_subnets(
                 // The DNS name of an Internet-facing load balancer is publicly resolvable to
                 // the public IP addresses of the nodes" (`CreateLoadBalancerInput$Scheme`),
                 // and a node IS one of these interfaces — so each interface of such a load
-                // balancer holds, beside its private address, the public address that name
-                // resolves to: the address this emulator serves the load balancer at
-                // ([`served_node_address`]), written through EC2's own one place an
-                // Amazon-assigned public address of an interface comes from. An internal load
-                // balancer's nodes "have only private IP addresses", so theirs hold none, and
-                // a Gateway Load Balancer carries no scheme at all.
+                // balancer holds, beside its private address, a public address of its OWN
+                // ([`node_public_address`], one per node and none shared), written through
+                // EC2's own one place an Amazon-assigned public address of an interface comes
+                // from. An internal load balancer's nodes "have only private IP addresses", so
+                // theirs hold none, and a Gateway Load Balancer carries no scheme at all.
                 if public_nodes {
-                    let _assigned = match &node_address {
+                    let chosen = node_public_address(store, record);
+                    let _assigned = match &chosen {
                         Some(address) => {
                             store.assign_public_ipv4_address(&network_interface_id, address)
                         }
