@@ -3357,7 +3357,8 @@ pub const MEDIACONVERT_PRESET_SEGMENT: &str = "presets";
 /// operations is named for.
 ///
 /// `Ref` returns the resource's ARN — the type's primary identifier — and `Fn::GetAtt` reads
-/// that ARN and the id inside it ([`NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES`] and its
+/// that ARN, the id inside it and the entity's own status
+/// ([`NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES`] and its
 /// siblings). That service MINTS both: each create takes no identifier for the entity and
 /// answers the id it assigned (`^[a-z0-9]{1,64}$`) with the ARN built around it, which is the
 /// `…Identifier` every later call on the entity takes (its ARN member carries the model's own
@@ -3383,14 +3384,32 @@ pub(super) const NETWORK_SECURITY_MANAGER_SCOPE_PATH: &str = "scope";
 /// `^[a-z0-9]{1,64}$` its `RuleId`, `TemplateId`, `PolicyId` and `ScopeId` shapes declare.
 pub(super) const NETWORK_SECURITY_MANAGER_ID_DIGITS: usize = 32;
 
+/// The attribute each of those four types publishes the entity's own STATE as, which is the
+/// `EntityStatus` every one of that service's creates and reads answers as a REQUIRED member
+/// and no declaration can state: an entity saved published is `ACTIVE` ("When true, the
+/// resource is saved in published (ACTIVE) state", `isPublished` defaulting to true) and a
+/// draft is `DRAFT`.
+pub(super) const NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE: &str = "Status";
+
 /// Every `Fn::GetAtt` attribute one of those four types publishes, in the sorted order a
-/// resource's own attribute map holds them in: the ARN that service minted and the id inside
-/// it, which are the two read-only values its create answers the entity's identity in.
-pub(super) const NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES: &[&str] = &["RuleArn", "RuleId"];
-pub(super) const NETWORK_SECURITY_MANAGER_TEMPLATE_ATTRIBUTES: &[&str] =
-    &["TemplateArn", "TemplateId"];
-pub(super) const NETWORK_SECURITY_MANAGER_POLICY_ATTRIBUTES: &[&str] = &["PolicyArn", "PolicyId"];
-pub(super) const NETWORK_SECURITY_MANAGER_SCOPE_ATTRIBUTES: &[&str] = &["ScopeArn", "ScopeId"];
+/// resource's own attribute map holds them in: the values that service ASSIGNS the entity and
+/// reports back for it, which are the ARN it minted, the id inside that ARN and the entity's
+/// own status ([`NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE`]) — the read-only members its
+/// create answers, none of which a declaration can state.
+pub(super) const NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES: &[&str] =
+    &["RuleArn", "RuleId", NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE];
+pub(super) const NETWORK_SECURITY_MANAGER_TEMPLATE_ATTRIBUTES: &[&str] = &[
+    NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE,
+    "TemplateArn",
+    "TemplateId",
+];
+pub(super) const NETWORK_SECURITY_MANAGER_POLICY_ATTRIBUTES: &[&str] = &[
+    "PolicyArn",
+    "PolicyId",
+    NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE,
+];
+pub(super) const NETWORK_SECURITY_MANAGER_SCOPE_ATTRIBUTES: &[&str] =
+    &["ScopeArn", "ScopeId", NETWORK_SECURITY_MANAGER_STATUS_ATTRIBUTE];
 
 /// Amazon MemoryDB's ARN namespace, which is its model's own `awsService.arnNamespace`
 /// (`memorydb`) rather than the `MemoryDB` its resource types are spelled with.

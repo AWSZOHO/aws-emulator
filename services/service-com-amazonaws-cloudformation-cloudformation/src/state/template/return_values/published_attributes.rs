@@ -912,8 +912,8 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             crate::state::provisioner::datazone_resources::DATAZONE_PROJECT_PROFILE_ATTRIBUTES
         }
         // Each AWS Network Security Manager entity publishes the ARN that service minted for
-        // it and the id inside that ARN, both of which these naming rules compute a stand-in
-        // for before the entity exists.
+        // it, the id inside that ARN and the entity's own status, the first two of which these
+        // naming rules compute a stand-in for before the entity exists.
         NETWORK_SECURITY_MANAGER_RULE => NETWORK_SECURITY_MANAGER_RULE_ATTRIBUTES,
         NETWORK_SECURITY_MANAGER_TEMPLATE => NETWORK_SECURITY_MANAGER_TEMPLATE_ATTRIBUTES,
         NETWORK_SECURITY_MANAGER_POLICY => NETWORK_SECURITY_MANAGER_POLICY_ATTRIBUTES,

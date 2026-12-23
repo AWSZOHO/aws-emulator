@@ -1126,8 +1126,8 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // declaration naming another firewall type asks for a different entity, which
         // CloudFormation replaces. (Each entity's NAME is in that position through
         // [`name_is_create_only`]: no call of that service renames one. A SCOPE declares no
-        // firewall type at all, so its only create-only property beside its name is the tag
-        // set below.)
+        // firewall type at all; what it has in that position beside its name is its
+        // SPECIALIZED TYPE and the tag set below.)
         //
         // Their `Tags` are here for the same reason a training dataset's are rather than as an
         // exception: that service does change an entity's tags in place, through its own
@@ -1138,7 +1138,10 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         NETWORK_SECURITY_MANAGER_RULE
         | NETWORK_SECURITY_MANAGER_TEMPLATE
         | NETWORK_SECURITY_MANAGER_POLICY => &["FirewallType", "Tags"],
-        NETWORK_SECURITY_MANAGER_SCOPE => &["Tags"],
+        // A SCOPE's SPECIALIZED TYPE is in that same position: "This value is set when the
+        // scope is created and can't be changed", and `UpdateScope` carries no member for it,
+        // so a declaration stating another one asks for a different scope.
+        NETWORK_SECURITY_MANAGER_SCOPE => &["SpecializedScopeType", "Tags"],
         // A Neptune Analytics graph keeps the replicas, the encryption key and the vector
         // index it was made with: each is a member of `CreateGraph` and of no member of
         // `UpdateGraph` (which takes the provisioned memory and the two flags), so a
