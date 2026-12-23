@@ -4422,12 +4422,29 @@ pub struct Deleted {
 ///   was rejected because it attempted to delete a resource that has attached subordinate
 ///   entities" (`DeleteConflictException`), which is what a role that still holds a policy, an
 ///   instance profile that still holds a role and a group that still holds a user answer.
+/// * The `ClusterContains…` family is how Amazon ECS words it, one code per kind of holder:
+///   "you can't delete a cluster that has active tasks" (`ClusterContainsTasksException`),
+///   "you can't delete a cluster that has registered container instances"
+///   (`ClusterContainsContainerInstancesException`), "you can't delete a cluster that contains
+///   services" (`ClusterContainsServicesException`) and a cluster that "still has active
+///   capacity providers" (`ClusterContainsCapacityProviderException`). Every holder those name
+///   is itself a resource that can be on its way out of the same teardown — the Auto Scaling
+///   group whose machines are the cluster's container instances, the tasks those machines run,
+///   the service that placed them, the capacity provider over that group — so the cluster is
+///   let go of once they are gone.
 ///
 /// Each of those is about something ELSE holding the resource, which is the one class a
 /// teardown re-asks; a refusal about the resource's OWN state keeps its own code and is
 /// reported as it stands.
-pub const HELD_BY_ANOTHER_RESOURCE: &[&str] =
-    &["DependencyViolation", "ConflictException", "DeleteConflict"];
+pub const HELD_BY_ANOTHER_RESOURCE: &[&str] = &[
+    "DependencyViolation",
+    "ConflictException",
+    "DeleteConflict",
+    "ClusterContainsTasksException",
+    "ClusterContainsContainerInstancesException",
+    "ClusterContainsServicesException",
+    "ClusterContainsCapacityProviderException",
+];
 
 /// What a teardown does with a resource the service that owns it REFUSES to delete.
 ///

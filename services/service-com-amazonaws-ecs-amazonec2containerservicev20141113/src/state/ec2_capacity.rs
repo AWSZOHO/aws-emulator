@@ -647,11 +647,18 @@ fn attribute(name: &str, value: String) -> Attribute {
 ///
 /// A registration already `INACTIVE` is left as it is: it has nothing left to lose, and a
 /// caller that deregistered an instance of its own accord is not overruled here.
+///
+/// The TASKS placed on such an instance stop with it ([`stop_tasks_of_departed_hosts`]): the
+/// containers of a task run on that machine, so a machine that is no longer running is running
+/// none of them.
 fn apply_departures(
     store: &mut ComAmazonawsEcsAmazonec2containerservicev20141113State,
     departed: &DepartedInstances,
     now: SystemTime,
 ) {
+    // The registrations this pass is the first to see the machine gone under, collected while
+    // the instance map is borrowed and acted on once it is not.
+    let mut hosts_gone: Vec<(String, String, bool)> = Vec::new();
     for instance in store.container_instances.values_mut() {
         let Some(gone) = departed.get(&instance.ec2_instance_id).copied() else {
             continue;
@@ -679,6 +686,66 @@ fn apply_departures(
         }
         if changed {
             instance.version += 1;
+            hosts_gone.push((
+                instance.arn.clone(),
+                instance.ec2_instance_id.clone(),
+                gone,
+            ));
+        }
+    }
+    stop_tasks_of_departed_hosts(store, &hosts_gone, now);
+}
+
+/// `Task$stopCode` for a task whose HOST is no longer running: `TerminationNotice`, the
+/// `TaskStopCode` value for a task Amazon ECS took down because the instance under it is going
+/// away (`smithy_query` query="shape" shape="TaskStopCode"), rather than one the service
+/// scheduler took out of a set it maintains or one whose own container exited.
+pub const STOP_CODE_TERMINATION_NOTICE: &str = "TerminationNotice";
+
+/// `Task$stoppedReason` for a task whose host machine is no longer running: Amazon ECS's own
+/// sentence for that stop, naming the instance it was running on — `Host EC2 (instance
+/// <id>) stopped.` while the machine is stopped and `… terminated.` once it is gone for good
+/// (the `Host EC2*` class of stopped-task reason, which is what AWS Batch's own
+/// `EvaluateOnExit$onStatusReason` examples match on).
+///
+/// The instance id is the one value the sentence carries, read off the machine the task was
+/// placed on; the rest is fixed text.
+fn departed_host_reason(ec2_instance_id: &str, terminated: bool) -> String {
+    let ending = if terminated { "terminated" } else { "stopped" };
+    format!("Host EC2 (instance {ec2_instance_id}) {ending}.")
+}
+
+/// Stop every task still wanted RUNNING on a container instance whose machine has just gone.
+///
+/// A task's containers run ON the machine the placement put them on, so a machine that has
+/// stopped or been terminated is running none of them: Amazon ECS stops those tasks and says
+/// so ([`departed_host_reason`], [`STOP_CODE_TERMINATION_NOTICE`]). Owed by the CLOCK at the
+/// instant the host's departure was materialised at, like the deregistration beside it, so a
+/// caller that reads a cluster after its Auto Scaling group has taken its machines away sees
+/// the tasks those machines ran stopping rather than still running on nothing — and the
+/// cluster can be deleted once they have stopped, which is what `ClusterContainsTasksException`
+/// holds off while they have not.
+///
+/// A task the caller has ALREADY released (`desiredStatus` `STOPPED`) is on its way out under
+/// the stop it was given and is not stopped again under another reason.
+fn stop_tasks_of_departed_hosts(
+    store: &mut ComAmazonawsEcsAmazonec2containerservicev20141113State,
+    hosts_gone: &[(String, String, bool)],
+    now: SystemTime,
+) {
+    for (instance_arn, ec2_instance_id, terminated) in hosts_gone {
+        let reason = departed_host_reason(ec2_instance_id, *terminated);
+        let placed: Vec<String> = store
+            .tasks
+            .values()
+            .filter(|task| {
+                task.container_instance_arn.as_deref() == Some(instance_arn.as_str())
+                    && task.desired_status == STATUS_RUNNING
+            })
+            .map(|task| task.task_arn.clone())
+            .collect();
+        for task_arn in placed {
+            store.stop_task_under(&task_arn, now, &reason, STOP_CODE_TERMINATION_NOTICE);
         }
     }
 }
