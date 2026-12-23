@@ -87,7 +87,10 @@
 //! routing key can name it, so without the claim the router answers `404 UnknownService`
 //! for a URL this service handed out — and `override_operation` names [`mcp`]'s surface
 //! for it, so the emulator verifies the credential the request carries before anything is
-//! served. [`mcp`] documents what answers there.
+//! served. It claims, for the same reason, the path of one of a gateway's TARGETS at this
+//! emulator's own endpoint, which is the address a client composing that path onto the
+//! origin of the published URL builds ([`mcp::gateway_publishing_target_path`]). [`mcp`]
+//! documents what answers there.
 //!
 //! ## This service's other edited seam: the page a consent portal publishes
 //!
@@ -752,6 +755,29 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if mcp::addresses_gateway_endpoint_parts(parts) {
             return true;
         }
+        // And a request addressed at THIS EMULATOR's own endpoint with the PATH OF ONE OF A
+        // GATEWAY'S TARGETS alone: a client composes a target's path onto the origin of the
+        // `gatewayUrl` it holds, and this emulator publishes that endpoint with the gateway
+        // named in the path, so the address such a client builds names the target and not the
+        // gateway. No route key can name it either, and the gateway it addresses is read off
+        // the target the account HOLDS. See [`mcp::gateway_publishing_target_path`].
+        //
+        // SUBORDINATE to every modelled route, because a target's NAME is the caller's and
+        // must shadow no operation: this service's own routes are claimed above, by the
+        // model's own rule, and this claim is reached only for a request none of them binds;
+        // and a first segment the SIBLING AgentCore plane publishes a resource family under
+        // is that plane's address space, which a target name never takes over
+        // ([`mcp::names_a_sibling_resource_family`]) — a target of such a name is addressed
+        // at the gateway's own published path instead.
+        if service_common::routes_to_any(
+            parts,
+            &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
+        ) && mcp::addresses_a_published_target_path(
+            &*self.engine,
+            service_common::uri_path(&parts.uri.to_string()),
+        ) {
+            return true;
+        }
         // And a fetch of a CONSENT PORTAL's published page: the portal URL this service
         // hands back in `portalUrl` is opened by whatever browser, probe or test holds it —
         // anonymously, with no credential scope and no target header naming this service,
@@ -817,6 +843,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if mcp::addresses_gateway_endpoint(req) {
             return Some(&self.gateway_mcp);
         }
+        // And the path of one of a gateway's targets at this emulator's own endpoint, named
+        // as an operation for the same reason: the surface answers it, and the router
+        // verifies the credential the request carries before it does. It is read LAST, after
+        // the modelled routing key below has named no operation for the request, because a
+        // target's NAME is the caller's and must shadow no operation of this service.
+        // See [`can_handle`] for the whole rule.
         // And a collection read of a dataset listing, served by the very operation the
         // modelled listing route is served by: the adapter re-presents the request as the
         // modelled one and asks this seam again ([`dataset_collection_reads`]).
@@ -834,8 +866,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if dataset_download::serves(req) {
             return Some(&self.dataset_download as &dyn ErasedOperation);
         }
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        self.stated.get(key)
+        if let Ok(key) = self.entry.protocol().routing_key(req) {
+            if let Some(operation) = self.stated.get(key) {
+                return Some(operation);
+            }
+        }
+        // The target-path address, reached only where the model named no operation at all.
+        if mcp::addresses_a_published_target_path(
+            &*self.engine,
+            service_common::uri_path(req.uri()),
+        ) {
+            return Some(&self.gateway_mcp);
+        }
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

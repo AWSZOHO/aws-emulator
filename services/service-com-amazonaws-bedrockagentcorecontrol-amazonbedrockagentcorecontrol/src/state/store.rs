@@ -367,6 +367,36 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         self.gateways.get(gateway_id)
     }
 
+    /// The gateway that publishes an HTTP PASSTHROUGH target NAMED `target_name`, for a
+    /// request that named a target of a gateway but no gateway
+    /// (`crate::service::mcp::gateway_publishing_target_path` states when an address is read
+    /// that way).
+    ///
+    /// `None` where no gateway of this store publishes such a target, and `None` where more
+    /// than ONE does: such an address names a target of two gateways and therefore neither,
+    /// and a gateway is never resolved by guessing which of them was meant. The target's own
+    /// STATUS is not read here — a target the store holds is a target this address names, and
+    /// whether it is `READY` enough to serve the request is the endpoint's own decision
+    /// (`crate::service::mcp`), so one address does not change which gateway it names as the
+    /// clock moves.
+    pub fn gateway_publishing_passthrough_target(
+        &self,
+        target_name: &str,
+    ) -> Option<&GatewayRecord> {
+        let publishing = |gateway: &&GatewayRecord| {
+            gateway.targets.values().any(|target| {
+                target.name == target_name
+                    && matches!(
+                        &target.target_configuration,
+                        TargetConfiguration::Http(HttpTargetConfiguration::Passthrough(_))
+                    )
+            })
+        };
+        let mut publishers = self.gateways.values().filter(publishing);
+        let only = publishers.next()?;
+        publishers.next().is_none().then_some(only)
+    }
+
     /// Remove every gateway whose deletion the clock has already made due, with
     /// the name it reserved, the targets on it and the idempotency records naming
     /// it — and, on the gateways that remain, every TARGET whose own deletion the

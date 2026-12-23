@@ -32,6 +32,13 @@
 //! client that joins the transport path onto the URL it holds reaches the same endpoint
 //! rather than a resource the address does not publish.
 //!
+//! A gateway's TARGETS are published under the same origin as that transport path
+//! ([`passthrough`]), so a client composes a target's path onto the ORIGIN of the URL it
+//! holds. Where the published URL names the gateway in its path rather than in its origin,
+//! that composition drops the gateway: the address such a client builds is this emulator's
+//! own endpoint with the target's path alone, and the gateway it names is the one that
+//! publishes that target ([`gateway_publishing_target_path`]).
+//!
 //! # What is served
 //!
 //! * `initialize` — the protocol version this surface speaks and the one capability it
@@ -291,7 +298,21 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
     /// operation name on this wire.
     pub async fn serve(&self, req: &RtRequest, ctx: &OperationContext<'_>) -> RtResponse {
         let path = ::service_common::request_path(req.uri());
-        let Some(addressed) = AddressedGateway::of(req, path) else {
+        // Which gateway the address names: the gateway's own endpoint host or the path of
+        // this emulator's own endpoint that names the gateway ([`AddressedGateway::of`]),
+        // and — for an address a client composed from the ORIGIN of the URL it holds — the
+        // gateway that publishes the target that path names
+        // ([`gateway_publishing_target_path`]).
+        let addressed = AddressedGateway::of(req, path).or_else(|| {
+            gateway_publishing_target_path(&*self.engine, path).map(|gateway_id| {
+                AddressedGateway {
+                    gateway_id,
+                    region: None,
+                    transport_path: path,
+                }
+            })
+        });
+        let Some(addressed) = addressed else {
             // Unreachable: the service claims a request for this surface only when its
             // address IS a gateway endpoint of this emulator. Answering the envelope
             // rather than panicking keeps the handler total.
@@ -301,13 +322,16 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         // transport path, and one path per target it forwards ([`passthrough`]). A path that
         // is neither addresses nothing here.
         let forwarded = match addressed.addresses_mcp_path() {
-            true => None,
-            false => passthrough::addressed_target(addressed.transport_path),
+            true => false,
+            false => passthrough::addresses_a_target(
+                addressed.transport_path,
+                state::GATEWAY_MCP_PATH,
+            ),
         };
-        if forwarded.is_none() && !addressed.addresses_mcp_path() {
+        if !forwarded && !addressed.addresses_mcp_path() {
             return aws_error(404, RESOURCE_NOT_FOUND, NO_SUCH_PATH);
         }
-        if forwarded.is_none() && req.method() != ALLOWED_METHOD {
+        if !forwarded && req.method() != ALLOWED_METHOD {
             let mut answer = aws_error(
                 405,
                 RESOURCE_NOT_FOUND,
@@ -332,8 +356,8 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             store.expire_deleted_gateways_and_targets(now);
             store.expire_deleted_policy_engines_and_policies(now);
             let record = match addressed.region {
-                Some(region) => store.gateway_on_endpoint_host(region, addressed.gateway_id),
-                None => store.gateway_by_id(addressed.gateway_id),
+                Some(region) => store.gateway_on_endpoint_host(region, &addressed.gateway_id),
+                None => store.gateway_by_id(&addressed.gateway_id),
             };
             record.map(|gateway| {
                 let attached = policy_engine::attached(&store, gateway, now);
@@ -350,14 +374,14 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         // A request on a TARGET's own path is forwarded to the endpoint that target names,
         // and the answer to it is what the caller reads: there is no JSON-RPC exchange on
         // that path to read, intercept or decide a tool call over.
-        if let Some((target_name, at_target)) = forwarded {
+        if forwarded {
             return passthrough::serve(
                 &*self.engine,
                 ctx,
                 req,
                 &gateway.passthrough_targets,
-                target_name,
-                at_target,
+                addressed.transport_path,
+                state::GATEWAY_MCP_PATH,
             )
             .await;
         }
@@ -642,7 +666,7 @@ const WITHHELD_FROM_INTERCEPTORS: &[&str] = &["authorization", "x-amz-security-t
 #[derive(Debug)]
 struct AddressedGateway<'r> {
     /// The gateway the address names.
-    gateway_id: &'r str,
+    gateway_id: String,
     /// The Region the ADDRESS carries, for the form that carries one — the gateway's own
     /// endpoint host, where the Region is part of the host. `None` for an address of this
     /// emulator's own, which names the gateway in its path and no Region at all.
@@ -660,7 +684,7 @@ impl<'r> AddressedGateway<'r> {
         if let Some((gateway_id, region)) = host_of(req).and_then(state::gateway_endpoint_identity)
         {
             return Some(Self {
-                gateway_id,
+                gateway_id: gateway_id.to_string(),
                 region: Some(region),
                 transport_path: path,
             });
@@ -669,7 +693,7 @@ impl<'r> AddressedGateway<'r> {
         // transport path is what follows it.
         let (gateway_id, transport_path) = state::gateway_plane_identity(path)?;
         Some(Self {
-            gateway_id,
+            gateway_id: gateway_id.to_string(),
             region: None,
             transport_path,
         })
@@ -1765,6 +1789,92 @@ fn bounded(value: &str) -> String {
         .filter(|c| c.is_ascii_graphic() || *c == ' ')
         .take(MAX_QUOTED_LEN)
         .collect()
+}
+
+/// The first path segments the SIBLING AgentCore plane — the DATA plane this service shares
+/// the `bedrock-agentcore` signing name with
+/// (`services/service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore`) — publishes its
+/// resource families under.
+///
+/// Source: `smithy_query(query="digest", model_path="services/\
+/// service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore/smithy-model/\
+/// com-amazonaws-bedrockagentcore-amazonbedrockagentcore.json")`, the first segment of every
+/// `http.uri` it binds.
+///
+/// A target NAME is the caller's, and these segments are not the caller's to take over: the
+/// two services are separated by the endpoint host and the modelled route, so a target named
+/// like one of these families would make this service claim that plane's requests as well and
+/// leave the router — which refuses rather than guesses — with two claimants. A target of such
+/// a name is reached at the gateway's own published path, which carries the gateway and names
+/// no family at all.
+const SIBLING_RESOURCE_FAMILIES: &[&str] = &[
+    "ab-tests",
+    "agentinsights",
+    "browser-profiles",
+    "browsers",
+    "capacity-providers",
+    "code-interpreters",
+    "datasets",
+    "evaluations",
+    "harnesses",
+    "identities",
+    "memories",
+    "payments",
+    "recommendations",
+    "registry-records",
+    "runtimes",
+    "web-search",
+];
+
+/// Whether the first segment of `path` names one of [`SIBLING_RESOURCE_FAMILIES`].
+fn names_a_sibling_resource_family(path: &str) -> bool {
+    ::service_common::data_plane_addressing::first_segment(path)
+        .is_some_and(|(segment, _rest)| SIBLING_RESOURCE_FAMILIES.contains(&segment))
+}
+
+/// The gateway a request addressed at THIS EMULATOR's own endpoint with a target's path
+/// alone names, or `None` for a path that names no such target.
+///
+/// AWS publishes a gateway at an endpoint of its OWN, and every path that gateway serves —
+/// its protocol's transport path and one path per target — is published under that endpoint's
+/// origin, so a client composes a target's path onto the ORIGIN of the `gatewayUrl` it holds.
+/// This emulator publishes that endpoint as an address of its own with the gateway named in
+/// the PATH ([`state::published_gateway_url`]), because that is the only address a client on
+/// this machine can dial — so the origin a client composes onto carries no gateway, and the
+/// address it builds is this emulator's endpoint with the target's path alone. The gateway
+/// such an address names is the one that publishes that target
+/// ([`state::ComAmazonawsBedrockagentcorecontrolState::gateway_publishing_passthrough_target`]),
+/// which is the gateway the address named before the origin was rewritten; a target name two
+/// gateways publish names neither, and the address addresses nothing.
+///
+/// A first segment the SIBLING AgentCore plane publishes a resource family under names no
+/// target here ([`SIBLING_RESOURCE_FAMILIES`]): that address space is not a target name's to
+/// take over, and such a target is reached at the gateway's own published path.
+pub fn gateway_publishing_target_path<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    path: &str,
+) -> Option<String> {
+    let (target_name, _at_target) =
+        ::service_common::data_plane_addressing::first_segment(path)?;
+    if target_name.is_empty() || names_a_sibling_resource_family(path) {
+        return None;
+    }
+    let store = state::service_state(engine)?;
+    let gateway_id = store
+        .lock()
+        .gateway_publishing_passthrough_target(target_name)
+        .map(|gateway| gateway.gateway_id.clone());
+    gateway_id
+}
+
+/// Whether `path` addresses a target a gateway of this emulator publishes, read the way
+/// [`gateway_publishing_target_path`] reads one — which is what makes such an address this
+/// service's to claim and to answer.
+pub fn addresses_a_published_target_path<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    path: &str,
+) -> bool {
+    gateway_publishing_target_path(engine, path).is_some()
 }
 
 /// Whether `req` addresses a gateway endpoint of this emulator — one of the addresses

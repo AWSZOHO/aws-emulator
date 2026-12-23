@@ -11,6 +11,12 @@
 //! recorded for a passthrough call, and it is read back off the two forms a `gatewayUrl` can
 //! carry exactly as the MCP path is ([`super::AddressedGateway`]).
 //!
+//! A client composes that path onto the `gatewayUrl` IT HOLDS, and that URL already carries
+//! the gateway's transport path, so the same target is addressed with the transport path
+//! still in front of it — the idempotent join this endpoint already reads for the transport
+//! path itself ([`crate::state::addresses_transport_path`]), read for a target's path by
+//! [`addressed_readings`].
+//!
 //! # What is forwarded
 //!
 //! A passthrough target "forwards requests directly to an external HTTP endpoint"
@@ -117,27 +123,73 @@ impl PassthroughTarget {
 ///
 /// `/<targetName>/<path>` -> `("<targetName>", "/<path>")`, and `/<targetName>` -> the
 /// target's own root.
-pub(super) fn addressed_target(path: &str) -> Option<(&str, &str)> {
+fn addressed_target(path: &str) -> Option<(&str, &str)> {
     let (name, at_target) = ::service_common::data_plane_addressing::first_segment(path)?;
     (!name.is_empty()).then_some((name, at_target))
 }
 
-/// Forward one request to the passthrough target `target_name` of this gateway, and answer
-/// what its endpoint answered.
+/// Every reading of `path` that can name a target of this endpoint, in the order a request is
+/// read against them:
 ///
-/// A first segment naming no `READY` passthrough target of the gateway addresses nothing the
-/// endpoint publishes, which is the same not-found the MCP endpoint answers a path it does
-/// not serve with: a target of another shape serves its tools through the gateway's MCP
-/// surface and publishes no path of its own.
+/// 1. the path AS IT STANDS, which is the address the endpoint publishes a target at:
+///    `<gateway endpoint>/<targetName>/<path>`;
+/// 2. the path with the gateway's own `transport_path` removed from its front, for a client
+///    that composed the target's path onto the `gatewayUrl` IT HOLDS — a URL that already
+///    carries that transport path ([`crate::state::gateway_url`]). Joining a path onto a
+///    published endpoint is idempotent for the transport path itself
+///    ([`crate::state::addresses_transport_path`]), and a target's path is joined onto the
+///    same URL, so such a request addresses the target it names rather than a resource the
+///    host does not publish.
+///
+/// Reading (1) comes first, so a target NAMED like the transport path stays addressable at
+/// its own address: the target that reading names is looked for before the path is read the
+/// second way.
+fn addressed_readings<'p>(path: &'p str, transport_path: &str) -> Vec<(&'p str, &'p str)> {
+    let mut readings: Vec<(&str, &str)> = Vec::new();
+    readings.extend(addressed_target(path));
+    let joined = (!transport_path.is_empty())
+        .then(|| path.strip_prefix(transport_path))
+        .flatten()
+        .filter(|rest| rest.starts_with('/'))
+        .and_then(addressed_target);
+    readings.extend(joined);
+    readings
+}
+
+/// Whether `path` addresses a TARGET of a gateway serving `transport_path` at all: any
+/// reading of it names a segment a target of the gateway could be named by.
+///
+/// WHICH target it names is decided against the targets the gateway holds ([`serve`]); this
+/// is the question of whether the path is a target's address rather than the endpoint's own.
+pub(super) fn addresses_a_target(path: &str, transport_path: &str) -> bool {
+    !addressed_readings(path, transport_path).is_empty()
+}
+
+/// Forward one request to the passthrough target the path `at_endpoint` of this gateway
+/// names, and answer what its endpoint answered.
+///
+/// A path naming no `READY` passthrough target of the gateway — under any reading of it
+/// ([`addressed_readings`]) — addresses nothing the endpoint publishes, which is the same
+/// not-found the MCP endpoint answers a path it does not serve with: a target of another
+/// shape serves its tools through the gateway's MCP surface and publishes no path of its
+/// own.
 pub(super) async fn serve<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &OperationContext<'_>,
     req: &RtRequest,
     targets: &[PassthroughTarget],
-    target_name: &str,
-    at_target: &str,
+    at_endpoint: &str,
+    transport_path: &str,
 ) -> RtResponse {
-    let Some(target) = targets.iter().find(|target| target.name == target_name) else {
+    let addressed = addressed_readings(at_endpoint, transport_path)
+        .into_iter()
+        .find_map(|(name, at_target)| {
+            targets
+                .iter()
+                .find(|target| target.name == name)
+                .map(|target| (target, at_target))
+        });
+    let Some((target, at_target)) = addressed else {
         return super::aws_error(404, super::RESOURCE_NOT_FOUND, super::NO_SUCH_PATH);
     };
     // Each segment of the path the caller addressed travels as the segment it is: a `.` or a
@@ -366,6 +418,64 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {path:?} to address {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a target's path is read off the address the endpoint publishes it at AND off the
+    /// same path joined onto the `gatewayUrl` a client holds, which already carries the
+    /// gateway's transport path — in that order, so a target named like the transport path
+    /// keeps its own address.
+    #[test]
+    fn a_target_path_is_read_with_and_without_the_transport_path_in_front_of_it() {
+        /// One row: the case, the path at the endpoint, and the readings that name a target,
+        /// in the order they are tried.
+        type ReadingRow = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
+        // The rows differ along what the rule generalises over: whether the transport path
+        // leads the path, how deep the path at the target is, which name the transport-path
+        // reading yields, and a path that names no target under either reading.
+        let rows: Vec<ReadingRow> = vec![
+            (
+                "the address the endpoint publishes the target at",
+                "/crates/echo",
+                vec![("crates", "/echo")],
+            ),
+            (
+                "the same path joined onto the published URL",
+                "/mcp/crates/echo",
+                vec![("mcp", "/crates/echo"), ("crates", "/echo")],
+            ),
+            (
+                "a deeper path joined onto the published URL",
+                "/mcp/crates/a/b",
+                vec![("mcp", "/crates/a/b"), ("crates", "/a/b")],
+            ),
+            (
+                "a target's own root joined onto the published URL",
+                "/mcp/crates",
+                vec![("mcp", "/crates"), ("crates", "/")],
+            ),
+            ("the transport path itself", "/mcp", vec![("mcp", "/")]),
+            ("no segment at all", "/", vec![]),
+            // The transport path is removed only where it is a whole segment: a segment that
+            // merely starts with its text names a target of that name and nothing else.
+            (
+                "a segment starting with the transport path's text",
+                "/mcp-tools/echo",
+                vec![("mcp-tools", "/echo")],
+            ),
+        ];
+        for (case, path, expected) in rows {
+            let actual = addressed_readings(path, "/mcp");
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {path:?} to be read as {expected:?}, got {actual:?}"
+            );
+            assert_eq!(
+                addresses_a_target(path, "/mcp"),
+                !expected.is_empty(),
+                "case {case:?}: expected {path:?} to address a target: {}",
+                !expected.is_empty()
             );
         }
     }
