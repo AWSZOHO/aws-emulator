@@ -20,7 +20,12 @@
 //! FeatureUnavailableInTierException"
 //! (`smithy_query(query="doc",shape="SetUserPoolSessionConfiguration")`) — and
 //! only in the Region holding the pool's primary replica; a refused set stores
-//! nothing.
+//! nothing. Tracking is also only turned ON behind MANAGED LOGIN: a pool holding
+//! a domain on hosted UI (classic) — "A value of `1` indicates hosted UI
+//! (classic) and a version of `2` indicates managed login"
+//! (`smithy_query(query="doc",shape="CreateUserPoolDomainRequest",member="ManagedLoginVersion")`)
+//! — is refused with HTTP 400 `InvalidParameterException`, while turning
+//! tracking off asks nothing of the branding.
 //!
 //! The rows span what the rule generalises over: both modelled
 //! `UserSessionTrackingType` values, the `MaxPerUser` range on each published
@@ -69,8 +74,32 @@ const DEFAULT_TIER: &str = "ESSENTIALS";
 /// this operation's own "must be in the Essentials or Plus tier".
 const SESSION_TRACKING_FLOOR: &str = "ESSENTIALS";
 
-/// The feature name a tier refusal gives pool-wide session tracking.
-const SESSION_TRACKING_FEATURE: &str = "User Session Tracking";
+/// The feature name a tier refusal gives the pool's session surface — Amazon
+/// Cognito's own name for the capability a plan has to include, not the member
+/// that switches it on.
+const SESSION_TRACKING_FEATURE: &str = "Session Management";
+
+/// An ACM certificate ARN, which is what makes a create request a CUSTOM domain
+/// (`CreateUserPoolDomain.CustomDomainConfig`).
+const CERTIFICATE: &str =
+    "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555";
+
+/// The branding versions `ManagedLoginVersion` names: "A value of `1` indicates
+/// hosted UI (classic) and a version of `2` indicates managed login"
+/// (`smithy_query(query="doc",shape="CreateUserPoolDomainRequest",member="ManagedLoginVersion")`).
+const HOSTED_UI_CLASSIC: i64 = 1;
+const MANAGED_LOGIN: i64 = 2;
+
+/// The sentence a request to turn tracking on is refused with while a domain of
+/// the pool still serves hosted UI (classic): the whole text is fixed for this
+/// error class, and the two numbers in it are the branding versions above.
+fn needs_managed_login_message() -> String {
+    format!(
+        "User session tracking cannot be enabled while a user pool domain uses Hosted UI classic \
+         (ManagedLoginVersion {HOSTED_UI_CLASSIC}). Update the domain to use Managed Login \
+         (ManagedLoginVersion {MANAGED_LOGIN})."
+    )
+}
 
 /// The refusal a Region that does not serve an operation answers: entirely fixed
 /// text for this error class, naming neither the operation, the Region nor the
@@ -481,6 +510,249 @@ async fn only_the_region_holding_the_primary_replica_serves_the_configuration() 
         configuration(&user_pool_id, "ENABLED", 9),
         "the pool's own Region must serve the read, got {stored}"
     );
+}
+
+/// One domain a row's pool holds before the set is attempted.
+struct DomainSpec {
+    /// The name the domain is created under: a single label for a prefix
+    /// domain, a fully-qualified name for a custom one
+    /// (`CreateUserPoolDomain.Domain`).
+    name: &'static str,
+    /// The `CustomDomainConfig` the create carries, which is what makes it a
+    /// CUSTOM domain; `None` creates a prefix domain.
+    custom: bool,
+    /// The `ManagedLoginVersion` the create asks for; `None` carries the member
+    /// not at all.
+    managed_login_version: Option<i64>,
+}
+
+/// One row of the branding rule: the domains the pool holds, the tracking mode
+/// the set asks for, and whether that combination is served.
+struct BrandingCase {
+    case: &'static str,
+    /// A slug unique to the row, so each row's pool and domain names are its
+    /// own.
+    slug: &'static str,
+    domains: &'static [DomainSpec],
+    tracking: &'static str,
+    admitted: bool,
+}
+
+/// The table. The rows differ along the branding version the pool's domain
+/// serves (managed login, hosted UI classic, the member absent, and a version
+/// the member names nothing for), along WHICH of the pool's two domain slots
+/// holds it (`UserPoolType.Domain` and `UserPoolType.CustomDomain`), along how
+/// many domains the pool holds, and along the tracking mode the set asks for
+/// (both modelled `UserSessionTrackingType` values).
+const BRANDING_CASES: [BrandingCase; 9] = [
+    BrandingCase {
+        case: "tracking on for a pool that holds no domain at all",
+        slug: "nodomain",
+        domains: &[],
+        tracking: "ENABLED",
+        admitted: true,
+    },
+    BrandingCase {
+        case: "tracking on behind a managed login prefix domain",
+        slug: "managed",
+        domains: &[DomainSpec {
+            name: "session-branding-managed",
+            custom: false,
+            managed_login_version: Some(MANAGED_LOGIN),
+        }],
+        tracking: "ENABLED",
+        admitted: true,
+    },
+    BrandingCase {
+        case: "tracking on behind a hosted UI classic prefix domain",
+        slug: "classic",
+        domains: &[DomainSpec {
+            name: "session-branding-classic",
+            custom: false,
+            managed_login_version: Some(HOSTED_UI_CLASSIC),
+        }],
+        tracking: "ENABLED",
+        admitted: false,
+    },
+    BrandingCase {
+        case: "tracking on behind a prefix domain whose create named no version",
+        slug: "unnamed",
+        domains: &[DomainSpec {
+            name: "session-branding-unnamed",
+            custom: false,
+            managed_login_version: None,
+        }],
+        tracking: "ENABLED",
+        admitted: false,
+    },
+    BrandingCase {
+        case: "tracking on behind a prefix domain asked for at a version the member names nothing for",
+        slug: "unknown",
+        domains: &[DomainSpec {
+            name: "session-branding-unknown",
+            custom: false,
+            managed_login_version: Some(7),
+        }],
+        tracking: "ENABLED",
+        admitted: false,
+    },
+    BrandingCase {
+        case: "tracking on behind a managed login custom domain",
+        slug: "customml",
+        domains: &[DomainSpec {
+            name: "managed.session.example.com",
+            custom: true,
+            managed_login_version: Some(MANAGED_LOGIN),
+        }],
+        tracking: "ENABLED",
+        admitted: true,
+    },
+    BrandingCase {
+        case: "tracking on behind a hosted UI classic custom domain",
+        slug: "customclassic",
+        domains: &[DomainSpec {
+            name: "classic.session.example.com",
+            custom: true,
+            managed_login_version: Some(HOSTED_UI_CLASSIC),
+        }],
+        tracking: "ENABLED",
+        admitted: false,
+    },
+    BrandingCase {
+        case: "tracking on with one managed login and one hosted UI classic domain",
+        slug: "bothslots",
+        domains: &[
+            DomainSpec {
+                name: "session-branding-both",
+                custom: false,
+                managed_login_version: Some(MANAGED_LOGIN),
+            },
+            DomainSpec {
+                name: "both.session.example.com",
+                custom: true,
+                managed_login_version: Some(HOSTED_UI_CLASSIC),
+            },
+        ],
+        tracking: "ENABLED",
+        admitted: false,
+    },
+    BrandingCase {
+        case: "tracking off behind a hosted UI classic prefix domain",
+        slug: "offclassic",
+        domains: &[DomainSpec {
+            name: "session-branding-off",
+            custom: false,
+            managed_login_version: Some(HOSTED_UI_CLASSIC),
+        }],
+        tracking: "DISABLED",
+        admitted: true,
+    },
+];
+
+/// RULE: server-side session tracking is served by the managed login stack, so
+/// `SetUserPoolSessionConfiguration` turns it ON only while every domain the
+/// pool holds is on managed login; a pool holding a domain on hosted UI
+/// (classic) is refused with HTTP 400 `InvalidParameterException` and the fixed
+/// sentence of that refusal, and keeps the configuration the call found.
+/// Turning tracking OFF asks nothing of the branding.
+#[tokio::test]
+async fn tracking_turns_on_only_behind_managed_login_domains() {
+    let router = router();
+
+    // The configuration every row's pool is left holding before its set, so a
+    // refusal has something to leave alone and an acceptance something to
+    // replace. Tracking off is served whatever the pool's domains serve, so the
+    // baseline can be stored before the domains exist as well as after.
+    const BASELINE_TRACKING: &str = "DISABLED";
+    const BASELINE_MAX_PER_USER: i64 = 11;
+    const ASKED_MAX_PER_USER: i64 = 42;
+
+    for row in &BRANDING_CASES {
+        let case = row.case;
+        let user_pool_id = pool(
+            &router,
+            &format!("session-branding-{}", row.slug),
+            None,
+            false,
+        )
+        .await;
+        ok(
+            &router,
+            PRIMARY_REGION,
+            "SetUserPoolSessionConfiguration",
+            &json!({
+                "UserPoolId": user_pool_id,
+                "UserSessionTracking": BASELINE_TRACKING,
+                "TokenSession": { "MaxPerUser": BASELINE_MAX_PER_USER },
+            }),
+        )
+        .await;
+
+        for domain in row.domains {
+            // Each row's names are its own: a custom domain's is the
+            // fully-qualified name, a prefix domain's the single label.
+            let name = if domain.custom {
+                format!("{}.{}", row.slug, domain.name)
+            } else {
+                format!("{}-{}", domain.name, row.slug)
+            };
+            let mut request = json!({ "UserPoolId": user_pool_id, "Domain": name });
+            let body = request
+                .as_object_mut()
+                .unwrap_or_else(|| panic!("case {case:?}: the request is an object"));
+            if domain.custom {
+                body.insert(
+                    "CustomDomainConfig".to_string(),
+                    json!({ "CertificateArn": CERTIFICATE }),
+                );
+            }
+            if let Some(version) = domain.managed_login_version {
+                body.insert("ManagedLoginVersion".to_string(), json!(version));
+            }
+            ok(&router, PRIMARY_REGION, "CreateUserPoolDomain", &request).await;
+        }
+
+        let (status, payload) = call(
+            &router,
+            PRIMARY_REGION,
+            "SetUserPoolSessionConfiguration",
+            &json!({
+                "UserPoolId": user_pool_id,
+                "UserSessionTracking": row.tracking,
+                "TokenSession": { "MaxPerUser": ASKED_MAX_PER_USER },
+            }),
+        )
+        .await;
+        let stored = read_back(&router, PRIMARY_REGION, &user_pool_id).await;
+
+        if row.admitted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the pool's domains admit this mode, got {status} with {payload}"
+            );
+            assert_eq!(
+                stored,
+                configuration(&user_pool_id, row.tracking, ASKED_MAX_PER_USER),
+                "case {case:?}: the stored configuration must read back, got {stored}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (
+                400,
+                "InvalidParameterException",
+                needs_managed_login_message().as_str()
+            ),
+            "case {case:?}: expected the managed-login refusal, got {status} with {payload}"
+        );
+        assert_eq!(
+            stored,
+            configuration(&user_pool_id, BASELINE_TRACKING, BASELINE_MAX_PER_USER),
+            "case {case:?}: a refused set must leave the stored configuration alone, got {stored}"
+        );
+    }
 }
 
 /// Whether `tier` includes a feature whose floor is `floor`: the plans are

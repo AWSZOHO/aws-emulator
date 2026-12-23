@@ -212,9 +212,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::feature_plan_refusal(
             &pool.user_pool_tier,
             crate::state::ESSENTIALS_USER_POOL_TIER,
-            crate::state::USER_SESSION_TRACKING_FEATURE,
+            crate::state::SESSION_MANAGEMENT_FEATURE,
         ) {
             return Err(feature_unavailable_in_tier(message));
+        }
+
+        // Server-side session tracking is served by the MANAGED LOGIN stack, so
+        // it can only be switched on while every domain the pool holds serves
+        // that stack: a pool whose domain is still hosted UI (classic) has to
+        // move the domain to managed login first
+        // ([`crate::state::UserPool::session_tracking_branding_refusal`]).
+        // Turning tracking off asks nothing of the branding. Asked before the
+        // first write, so a refused request leaves the pool's configuration
+        // exactly as the call found it.
+        if let Some(message) = pool.session_tracking_branding_refusal(&input.user_session_tracking)
+        {
+            return Err(invalid_parameter(message));
         }
 
         // "This operation performs a full replacement of the pool-level session
@@ -265,6 +278,19 @@ fn operation_not_enabled_in_region() -> SetUserPoolSessionConfigurationError {
     SetUserPoolSessionConfigurationErrorModeled::OperationNotEnabledException(
         OperationNotEnabledException {
             message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`.
+fn invalid_parameter(message: String) -> SetUserPoolSessionConfigurationError {
+    SetUserPoolSessionConfigurationErrorModeled::InvalidParameterException(
+        InvalidParameterException {
+            message: Some(message),
+            // `ReasonCode` is an optional machine code AWS fills in for a few
+            // specific refusals only, so none is invented here.
+            reason_code: None,
         },
     )
     .into()

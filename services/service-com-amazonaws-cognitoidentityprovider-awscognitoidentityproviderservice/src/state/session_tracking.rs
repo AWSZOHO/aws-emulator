@@ -24,10 +24,15 @@ use super::*;
 /// nothing has configured reports ([`DEFAULT_USER_SESSION_TRACKING`]).
 pub const USER_SESSION_TRACKING_DISABLED: &str = "DISABLED";
 
-/// The same type's value for a pool that DOES track them server-side, the other
-/// modelled [`crate::ops::types::USER_SESSION_TRACKING_TYPE_VALUES`] entry and
-/// the one a pool has to hold for the session listings to serve a caller at all
-/// ([`UserPool::tracks_user_sessions`]).
+/// The same type's value for a pool that DOES track them server-side: "Set this
+/// value to ENABLED to turn on server-side session tracking"
+/// (`SetUserPoolSessionConfiguration.UserSessionTracking` in this service's
+/// model). The other modelled
+/// [`crate::ops::types::USER_SESSION_TRACKING_TYPE_VALUES`] entry, the one a
+/// pool has to hold for the session listings to serve a caller at all
+/// ([`UserPool::tracks_user_sessions`]), and the one a request can only ask for
+/// behind managed login
+/// ([`UserPool::session_tracking_branding_refusal`]).
 pub const USER_SESSION_TRACKING_ENABLED: &str = "ENABLED";
 
 /// The `UserSessionTracking` a pool no `SetUserPoolSessionConfiguration` has
@@ -42,13 +47,36 @@ pub const DEFAULT_USER_SESSION_TRACKING: &str = USER_SESSION_TRACKING_DISABLED;
 /// `UserPoolTokenSessionConfigType.MaxPerUser`).
 pub const DEFAULT_MAX_SESSIONS_PER_USER: i32 = 20;
 
-/// The feature a tier refusal names for pool-wide session tracking:
-/// `SetUserPoolSessionConfiguration` is "The user pool must be in the Essentials
-/// or Plus tier. Otherwise, this operation returns a
+/// The feature a tier refusal names for the pool-wide and client-level session
+/// surface: `SetUserPoolSessionConfiguration` is "The user pool must be in the
+/// Essentials or Plus tier. Otherwise, this operation returns a
 /// FeatureUnavailableInTierException" (this service's model), reported through
 /// [`feature_unavailable_in_tier_message`] the way every other tier refusal of
-/// this service is.
-pub const USER_SESSION_TRACKING_FEATURE: &str = "User Session Tracking";
+/// this service is. The name is the one Amazon Cognito gives the capability a
+/// plan has to include for it — the session-management feature, not the member
+/// that switches it on — so a caller reading the refusal can map it onto the
+/// feature it must upgrade for.
+pub const SESSION_MANAGEMENT_FEATURE: &str = "Session Management";
+
+/// The sentence a request to turn session tracking ON is refused with while a
+/// domain of the pool still serves hosted UI (classic).
+///
+/// Server-side session tracking is part of the managed login stack, so the pool
+/// has to be serving that stack before it can be switched on: a pool whose
+/// domain is on [`HOSTED_UI_CLASSIC_BRANDING`] has to move to
+/// [`MANAGED_LOGIN_BRANDING`] first. The whole sentence is the fixed text of
+/// this refusal and the two version numbers in it are those branding versions
+/// ("A value of `1` indicates hosted UI (classic) and a version of `2` indicates
+/// managed login", `CreateUserPoolDomain.ManagedLoginVersion` in this service's
+/// model), so they are read from the constants rather than written out.
+#[must_use]
+pub fn session_tracking_needs_managed_login_message() -> String {
+    format!(
+        "User session tracking cannot be enabled while a user pool domain uses Hosted UI classic \
+         (ManagedLoginVersion {HOSTED_UI_CLASSIC_BRANDING}). Update the domain to use Managed \
+         Login (ManagedLoginVersion {MANAGED_LOGIN_BRANDING})."
+    )
+}
 
 /// The pool-wide session configuration one `SetUserPoolSessionConfiguration`
 /// stored, or the documented defaults for a pool none has reached.
@@ -102,6 +130,32 @@ impl UserPool {
         self.session_configuration
             .clone()
             .unwrap_or_default()
+    }
+
+    /// The refusal a request that puts this pool's session tracking into
+    /// `tracking` owes the BRANDING its hosted domains serve, or `None` when the
+    /// request asks for a combination the pool can hold.
+    ///
+    /// Server-side session tracking is served by the managed login stack, so a
+    /// pool can only track sessions while every domain it holds is on managed
+    /// login ([`MANAGED_LOGIN_BRANDING`]); a domain still on hosted UI (classic)
+    /// has to be moved there first
+    /// ([`session_tracking_needs_managed_login_message`]). Turning tracking OFF
+    /// asks for nothing of the branding, so it is served whatever the pool's
+    /// domains serve.
+    ///
+    /// Asked of BOTH domain slots: `UserPoolType.Domain` and
+    /// `UserPoolType.CustomDomain` are the same resource kind (this service's
+    /// model), each carrying its own branding version, and sign-in served on
+    /// either of them is the sign-in the sessions would be tracked for.
+    #[must_use]
+    pub fn session_tracking_branding_refusal(&self, tracking: &str) -> Option<String> {
+        let classic = [self.domain.as_ref(), self.custom_domain.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|stored| stored.managed_login_version != MANAGED_LOGIN_BRANDING);
+        (tracking == USER_SESSION_TRACKING_ENABLED && classic)
+            .then(session_tracking_needs_managed_login_message)
     }
 
     /// Replace this pool's session configuration with `configuration`.
