@@ -168,8 +168,8 @@ impl CatalogState {
 /// The sentence a refusal about the ASSOCIATION ITSELF states: an association IS the
 /// (action, product, version) triple, so a refusal about one names all three — the action
 /// first, then what is or is not the case of it, then the product and the version the
-/// association hangs off, each under the lower-camel spelling of the request member that
-/// carried it ([`PRODUCT_IN_SENTENCE`], [`PROVISIONING_ARTIFACT_IN_SENTENCE`]).
+/// association hangs off, each named by its RESOURCE KIND
+/// ([`PRODUCT_IN_SENTENCE`], [`PROVISIONING_ARTIFACT_IN_SENTENCE`]).
 ///
 /// One template for both halves of the rule — a pair already stored and a pair that is not
 /// stored — so a caller reads the same triple back whichever way the request was refused,
@@ -186,15 +186,15 @@ fn association_message(
     )
 }
 
-/// How a refusal about the association names the PRODUCT the version hangs off: the
-/// `ProductId` member's name without its `Id` suffix, lower-camel, which for a one-word
-/// name is all lower case.
-const PRODUCT_IN_SENTENCE: &str = "product";
+/// How a refusal about the association names the PRODUCT the version hangs off: the kind of
+/// resource it is, spelled as the catalog's own `Product` resource — the same spelling every
+/// other refusal of this service gives a resource kind inside a sentence.
+const PRODUCT_IN_SENTENCE: &str = "Product";
 
-/// How that same refusal names the VERSION: the `ProvisioningArtifactId` member's name
-/// without its `Id` suffix, lower-camel — so the second word keeps its capital where the
-/// first loses its own.
-const PROVISIONING_ARTIFACT_IN_SENTENCE: &str = "provisioningArtifact";
+/// How that same refusal names the VERSION: its resource kind, the catalog's
+/// `ProvisioningArtifact`, spelled as the service spells it everywhere else a sentence names
+/// that kind (`ProvisioningArtifact not found for id: …`).
+const PROVISIONING_ARTIFACT_IN_SENTENCE: &str = "ProvisioningArtifact";
 
 /// The not-found refusal, worded by the caller: the action, the product, the version and
 /// the pair a removal addresses are all refused this way, so the kind is spelled once.
