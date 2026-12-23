@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use service_com_amazonaws_ec2_amazonec2::state::{
     MAX_KMS_KEY_ID_CHARS, MAX_TAGS_PER_RESOURCE, PROVISIONED_IOPS_VOLUME_TYPES, TRANSITION_DELAY,
-    VOLUME_IOPS_RANGES, VOLUME_SIZE_RANGES, availability_zones_in_region,
+    VOLUME_IOPS_RANGES, VOLUME_SIZE_RANGES, VOLUME_STATE_AVAILABLE, availability_zones_in_region,
     volume_iops_per_gib_maximum,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -55,6 +55,45 @@ type FilterRow = (&'static str, Params, Vec<String>);
 /// Derived from the service's own span, not a literal, so the two cannot drift.
 pub(super) async fn past_the_transition() {
     tokio::time::sleep(TRANSITION_DELAY + Duration::from_millis(200)).await;
+}
+
+/// Look at `volume_id` AGAIN until it reports the state `state`, so the call that acts on it next
+/// is made against a volume in that state — a move the clock owes the volume, so this waits for the
+/// CONDITION and never for a span.
+///
+/// Beside [`past_the_transition`] because it is the same wait asked the other way round, and
+/// `pub(super)` because every suite that acts on a volume in a particular state needs it.
+pub(super) async fn until_volume_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    volume_id: &str,
+    state: &str,
+) {
+    let deadline = std::time::Instant::now() + TRANSITION_DELAY * 40;
+    loop {
+        let (status, body) = describe(router, &[p("VolumeId.1", volume_id)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeVolumes must succeed, got {status}: {body}"
+        );
+        if elements(&body, "status").iter().any(|held| held == state) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the volume {volume_id} must reach {state}, got {body}"
+        );
+        tokio::time::sleep(TRANSITION_DELAY / 10).await;
+    }
+}
+
+/// [`until_volume_state`] for the state an attach needs a volume in.
+pub(super) async fn until_the_volume_is_available(
+    router: &MultiServiceRouter,
+    case: &str,
+    volume_id: &str,
+) {
+    until_volume_state(router, case, volume_id, VOLUME_STATE_AVAILABLE).await;
 }
 
 fn emulator() -> MultiServiceRouter {

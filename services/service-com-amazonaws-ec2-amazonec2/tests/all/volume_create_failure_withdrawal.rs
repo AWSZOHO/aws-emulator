@@ -23,15 +23,13 @@
 //! [`crate::volume_create_notifications`]'s, which pins the one-envelope-per-create half of
 //! the same rule.
 
-use std::time::Instant;
-
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{call, element, error_code, error_message};
 use super::volume_create_notifications::{
     create_volume, delivered_for, drain, emulator, key, kms_ok, names_volume, only_event, p,
-    watched_queue, AVAILABLE, CREATE_VOLUME_EVENT, DELETED, DELETE_VOLUME_EVENT, DELIVERY_BUDGET,
+    watched_queue, AVAILABLE, CREATE_VOLUME_EVENT, DELETED, DELETE_VOLUME_EVENT,
     EC2_EVENT_SOURCE, FAILED, POLL_INTERVAL, REGION, VOLUME_NOTIFICATION,
 };
 
@@ -71,30 +69,22 @@ async fn described(router: &MultiServiceRouter, volume_id: &str) -> (u16, String
 }
 
 /// Look at `volume_id` until `DescribeVolumes` reports the state `state` for it, so what the
-/// row asserts next is asserted then and not before.
+/// row asserts next is asserted then and not before — the wait itself is the ONE such wait of this
+/// test tree ([`super::volume_lifecycle::until_volume_state`]); this form answers the report it
+/// stopped on, which is what the rows below assert against.
 async fn until_volume_state(
     router: &MultiServiceRouter,
     case: &str,
     volume_id: &str,
     state: &str,
 ) -> String {
-    let deadline = Instant::now() + DELIVERY_BUDGET;
-    loop {
-        let (status, body) = described(router, volume_id).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: DescribeVolumes must answer 200 for {volume_id}, got {status} with \
-             {body}"
-        );
-        if element(&body, "status").as_deref() == Some(state) {
-            return body;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: {volume_id} must reach {state}, got {body}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    super::volume_lifecycle::until_volume_state(router, case, volume_id, state).await;
+    let (status, body) = described(router, volume_id).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeVolumes must answer 200 for {volume_id}, got {status} with {body}"
+    );
+    body
 }
 
 /// THE RULE over the key states a create's encryption key can be in.

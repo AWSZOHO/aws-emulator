@@ -24,7 +24,9 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{call, element, elements, member};
-use super::volume_lifecycle::{p, past_the_transition, zone_name, REGION};
+use super::volume_lifecycle::{
+    p, past_the_transition, until_the_volume_is_available, zone_name, REGION,
+};
 
 /// The markers the guest's program writes its device listing between, so what it wrote is read off
 /// the console without the lines the kernel and the init system wrote around it.
@@ -559,14 +561,17 @@ fn in_guest(
 
 /// RULE: the device one of the instance type's own LOCAL devices is presented at is not an
 /// attachment point an EBS volume can be exposed at — an instance store is hardware of the
-/// machine, so "if you attach a volume at a device name that is already in use, the attachment
-/// fails" for as long as the instance runs — while a free device name still takes the volume.
+/// machine, so for as long as the instance runs an attach there is refused. For a store the NVMe
+/// driver presents, every name the device is known by — the namespace the guest presents it as,
+/// its path, and the virtual name AWS knows it by — is outside the EBS device-naming space
+/// altogether, so each is refused as no EBS device name; a free device name still takes the
+/// volume. (The refusal an OCCUPIED attachment point inside that space earns is the
+/// device-naming suite's own row, [`super::attach_volume_device_names`].)
 #[tokio::test]
 async fn a_volume_cannot_be_attached_at_a_local_devices_own_device() {
     let case = "an attach at the device of the machine's local store";
     let (router, _engine, image_id) = emulator();
     let instance_id = launch(&router, case, &image_id, "r5d.large").await;
-    past_the_transition().await;
     let text = console_with_listing(&router, case, &instance_id).await;
     let local = devices(&text)
         .into_iter()
@@ -585,9 +590,11 @@ async fn a_volume_cannot_be_attached_at_a_local_devices_own_device() {
     );
     let volume_id = element(&body, "volumeId")
         .unwrap_or_else(|| panic!("case {case:?}: CreateVolume must report a volume: {body}"));
-    past_the_transition().await;
+    until_the_volume_is_available(&router, case, &volume_id).await;
     // Every name the local device is known by: the path of its node, the node itself, and the
-    // virtual name AWS knows such a device by.
+    // virtual name AWS knows such a device by. None of the three is a name an EBS volume can be
+    // exposed at — the first two are the kernel's own name for an NVMe namespace and the third is
+    // a virtual name — so each is refused for the VALUE it carries.
     for named in [format!("/dev/{node}"), node.clone(), "ephemeral0".to_string()] {
         let (status, body) = op(
             &router,
@@ -603,7 +610,7 @@ async fn a_volume_cannot_be_attached_at_a_local_devices_own_device() {
             status, 400,
             "case {case:?}: an attach at {named:?} must be refused, got {status}: {body}"
         );
-        let expected = format!("Attachment point {named} is already in use");
+        let expected = format!("{named} is not a valid EBS device name.");
         assert!(
             body.contains("InvalidParameterValue") && body.contains(&expected),
             "case {case:?}: an attach at {named:?} must report {expected:?}, got {body}"

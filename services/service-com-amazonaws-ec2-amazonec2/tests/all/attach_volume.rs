@@ -127,6 +127,39 @@ async fn volumes(router: &MultiServiceRouter, count: usize) -> Vec<String> {
     created
 }
 
+/// The attachment point at `ordinal` among a run of DISTINCT ones, each a name inside the EBS
+/// device-naming space and none of them reserved: the `/dev/sd[f-z]` names first — "/dev/sda1"
+/// is the root device's own and "/dev/sd[b-e]" are the instance store's, so the data volumes
+/// start at `f` ("Device names on Linux instances") — and then the extended
+/// `/dev/xvd[b-c][a-z]` ones, which together are more names than any instance type's published
+/// attachment limit.
+fn nth_device_name(ordinal: usize) -> String {
+    const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+    const DATA_VOLUME_LETTERS: &[u8] = b"fghijklmnopqrstuvwxyz";
+    /// The first letter of the extended names, and the last: `/dev/xvd[b-c][a-z]`.
+    const EXTENDED_FIRST: u8 = b'b';
+    const EXTENDED_LETTERS: usize = 2;
+    if ordinal < DATA_VOLUME_LETTERS.len() {
+        return format!("/dev/sd{}", DATA_VOLUME_LETTERS[ordinal] as char);
+    }
+    let extended = ordinal - DATA_VOLUME_LETTERS.len();
+    // Past the names the space HOLDS there is no device name to give, so this says so rather than
+    // handing back a value the service will refuse as no EBS device name at all.
+    assert!(
+        extended < EXTENDED_LETTERS * LETTERS.len(),
+        "the EBS device-naming space holds {} distinct attachment points, so there is no name at \
+         ordinal {ordinal}",
+        DATA_VOLUME_LETTERS.len() + EXTENDED_LETTERS * LETTERS.len()
+    );
+    let first = EXTENDED_FIRST
+        + u8::try_from(extended / LETTERS.len()).expect("a first letter inside the extended range");
+    format!(
+        "/dev/xvd{}{}",
+        first as char,
+        LETTERS[extended % LETTERS.len()] as char
+    )
+}
+
 /// The `AttachVolume` parameters for one attach.
 fn attach_params(volume_id: &str, instance_id: &str, device: &str) -> Params {
     vec![
@@ -211,9 +244,10 @@ fn owed_attachments(
 /// `attaching` state the clock then moves to `attached`.
 ///
 /// The rows span the device name forms the member documents ("for example, /dev/sdh or
-/// xvdh"), a name at the length bound this service keeps for a stored caller-chosen string,
-/// and whether the request names an EBS card index at all — one instance holding several
-/// volumes at once, which is the ordinary case.
+/// xvdh"), the extended two-letter name the device-name tables carry, and whether the request
+/// names an EBS card index at all — one instance holding several volumes at once, which is the
+/// ordinary case. Which VALUES the member takes at all is the device-naming suite's own rule
+/// ([`super::attach_volume_device_names`]).
 #[tokio::test]
 async fn an_attach_records_the_attachment_the_request_names_and_the_clock_brings_it_up() {
     let (router, _engine) = emulator();
@@ -241,13 +275,13 @@ async fn an_attach_records_the_attachment_the_request_names_and_the_clock_brings
         ),
         (
             "a device on a second EBS card",
-            "/dev/nvme1n1".to_string(),
+            "/dev/sdn".to_string(),
             Some("1"),
             1,
         ),
         (
-            "a device name at the length bound",
-            format!("/dev/{}", "d".repeat(MAX_DEVICE_NAME_CHARS - 5)),
+            "an extended two-letter device name",
+            "/dev/xvdba".to_string(),
             None,
             0,
         ),
@@ -684,7 +718,9 @@ async fn a_multi_attach_volume_is_refused_past_its_published_instance_count() {
     past_the_transition().await;
 
     for (index, instance_id) in instances.iter().enumerate() {
-        let device = format!("/dev/sdm{index}");
+        // One attachment point per INSTANCE, so every attach of the run names the same free
+        // device: each instance holds this volume at a device of its own.
+        let device = nth_device_name(0);
         let (status, body) = op(
             &router,
             "AttachVolume",
@@ -747,7 +783,7 @@ async fn an_instance_holds_as_many_volumes_as_its_instance_type_supports() {
         for (offset, volume_id) in created.iter().enumerate() {
             // How many attachments the instance holds when this attach is made.
             let holding = held + offset;
-            let device = format!("/dev/sdv{offset}");
+            let device = nth_device_name(offset);
             let (status, body) = op(
                 &router,
                 "AttachVolume",

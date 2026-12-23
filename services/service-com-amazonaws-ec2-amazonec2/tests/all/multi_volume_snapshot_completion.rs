@@ -103,26 +103,10 @@ async fn until_instance(router: &MultiServiceRouter, case: &str, instance_id: &s
     }
 }
 
-/// Look at `volume_id` until it reports the state `state`.
+/// Look at `volume_id` until it reports the state `state` — the ONE such wait of this test tree
+/// ([`super::volume_lifecycle::until_volume_state`]).
 async fn until_volume(router: &MultiServiceRouter, case: &str, volume_id: &str, state: &str) {
-    let deadline = Instant::now() + DELIVERY_BUDGET;
-    loop {
-        let body = ec2_ok(
-            router,
-            case,
-            "DescribeVolumes",
-            &indexed("VolumeId", &[volume_id]),
-        )
-        .await;
-        if elements(&body, "status").iter().any(|status| status == state) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: {volume_id} must reach {state}, got {body}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    super::volume_lifecycle::until_volume_state(router, case, volume_id, state).await;
 }
 
 /// A RUNNING instance holding one data volume per entry of [`DATA_DEVICES`] beside its root

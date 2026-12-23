@@ -11,8 +11,12 @@
 //! and the instance are in the same Availability Zone ("the volume and instance must be
 //! within the same Availability Zone", `VolumeId` — `InvalidVolume.ZoneMismatch`
 //! otherwise), the volume is in a state that admits an attach, and the device name the
-//! request gives is one the instance does not already hold a volume at
-//! (`InvalidParameterValue`, the code EC2 answers for a value it will not take).
+//! request gives is a name an EBS volume can be exposed AT
+//! ([`crate::state::ebs_device_name_is_valid`]) that the instance does not already hold a
+//! volume at (`InvalidParameterValue` either way, the code EC2 answers for a value it will not
+//! take — but two different sentences, because a name outside the device-naming space is a
+//! request a client must change while an occupied attachment point is one it may retry after a
+//! detach).
 //!
 //! A volume an instance already holds is refused with `VolumeInUse`, except for a
 //! Multi-Attach enabled one, which "can be attached to up to 16 instances" and so is
@@ -198,10 +202,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             ATTACHMENT_DELETE_ON_TERMINATION, DEFAULT_EBS_CARD_INDEX, InstanceStateName,
-            MAX_DEVICE_NAME_CHARS, MULTI_ATTACH_INSTANCE_LIMIT, TRANSITION_DELAY,
+            MULTI_ATTACH_INSTANCE_LIMIT, TRANSITION_DELAY,
             VOLUME_ATTACHMENT_STATE_ATTACHING, VOLUME_STATE_AVAILABLE, VolumeRecord,
             attachment_limit_exceeded, dry_run_operation,
-            ebs_attachment_limit, incorrect_state_of, instance_id_is_well_formed,
+            ebs_attachment_limit, ebs_device_name_is_valid, incorrect_state_of,
+            instance_id_is_well_formed, invalid_ebs_device_name,
             invalid_volume_id_malformed, invalid_volume_zone_mismatch, require_held_volume,
             require_instance_record, require_service_state, require_volume_mut,
             system_time_to_date_time, volume_already_attached,
@@ -226,16 +231,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::invalid_instance_id_malformed(&input.instance_id));
         }
 
-        // "The device name (for example, /dev/sdh or xvdh)" (`Device`): a blank name
-        // exposes the volume at no device at all, and one past the bound this service keeps
-        // for a stored caller-chosen string is refused rather than stored — both are values
-        // the service will not take, which is `InvalidParameterValue`.
-        let device = input.device.trim();
-        if device.is_empty() || device.chars().count() > MAX_DEVICE_NAME_CHARS {
-            return Err(Scaffolded::invalid_parameter_value(format!(
-                "Invalid value '{}' for unixDevice. Attachment point {} is invalid",
-                input.device, input.device
-            )));
+        // "The device name (for example, /dev/sdh or xvdh)" (`Device`): the value has to be a
+        // name an EBS volume can be exposed AT ([`crate::state::ebs_device_name_is_valid`], the
+        // one reading of that space) — a value outside it is one the service will not take,
+        // whatever the instance holds, so it is refused for the VALUE
+        // ([`crate::state::invalid_ebs_device_name`]) before anything of the instance's own
+        // attachment points is read. That keeps the two refusals a client has to tell apart
+        // apart: a name that is no attachment point at all is a request to change, where an
+        // attachment point this instance already holds a volume at is one to retry after a
+        // detach.
+        let device = input.device.as_str();
+        if !ebs_device_name_is_valid(device) {
+            return Err(invalid_ebs_device_name(device));
         }
         // "The index of the EBS card […] The default EBS card index is 0"
         // (`EbsCardIndex`): an index counts EBS cards from zero, so a negative one names no

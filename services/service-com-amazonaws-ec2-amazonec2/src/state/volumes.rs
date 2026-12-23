@@ -63,6 +63,95 @@ pub const ATTACHMENT_DELETE_ON_TERMINATION: bool = false;
 /// `/dev/xvd[b-c][a-z]`, `/dev/nvme[0-26]n1`) is far inside it.
 pub const MAX_DEVICE_NAME_CHARS: usize = 32;
 
+/// The letters an extended `xvd` attachment point's FIRST letter is drawn from: "HVM (Linux):
+/// /dev/sd[a-z], /dev/xvd[b-c][a-z]" (EC2 User Guide, "Device names on Linux instances"), the
+/// two-letter half of the space being the `xvd` spelling's alone.
+const EXTENDED_DEVICE_LETTERS: ::std::ops::RangeInclusive<char> = 'b'..='c';
+
+/// WHICH of the two spellings ([`super::guest_disk_io::DEVICE_NAME_SPELLINGS`]) those
+/// two-letter names belong to: the renamed one, named rather than indexed, so reordering that
+/// list cannot move the extended names onto the other spelling.
+const EXTENDED_DEVICE_SPELLING: &str = super::guest_disk_io::RENAMED_SPELLING;
+
+/// The highest PARTITION number a device name may carry: "/dev/sd[a-z][1-15]" — a partition of
+/// the device the letter names, which is how the root device of an image that partitions its
+/// root volume is written (`/dev/sda1`, [`INSTANCE_STORE_ROOT_DEVICE_NAME`]).
+const MAX_DEVICE_PARTITION: u32 = 15;
+
+/// Is `device` a valid EBS DEVICE NAME — a name an EBS volume can be exposed to an instance at?
+///
+/// The space AWS documents ("Device names on Linux instances", "Device names on Windows
+/// instances"): an optional `/dev` directory ([`super::guest_disk_io::DEVICE_DIRECTORY`]), one
+/// of the two spellings a block device of an instance is written in
+/// ([`super::guest_disk_io::DEVICE_NAME_SPELLINGS`] — `sd` and `xvd`), the letter naming the
+/// device, and then either nothing, a second letter for the extended `xvd[b-c][a-z]` names
+/// ([`EXTENDED_DEVICE_LETTERS`]) or a partition number ([`MAX_DEVICE_PARTITION`]).
+///
+/// What is OUTSIDE it is every other string: the NVMe namespace the GUEST presents a volume as
+/// (`/dev/nvme1n1`, which is the kernel's name for the device and not an attachment point), the
+/// virtual name a local device is known by (`ephemeral0`), a path in another directory, a value
+/// carrying anything the names above do not, and an empty value — beside one longer than this
+/// store keeps ([`MAX_DEVICE_NAME_CHARS`]), which every name of the space is far inside.
+///
+/// The ONE reading of that space, so the attach that refuses a name outside it
+/// ([`invalid_ebs_device_name`]) and the guest that publishes a link at a name inside it cannot
+/// disagree about which names are attachment points.
+#[must_use]
+pub fn ebs_device_name_is_valid(device: &str) -> bool {
+    if device.is_empty() || device.chars().count() > MAX_DEVICE_NAME_CHARS {
+        return false;
+    }
+    let named = device
+        .strip_prefix(super::guest_disk_io::DEVICE_DIRECTORY)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(device);
+    // WHICH spelling the name carries is read once and kept, because the extended two-letter
+    // names are one spelling's alone — so nothing below names a spelling a second time.
+    let Some((spelling, rest)) = super::guest_disk_io::DEVICE_NAME_SPELLINGS
+        .iter()
+        .find_map(|spelling| named.strip_prefix(spelling).map(|rest| (*spelling, rest)))
+    else {
+        return false;
+    };
+    let extended = spelling == EXTENDED_DEVICE_SPELLING;
+    let mut letters = rest.chars();
+    let Some(first) = letters.next().filter(char::is_ascii_lowercase) else {
+        return false;
+    };
+    let tail = &rest[first.len_utf8()..];
+    if tail.is_empty() {
+        return true;
+    }
+    // The second LETTER of the extended `xvd[b-c][a-z]` names, which is the whole of what may
+    // follow the first one there: a two-letter name carries no partition.
+    if tail.len() == 1 && tail.chars().all(|letter| letter.is_ascii_lowercase()) {
+        return extended && EXTENDED_DEVICE_LETTERS.contains(&first);
+    }
+    // ... or the PARTITION of the device the letter named, counted from one: DIGITS and nothing
+    // else, so a sign or a space no device name carries is outside the space even where the
+    // number behind it would be inside it.
+    if !tail.chars().all(|digit| digit.is_ascii_digit()) || tail.starts_with('0') {
+        return false;
+    }
+    tail.parse::<u32>()
+        .is_ok_and(|partition| (1..=MAX_DEVICE_PARTITION).contains(&partition))
+}
+
+/// Refuse an attach whose `Device` is no EBS device name at all: HTTP 400
+/// `InvalidParameterValue`.
+///
+/// The sentence EC2 answers for a value of that parameter it will not take, with the value the
+/// REQUEST carried as its only variable part, written twice: once as the value of the parameter
+/// and once as the name it is not. It is a refusal of the VALUE and not of the state of
+/// anything, so it stands apart from the refusal of an attachment point that is occupied — the
+/// first is a request a client must change, the second one it may retry after a detach.
+pub fn invalid_ebs_device_name<E>(device: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_parameter_value(format!(
+        "Value ({device}) for parameter device is invalid. {device} is not a valid EBS device \
+         name."
+    ))
+}
+
 /// How many instances one Multi-Attach enabled volume may be attached to at once:
 /// "Multi-Attach enabled volumes can be attached to up to 16 instances" (Amazon EBS User
 /// Guide, "Attach a volume to multiple instances with Amazon EBS Multi-Attach").

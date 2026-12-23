@@ -121,26 +121,11 @@ async fn create_volume(router: &MultiServiceRouter, case: &str, zone: &str) -> (
 }
 
 /// Look at `volume_id` until it reports the state `state`, so the call that acts on it next is
-/// made against a volume in that state.
+/// made against a volume in that state — the ONE such wait of this test tree
+/// ([`super::volume_lifecycle::until_volume_state`]), so no two suites read "is the volume there
+/// yet" two ways.
 async fn until_volume(router: &MultiServiceRouter, case: &str, volume_id: &str, state: &str) {
-    let deadline = Instant::now() + DELIVERY_BUDGET;
-    loop {
-        let body = ec2_ok(
-            router,
-            case,
-            "DescribeVolumes",
-            &indexed("VolumeId", &[volume_id]),
-        )
-        .await;
-        if elements(&body, "status").iter().any(|status| status == state) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: {volume_id} must reach {state}, got {body}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
+    super::volume_lifecycle::until_volume_state(router, case, volume_id, state).await;
 }
 
 /// Every event drained so far, by the volume ARN it names: the volumes of one table interleave

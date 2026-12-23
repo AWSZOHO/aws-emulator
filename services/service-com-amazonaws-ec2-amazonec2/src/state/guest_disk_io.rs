@@ -69,7 +69,10 @@ const NVME_NODE_PREFIX: &str = "nvme";
 
 /// The directory the kernel publishes a machine's device nodes in, which is also where the
 /// COMPATIBILITY links of an NVMe-presented volume are published ([`GuestDisk::compat_paths`]).
-const DEVICE_DIRECTORY: &str = "/dev";
+///
+/// `pub(super)` for the same reason [`DEVICE_NAME_SPELLINGS`] is: it is also the directory an
+/// ATTACHMENT POINT is written under ([`super::ebs_device_name_is_valid`]).
+pub(super) const DEVICE_DIRECTORY: &str = "/dev";
 
 /// The two spellings a block device's name is written in — the name an attachment asks for and the
 /// name the Xen front-end renames it to — which are the names a compatibility link of an
@@ -80,7 +83,18 @@ const DEVICE_DIRECTORY: &str = "/dev";
 /// publish a link at the name the mapping asked for so that a program written for either spelling
 /// reaches the device: `/dev/sdf` and `/dev/xvdf` both lead to the namespace carrying that volume
 /// (EC2 User Guide, "Amazon EBS and NVMe on Linux instances").
-const DEVICE_NAME_SPELLINGS: &[&str] = &["sd", "xvd"];
+///
+/// `pub(super)` because it is also the two spellings an ATTACHMENT POINT may be written in
+/// ([`super::ebs_device_name_is_valid`]): the name an attach may ask for and the name the
+/// guest publishes a link at are drawn from one statement of the pair.
+pub(super) const DEVICE_NAME_SPELLINGS: &[&str] = &[ATTACHED_SPELLING, RENAMED_SPELLING];
+
+/// The spelling an ATTACHMENT asks for a device by, and the one the Xen front-end renames it to —
+/// each named, because the extended two-letter attachment points (`xvd[b-c][a-z]`) belong to the
+/// renamed spelling alone ([`super::ebs_device_name_is_valid`]) and a rule keyed on a POSITION in
+/// the list above would follow the list's order rather than the spelling it means.
+pub(super) const ATTACHED_SPELLING: &str = "sd";
+pub(super) const RENAMED_SPELLING: &str = "xvd";
 
 /// The program a guest copies bytes through a device with.
 pub const COPY_PROGRAM: &str = "dd";
