@@ -11,7 +11,10 @@
 //! `Target` does not name, a target
 //! parameter written as a JSON path into the event that does not parse, a batch size past
 //! what the target takes per delivery, a FIFO queue target with no
-//! message group id, a filter that is not an event pattern — is refused with the modelled
+//! message group id, a filter that is not an event pattern, a stream read from an instant
+//! its `StartingPosition` names without that instant, a record age outside the band the
+//! service accepts, an Amazon S3 log destination asking for a record format Pipes does not
+//! produce ([`crate::state::configuration_rules`]) — is refused with the modelled
 //! `ValidationException` (400); a `KmsKeyIdentifier` naming a customer managed key KMS holds
 //! none for is refused with that same `ValidationException` ([`crate::state::kms_key`])
 //! before any record is written; a `Tags` entry breaking a published tag rule is refused
@@ -252,6 +255,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.source_parameters.as_ref(),
             &input.target,
             input.target_parameters.as_ref(),
+        ) {
+            return Err(CreatePipeErrorModeled::ValidationException(violation).into());
+        }
+
+        // The rules a pipe's own configuration has to satisfy whatever resources it names: a
+        // member another member of the same object makes required, and a member the service
+        // accepts a narrower set of values for than its shape declares. Stated once in
+        // `crate::state::configuration_rules` and enforced by `UpdatePipe` too.
+        if let Some(violation) = crate::state::configuration_rules::configuration_violation(
+            input.source_parameters.as_ref(),
+            input.log_configuration.as_ref(),
         ) {
             return Err(CreatePipeErrorModeled::ValidationException(violation).into());
         }

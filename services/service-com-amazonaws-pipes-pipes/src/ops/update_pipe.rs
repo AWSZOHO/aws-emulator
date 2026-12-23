@@ -15,7 +15,10 @@
 //! kind of resource that is not a pipe target, a parameters member that configures a kind of
 //! resource the pipe's own `Source` or `Target` does not name, a batch size past
 //! what the target takes per delivery, a FIFO queue target with no message group id, a
-//! filter that is not an event pattern), are `ValidationException` (400), as is a
+//! filter that is not an event pattern), and a configuration whose own members rule each
+//! other out (a record age outside the band the service accepts, an Amazon S3 log
+//! destination asking for a record format Pipes does not produce —
+//! [`crate::state::configuration_rules`]), are `ValidationException` (400), as is a
 //! `KmsKeyIdentifier` naming a customer managed key KMS holds none for
 //! ([`crate::state::kms_key`]), refused before any member is written. An update that
 //! leaves the pipe unable to poll its source ([`crate::state::bring_up`]: a `RoleArn` this
@@ -350,6 +353,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(violation) =
             crate::state::input_template_violation(enrichment_parameters, target_parameters)
         {
+            return Err(UpdatePipeErrorModeled::ValidationException(violation).into());
+        }
+
+        // The rules a pipe's own configuration has to satisfy, against the configuration this
+        // update would LEAVE the pipe in: the source parameters it merged over the stored
+        // ones, and the log configuration it installs — which a request carrying one replaces
+        // whole, so the stored configuration this update does not mention was already judged
+        // by the write that stored it.
+        if let Some(violation) = crate::state::configuration_rules::configuration_violation(
+            effective_source_parameters,
+            input.log_configuration.as_ref(),
+        ) {
             return Err(UpdatePipeErrorModeled::ValidationException(violation).into());
         }
 

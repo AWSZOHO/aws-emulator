@@ -23,6 +23,11 @@
 //! source without, which is where a creation, a start or a reconfiguration that cannot be
 //! completed settles.
 //!
+//! [`configuration_rules`] holds the rules a pipe's OWN configuration has to satisfy — a
+//! member whose legal values depend on another member of the same object, and a member the
+//! service accepts a narrower set of values for than its shape declares — asked by both
+//! writes that can configure a pipe.
+//!
 //! [`kms_key`] is the one resource a pipe names that is resolved BEFORE the write rather
 //! than settled after it: the customer managed key its data is to be encrypted under, which
 //! KMS owns and which a write naming a key KMS holds none for is refused on.
@@ -32,7 +37,9 @@
 //! that session as its caller rather than this emulator's own identity.
 
 pub mod bring_up;
+pub mod configuration_rules;
 pub mod data_plane;
+pub mod listing_page;
 pub mod execution_role;
 pub mod kms_key;
 pub mod metrics;
@@ -314,9 +321,8 @@ pub fn tag_violation_from(
 /// tag broke. A report the SERVICE itself words names the member its own model declares
 /// ([`CREATE_TAGS_MEMBER`]).
 ///
-/// Which of them worded a report changes the member it names AND how that report is carried
-/// ([`one_validation_error`]): the layer passes a report on inside a document of its own,
-/// while a report the service words is the prose the refusal's `message` carries.
+/// Which of them worded a report changes the member it names, and nothing else: the report
+/// itself is the refusal's `message` either way ([`one_validation_error`]).
 ///
 /// Source: the recorded refusal of an over-long tag key, which names the merged-tags member.
 pub const ADDED_TAGS_MEMBER: &str = "addedTags";
@@ -342,31 +348,17 @@ fn length_requirements(bound: &std::ops::RangeInclusive<usize>) -> String {
     )
 }
 
-/// Whether a report named at `member` is one the resource-tagging LAYER worded: that layer
-/// reports a refused tag at a member no model declares ([`ADDED_TAGS_MEMBER`],
-/// [`REMOVED_TAG_KEYS_MEMBER`]), the service itself at the member the model declares
-/// ([`CREATE_TAGS_MEMBER`]).
-fn worded_by_the_tagging_layer(member: &str) -> bool {
-    member == ADDED_TAGS_MEMBER || member == REMOVED_TAG_KEYS_MEMBER
-}
-
 /// One refused request as request validation states it — how many clauses, then the clause
-/// (the writes below refuse one tag at a time, so one clause is stated) — carried the way the
-/// layer that worded it passes a report on, which is what `member` tells
-/// ([`worded_by_the_tagging_layer`]).
+/// (the writes below refuse one tag at a time, so one clause is stated).
 ///
-/// A report the resource-tagging layer worded travels as the single `message` member of that
-/// layer's own one-member document
-/// ([`::service_common::tagging_refusal::validation_report_document`], the one rendering of it
-/// for every service that layer fronts), so a client reading the refusal's `message` gets that
-/// document and reads the report out of it. A report the SERVICE itself worded passes through
-/// no such layer and is the refusal's `message` itself, the prose it is.
-fn one_validation_error(member: &str, clause: String) -> String {
-    let report = format!("1 validation error detected: {clause}");
-    if worded_by_the_tagging_layer(member) {
-        return ::service_common::tagging_refusal::validation_report_document(&report);
-    }
-    report
+/// The report is the refusal's `message` ITSELF, the prose it is, whichever layer worded it:
+/// the error body the protocol writes is what carries a `message` member, and a report
+/// re-serialized into a document of its own would reach a client as a `message` holding a
+/// JSON object rather than as the sentence AWS sends. Which member the report NAMES still
+/// follows the layer that worded it ([`ADDED_TAGS_MEMBER`] against [`CREATE_TAGS_MEMBER`]);
+/// how it is carried does not.
+fn one_validation_error(clause: String) -> String {
+    format!("1 validation error detected: {clause}")
 }
 
 /// The tags a request carried, as a validation message echoes the member's value: every
@@ -397,22 +389,16 @@ pub fn echoed_tags<'a>(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
 /// rule itself, stated bare.
 pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> String {
     match violation {
-        TagViolation::KeyLength => one_validation_error(
-            member,
-            format!(
-                "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
-                 Map keys must satisfy constraint: [{}]",
-                length_requirements(&TAG_KEY_LENGTH),
-            ),
-        ),
-        TagViolation::ValueLength => one_validation_error(
-            member,
-            format!(
-                "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
-                 Map value must satisfy constraint: [{}]",
-                length_requirements(&TAG_VALUE_LENGTH),
-            ),
-        ),
+        TagViolation::KeyLength => one_validation_error(format!(
+            "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
+             Map keys must satisfy constraint: [{}]",
+            length_requirements(&TAG_KEY_LENGTH),
+        )),
+        TagViolation::ValueLength => one_validation_error(format!(
+            "Value '{tags_shown}' at '{member}' failed to satisfy constraint: \
+             Map value must satisfy constraint: [{}]",
+            length_requirements(&TAG_VALUE_LENGTH),
+        )),
         TagViolation::ReservedKeyPrefix => RESERVED_TAG_KEY_PREFIX_MESSAGE.to_string(),
         TagViolation::CharacterSet => TAG_CHARACTER_SET_MESSAGE.to_string(),
     }
@@ -426,14 +412,11 @@ pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> S
 /// which the boundary validator does walk, so it reaches this wording already bounded by
 /// that validator's own rendering.
 pub fn tag_key_refusal(member: &str, key: &str) -> String {
-    one_validation_error(
-        member,
-        format!(
-            "Value '[{key}]' at '{member}' failed to satisfy constraint: \
-             Member must satisfy constraint: [{}]",
-            length_requirements(&TAG_KEY_LENGTH),
-        ),
-    )
+    one_validation_error(format!(
+        "Value '[{key}]' at '{member}' failed to satisfy constraint: \
+         Member must satisfy constraint: [{}]",
+        length_requirements(&TAG_KEY_LENGTH),
+    ))
 }
 
 /// One entry of a [`validation_error`]'s list: the request field that was refused and why.
@@ -446,6 +429,15 @@ pub fn validation_field(
         message: message.into(),
     }
 }
+
+/// The reason clause [`invalid_parameter`] states for a continuation token this service DID
+/// issue, replayed on a listing narrowed by other arguments than the one that issued it.
+///
+/// Recorded behaviour: a token is bound to the walk it was minted for
+/// ([`listing_page::ListingArguments`]), and one replayed under other arguments is refused
+/// with this fixed phrase for the class — which is not the phrase for a value the service
+/// could not read at all, because the two say different things about what the caller must do.
+pub const INVALID_TOKEN_REASON: &str = "Token invalid";
 
 /// The reason clause [`invalid_parameter`] states for a parameter value this service cannot
 /// interpret AT ALL — one it can neither read nor act on, as against a value it read and
@@ -2155,14 +2147,7 @@ pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
 /// Encode the exclusive start key of the next `ListPipes` page as an opaque `NextToken`.
 ///
 /// Hex rather than the bare name: `NextToken` is an opaque continuation token to its
-/// caller, who must pass it back unchanged rather than build one.
-pub fn encode_next_token(last_returned_name: &str) -> String {
-    ::hex::encode(last_returned_name.as_bytes())
-}
-
-/// The exclusive start key a `NextToken` carries, or `None` when the token was not
-/// produced by [`encode_next_token`].
-pub fn decode_next_token(token: &str) -> Option<String> {
-    let bytes = ::hex::decode(token).ok()?;
-    String::from_utf8(bytes).ok()
-}
+/// caller, who must pass it back unchanged rather than build one. What a token is bound to
+/// — the position AND the filter arguments of the walk it resumes — is
+/// [`listing_page`]'s, the one reading of a pipes page token.
+pub use listing_page::{mint as encode_next_token, read as read_next_token};

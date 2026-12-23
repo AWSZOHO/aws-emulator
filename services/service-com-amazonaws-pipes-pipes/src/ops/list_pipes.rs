@@ -2,7 +2,11 @@
 
 //! @op ListPipes
 //! IMPLEMENTED: enumerates the persisted pipes in name order, honouring every modelled
-//! filter plus `Limit` and an opaque `NextToken`. This is the ONLY file to touch for this
+//! filter plus `Limit` and an opaque `NextToken`. A token names a position in ONE walk —
+//! the listing's filter arguments together with that order
+//! ([`crate::state::listing_page`]) — so a token replayed on a listing narrowed by other
+//! arguments is refused with `ValidationException` (400) rather than answered from the wrong
+//! query, as is a value this service never issued. This is the ONLY file to touch for this
 //! operation.
 //!
 //! ## Shape of an operation
@@ -220,15 +224,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let limit = usize::try_from(limit).unwrap_or(1);
 
-        // A `NextToken` is opaque to its caller, who passes back one THIS service issued;
-        // anything else is refused rather than silently read as a name. The token is one
-        // this service cannot interpret — not a value outside a modelled constraint — so
-        // the refusal is the sentence naming the parameter, with the detail in `fieldList`.
+        // A `NextToken` is opaque to its caller, who passes back one THIS service issued for
+        // THIS walk; anything else is refused rather than silently read as a position. The
+        // two refusals say different things about what the caller must do, so they name
+        // different reasons: a value this service cannot interpret at all is malformed, while
+        // a token it did issue, replayed on a listing narrowed by other arguments, is a token
+        // for another walk — the detail is in `fieldList` either way.
+        let arguments = crate::state::listing_page::ListingArguments {
+            name_prefix: input.name_prefix.as_deref(),
+            desired_state: input.desired_state.as_deref(),
+            current_state: input.current_state.as_deref(),
+            source_prefix: input.source_prefix.as_deref(),
+            target_prefix: input.target_prefix.as_deref(),
+        };
         let start_after = match input.next_token.as_deref() {
             None => None,
-            Some(token) => match crate::state::decode_next_token(token) {
-                Some(after) => Some(after),
-                None => {
+            Some(token) => match crate::state::read_next_token(token, &arguments) {
+                crate::state::listing_page::TokenReading::ResumeAfter(after) => Some(after),
+                crate::state::listing_page::TokenReading::AnotherWalk => {
+                    return Err(ListPipesErrorModeled::ValidationException(
+                        crate::state::invalid_parameter(
+                            "NextToken",
+                            crate::state::INVALID_TOKEN_REASON,
+                            "must be passed back on a listing asking for the same NamePrefix, \
+                             SourcePrefix, TargetPrefix, DesiredState and CurrentState as the \
+                             one that returned it",
+                        ),
+                    )
+                    .into());
+                }
+                crate::state::listing_page::TokenReading::Unreadable => {
                     return Err(ListPipesErrorModeled::ValidationException(
                         crate::state::invalid_parameter(
                             "NextToken",
@@ -297,13 +322,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(crate::state::PipeRecord::summary)
             .collect();
         let more_remain = matching.next().is_some();
-        // A token only when a later page exists, and it names the last pipe returned, so
-        // the next call resumes immediately after it.
+        // A token only when a later page exists, and it names the last pipe returned together
+        // with the arguments of the walk it resumes, so the next call carries on immediately
+        // after it — and only on a listing asking for the same walk.
         let next_token = match page.last() {
             Some(last) if more_remain => last
                 .name
                 .as_deref()
-                .map(crate::state::encode_next_token),
+                .map(|name| crate::state::encode_next_token(name, &arguments)),
             _ => None,
         };
 

@@ -1221,8 +1221,9 @@ async fn an_empty_value_clears_the_member_it_is_sent_on() {
 /// a read reports the format in force beside the bucket rather than nothing.
 ///
 /// The rows differ along what that rule generalises over: whether the configuration names a
-/// format and which of the modelled ones it names (`S3OutputFormat`: json | plain | w3c),
-/// whether a prefix is given, and which write installed the configuration.
+/// format, whether a prefix is given, and which write installed the configuration. The two
+/// other values `S3OutputFormat` declares are formats Pipes does not produce and a
+/// configuration naming one is refused, which `tests/all/pipe_configuration_rules.rs` owns.
 #[tokio::test]
 async fn an_s3_log_destination_reports_the_format_its_records_are_written_in() {
     const BUCKET: &str = "pipe-logs";
@@ -1231,9 +1232,6 @@ async fn an_s3_log_destination_reports_the_format_its_records_are_written_in() {
     let rows: Vec<(&str, Option<&str>, &str)> = vec![
         ("s3formatomitted", None, "json"),
         ("s3formatjson", Some("json"), "json"),
-        // The other two values `S3OutputFormat` declares, which a configuration may name.
-        ("s3formatplain", Some("plain"), "plain"),
-        ("s3formatw3c", Some("w3c"), "w3c"),
     ];
 
     for (case, named, expected) in rows {

@@ -1558,3 +1558,304 @@ async fn an_update_into_a_batch_past_the_default_without_a_window_changes_nothin
         );
     }
 }
+
+/// The member a stream whose `StartingPosition` is the one position documented to read from
+/// an instant has to name, as the refusal spells its path, and the sentence this service
+/// states for a member a request had to carry and did not.
+const STARTING_INSTANT_FIELD: &str =
+    "SourceParameters.KinesisStreamParameters.StartingPositionTimestamp";
+const MISSING_PARAMETER: &str = "Missing required parameter.";
+
+/// RULE: a member another member of the same parameters object makes required has to be
+/// there — a Kinesis stream read from an instant (`StartingPosition` `AT_TIMESTAMP`, whose
+/// `StartingPositionTimestamp` is documented as "the time from which to start reading" for
+/// exactly that position) has to name the instant — and a write that leaves it out is
+/// refused with `ValidationException` (400) naming the missing member's path, storing
+/// nothing.
+///
+/// The rows differ along what the rule generalises over: which of the positions
+/// `KinesisStreamStartPosition` declares the stream reads from (AT_TIMESTAMP, LATEST,
+/// TRIM_HORIZON) and whether the instant travels beside it — so what decides the refusal is
+/// the pair and neither member alone.
+#[tokio::test]
+async fn a_stream_read_from_an_instant_must_name_that_instant() {
+    // (the case and pipe name, the StartingPosition, the instant beside it, whether the
+    // write is refused). The positions are `KinesisStreamStartPosition`'s own values; the
+    // instant goes on the wire as the epoch-seconds number its `Timestamp` shape is rendered
+    // as under this model's protocol.
+    let rows: Vec<(&str, &str, Option<i64>, bool)> = vec![
+        ("attimestampwithout", "AT_TIMESTAMP", None, true),
+        (
+            "attimestampwith",
+            "AT_TIMESTAMP",
+            Some(1_767_225_600),
+            false,
+        ),
+        ("latestwithout", "LATEST", None, false),
+        ("trimhorizonwithout", "TRIM_HORIZON", None, false),
+        (
+            // An instant beside a position that reads from none is no refusal either: the
+            // rule is about the instant being ABSENT where the position needs it.
+            "latestwith",
+            "LATEST",
+            Some(1_767_225_600),
+            false,
+        ),
+    ];
+
+    for (case, position, instant, refused) in rows {
+        let router = router();
+        let mut parameters = json!({"StartingPosition": position, "BatchSize": 1});
+        if let Some(instant) = instant {
+            parameters["StartingPositionTimestamp"] = json!(instant);
+        }
+        let created = create(
+            &router,
+            case,
+            create_body(
+                SOURCE_KINESIS,
+                TARGET_LAMBDA,
+                json!({"SourceParameters": {"KinesisStreamParameters": parameters}}),
+            ),
+        )
+        .await;
+
+        if !refused {
+            assert_eq!(
+                created.status, 200,
+                "case {case:?}: the configuration names every member its position needs, so \
+                 it must be accepted, got {created:?}"
+            );
+            continue;
+        }
+        assert_refused(case, &created, STARTING_INSTANT_FIELD, MISSING_PARAMETER);
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
+    }
+}
+
+/// The member a record age outside the band this service accepts is reported at, and the
+/// sentence that states the rule.
+const RECORD_AGE_FIELD: &str = "MaximumRecordAgeInSeconds";
+const RECORD_AGE_SENTENCE: &str =
+    "MaximumRecordAgeInSeconds must be either -1 (forever) or between 60 and 604800 \
+     (inclusive)";
+
+/// The `SourceParameters` of a stream source reading `source`, discarding records older than
+/// `age` where one is given.
+fn stream_parameters(source: &str, age: Option<i64>) -> Value {
+    let mut parameters = json!({"StartingPosition": "LATEST", "BatchSize": 5});
+    if let Some(age) = age {
+        parameters["MaximumRecordAgeInSeconds"] = json!(age);
+    }
+    let member = if source == SOURCE_KINESIS {
+        "KinesisStreamParameters"
+    } else {
+        "DynamoDBStreamParameters"
+    };
+    json!({ member: parameters })
+}
+
+/// RULE: `MaximumRecordAgeInSeconds` is either the marker that means "never discard a record
+/// for its age" or an age inside the band the service accepts — the member's `@range` admits
+/// every value from -1 up, and the service takes a narrower set — so a value the range admits
+/// and the service does not is refused with `ValidationException` (400) stating that rule and
+/// stores nothing.
+///
+/// The rows differ along where the age sits relative to the band (the infinite marker, the
+/// range's own minimum above it, one below the floor, the floor itself, inside, the ceiling)
+/// and along which stream source's parameters carry it — both shapes that declare the member.
+#[tokio::test]
+async fn a_record_age_outside_the_band_the_service_accepts_is_refused() {
+    // (the case, the age, whether the write is refused)
+    let ages: Vec<(&str, i64, bool)> = vec![
+        ("infinite", -1, false),
+        ("zero", 0, true),
+        ("onebelowthefloor", 59, true),
+        ("thefloor", 60, false),
+        ("insidetheband", 3_600, false),
+        ("theceiling", 604_800, false),
+    ];
+
+    for (case, age, refused) in ages {
+        for (source, label) in [(SOURCE_KINESIS, "kinesis"), (SOURCE_DYNAMODB, "ddb")] {
+            let router = router();
+            let name = format!("{case}{label}");
+            let parameters = stream_parameters(source, Some(age));
+            let created = create(
+                &router,
+                &name,
+                create_body(
+                    source,
+                    TARGET_LAMBDA,
+                    json!({"SourceParameters": parameters.clone()}),
+                ),
+            )
+            .await;
+
+            if !refused {
+                assert_eq!(
+                    created.status, 200,
+                    "case {name:?}: an age the service accepts must be accepted, \
+                     got {created:?}"
+                );
+                continue;
+            }
+            assert_refused(&name, &created, RECORD_AGE_FIELD, RECORD_AGE_SENTENCE);
+            let described = describe(&router, &name).await;
+            assert_eq!(
+                described.status, 404,
+                "case {name:?}: a refused CreatePipe must have stored no pipe, \
+                 got {described:?}"
+            );
+
+            // The same rule on the write that RECONFIGURES a pipe: the age is refused
+            // against the configuration the update would leave behind, and the stored one
+            // stays exactly as it was.
+            let stored = stream_parameters(source, Some(120));
+            let fixture = format!("{name}upd");
+            let created = create(
+                &router,
+                &fixture,
+                create_body(
+                    source,
+                    TARGET_LAMBDA,
+                    json!({"SourceParameters": stored.clone()}),
+                ),
+            )
+            .await;
+            assert_eq!(
+                created.status, 200,
+                "case {fixture:?}: the fixture pipe must be created, got {created:?}"
+            );
+            tokio::time::sleep(PAST_SETTLE).await;
+            let answered = update(
+                &router,
+                &fixture,
+                json!({"RoleArn": ROLE, "SourceParameters": parameters}),
+            )
+            .await;
+            assert_refused(&fixture, &answered, RECORD_AGE_FIELD, RECORD_AGE_SENTENCE);
+            let described = describe(&router, &fixture).await;
+            assert_eq!(
+                described.member("SourceParameters"),
+                &stored,
+                "case {fixture:?}: a refused update must leave the stored SourceParameters \
+                 as they were, got {described:?}"
+            );
+        }
+    }
+}
+
+/// The member an Amazon S3 log destination asking for a format Pipes cannot write is
+/// reported at, and the sentence that states the rule.
+const S3_LOG_DESTINATION_FIELD: &str = "LogConfiguration.S3LogDestination";
+const S3_LOG_FORMAT_SENTENCE: &str =
+    "w3c and plain output formats are not supported by Pipes. Only json is supported as an \
+     S3 output format";
+
+/// A `LogConfiguration` writing to Amazon S3 in `format` where one is named.
+fn s3_log_configuration(format: Option<&str>) -> Value {
+    let mut destination = json!({
+        "BucketName": "pipe-logs",
+        "BucketOwner": "000000000000",
+    });
+    if let Some(format) = format {
+        destination["OutputFormat"] = json!(format);
+    }
+    json!({"Level": "INFO", "S3LogDestination": destination})
+}
+
+/// RULE: a member whose shape enumerates more values than the service produces is accepted
+/// only for the values it does produce — `S3OutputFormat` declares json, plain and w3c while
+/// "EventBridge currently only supports json formatting"
+/// (`S3LogDestinationParameters$OutputFormat`) — so a log destination naming one of the
+/// others is refused with `ValidationException` (400) reporting that destination and stores
+/// nothing.
+///
+/// The rows differ along which of the modelled values the destination names, including naming
+/// none at all, and the rule is asked of both writes that can configure a pipe's logging.
+#[tokio::test]
+async fn an_s3_log_format_pipes_does_not_produce_is_refused() {
+    // (the case and pipe name, the OutputFormat the destination names, whether it is refused)
+    let rows: Vec<(&str, Option<&str>, bool)> = vec![
+        ("s3logformatnone", None, false),
+        ("s3logformatjson", Some("json"), false),
+        ("s3logformatplain", Some("plain"), true),
+        ("s3logformatw3c", Some("w3c"), true),
+    ];
+
+    for (case, format, refused) in rows {
+        let router = router();
+        let created = create(
+            &router,
+            case,
+            create_body(
+                SOURCE_SQS,
+                TARGET_LAMBDA,
+                json!({"LogConfiguration": s3_log_configuration(format)}),
+            ),
+        )
+        .await;
+
+        if !refused {
+            assert_eq!(
+                created.status, 200,
+                "case {case:?}: a format this service writes must be accepted, got {created:?}"
+            );
+            continue;
+        }
+        assert_refused(
+            case,
+            &created,
+            S3_LOG_DESTINATION_FIELD,
+            S3_LOG_FORMAT_SENTENCE,
+        );
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
+
+        // The same rule on the write that REPLACES a log configuration, against a pipe whose
+        // stored destination writes the format this service does produce.
+        let fixture = format!("{case}upd");
+        let created = create(
+            &router,
+            &fixture,
+            create_body(
+                SOURCE_SQS,
+                TARGET_LAMBDA,
+                json!({"LogConfiguration": s3_log_configuration(Some("json"))}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {fixture:?}: the fixture pipe must be created, got {created:?}"
+        );
+        tokio::time::sleep(PAST_SETTLE).await;
+        let answered = update(
+            &router,
+            &fixture,
+            json!({"RoleArn": ROLE, "LogConfiguration": s3_log_configuration(format)}),
+        )
+        .await;
+        assert_refused(
+            &fixture,
+            &answered,
+            S3_LOG_DESTINATION_FIELD,
+            S3_LOG_FORMAT_SENTENCE,
+        );
+        let described = describe(&router, &fixture).await;
+        assert_eq!(
+            described.member("LogConfiguration")["S3LogDestination"]["OutputFormat"],
+            json!("json"),
+            "case {fixture:?}: a refused update must leave the stored log destination as it \
+             was, got {described:?}"
+        );
+    }
+}

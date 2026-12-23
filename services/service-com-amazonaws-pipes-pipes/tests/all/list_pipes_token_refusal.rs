@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `ListPipes` answers for a continuation token it cannot interpret, end to end over
-//! the wire.
+//! What `ListPipes` answers for a continuation token it cannot interpret, or one it issued
+//! for another walk, end to end over the wire.
 //!
-//! The one rule this suite pins: a request PARAMETER this service cannot interpret at all
-//! is refused with `ValidationException` (400) whose `message` is ONE sentence naming the
+//! Two rules this suite pins. First: a request PARAMETER this service cannot interpret at
+//! all is refused with `ValidationException` (400) whose `message` is ONE sentence naming the
 //! parameter and the reason class — `Parameter <Member> is not valid. Reason: Malformed
 //! request.` — with the per-field detail in the modelled `fieldList` and nothing else
 //! inside `message`.
+//!
+//! Second: a token this service DID issue names a position in ONE walk — the listing's
+//! filter arguments together with the order the records are enumerated in — so replaying it
+//! on a listing narrowed by other arguments is refused with the reason class for that case,
+//! `Token invalid.`, and does not spend the token
+//! ([`a_token_is_bound_to_the_arguments_of_the_walk_that_issued_it`]).
 //!
 //! `tests/all/pipe_refusal_bodies.rs` pins that rule over the FORM of the unreadable
 //! token; the tables here span the dimensions it leaves open:
@@ -103,6 +109,156 @@ async fn fixture_pipes(router: &MultiServiceRouter, names: &[&str]) {
             "case {name:?}: the fixture pipe must be created, got {created:?}"
         );
     }
+}
+
+/// The sentence a token this service DID issue is refused with when it is replayed on a
+/// listing narrowed by other arguments: fixed text around the parameter's name, spelled out
+/// here rather than read from the service, and NOT the sentence an unreadable value earns —
+/// the two say different things about what the caller must do.
+fn another_walk_sentence(member: &str) -> String {
+    format!("Parameter {member} is not valid. Reason: Token invalid.")
+}
+
+/// Assert that `refused` is the refusal of a token replayed on another walk: the status, the
+/// code, the sentence, and that the refusal reports no pipes at all.
+fn assert_token_of_another_walk(case: &str, refused: &Reply) {
+    assert_eq!(
+        (refused.status, refused.error_code.as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected 400 ValidationException, got {refused:?}"
+    );
+    assert_eq!(
+        refused.message(),
+        another_walk_sentence("NextToken"),
+        "case {case:?}: expected the token-invalid sentence, got {:?}",
+        refused.message()
+    );
+    assert!(
+        refused.member("Pipes").is_null(),
+        "case {case:?}: a refusal must report no pipes, got {refused:?}"
+    );
+}
+
+/// RULE: a continuation token names a position in ONE walk — the listing's filter arguments
+/// together with the order the records are enumerated in — so replaying it on a listing
+/// narrowed by other arguments is refused rather than answered from the wrong query, and the
+/// refusal does not spend the token: the ORIGINAL arguments still resume the walk.
+///
+/// The rows differ along how the replayed arguments differ from the ones that minted the
+/// token: each filter member changed in turn, the minting filter dropped, each other filter
+/// added, and several at once. `Limit` is not a filter — it bounds the page and narrows the
+/// walk not at all — so resuming with another page size is the walk itself and is accepted.
+#[tokio::test]
+async fn a_token_is_bound_to_the_arguments_of_the_walk_that_issued_it() {
+    let router = router();
+    fixture_pipes(
+        &router,
+        &["pfx.alpha", "pfx.beta", "pfx.gamma", "other.delta"],
+    )
+    .await;
+
+    const MINTING_QUERY: &str = "?NamePrefix=pfx&Limit=1";
+    let first = call(&router, "GET", &format!("/v1/pipes{MINTING_QUERY}"), None, REGION).await;
+    assert_eq!(
+        first.status, 200,
+        "the first page must succeed, got {first:?}"
+    );
+    assert_eq!(
+        listed_names(&first),
+        vec!["pfx.alpha".to_string()],
+        "the first page must report the first pipe of the prefix, got {first:?}"
+    );
+    let issued = first.string("NextToken");
+    assert!(
+        !issued.is_empty(),
+        "a listing with a later page must issue a NextToken, got {first:?}"
+    );
+
+    // (case, the query the row replays the token on — every one of them a listing the token
+    // was NOT minted for)
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "another name prefix",
+            format!("?NamePrefix=other&Limit=1&NextToken={issued}"),
+        ),
+        (
+            "a name prefix that is a prefix of the minting one",
+            format!("?NamePrefix=p&Limit=1&NextToken={issued}"),
+        ),
+        (
+            "the name prefix dropped",
+            format!("?Limit=1&NextToken={issued}"),
+        ),
+        (
+            "a desired-state filter added",
+            format!("?NamePrefix=pfx&DesiredState=RUNNING&Limit=1&NextToken={issued}"),
+        ),
+        (
+            "a current-state filter added",
+            format!("?NamePrefix=pfx&CurrentState=CREATING&Limit=1&NextToken={issued}"),
+        ),
+        (
+            "a source prefix added",
+            format!("?NamePrefix=pfx&SourcePrefix=arn:aws:sqs&Limit=1&NextToken={issued}"),
+        ),
+        (
+            "a target prefix added",
+            format!("?NamePrefix=pfx&TargetPrefix=arn:aws:lambda&Limit=1&NextToken={issued}"),
+        ),
+        (
+            "several filters added at once",
+            format!(
+                "?NamePrefix=pfx&SourcePrefix=arn&TargetPrefix=arn&DesiredState=RUNNING\
+                 &Limit=1&NextToken={issued}"
+            ),
+        ),
+    ];
+
+    for (case, query) in rows {
+        let refused = call(&router, "GET", &format!("/v1/pipes{query}"), None, REGION).await;
+        assert_token_of_another_walk(case, &refused);
+
+        // The token is not spent: the walk it WAS minted for still resumes with it, and the
+        // page it hands back is the one that follows the page that issued it.
+        let resumed = call(
+            &router,
+            "GET",
+            &format!("/v1/pipes{MINTING_QUERY}&NextToken={issued}"),
+            None,
+            REGION,
+        )
+        .await;
+        assert_eq!(
+            resumed.status, 200,
+            "case {case:?}: the walk the token was minted for must still resume, \
+             got {resumed:?}"
+        );
+        assert_eq!(
+            listed_names(&resumed),
+            vec!["pfx.beta".to_string()],
+            "case {case:?}: the resumed page must carry on past the first, got {resumed:?}"
+        );
+    }
+
+    // A different PAGE SIZE is the same walk: `Limit` bounds the page and narrows the walk
+    // not at all, so the token resumes it and reports the rest of the prefix.
+    let wider = call(
+        &router,
+        "GET",
+        &format!("/v1/pipes?NamePrefix=pfx&Limit=100&NextToken={issued}"),
+        None,
+        REGION,
+    )
+    .await;
+    assert_eq!(
+        wider.status, 200,
+        "a wider page of the same walk must be accepted, got {wider:?}"
+    );
+    assert_eq!(
+        listed_names(&wider),
+        vec!["pfx.beta".to_string(), "pfx.gamma".to_string()],
+        "the wider page must report the rest of the walk, got {wider:?}"
+    );
 }
 
 /// RULE: a continuation token this service cannot read is refused with the one
