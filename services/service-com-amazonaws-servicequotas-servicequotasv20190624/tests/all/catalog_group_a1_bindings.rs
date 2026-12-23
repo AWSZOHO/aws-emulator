@@ -12,7 +12,8 @@
 //! answers 200, so an empty list is a gap in coverage and never a published fact.
 //!
 //! The rows below span what the rule generalises over rather than one recorded response:
-//! eight service codes; a catalog of one row beside catalogs of three, four and five; counted
+//! eight service codes; a catalog of one row beside catalogs of three, four, six and seven;
+//! counted
 //! planes beside a per-API request rate published over a one-second window beside measured
 //! quotas published in `Milliseconds` and in `Megabytes`; limits from 1 to 50000; and
 //! adjustable rows beside hard limits.
@@ -25,7 +26,9 @@
 //! `smithy_query(query="shape", shape="ServiceQuota")` for the modelled members and for the
 //! `@length 0..350` bound asserted on every served sentence. A row whose own published
 //! sentence no source available here states carries the wording of its class, so this suite
-//! pins every other member of it and asserts only the modelled bound on its text.
+//! pins every other member of it and asserts only the modelled bound on its text; a row whose
+//! sentence `published_quota_sentences.rs` pins is left to that suite, so one row's text is
+//! pinned in one place.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `codes_publishing`,
 //! `published_row`, `pinned_sentence`, `served_facts`) is the one `quota_workflow.rs` owns,
@@ -68,17 +71,26 @@ fn rows() -> Vec<PublishedRow> {
              Region.",
         ),
         // interconnect — four connection planes, two counted per provider and two per account.
+        // The sentences this service publishes under two of these codes are pinned by
+        // `published_quota_sentences.rs`, so one row's text is pinned in one place.
         published_row(
             "interconnect",
             "L-14D2B214",
             "Last Mile Connections Per Provider",
             2.0,
+        )
+        .describe(
+            "The maximum number of last mile AWS Interconnect connections allowed per provider \
+             per account.",
         ),
         published_row(
             "interconnect",
             "L-29F85628",
             "Interconnect Outstanding Requested Connections",
             4.0,
+        )
+        .describe(
+            "The maximum number of requested AWS Interconnect connections allowed per account.",
         ),
         published_row(
             "interconnect",
@@ -106,30 +118,31 @@ fn rows() -> Vec<PublishedRow> {
         .unit("Milliseconds")
         .fixed(),
         published_row("ivschat", "L-F87B0F22", "Logging Configurations", 10.0),
-        // kafkaconnect — three counted planes of the Region, one of them with the sentence
-        // AWS publishes under it.
+        // kafkaconnect — three counted planes of the Region; the custom-plugin and
+        // connect-worker sentences are pinned by `published_quota_sentences.rs`.
         published_row("kafkaconnect", "L-F71212B3", "Maximum custom plugins", 100.0),
         published_row(
             "kafkaconnect",
             "L-5BED8C47",
             "Maximum worker configurations",
             100.0,
-        ),
-        published_row("kafkaconnect", "L-C78B0952", "Maximum connect workers", 60.0).describe(
-            "The maximum number of connect workers per Region. If a connector has auto-scaling \
-             turned on, the maximum number of workers configured counts towards quota usage \
-             instead of the number of connect workers in use at a given time.",
-        ),
-        // kendra — request-shape limits beside the thesaurus file size, which is published in
-        // megabytes rather than as a count.
+        )
+        .describe("The maximum number of worker configurations per Region that you can create."),
+        published_row("kafkaconnect", "L-C78B0952", "Maximum connect workers", 60.0),
+        // kendra — request-shape limits beside the thesaurus file and extracted text sizes,
+        // which are published in megabytes rather than as counts.
         published_row("kendra", "L-7107C1BC", "Characters in query text", 1000.0),
         published_row(
             "kendra",
             "L-4E1777B8",
             "Query suggestions returned in API",
             10.0,
+        )
+        .describe(
+            "The maximum number of query suggestions returned in a GetQuerySuggestions API call.",
         ),
         published_row("kendra", "L-C0EA1398", "Thesaurus file size", 5.0).unit("Megabytes"),
+        published_row("kendra", "L-962D0B14", "Extracted text size", 5.0).unit("Megabytes"),
         published_row(
             "kendra",
             "L-740FA277",
@@ -140,29 +153,45 @@ fn rows() -> Vec<PublishedRow> {
             "kendra",
             "L-31DA7514",
             "Query suggestions max additional response attributes in API",
-            10.0,
+            5.0,
         ),
-        // kendra-ranking — three hard limits of the Rescore request shape beside the one row
-        // of this catalog AWS publishes as adjustable.
+        published_row(
+            "kendra",
+            "L-78CBE960",
+            "Query attributes user group list size",
+            2048.0,
+        ),
+        // kendra-ranking — four hard limits of the Rescore request shape beside the two rows
+        // of this catalog AWS publishes as adjustable, the capacity of the account and the
+        // capacity of one execution plan.
         published_row(
             "kendra-ranking",
             "L-C0B580BB",
             "Maximum tokens per document body",
             200.0,
         )
-        .fixed(),
+                .fixed(),
         published_row(
             "kendra-ranking",
             "L-B329A296",
             "Maximum tokens per document title",
             100.0,
         )
-        .fixed(),
+        .fixed()
+        .describe("The maximum number of tokens in the title of a single document."),
         published_row(
             "kendra-ranking",
             "L-287E18CF",
             "Maximum documents per group per Rescore request",
             3.0,
+        )
+        .fixed()
+        .describe("The maximum number of documents per group per Rescore request."),
+        published_row(
+            "kendra-ranking",
+            "L-B524EEB2",
+            "Maximum unique documents per Rescore request",
+            25.0,
         )
         .fixed(),
         published_row(
@@ -171,28 +200,52 @@ fn rows() -> Vec<PublishedRow> {
             "Rescore capacity units per account",
             50.0,
         ),
-        // lakeformation — the registered-path, administrator and LF-Tag planes of the account.
+        published_row(
+            "kendra-ranking",
+            "L-B4084F86",
+            "Maximum rescore capacity units per execution plan",
+            1000.0,
+        )
+        .fixed(),
+        // lakeformation — the registered-path, administrator and LF-Tag planes of the catalog
+        // and of the account, with the sentences AWS publishes under them — the LF-Tag row
+        // with no closing stop.
         published_row(
             "lakeformation",
             "L-3D55E97C",
             "Length of a path that can be registered",
             700.0,
         ),
-        published_row("lakeformation", "L-B0A837CA", "Number of registered paths", 10_000.0),
+        published_row("lakeformation", "L-B0A837CA", "Number of registered paths", 10_000.0)
+            .describe("The maximum number of registered paths per catalog."),
         published_row(
             "lakeformation",
             "L-3E3798DF",
             "Number of data lake administrators",
             30.0,
-        ),
+        )
+        .describe("The maximum number of data lake administrators per catalog."),
         published_row("lakeformation", "L-F165AF61", "Number of lf tag per account", 1000.0),
         published_row(
             "lakeformation",
             "L-47097528",
             "Number of tag values per lf tag",
             1000.0,
+        )
+        .describe("The maximum number of tag values per lf tag."),
+        published_row(
+            "lakeformation",
+            "L-1343AC0E",
+            "Number of subfolders in an Amazon S3 path",
+            20.0,
         ),
-        // lex — three hard limits of a bot definition beside the account's adjustable bot
+        published_row(
+            "lakeformation",
+            "L-9F3EFFAB",
+            "Number of lf tag policy per principal per resource type",
+            50.0,
+        ),
+        // lex — five hard limits of a bot definition beside the account's adjustable bot
         // plane, each naming the API version AWS publishes it for.
         published_row(
             "lex",
@@ -203,7 +256,14 @@ fn rows() -> Vec<PublishedRow> {
         .fixed(),
         published_row("lex", "L-9030FC28", "Slots per bot locale (V2)", 2000.0).fixed(),
         published_row("lex", "L-36FA8BD2", "Bots per account (V2)", 100.0),
-        published_row("lex", "L-4F321B43", "Characters per sample utterance (V2)", 500.0).fixed(),
+        published_row("lex", "L-4F321B43", "Characters per sample utterance (V2)", 500.0)
+            .fixed()
+            .describe(
+                "The maximum number of characters that you can have per intent or slot sample \
+                 utterance in this account in the current Region.",
+            ),
+        published_row("lex", "L-ED50DA7C", "Sample utterances per intent (V2)", 1500.0).fixed(),
+        published_row("lex", "L-BCD96794", "Versions per bot (V2)", 100.0).fixed(),
     ]
 }
 

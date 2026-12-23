@@ -17,10 +17,9 @@ use super::*;
 ///
 /// SOURCE: the recorded default-quota listing of `interconnect` for the codes this catalog
 /// publishes, the name and limit each code carries, this service's adjustability and `Unit`,
-/// and the fixed sentence template above. The class and scope words each row fills that
-/// template with are this catalog's reading of the plane the row's own published NAME counts,
-/// so the sentence is this catalog's wording of the stated template rather than a citation of
-/// the text letter for letter, and it is replaced the moment that text can be sourced.
+/// and the sentence published under each code — the fixed template above with the connection
+/// class and the scope that listing states for the row in it, down to the scope of the
+/// per-provider rows naming the account as well as the provider.
 fn interconnect_connections(
     code: &str,
     plane: &str,
@@ -29,8 +28,7 @@ fn interconnect_connections(
     limit: f64,
 ) -> QuotaRow {
     quota(plane, limit).code(code).describe(&format!(
-        "The maximum number of {connection_class} AWS Interconnect connections allowed per \
-         {scope}."
+        "The maximum number of {connection_class} connections allowed per {scope}."
     ))
 }
 
@@ -47,31 +45,35 @@ fn interconnect_connections(
 /// created in total.
 pub(in crate::state) fn interconnect_quotas() -> Vec<QuotaRow> {
     vec![
+        // The LAST MILE connections of one provider.
         interconnect_connections(
             "L-14D2B214",
             "Last Mile Connections Per Provider",
-            "last mile",
-            "provider",
+            "last mile AWS Interconnect",
+            "provider per account",
             2.0,
         ),
         interconnect_connections(
             "L-29F85628",
             "Interconnect Outstanding Requested Connections",
-            "outstanding requested",
+            "requested AWS Interconnect",
             "account",
             4.0,
         ),
+        // The MULTICLOUD plane of one provider, whose sentence states this service's own name
+        // BEFORE the connection class rather than after it, which is the text it serves under
+        // the code.
         interconnect_connections(
             "L-7B96960D",
             "Multicloud Connections Per Provider",
-            "multicloud",
-            "provider",
+            "AWS Interconnect multicloud",
+            "provider per account",
             2.0,
         ),
         interconnect_connections(
             "L-00139C4D",
             "Interconnect Maximum Created Connections",
-            "created",
+            "active AWS Interconnect",
             "account",
             10.0,
         ),

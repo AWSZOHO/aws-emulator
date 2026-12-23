@@ -5,41 +5,53 @@
 use super::*;
 
 /// The sentence this service publishes for a REQUEST-RATE plane, with the operation it
-/// bounds named in it and the plane — the rate a caller may keep up, or the burst beside it
-/// — worded as this service words it.
+/// bounds named in it.
 ///
-/// SOURCE: the recorded default-quota listing of this service code, which words the burst
-/// plane of its batch feature evaluation as exactly this sentence around that operation's
-/// own name. The sentence the SUSTAINED rows are published with is not among the data
-/// available here, so those rows carry this class form without the burst phrase — marked at
-/// each of them — and are replaced the moment their own sentence can be sourced (see the
-/// module header).
-fn request_rate_description(api_name: &str, in_a_burst: bool) -> String {
-    let plane = if in_a_burst { " in one burst" } else { "" };
+/// SOURCE: the recorded default-quota listing of this service code, which words EVERY
+/// request-rate row — the event ingestion of a project, the batch feature evaluation and the
+/// single one alike — as exactly this sentence around that operation's own name, the BURST
+/// clause included.
+fn request_rate_description(api_name: &str) -> String {
     format!(
-        "The maximum number of {api_name} requests per second (RPS) that you can send{plane} \
-         in this account in the current Region."
+        "The maximum number of {api_name} requests per second (RPS) that you can send in one \
+         burst in this account in the current Region."
     )
 }
 
 /// The sentence this service publishes for a plane counted on ONE PROJECT, with what the
 /// plane counts named in it.
 ///
-/// SOURCE: the recorded default-quota listing of this service code, which words the FEATURE
-/// plane of a project as exactly this sentence around that plane's own counted phrase. It is
-/// the form of the class; the sentence published under the codes of the TOTAL and RUNNING
-/// planes is not among the data available here, so those rows carry this form around the
-/// plane their own name states — marked at each of them — and are replaced the moment their
-/// own sentence can be sourced (see the module header).
+/// SOURCE: the recorded default-quota listing of this service code, which words the LAUNCH
+/// and EXPERIMENT planes of a project as exactly this sentence around that plane's own
+/// counted phrase.
 fn per_project_description(counted: &str) -> String {
-    format!("The maximum number of {counted} you can have per project.")
+    format!("The maximum number of {counted} that you can have per project.")
+}
+
+/// The sentence this service publishes for a plane counted on one project that bounds what
+/// may run AT ONCE, with what the plane counts named in it.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which words the RUNNING
+/// launch plane of a project as exactly this sentence around that plane's own counted phrase:
+/// the per-project sentence closed by the simultaneity clause rather than by the plane's own
+/// stop. The sentence published under the RUNNING EXPERIMENT code is not among the data
+/// available here, so that row carries this class form around the plane its own name states —
+/// marked where it is built — and is replaced the moment its own sentence can be sourced (see
+/// the module header).
+fn running_per_project_description(counted: &str) -> String {
+    format!(
+        "The maximum number of running {counted} that you can have per project at the same \
+         time."
+    )
 }
 
 /// Amazon CloudWatch Evidently's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `evidently` service code, which states
 /// the `QuotaCode` each quota is published under, the name AWS words it with, its limit and
-/// the sentences its classes are published with, in the order that listing publishes them.
+/// the sentence published under each code, in the order that listing publishes them. Where
+/// that listing leaves a row's own sentence withheld, the row carries the form of its CLASS,
+/// marked where it is built (see the module header).
 ///
 /// Every row is published under the `L-` code AWS mints for it. The other quotas that
 /// listing carries — the ones under a code whose published name and limit no source
@@ -50,52 +62,51 @@ fn per_project_description(counted: &str) -> String {
 pub(in crate::state) fn evidently_quotas() -> Vec<QuotaRow> {
     vec![
         // The EVENT-INGESTION rate of the account: the requests this service takes a
-        // project's events on, with the class sentence its own code's wording is not sourced
-        // for.
+        // project's events on.
         quota("Rate of PostProjectEvents requests", EVENT_REQUEST_RATE)
             .code("L-2992F357")
-            .describe(&request_rate_description("PostProjectEvents", false)),
+            .describe(&request_rate_description("PostProjectEvents")),
         // The per-PROJECT planes: the launches, the experiments and the features one project
-        // may hold. Only the FEATURE plane's sentence is sourced; the two TOTAL rows carry
-        // the class form around the plane their own name states.
+        // may hold. The launch plane's own sentence is published with the counted word
+        // doubled (`launchess`), which is the text this service serves under that code and is
+        // served here letter for letter rather than corrected.
         quota("Total launches per project", 500.0)
             .code("L-63083ACB")
-            .describe(&per_project_description("total launches")),
+            .describe(&per_project_description("launchess")),
         quota("Total experiments per project", 500.0)
             .code("L-E477E349")
-            .describe(&per_project_description("total experiments")),
+            .describe(&per_project_description("experiments")),
         quota("Features per project", 100.0)
             .code("L-E6200B63")
-            .describe(&per_project_description("features")),
+            .describe("The maximum number of features you can have per project."),
         // The account's PROJECT plane, which this service words as a plane of the account
         // rather than of a project.
         quota("Projects per AWS account", 50.0)
             .code("L-B63A538F")
             .describe("The maximum number of projects you can have in this account."),
         // The RUNNING launches and the RUNNING experiments of one project, as against the
-        // launches and experiments it may hold at all, each with the class form of the
-        // per-project sentence around the plane its own name states. The running-experiment
-        // plane's own published figure is not among the data available here either, so it
+        // launches and experiments it may hold at all. Neither the running-experiment plane's
+        // own published figure nor its own sentence is among the data available here, so it
         // carries the figure this service publishes its RUNNING planes at
         // ([`RUNNING_PER_PROJECT`], the sourced figure of the running-launch plane beside it)
-        // rather than a number chosen here, and it is replaced the moment its own figure can
-        // be sourced (see the module header).
+        // and that plane's sentence around the plane its own name states, rather than a number
+        // or a wording chosen here, and both are replaced the moment the row's own can be
+        // sourced (see the module header).
         quota("Running launches per project", RUNNING_PER_PROJECT)
             .code("L-DA4D659A")
-            .describe(&per_project_description("running launches")),
+            .describe(&running_per_project_description("launches")),
         quota("Running experiments per project", RUNNING_PER_PROJECT)
             .code("L-738C873C")
-            .describe(&per_project_description("running experiments")),
+            .describe(&running_per_project_description("experiments")),
         // The two FEATURE-EVALUATION planes, the plane a client reads a variation on: the
-        // BURST allowance of the batch read, whose limit and sentence this code's own
-        // recorded row states, and the rate of the single one, which carries the class form
-        // of that sentence without the burst phrase.
+        // batch read and the single one, both published with this service's request-rate
+        // sentence.
         quota("Rate of BatchEvaluateFeature requests", 50.0)
             .code("L-ECD3E408")
-            .describe(&request_rate_description("BatchEvaluateFeature", true)),
+            .describe(&request_rate_description("BatchEvaluateFeature")),
         quota("Rate of EvaluateFeature requests", EVENT_REQUEST_RATE)
             .code("L-4F58F1DC")
-            .describe(&request_rate_description("EvaluateFeature", false)),
+            .describe(&request_rate_description("EvaluateFeature")),
     ]
 }
 

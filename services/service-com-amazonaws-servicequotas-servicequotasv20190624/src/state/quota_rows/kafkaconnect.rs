@@ -13,20 +13,22 @@ use super::*;
 /// of this catalog is a count published with `Unit` `None` and as adjustable.
 ///
 /// Three rows, in the order that listing publishes them: the CUSTOM PLUGIN plane of the
-/// Region, the WORKER CONFIGURATION plane of the Region, and the CONNECT WORKER plane, whose
-/// own published sentence that listing states — it is the row that spells out that a
-/// connector with auto scaling turned on counts its configured maximum rather than the
-/// workers in use.
+/// Region, the WORKER CONFIGURATION plane of the Region — both published with the sentence
+/// that listing states for the pair, which closes the per-Region plane with what the caller
+/// may create in it — and the CONNECT WORKER plane, whose own published sentence that listing
+/// also states: it is the row that spells out that a connector with auto scaling turned on
+/// counts its configured maximum rather than the workers in use.
 pub(in crate::state) fn kafkaconnect_quotas() -> Vec<QuotaRow> {
-    // The two PLANE rows whose own published sentence the evidence behind this catalog leaves
-    // withheld are described in the wording of their CLASS — a plane counted per Region, as
-    // the sourced connect-worker sentence below opens it — built once here with the counted
-    // phrase of the row: a choice of this catalog rather than a published fact, replaced the
-    // moment the row's own sentence can be sourced.
+    // The two PLANE rows of the Region a caller CREATES: one constructor for the class, with
+    // the counted phrase of the row in it.
+    //
+    // SOURCE: the recorded default-quota listing of this service code, which words the custom
+    // plugin and worker configuration planes as exactly this sentence around that plane's own
+    // counted phrase — the per-Region plane closed by what the caller may create in it.
     let plane_per_region = |code: &str, name: &str, counted: &str, limit: f64| {
-        quota(name, limit)
-            .code(code)
-            .describe(&format!("The maximum number of {counted} per Region."))
+        quota(name, limit).code(code).describe(&format!(
+            "The maximum number of {counted} per Region that you can create."
+        ))
     };
     vec![
         plane_per_region("L-F71212B3", "Maximum custom plugins", "custom plugins", 100.0),

@@ -16,16 +16,20 @@ use super::*;
 /// publishes them: the assessment RUNS of the account, the instances of the runs that are
 /// in progress, and the assessment TEMPLATES and TARGETS the account holds. All four are
 /// counts of a plane of the account in a Region, which is the shape this service publishes
-/// its whole catalog in, and its sentences word that plane as `per account per region`.
+/// its whole catalog in, and its sentences word that plane as `per account per region`: the
+/// first two as what the account may CREATE there, the TEMPLATE and TARGET planes as what it
+/// may HOLD there at any given time.
 pub(in crate::state) fn inspector_quotas() -> Vec<QuotaRow> {
-    // The two rows whose own sentence no source available here states are described in the
-    // wording of their CLASS — a plane the account may CREATE per Region, as the recorded
-    // sentence of the assessment-run row opens it — built once here with the counted phrase
-    // of the row: a choice of this catalog rather than a published fact, replaced the
-    // moment the row's own sentence can be sourced.
-    let created_plane = |code: &str, name: &str, counted: &str, value: f64| {
+    // The TEMPLATE and TARGET planes, whose published sentence counts what the account may
+    // HOLD AT ANY GIVEN TIME rather than what it may create over its life: one constructor
+    // for the class, with the counted phrase of the row in it.
+    //
+    // SOURCE: the recorded default-quota listing of this service code, which words both rows
+    // as exactly this sentence around that plane's own counted phrase.
+    let held_plane = |code: &str, name: &str, counted: &str, value: f64| {
         quota(name, value).code(code).describe(&format!(
-            "The maximum number of {counted} that you can create per account per region."
+            "The maximum number of {counted} that you can have at any given time per account \
+             per region."
         ))
     };
     vec![
@@ -43,13 +47,13 @@ pub(in crate::state) fn inspector_quotas() -> Vec<QuotaRow> {
                 "The maximum number of EC2 instances that can be included across all running \
                  assessments per account per region.",
             ),
-        created_plane(
+        held_plane(
             "L-7A3AEC10",
             "Assessment Templates",
             "assessment templates",
             500.0,
         ),
-        created_plane(
+        held_plane(
             "L-E1AFB5F4",
             "Assessment Targets",
             "assessment targets",
