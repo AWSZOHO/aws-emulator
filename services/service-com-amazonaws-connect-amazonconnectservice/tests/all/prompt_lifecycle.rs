@@ -608,8 +608,8 @@ async fn the_prompts_an_instance_holds_are_listed_and_paged() {
 }
 
 /// RULE (the bound on the store): an instance already holding as many prompts as the store
-/// keeps takes no more — the create is refused `LimitExceededException` (HTTP 429) naming
-/// that bound, and what the instance holds is left alone.
+/// keeps takes no more — the create is refused `LimitExceededException` (HTTP 429) in this
+/// service's one sentence for an exceeded limit, and what the instance holds is left alone.
 #[tokio::test]
 async fn an_instance_at_the_prompt_quota_takes_no_more() {
     use service_com_amazonaws_connect_amazonconnectservice::state;
@@ -664,9 +664,9 @@ async fn an_instance_at_the_prompt_quota_takes_no_more() {
         refused.error_code,
         refused.body
     );
-    assert!(
-        message.contains(&state::PROMPTS_PER_INSTANCE_QUOTA.to_string()),
-        "the refusal names the bound it is about, got {message:?}"
+    assert_eq!(
+        message, "The API has throttled due to throttling limit exceeded",
+        "the refusal carries this service's one sentence for an exceeded limit, got {message:?}"
     );
 
     // Nothing was stored for it, and the prompts the instance holds are untouched: one of

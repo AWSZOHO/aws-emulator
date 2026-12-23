@@ -55,7 +55,10 @@
 //!   ([`analytics_name_already_taken`] for a create, [`analytics_name_already_exists`] for a
 //!   rename, each in the sentence the shape THAT operation models documents), and a resource
 //!   a delete cannot drop because something still references it ([`resource_in_use`], which
-//!   reports the ARN of the resource that is in use).
+//!   reports the ARN of the resource that is in use);
+//! * a request that would take a resource past a limit this service holds it to
+//!   ([`limit_exceeded`]), which states ONE fixed sentence whichever limit it was and names
+//!   neither the bound nor the resource the bound is about.
 //!
 //! Beside them is the identifier form a path label must have, which lives on
 //! [`super::is_resource_id`] beside the minter it is the companion of. A handler asks
@@ -65,7 +68,8 @@
 
 use crate::ops::types::{
     DuplicateResourceException, InvalidParameterException, InvalidRequestException,
-    ResourceConflictException, ResourceInUseException, ResourceNotFoundException,
+    LimitExceededException, ResourceConflictException, ResourceInUseException,
+    ResourceNotFoundException,
 };
 
 use super::ComAmazonawsConnectAmazonconnectserviceState;
@@ -903,6 +907,33 @@ pub fn resource_in_use(resource_arn: &str) -> ResourceInUseException {
         message: Some(RESOURCE_IN_USE_MESSAGE.to_string()),
         resource_type: None,
         resource_id: Some(resource_arn.to_string()),
+    }
+}
+
+/// The `Message` a Connect `LimitExceededException` carries, whichever limit of this service a
+/// request broke: the sentence the service states on the WIRE for that error class.
+///
+/// Entirely fixed text, with no variable part at all: it names neither the resource the limit is
+/// about, nor the bound, nor anything the request carried, so one sentence answers every refusal
+/// of this class. It is NOT the error shape's own documentation
+/// (`smithy_query(query="shape",shape="LimitExceededException")` -> doc "The allowed limit for the
+/// resource has been exceeded.", whose `Message` member is documented only as "The message about
+/// the limit."): a shape's documentation is API-reference prose about the class, never the
+/// sentence a reply carries, and this is the sentence the service really states.
+pub const LIMIT_EXCEEDED_MESSAGE: &str = "The API has throttled due to throttling limit exceeded";
+
+/// Connect's refusal for a request that would take a resource past a limit this service holds it
+/// to: the modelled `LimitExceededException` (HTTP 429) carrying [`LIMIT_EXCEEDED_MESSAGE`].
+///
+/// Every operation of this service that refuses for an exceeded limit — the per-contact streaming
+/// endpoints, the concurrent chats of an instance, and the creates bounded by what a collection
+/// keeps — words its modelled 429 here, so the service has exactly one spelling of it and no
+/// handler restates the limit it is about in the reply. The bound a refusal was raised for stays
+/// where it is declared, beside the collection it bounds.
+#[must_use]
+pub fn limit_exceeded() -> LimitExceededException {
+    LimitExceededException {
+        message: Some(LIMIT_EXCEEDED_MESSAGE.to_string()),
     }
 }
 
