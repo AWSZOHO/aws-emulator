@@ -4,16 +4,16 @@
 //! protocol (`POST /` with `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0
 //! body, through the same `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **an invoice profile is reported for exactly those accounts this service's state
-//! records as a
+//! RULE: **an invoice profile is reported for the account the request is SIGNED FOR, and for
+//! those accounts this service's state records as a
 //! LINKED account of the requester's organization — the operation is documented "This gets the
 //! invoice profile associated with a set of accounts. The accounts must be linked accounts under
 //! the requester management account organization" (`smithy_query(query="doc",
-//! shape="BatchGetInvoiceProfile")`), which scopes the read to the LINKED accounts of that
-//! organization, so for every account id — the one the request is signed for included, that
-//! being the management account rather than a linked one — a stored link is what admits it. A
-//! requester whose organization links nothing is answered for no account at all,
-//! and every id it names refuses the request WHOLE
+//! shape="BatchGetInvoiceProfile")`), which scopes the read to the requester's own
+//! organization, whose MANAGEMENT account is the one the request is signed for — so for every
+//! OTHER account id a stored link is what admits it. A
+//! requester whose organization links nothing is answered for its own account alone,
+//! and every other id it names refuses the request WHOLE
 //! with the modelled `AccessDeniedException` (HTTP 403) naming the requester and the first id in
 //! request order it may not read.**
 //!
@@ -91,8 +91,8 @@ async fn batch_get(router: &MultiServiceRouter, accounts: &[String]) -> Answer {
 /// modelled `AccountIdString` form (`@pattern ^\d{12}$`, `smithy_query(query="shape",
 /// shape="AccountIdString")`) — the smallest value that is not the caller's own, the largest, a
 /// repeated digit and an ordinary mixed-digit id. None of them is the account the request is
-/// signed for, which [`an_organization_that_links_nothing_authorizes_no_account`] drives
-/// beside them.
+/// signed for, which [`an_organization_that_links_nothing_authorizes_only_the_signed_for_account`]
+/// drives beside them.
 fn subjects() -> Vec<(&'static str, String)> {
     vec![
         ("the smallest other id", "000000000001".to_string()),
@@ -204,22 +204,22 @@ async fn assert_reported(router: &MultiServiceRouter, label: &str, requested: &[
     );
 }
 
-/// RULE: against an organization that links nothing, every well-formed account id — the one the
-/// request is signed for included — is refused with the modelled 403, because a stored link is
-/// what admits an account.
+/// RULE: against an organization that links nothing, every well-formed account id but the one
+/// the request is signed for is refused with the modelled 403, because a stored link is what
+/// admits an account other than the requester's own.
 #[tokio::test]
-async fn an_organization_that_links_nothing_authorizes_no_account() {
+async fn an_organization_that_links_nothing_authorizes_only_the_signed_for_account() {
     let router = emulator();
     let own = own_account();
 
-    // The caller's own id, in every batch shape: refused against a store holding no
-    // configuration at all, exactly as any other unlinked id is.
+    // The caller's own id, in every batch shape: answered against a store holding no
+    // configuration at all, because it is the management account of the organization this read
+    // is scoped to.
     for (shape, requested) in shapes(&own) {
-        assert_refused(
+        assert_reported(
             &router,
             &format!("a bare organization, the account the request is signed for, {shape}"),
             &requested,
-            &own,
         )
         .await;
     }
@@ -241,8 +241,8 @@ async fn an_organization_that_links_nothing_authorizes_no_account() {
     }
 
     // A batch mixing several of them is refused for the FIRST id in request order it may not
-    // read, which the signed-for id travelling ahead of them changes only by being refused
-    // itself first — it is no more readable than they are.
+    // read, which the signed-for id travelling ahead of them does not change: that id is one
+    // the requester may read, so the refusal names the first one it may not.
     let mixed: Vec<String> = subjects().into_iter().map(|(_, id)| id).collect();
     assert_refused(
         &router,
@@ -257,7 +257,7 @@ async fn an_organization_that_links_nothing_authorizes_no_account() {
         &router,
         "a bare organization, the signed-for id before every subject",
         &after_own,
-        &own,
+        &mixed[0],
     )
     .await;
 
@@ -273,11 +273,10 @@ async fn an_organization_that_links_nothing_authorizes_no_account() {
         listed, 0,
         "case state after the refusals: no invoice unit may exist, got {units}"
     );
-    assert_refused(
+    assert_reported(
         &router,
         "a bare organization, the signed-for id again",
         std::slice::from_ref(&own),
-        &own,
     )
     .await;
 }
@@ -285,21 +284,28 @@ async fn an_organization_that_links_nothing_authorizes_no_account() {
 /// RULE, the other direction: a stored configuration linking an id is what authorizes it — the
 /// same id, on the same emulator, moves from the modelled 403 to its invoice profile when a
 /// create links it, and the ids the create leaves out stay refused. The account the request is
-/// signed for is driven through it too, as one id among the others: a create moves it and a
-/// delete takes it away again.
+/// signed for is driven through it too, as the contrast: neither the create nor the delete
+/// decides it, since the identity the request carries admits it throughout.
 #[tokio::test]
 async fn a_stored_link_is_what_authorizes_an_account() {
+    let own = own_account();
     let mut rows = subjects();
-    rows.push(("the account the request is signed for", own_account()));
+    rows.push(("the account the request is signed for", own.clone()));
     for (label, subject) in rows {
         let router = emulator();
         let bystander = account(1);
         let outsider = account(2);
+        let signed_for = subject == own;
 
-        // Before: nothing links the subject, so it is refused.
+        // Before: nothing links the subject, so it is refused unless the request is signed for
+        // it.
         for (shape, requested) in shapes(&subject) {
             let case = format!("before the create, {label} ({subject}), {shape}");
-            assert_refused(&router, &case, &requested, &subject).await;
+            if signed_for {
+                assert_reported(&router, &case, &requested).await;
+            } else {
+                assert_refused(&router, &case, &requested, &subject).await;
+            }
         }
 
         // The write: one invoice unit whose rule names the subject, with a bystander as the
@@ -352,8 +358,8 @@ async fn a_stored_link_is_what_authorizes_an_account() {
         }
 
         // A delete takes the unit's accounts with it, so the subject is refused again: the
-        // link is what authorized it, not having been asked about — which holds for the
-        // signed-for id exactly as for any other.
+        // link is what authorized it, not having been asked about. The signed-for id is the
+        // contrast — it stays readable, resting on the identity rather than on the unit.
         let units = ok(&router, "ListInvoiceUnits", &json!({})).await;
         let arn = units
             .get("InvoiceUnits")
@@ -370,6 +376,10 @@ async fn a_stored_link_is_what_authorizes_an_account() {
         )
         .await;
         let case = format!("after the delete, {label} ({subject})");
-        assert_refused(&router, &case, std::slice::from_ref(&subject), &subject).await;
+        if signed_for {
+            assert_reported(&router, &case, std::slice::from_ref(&subject)).await;
+        } else {
+            assert_refused(&router, &case, std::slice::from_ref(&subject), &subject).await;
+        }
     }
 }

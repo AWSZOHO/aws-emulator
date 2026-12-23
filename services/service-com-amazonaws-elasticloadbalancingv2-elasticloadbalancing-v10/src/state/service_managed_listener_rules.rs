@@ -275,6 +275,11 @@ fn managed_health_check() -> HealthCheckConfig {
         port: Some(TRAFFIC_PORT.to_string()),
         path: None,
         // "If the target group protocol is … HTTP or HTTPS, the default is 30 seconds."
+        //
+        // A default the service itself materialised rather than a cadence a caller asked for,
+        // so the checks of this group's registrations come at the span this emulator settles a
+        // transition of its own in ([`crate::state::target_health::health_check_interval`]).
+        interval_asked_for: false,
         interval_seconds: 30,
         // A recorded `CreateTargetGroup` of an HTTP target group answers 5, which is the
         // contract where the member's own sentence disagrees with it — the same reading

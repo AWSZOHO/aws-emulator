@@ -351,9 +351,9 @@ pub fn caller_principal<Eng: Send + Sync + 'static>(
     caller(engine, ctx).arn
 }
 
-/// Whether the policies in force refuse the caller a call this service makes to ANOTHER
+/// WHICH half of the policies in force refuses the caller a call this service makes to ANOTHER
 /// service's resource FOR it — the object write a query's results are saved by
-/// ([`super::result_access`]) — or `false` when they permit it.
+/// ([`super::result_access`]) — or `None` when they permit it.
 ///
 /// Such a call is made with the CALLER's permissions rather than with this service's own, so
 /// it is decided by exactly the two documents the other service would decide it by: the
@@ -385,12 +385,29 @@ pub struct PerformedCall<'a> {
     pub published: &'a [&'a str],
 }
 
+/// WHICH half of the decision refused a call this service makes to another service's resource
+/// FOR its caller ([`performed_for_caller_refused`]).
+///
+/// The two halves are two different conditions, and Athena words the failure of a result write
+/// by which one it was ([`super::result_access::result_write_denied_reason`]): a call the
+/// CALLER's own permissions do not grant is a permissions problem of the principal, while one
+/// the DESTINATION's own policy refuses is a problem of the resource the write addressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedHalf {
+    /// The identity-based documents in force on the caller — an explicit `Deny` among them,
+    /// the absence of any `Allow` for the call, or a permissions boundary that does not admit
+    /// it.
+    Caller,
+    /// The resource-based policy the addressed resource carries.
+    Destination,
+}
+
 pub fn performed_for_caller_refused<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     policy: Option<&str>,
     call: &PerformedCall<'_>,
-) -> bool {
+) -> Option<RefusedHalf> {
     let PerformedCall {
         action,
         resource,
@@ -420,12 +437,12 @@ pub fn performed_for_caller_refused<Eng: Send + Sync + 'static>(
             .with_context(conditions)
             .with_published_keys(published);
         if iam::resource_decision(policy, &denying) == Decision::Denied {
-            return true;
+            return Some(RefusedHalf::Destination);
         }
     }
     let identity_said = iam::identity_decision(&caller.documents, &request);
     if identity_said == Decision::Denied {
-        return true;
+        return Some(RefusedHalf::Caller);
     }
     let resource_said = policy.map_or(Decision::NotStated, |policy| {
         iam::resource_decision(policy, &request)
@@ -435,16 +452,18 @@ pub fn performed_for_caller_refused<Eng: Send + Sync + 'static>(
         // cannot read, are not bounded by the identity-based half (see the module docs).
         || (resource_said != Decision::Denied && caller.identity_is_unbounded());
     if !granted {
-        return true;
+        // Nothing allowed the call: the principal holds no permission for it, which is the
+        // caller's half of the decision — a destination refuses only by stating a deny.
+        return Some(RefusedHalf::Caller);
     }
     // "A permissions boundary sets the maximum permissions that an identity-based policy
     // can grant": the same cap this gate's own decision applies.
     if let Some(boundary) = &caller.boundary {
         if iam::identity_decision(::std::slice::from_ref(boundary), &request) != Decision::Allowed {
-            return true;
+            return Some(RefusedHalf::Caller);
         }
     }
-    false
+    None
 }
 
 /// The refusal Athena states an authorization failure with: the action the caller asked for,

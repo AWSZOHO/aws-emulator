@@ -202,8 +202,8 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
 
     for (label, requested, expected) in shapes {
         let router = emulator();
-        // Every id these rows ask about has to be a LINKED account of the organization — the
-        // account the caller authenticates as included: nothing else admits one.
+        // Every id these rows ask about other than the caller's own has to be a LINKED account
+        // of the organization: nothing else admits one.
         create_unit(
             &router,
             "profiles-unit",
@@ -230,14 +230,12 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
     }
 
     // The bare case: nothing at all in state, which is how a client first meets this
-    // operation — the organization then links no account, so every id it names is refused,
-    // the account the request is signed for included.
+    // operation — the organization then links no account, so every id it names but the one the
+    // request is signed for is refused.
     let router = emulator();
-    // Ids the organization does not contain, spanning the `AccountIdString` form, and the
-    // account the request is signed for beside them: a store
+    // Ids the organization does not contain, spanning the `AccountIdString` form: a store
     // holding no configuration whatsoever links none of them.
     for (label, refused) in [
-        ("the caller's own account", own.clone()),
         ("a stranger", account(41)),
         ("a repeated-digit id", "111111111111".to_string()),
         ("the largest id", "999999999999".to_string()),
@@ -267,6 +265,21 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
              profiles, got {body}"
         );
     }
+
+    // ...while the account the request is signed for is answered against that same bare store:
+    // it is the management account of the organization this read is scoped to.
+    let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
+    assert_eq!(
+        status, 200,
+        "case empty organization, the caller's own account ({own}): expected HTTP 200, got \
+         {status} {body}"
+    );
+    assert_eq!(
+        reported_accounts(&body),
+        vec![own.clone()],
+        "case empty organization, the caller's own account ({own}): expected one profile for it, \
+         got {body}"
+    );
 }
 
 /// RULE 1, the negative half: a well-formed account id the organization does not name as a

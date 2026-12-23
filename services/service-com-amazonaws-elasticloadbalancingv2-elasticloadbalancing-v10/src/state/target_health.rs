@@ -34,12 +34,13 @@
 //! determined yet, and one whose checks are failing is never reported healthy on the way to its
 //! verdict. The first check is owed one of this group's check spacings after checking begins
 //! ([`first_check_due_at`]) and every later one comes one spacing after the last
-//! ([`health_check_interval`]), so the run of consecutive checks a verdict takes takes that many
-//! spacings — and that spacing is the span this emulator settles a transition of its own in,
-//! which a cadence the caller asked for is held inside ([`health_check_interval`]): the ORDER
-//! is the requirement, so a client that configured two consecutive failures is told its target
-//! is unhealthy only once two checks of it have failed, while the run of them still lands
-//! inside the window a caller polling for that verdict observes. WHY those checks failed
+//! ([`health_check_interval`]), and that spacing is the cadence the CALLER asked for — its
+//! `HealthCheckIntervalSeconds` — so the run of consecutive checks a verdict takes takes that
+//! many of them: a client that configured two consecutive failures five seconds apart is told
+//! its target is unhealthy once two checks of it have failed, and no sooner than those ten
+//! seconds of checking. A group nobody asked a cadence of is checked at the span this emulator
+//! owes a transition of its own in, as the drain of a deregistration nobody configured is
+//! ([`deregistration_delay`]). WHY those checks failed
 //! is reported with the verdict ([`CheckFailure`]): a check the target answered with a status
 //! its group's `Matcher` does not accept is the model's own `Target.ResponseCodeMismatch`, one
 //! that came back with an error or with an answer that is no response at all is its
@@ -138,33 +139,55 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
         })
 }
 
-/// The span between two health checks of one registration of `group`: the span this emulator
-/// settles a transition of its own in ([`SETTLE_AFTER`]), whatever cadence the group carries.
+/// The span between two health checks of one registration of `group`: the cadence the CALLER
+/// asked for — the group's own `HealthCheckIntervalSeconds`, "the approximate amount of time,
+/// in seconds, between health checks of an individual target" — and for a target group no
+/// caller wrote one on the span this emulator settles a transition of its own in
+/// ([`SETTLE_AFTER`]).
 ///
-/// `HealthCheckIntervalSeconds` is "the approximate amount of time, in seconds, between health
-/// checks of an individual target", and a verdict is a RUN of consecutive checks —
-/// `UnhealthyThresholdCount` of them, "the number of consecutive health check failures required
-/// before considering a target unhealthy" — so the ORDER is the requirement: each check of a
-/// registration is a step the clock owes after the one before it, and the verdict is in only
-/// once the whole run has been made. A registration is therefore never reported `unhealthy`
-/// with fewer than that many failing checks behind it, whatever cadence the group carries.
+/// The same reading [`deregistration_delay`] performs on the drain a deregistration waits out,
+/// and for the same reason. A duration the caller CONFIGURES keeps the value the target group
+/// reports for it: a verdict is a RUN of consecutive checks — `UnhealthyThresholdCount` of
+/// them, "the number of consecutive health check failures required before considering a target
+/// unhealthy", and the successes `HealthyThresholdCount` takes — each one a step the clock owes
+/// after the one before it, so a client that wrote a cadence and a threshold to suppress
+/// flapping, to gate a deployment or to size a grace period observes exactly the run it asked
+/// for, and a verdict is never in sooner than that many of those spans after checking began.
+/// Shortening a cadence a caller wrote would answer a verdict on a schedule nothing configured,
+/// and one no run of checks could have reached.
 ///
-/// WHICH span the clock owes those steps in is this emulator's to choose, and it is the one it
-/// settles every transition of its own in rather than the minutes a real check schedule takes.
-/// The member's own documented range starts at five seconds, so EVERY cadence a target group
-/// can legitimately carry is longer than that settling span: honouring one as the span the
-/// checks are really made at would hold a registration of a group carrying the documented
-/// cadence and a threshold of three in `initial` for a minute and a half — a run of probes
-/// nothing here performs over a network, and longer than a caller polling
-/// `DescribeTargetHealth` for the verdict waits. So the configured cadence decides HOW MANY
-/// checks a verdict takes and this span decides how far apart they fall.
+/// A target group nobody asked a cadence of is a different case: the value it carries is the
+/// documented default the create materialised so that a read answers a cadence either way, not
+/// a duration a client is waiting on, so its checks are a transition the clock owes and come at
+/// the span this emulator owes every transition of its own in. A client that configured nothing
+/// is therefore not made to wait out the published default before the registration it made
+/// reaches a verdict.
 ///
-/// What a READ reports is untouched: `HealthCheckIntervalSeconds` answers the value the write
-/// stored, and the documented default for a group no caller configured one on — the cadence is
-/// the caller's configuration, the schedule is this emulator's.
-pub fn health_check_interval(_group: &TargetGroupRecord) -> Duration {
-    SETTLE_AFTER
+/// BOUNDED by the member's own documented range ("the range is 5-300 seconds"), for the reason
+/// the two spans beside it are: the span is arithmetic on the clock, so it is held to what a
+/// target group could legitimately carry rather than to whatever a stored number says. A group
+/// carrying a cadence no write of the member could have stored is checked at the shortest
+/// spacing it admits, so no registration's checks stop coming.
+///
+/// What a READ reports is untouched either way: `HealthCheckIntervalSeconds` answers the value
+/// the write stored, and the documented default for a group no caller configured one on.
+pub fn health_check_interval(group: &TargetGroupRecord) -> Duration {
+    if !group.health_check.interval_asked_for {
+        return SETTLE_AFTER;
+    }
+    let configured = group.health_check.interval_seconds.clamp(
+        MIN_HEALTH_CHECK_INTERVAL_SECONDS,
+        MAX_HEALTH_CHECK_INTERVAL_SECONDS,
+    );
+    Duration::from_secs(configured.unsigned_abs().into())
 }
+
+/// The shortest cadence `HealthCheckIntervalSeconds` may be written at ("the range is 5-300
+/// seconds").
+pub(super) const MIN_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 5;
+
+/// The longest cadence that member may be written at; see [`MIN_HEALTH_CHECK_INTERVAL_SECONDS`].
+pub(super) const MAX_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 300;
 
 /// When the FIRST health check of a registration whose health checking begins at `now` comes
 /// due: one spacing of this group's checks after it ([`health_check_interval`]).
@@ -783,11 +806,10 @@ impl TargetGroupRecord {
     ///
     /// Called where `ModifyTargetGroup` writes the health check a group carries. A write to the
     /// check is in force from the moment it is made, so a registration whose next check sits
-    /// further off than one spacing is brought forward to it and one due sooner keeps the
-    /// instant the group already owes it: a modify never postpones a check. The spacing is this
-    /// emulator's own span rather than the cadence the write stored, so what this re-bases is a
-    /// schedule written before that span was the one in force — a registration scheduled under
-    /// it already waits no longer.
+    /// further off than one spacing of the cadence the write stored is brought forward to it and
+    /// one due sooner keeps the instant the group already owes it: a modify never postpones a
+    /// check. What this re-bases is therefore a schedule made under the PREVIOUS cadence — a
+    /// registration scheduled under the one now in force already waits no longer.
     pub fn reschedule_checks(&mut self, now: SystemTime) {
         let due = due_at(now, health_check_interval(self));
         for target in self.targets.values_mut() {
@@ -1161,9 +1183,11 @@ mod tests {
         group
     }
 
-    /// One row of the cadence table: the case, the stored cadence, the stored
-    /// `(HealthyThresholdCount, UnhealthyThresholdCount)`, and the spacing the rule gives it.
-    type CadenceCase = (&'static str, i32, (i32, i32), Duration);
+    /// One row of the cadence table: the case, the cadence a CALLER asked for (`None` for a
+    /// target group no caller wrote the member on, which carries the documented default), the
+    /// stored `(HealthyThresholdCount, UnhealthyThresholdCount)`, and the spacing the rule gives
+    /// it.
+    type CadenceCase = (&'static str, Option<i32>, (i32, i32), Duration);
     /// The most consecutive checks `HealthCheckThresholdCount` may ask for ("the range is
     /// 2-10"), which the rows below take as the longest run a group's threshold can state.
     const MAX_HEALTH_CHECK_THRESHOLD_COUNT: i32 = 10;
@@ -1174,92 +1198,116 @@ mod tests {
     const MIN_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 5;
     const MAX_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 300;
 
-    /// RULE: the span between two checks of a registration is the span this emulator settles a
-    /// transition of its own in — no group's checks are spaced by the cadence it carries, which
-    /// is the caller's configuration rather than this emulator's schedule. The FIRST of those
-    /// checks is owed one such spacing into the checking and never at the instant it begins, so a
-    /// caller acting straight after the call that began it still reads the transient state.
+    /// RULE: the span between two checks of a registration is the cadence a CALLER asked for —
+    /// `HealthCheckIntervalSeconds` — bounded by
+    /// that member's published range, so a figure no write of it could have stored is checked at
+    /// the shortest spacing it admits; and for a target group no caller wrote a cadence on it is
+    /// the span this emulator settles a transition of its own in, the default the create
+    /// materialised being a value a read answers rather than a duration a client is waiting on.
+    /// The FIRST of those checks is owed one such spacing into
+    /// the checking and never at the instant it begins, so a caller acting straight after the
+    /// call that began it still reads the transient state.
     ///
     /// The rows span what the rule generalises over: each published bound of the member, one
-    /// value past each of them, the documented default, a figure no write could have stored,
+    /// value past each of them, the documented default written by hand, a figure no write could
+    /// have stored, a group that asked for no cadence at all,
     /// and — crossed with those — how many consecutive failing checks the group's threshold
     /// makes the verdict's run, which the SPACING does not depend on.
     #[test]
-    fn the_checks_are_spaced_by_the_span_the_emulator_settles_a_transition_in() {
-        let rows: [CadenceCase; 12] = [
+    fn the_checks_are_spaced_by_the_cadence_the_caller_asked_for() {
+        let seconds = |count: u64| Duration::from_secs(count);
+        let rows: [CadenceCase; 14] = [
             (
                 "the documented default cadence at the documented default thresholds",
-                30,
+                Some(30),
                 (5, 2),
-                SETTLE_AFTER,
+                seconds(30),
             ),
             (
                 "the documented default cadence at the fewest checks either threshold asks for",
-                30,
+                Some(30),
                 (2, 2),
-                SETTLE_AFTER,
+                seconds(30),
             ),
             (
                 "the shortest cadence the member admits, at the fewest failing checks the \
                  threshold asks for",
-                MIN_HEALTH_CHECK_INTERVAL_SECONDS,
+                Some(MIN_HEALTH_CHECK_INTERVAL_SECONDS),
                 (2, 2),
-                SETTLE_AFTER,
+                seconds(5),
             ),
             (
                 "the shortest cadence the member admits, at the most failing checks the \
                  threshold admits",
-                MIN_HEALTH_CHECK_INTERVAL_SECONDS,
+                Some(MIN_HEALTH_CHECK_INTERVAL_SECONDS),
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
-                SETTLE_AFTER,
+                seconds(5),
             ),
             (
                 "a ten-second cadence at the fewest failing checks the threshold asks for",
-                10,
+                Some(10),
                 (2, 2),
-                SETTLE_AFTER,
+                seconds(10),
             ),
             (
                 "the longest cadence the member admits",
-                MAX_HEALTH_CHECK_INTERVAL_SECONDS,
+                Some(MAX_HEALTH_CHECK_INTERVAL_SECONDS),
                 (2, 2),
-                SETTLE_AFTER,
+                seconds(300),
             ),
             (
-                "one second under the shortest",
-                MIN_HEALTH_CHECK_INTERVAL_SECONDS - 1,
+                "one second under the shortest, held to the shortest the member admits",
+                Some(MIN_HEALTH_CHECK_INTERVAL_SECONDS - 1),
                 (2, 2),
-                SETTLE_AFTER,
+                seconds(5),
             ),
             (
-                "one second over the longest, at the documented default thresholds",
-                MAX_HEALTH_CHECK_INTERVAL_SECONDS + 1,
+                "one second over the longest, held to the longest the member admits",
+                Some(MAX_HEALTH_CHECK_INTERVAL_SECONDS + 1),
+                (5, 2),
+                seconds(300),
+            ),
+            (
+                "a twenty-second cadence at the most failing checks the threshold admits",
+                Some(20),
+                (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
+                seconds(20),
+            ),
+            ("a cadence of no time at all", Some(0), (2, 2), seconds(5)),
+            (
+                "a cadence no write could have stored",
+                Some(-7),
+                (2, 2),
+                seconds(5),
+            ),
+            (
+                "a threshold no write could have stored",
+                Some(30),
+                (0, -3),
+                seconds(30),
+            ),
+            // The two rows no caller asked a cadence of: the value the create materialised is
+            // the documented default, and the checks come at the span this emulator owes a
+            // transition of its own in whatever that default is.
+            (
+                "no cadence asked for, at the documented default thresholds",
+                None,
                 (5, 2),
                 SETTLE_AFTER,
             ),
             (
-                "a twenty-second cadence at the most failing checks the threshold admits",
-                20,
+                "no cadence asked for, at the most failing checks the threshold admits",
+                None,
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
                 SETTLE_AFTER,
             ),
-            ("a cadence of no time at all", 0, (2, 2), SETTLE_AFTER),
-            (
-                "a cadence no write could have stored",
-                -7,
-                (2, 2),
-                SETTLE_AFTER,
-            ),
-            (
-                "a threshold no write could have stored",
-                30,
-                (0, -3),
-                SETTLE_AFTER,
-            ),
         ];
-        for (case, stored, (healthy, unhealthy), expected) in rows {
+        for (case, asked_for, (healthy, unhealthy), expected) in rows {
             let mut group = group_with(None);
-            group.health_check.interval_seconds = stored;
+            // The documented default is what a create materialises for a request that named no
+            // cadence, so the stored VALUE is a cadence either way and only the asking differs.
+            group.health_check.interval_seconds = asked_for.unwrap_or(30);
+            group.health_check.interval_asked_for = asked_for.is_some();
             group.health_check.healthy_threshold = healthy;
             group.health_check.unhealthy_threshold = unhealthy;
             let interval = health_check_interval(&group);
@@ -1287,9 +1335,8 @@ mod tests {
     /// own target group carries — the checks are MADE, each at the instant that schedule owes
     /// it, the registration is reported `initial` for every check short of the run, and the
     /// verdict the last of them decides lands `UnhealthyThresholdCount` spacings after checking
-    /// began: never sooner, and never later than that many of the spans this emulator settles a
-    /// transition of its own in, which is the window a caller polling `DescribeTargetHealth`
-    /// for the verdict observes.
+    /// began: never sooner than that many of the cadence the group carries, which is the floor
+    /// a caller polling `DescribeTargetHealth` for the verdict observes.
     ///
     /// Driven on stored instants rather than on the wall clock: each check is folded in at the
     /// instant the registration's own `checks_due_at` names, so what this measures is the
@@ -1328,6 +1375,8 @@ mod tests {
             let mut group = group_with(None);
             group.health_check.enabled = true;
             group.health_check.interval_seconds = cadence;
+            // A caller asked for this cadence, so it is the span the checks are made at.
+            group.health_check.interval_asked_for = true;
             group.health_check.healthy_threshold = 2;
             group.health_check.unhealthy_threshold = unhealthy;
             let begun = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -1368,13 +1417,13 @@ mod tests {
                 verdict_at.duration_since(begun).unwrap_or_default(),
                 at.duration_since(begun).unwrap_or_default()
             );
-            // ...and the whole run inside the window a caller polling for the verdict observes:
-            // one settling span per check of it, whatever cadence the group carries.
+            // ...and never sooner than the run of checks it takes: as many of the group's own
+            // check spacings as its threshold asks for consecutive failures.
             let reached = at.duration_since(begun).unwrap_or_default();
-            let window = SETTLE_AFTER * checks;
+            let floor = spacing * checks;
             assert!(
-                reached <= window,
-                "case {case:?}: expected the run of {checks} checks to be in within {window:?}, \
+                reached >= floor,
+                "case {case:?}: expected the run of {checks} checks to take at least {floor:?}, \
                  got its last check {reached:?} in"
             );
         }
@@ -1529,12 +1578,13 @@ mod tests {
     fn a_write_to_the_health_check_rebases_the_pending_checks_and_postpones_none() {
         let now = SystemTime::now();
         let was = Duration::from_secs(300);
-        // The spacing a registration's checks come at ([`health_check_interval`]): the span this
-        // emulator settles a transition of its own in. Read once, so the rows state their spans
-        // relative to it rather than restating that arithmetic.
+        // The spacing a registration's checks come at ([`health_check_interval`]): the cadence
+        // the write below asks for. Read once, so the rows state their spans relative to it
+        // rather than restating that arithmetic.
         let spacing = {
             let mut group = group_with(None);
             group.health_check.interval_seconds = 5;
+            group.health_check.interval_asked_for = true;
             health_check_interval(&group)
         };
         let rows: [(&str, Duration, bool, Duration); 4] = [
@@ -1553,6 +1603,7 @@ mod tests {
         for (case, pending, draining, expected) in rows {
             let mut group = group_with(None);
             group.health_check.interval_seconds = 300;
+            group.health_check.interval_asked_for = true;
             let key: TargetKey = ("10.0.0.7".to_string(), Some(80));
             group.targets.insert(
                 key.clone(),
@@ -1715,6 +1766,7 @@ mod tests {
             // afterwards, so each row reaches the reading with a different history behind it.
             group.health_check.enabled = true;
             group.health_check.interval_seconds = 5;
+            group.health_check.interval_asked_for = true;
             group.health_check.healthy_threshold = 2;
             group.health_check.unhealthy_threshold = 2;
             let key: TargetKey = ("10.0.0.21".to_string(), Some(80));
@@ -1852,6 +1904,7 @@ mod tests {
             let mut group = group_with(None);
             group.health_check.enabled = true;
             group.health_check.interval_seconds = 5;
+            group.health_check.interval_asked_for = true;
             group.health_check.healthy_threshold = 2;
             group.health_check.unhealthy_threshold = 2;
             let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -2114,6 +2167,8 @@ mod tests {
             let mut group = group_with(None);
             group.health_check.enabled = true;
             group.health_check.interval_seconds = cadence;
+            // A caller asked for this cadence, so it is the span the checks are made at.
+            group.health_check.interval_asked_for = true;
             group.health_check.healthy_threshold = 2;
             group.health_check.unhealthy_threshold = unhealthy;
             let begun = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);

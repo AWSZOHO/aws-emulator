@@ -10,9 +10,10 @@
 //! bucket's own policy. An explicit `Deny` in either refuses the write whatever any grant
 //! says; otherwise the write needs an `Allow` in one of them. A write the policies in force
 //! refuse is a write that does not happen, so the execution settles FAILED carrying Athena's
-//! own sentence for a result write Amazon S3 refused — fixed text around the url that write
-//! addressed, followed by the three remediation sentences it names whatever denied the write —
-//! and leaves no object behind, rather than
+//! own sentence for the HALF that refused it — the location it could not write when the
+//! caller's own permissions do not cover the write, and the url the write addressed followed by
+//! the three remediation sentences when the destination's own policy denied the write Athena
+//! made — and leaves no object behind, rather than
 //! reporting a success whose results were never persisted.
 //!
 //! Athena and Amazon S3 are mounted on ONE shared engine and driven over the wire the
@@ -163,6 +164,10 @@ struct Writer {
     encryption: Option<&'static str>,
     /// Whether the policies in force permit the result write.
     permitted: bool,
+    /// For a row the policies REFUSE: whether it is the CALLER's own permissions that do not
+    /// cover the write, rather than the destination's own policy denying it — which is what
+    /// decides how Athena words the failure.
+    refused_by_caller: bool,
 }
 
 /// The `AthenaError$ErrorType` Athena publishes for a result write the permissions in force
@@ -193,6 +198,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             bucket: BUCKET,
             encryption: None,
             permitted: true,
+            refused_by_caller: false,
         },
         Writer {
             case: "a principal allowed the object write",
@@ -204,6 +210,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             bucket: BUCKET,
             encryption: None,
             permitted: true,
+            refused_by_caller: false,
         },
         Writer {
             case: "a principal holding no object write at all",
@@ -213,6 +220,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             bucket: BUCKET,
             encryption: None,
             permitted: false,
+            refused_by_caller: true,
         },
         Writer {
             case: "a principal whose policy denies the object write explicitly",
@@ -225,6 +233,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             bucket: BUCKET,
             encryption: None,
             permitted: false,
+            refused_by_caller: true,
         },
         Writer {
             case: "a principal the destination bucket's own policy allows",
@@ -234,6 +243,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             bucket: GRANTING_BUCKET,
             encryption: None,
             permitted: true,
+            refused_by_caller: false,
         },
         Writer {
             case: "a destination bucket whose policy denies the write to everybody",
@@ -245,6 +255,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             bucket: DENYING_BUCKET,
             encryption: None,
             permitted: false,
+            refused_by_caller: false,
         },
         // The destination that mandates encryption: the write Athena makes carries the
         // headers the resolved result configuration asks for, so the policy admits the
@@ -259,6 +270,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             bucket: HEADER_BUCKET,
             encryption: Some("SSE_S3"),
             permitted: true,
+            refused_by_caller: false,
         },
         Writer {
             case: "a header-requiring destination and a submission asking for no encryption",
@@ -270,6 +282,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             bucket: HEADER_BUCKET,
             encryption: None,
             permitted: false,
+            refused_by_caller: false,
         },
     ];
 
@@ -448,13 +461,25 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             state, QUERY_STATE_FAILED,
             "case {case:?}: a refused write must fail the query, got {status}"
         );
-        let expected = format!(
-            "Access denied when writing output to url: s3://{}/{object} . Please ensure you are \
-             allowed to access the S3 bucket. If specifying an expected bucket owner, confirm \
-             the bucket is owned by the expected account. If you are encrypting query results \
-             with KMS key, please ensure you are allowed to access your KMS key",
-            writer.bucket
-        );
+        let expected = if writer.refused_by_caller {
+            // The CALLER's own permissions do not cover the write: Athena states the location
+            // it could not write, and nothing about a destination that answered.
+            format!(
+                "Access denied when writing to location: s3://{}/{object}",
+                writer.bucket
+            )
+        } else {
+            // The DESTINATION denied the write Athena made: the lead-in, the url and the three
+            // remediation sentences, because that answer tells the conditions apart for nobody.
+            format!(
+                "Access denied when writing output to url: s3://{}/{object} . Please ensure you \
+                 are allowed to access the S3 bucket. If specifying an expected bucket owner, \
+                 confirm the bucket is owned by the expected account. If you are encrypting \
+                 query results with KMS key, please ensure you are allowed to access your KMS \
+                 key",
+                writer.bucket
+            )
+        };
         assert_eq!(
             status["StateChangeReason"].as_str(),
             Some(expected.as_str()),

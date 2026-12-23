@@ -878,6 +878,11 @@ fn health_check_config(
     // or HTTPS, the default is 30 seconds. If the target group protocol is GENEVE,
     // the default is 10 seconds. If the target type is lambda, the default is 35
     // seconds."
+    //
+    // WHETHER the request named one is kept beside the value: a read answers a cadence either
+    // way, and the checks of a registration are made at the cadence a CALLER asked for
+    // (`crate::state::target_health::health_check_interval`).
+    let interval_asked_for = input.health_check_interval_seconds.is_some();
     let interval_seconds = input.health_check_interval_seconds.unwrap_or({
         if lambda {
             35
@@ -959,6 +964,7 @@ fn health_check_config(
         protocol: health_check_protocol,
         port,
         path,
+        interval_asked_for,
         interval_seconds,
         timeout_seconds,
         healthy_threshold,

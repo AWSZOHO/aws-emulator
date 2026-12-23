@@ -364,6 +364,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(interval) = input.health_check_interval_seconds {
             group.health_check.interval_seconds = interval;
+            // A CALLER has now asked for this cadence, so it is the span the checks of this
+            // group's registrations are really made at from here on
+            // ([`crate::state::target_health::health_check_interval`]).
+            group.health_check.interval_asked_for = true;
             // What decides when each registration's next check comes due is the spacing this
             // emulator's clock owes it, and a write to the health check is in force from the
             // moment it is made: a registration whose pending check sits further off than one

@@ -930,6 +930,17 @@ pub struct HealthCheckConfig {
     pub protocol: Option<String>,
     pub port: Option<String>,
     pub path: Option<String>,
+    /// Whether a CALLER wrote [`Self::interval_seconds`], rather than its standing at the
+    /// default the create materialised for a request that named no cadence.
+    ///
+    /// What a READ reports is the same either way, so this is no part of
+    /// [`Self::reported_settings`]. It decides the span the checks are really MADE at
+    /// ([`target_health::health_check_interval`]): a cadence the caller asked for keeps its
+    /// value, and a target group nobody asked a cadence of is checked at the span this
+    /// emulator settles every transition of its own in — the same reading
+    /// [`target_health::deregistration_delay`] performs on the drain a deregistration waits
+    /// out.
+    pub interval_asked_for: bool,
     pub interval_seconds: i32,
     pub timeout_seconds: i32,
     pub healthy_threshold: i32,

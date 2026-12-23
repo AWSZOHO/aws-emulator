@@ -5,16 +5,18 @@
 //! (`POST /` with `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body,
 //! through the same `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **an account's invoice profile is answered only while a stored configuration of this
-//! service LINKS that account into the requester's organization — an invoice unit's
+//! RULE: **an account's invoice profile is answered where the request is SIGNED FOR that
+//! account, or while a stored configuration of this service LINKS it into the requester's
+//! organization — an invoice unit's
 //! `InvoiceReceiver` or a retained rule's `LinkedAccounts` (`smithy_query(query="shape",
 //! shape="InvoiceUnitRule")`, `smithy_query(query="operation", operation="CreateInvoiceUnit")`)
 //! — because the operation is documented "This gets the invoice profile associated with a set
 //! of accounts. The accounts must be linked accounts under the requester management account
 //! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes
-//! the read to the LINKED accounts of that organization and not to its management account. So an
-//! organization holding no configuration authorizes NO account — the one the request is signed
-//! for included — and such a batch is refused WHOLE with the modelled
+//! the read to the requester's own organization — whose MANAGEMENT account is the one the
+//! request is signed for. So an
+//! organization holding no configuration authorizes no account BUT the one the request is
+//! signed for, and a batch naming any other is refused WHOLE with the modelled
 //! `AccessDeniedException` (HTTP 403,
 //! `smithy_query(query="operation", operation="BatchGetInvoiceProfile")`), naming the requester
 //! and the FIRST id in request order it may not read and reporting no `Profiles` member at
@@ -183,27 +185,41 @@ fn shapes(subject: &str) -> Vec<(&'static str, Vec<String>)> {
 }
 
 /// RULE, the bare half: an organization holding no stored configuration authorizes no account
-/// at all, and every batch is refused whole,
-/// naming the requester and the first id it carries.
+/// but the one the request is signed for, and every batch naming another is refused whole,
+/// naming the requester and the first such id it carries.
 #[tokio::test]
-async fn an_organization_with_no_stored_configuration_refuses_every_account_id() {
+async fn an_organization_with_no_stored_configuration_refuses_every_other_account_id() {
     let router = emulator();
+    let own = own_account();
 
     for (label, subject) in subject_ids() {
         for (shape, requested) in shapes(&subject) {
             let case = format!("no stored configuration, {label} ({subject}), {shape}");
-            assert_refused(&router, &case, &requested, &subject).await;
+            if subject == own {
+                // The account the request is signed for: the management account of the
+                // organization this read is scoped to, so no configuration is needed for it.
+                assert_reported(&router, &case, &requested).await;
+            } else {
+                assert_refused(&router, &case, &requested, &subject).await;
+            }
         }
     }
 
-    // A batch naming several of them is refused for the first id in request order, every id
-    // being one the requester may not read.
+    // A batch naming several of them is refused for the first id in request order the requester
+    // may not read, every id but its own being one it may not.
     let every: Vec<String> = subject_ids().into_iter().map(|(_, id)| id).collect();
+    let first_refused = |batch: &[String]| {
+        batch
+            .iter()
+            .find(|id| **id != own)
+            .expect("a batch must name an id the requester may not read")
+            .clone()
+    };
     assert_refused(
         &router,
         "no stored configuration, every subject in one batch",
         &every,
-        &every[0],
+        &first_refused(&every),
     )
     .await;
     let mut reversed = every.clone();
@@ -212,7 +228,7 @@ async fn an_organization_with_no_stored_configuration_refuses_every_account_id()
         &router,
         "no stored configuration, every subject reversed",
         &reversed,
-        &reversed[0],
+        &first_refused(&reversed),
     )
     .await;
 
@@ -224,11 +240,10 @@ async fn an_organization_with_no_stored_configuration_refuses_every_account_id()
         Some(0),
         "case state after the refusals: no invoice unit may exist, got {units}"
     );
-    assert_refused(
+    assert_reported(
         &router,
         "no stored configuration, the signed-for id again",
-        &[own_account()],
-        &own_account(),
+        std::slice::from_ref(&own),
     )
     .await;
 }
@@ -248,23 +263,37 @@ enum LinkedBy {
 
 /// RULE, the write half: the first configuration linking an id is what turns the very same
 /// refused request into an answer, and deleting it takes that membership away again — for every
-/// id form, the one the request is signed for included.
+/// id form but the one the request is signed for, which the identity admits throughout.
 #[tokio::test]
 async fn a_stored_link_is_what_turns_the_same_request_into_an_answer() {
+    let own = own_account();
     for linked_by in [LinkedBy::InvoiceReceiver, LinkedBy::LinkedAccount] {
         for (label, subject) in subject_ids() {
             let router = emulator();
             let bystander = account(1);
             let case = format!("{linked_by:?}, {label} ({subject})");
+            // The account the request is signed for is readable before any configuration and
+            // after the delete alike; every other id turns on the stored link.
+            let signed_for = subject == own;
 
-            // Before the write: nothing links the subject, so it is refused.
-            assert_refused(
-                &router,
-                &format!("{case}, before the create"),
-                std::slice::from_ref(&subject),
-                &subject,
-            )
-            .await;
+            // Before the write: nothing links the subject, so it is refused unless it is the
+            // account the request is signed for.
+            if signed_for {
+                assert_reported(
+                    &router,
+                    &format!("{case}, before the create"),
+                    std::slice::from_ref(&subject),
+                )
+                .await;
+            } else {
+                assert_refused(
+                    &router,
+                    &format!("{case}, before the create"),
+                    std::slice::from_ref(&subject),
+                    &subject,
+                )
+                .await;
+            }
 
             // The write, naming the subject through the member this row is about.
             let (receiver, rule_accounts) = match linked_by {
@@ -326,8 +355,9 @@ async fn a_stored_link_is_what_turns_the_same_request_into_an_answer() {
             }
 
             // A delete takes the unit's accounts with it, so the subject is refused again: the
-            // stored link is what authorized it, and nothing the reads did — which holds for the
-            // account the request is signed for exactly as for any other id.
+            // stored link is what authorized it, and nothing the reads did — while the account
+            // the request is signed for stays readable, its membership resting on the identity
+            // rather than on any configuration.
             ok(
                 &router,
                 "DeleteInvoiceUnit",
@@ -337,13 +367,22 @@ async fn a_stored_link_is_what_turns_the_same_request_into_an_answer() {
                 }),
             )
             .await;
-            assert_refused(
-                &router,
-                &format!("{case}, after the delete"),
-                std::slice::from_ref(&subject),
-                &subject,
-            )
-            .await;
+            if signed_for {
+                assert_reported(
+                    &router,
+                    &format!("{case}, after the delete"),
+                    std::slice::from_ref(&subject),
+                )
+                .await;
+            } else {
+                assert_refused(
+                    &router,
+                    &format!("{case}, after the delete"),
+                    std::slice::from_ref(&subject),
+                    &subject,
+                )
+                .await;
+            }
         }
     }
 }

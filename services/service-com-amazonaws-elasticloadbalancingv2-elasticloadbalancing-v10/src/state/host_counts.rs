@@ -1880,6 +1880,9 @@ mod tests {
             health_check: super::super::HealthCheckConfig {
                 enabled: true,
                 interval_seconds: i32::try_from(PROBE_INTERVAL.as_secs()).unwrap_or(5),
+                // A caller CONFIGURED that cadence, which is what makes it the span the checks
+                // of this group's registrations are made at.
+                interval_asked_for: true,
                 healthy_threshold: PROBE_THRESHOLD,
                 unhealthy_threshold: PROBE_THRESHOLD,
                 ..super::super::HealthCheckConfig::default()

@@ -10,17 +10,17 @@
 //! read, and every other account id refuses the request WHOLE with the modelled
 //! 403 `AccessDeniedException` naming that account.
 //!
-//! The ids the requester may read are exactly the accounts a stored configuration LINKS into
-//! its organization. An
-//! id outside that set — the account the request is authenticated for included, that being
-//! the organization's management account rather than one of its linked accounts — is refused.
+//! The ids the requester may read are the account the request is authenticated for — the
+//! organization's management account, inside the organization this read is scoped to — and the
+//! accounts a stored configuration LINKS into that organization. An
+//! id outside that set is refused.
 //!
 //! The table below spans every arrangement this service's state can take around one
 //! account id — named nowhere, named as an invoice unit's `InvoiceReceiver`, as an entry
 //! of a rule's `LinkedAccounts` (sole or one of several, current or superseded), named
 //! only by a unit that was deleted again, and named only as a `BillSourceAccounts` entry
-//! — applied BOTH to the requester's own account and to an ordinary account id, each
-//! decided by the arrangement alone, and each
+//! — applied BOTH to the requester's own account and to an ordinary account id, the ordinary
+//! one decided by the arrangement alone and the requester's own by its identity, and each
 //! arrangement is probed with every account the case knows about plus the batch shapes a
 //! request takes.
 
@@ -357,8 +357,8 @@ async fn assert_refused(
 }
 
 /// A profile is reported for exactly the accounts the requester may be answered for: the
-/// accounts this service's state links into its organization. Every other account id — the one
-/// the request is authenticated for included — is refused with the modelled 403 naming it.
+/// account the request is authenticated for, and the accounts this service's state links into
+/// its organization. Every other account id is refused with the modelled 403 naming it.
 #[tokio::test]
 async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read() {
     let arrangements = [
@@ -372,8 +372,8 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
         Arrangement::AsBillSourceAccountOnly,
     ];
     // The SAME arrangement applied to the requester's own account and to an ordinary
-    // account id: each is readable only where the arrangement links it, the identity
-    // admitting neither.
+    // account id: the ordinary one is readable only where the arrangement links it, while the
+    // identity admits the requester's own whatever the arrangement did.
     let subjects = [
         ("the requester's own account", management_account().to_string()),
         ("an ordinary account id", account(11)),
@@ -384,9 +384,10 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
             let label = format!("{arrangement:?} for {subject_label}");
             let router = emulator();
             let membership = arrange(&router, arrangement, subject).await;
-            // What the requester may READ: exactly the accounts the arrangement linked into
-            // the organization.
-            let subject_is_readable = membership.subject_is_linked;
+            // What the requester may READ: the accounts the arrangement linked into the
+            // organization, and the account the request is authenticated for.
+            let subject_is_readable =
+                membership.subject_is_linked || *subject == management_account();
             let bystander_is_readable = membership.bystander_is_linked;
 
             if subject_is_readable {
@@ -452,22 +453,21 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
 
 /// The refusal is a READ that changes nothing: an account refused once is refused
 /// identically afterwards, and a later create that names it makes it readable — so
-/// membership tracks state for every account id, the one the request is signed for
-/// included.
+/// membership tracks state for every account id but the one the request is signed for,
+/// which the identity admits throughout.
 #[tokio::test]
 async fn membership_follows_state_and_a_refusal_changes_nothing() {
     let router = emulator();
     let own = management_account().to_string();
     let outsider = account(7);
 
-    // Nothing in state at all: the requester's own account is refused before any
+    // Nothing in state at all: the requester's own account is answered before any
     // configuration names it, and an id of another organization is refused twice over
     // identically.
-    assert_refused(
+    assert_reported(
         &router,
         "bare organization, the requester's own account",
         std::slice::from_ref(&own),
-        &own,
     )
     .await;
     let first = batch_get(&router, std::slice::from_ref(&outsider)).await;
@@ -498,8 +498,8 @@ async fn membership_follows_state_and_a_refusal_changes_nothing() {
     )
     .await;
 
-    // The requester's OWN account is answered once a create names it: a configuration
-    // naming it is what admits it, exactly as for any other account.
+    // The requester's OWN account answers the same after a create names it: the identity is
+    // what admits it, so a configuration naming it changes nothing about its answer.
     create_unit(
         &router,
         "names-own-account",
@@ -531,12 +531,12 @@ async fn membership_follows_state_and_a_refusal_changes_nothing() {
 ///
 /// Driven over a BARE service — no invoice unit, no rule, nothing that could name an
 /// account — because that is where the rule bites: the account the request is
-/// authenticated for is the organization's MANAGEMENT account rather than one of its linked
-/// accounts, so a client's first call is refused exactly as a call about any other
-/// well-formed account id of that same bare service is, whatever position the id takes in
-/// the request and however many ids travel beside it.
+/// authenticated for is the organization's MANAGEMENT account, inside the organization the
+/// read is scoped to, so a client's first call is answered while a call about any other
+/// well-formed account id of that same bare service is refused, whatever position the id takes
+/// in the request and however many ids travel beside it.
 #[tokio::test]
-async fn the_signed_for_account_is_refused_before_any_configuration_exists() {
+async fn the_signed_for_account_is_answered_before_any_configuration_exists() {
     // Account ids of the modelled `AccountIdString` form (`@pattern ^\d{12}$`), none of
     // them the requester's own: each must be refused by a bare service. The forms span
     // the shape's range — all nines, a leading zero, and ids differing from the
@@ -551,46 +551,53 @@ async fn the_signed_for_account_is_refused_before_any_configuration_exists() {
 
     for batch in [
         vec![own.clone()],
-        // A repeat of the same id is refused on its first appearance all the same.
+        // A repeat of the same id answers one profile for the account asked about.
         vec![own.clone(), own.clone()],
     ] {
         let router = emulator();
-        assert_refused(
+        assert_reported(
             &router,
             "bare service, own account only",
             std::slice::from_ref(&own),
-            &own,
         )
         .await;
-        assert_refused(&router, "bare service, own account repeated", &batch, &own).await;
+        let (status, body) = batch_get(&router, &batch).await;
+        assert_eq!(
+            status, 200,
+            "case bare service, own account repeated: expected HTTP 200, got {status} {body}"
+        );
+        assert_eq!(
+            reported_accounts(&body),
+            vec![own.clone()],
+            "case bare service, own account repeated: expected one profile, got {body}"
+        );
     }
 
     for outsider in outsiders {
         let router = emulator();
         // Alone, first, last, and surrounded by the requester's own id: the batch is
         // refused whole and names the FIRST id in request order the requester may not
-        // read, which a bare service holds every id to be.
+        // read, which is the outside id — the only id of these batches a bare service holds
+        // outside the organization.
         for batch in [
             vec![outsider.to_string()],
             vec![outsider.to_string(), own.clone()],
             vec![own.clone(), outsider.to_string()],
             vec![own.clone(), outsider.to_string(), own.clone()],
         ] {
-            let refused = batch[0].clone();
             assert_refused(
                 &router,
                 &format!("bare service, outsider {outsider}"),
                 &batch,
-                &refused,
+                outsider,
             )
             .await;
         }
-        // And the self-read is refused after those refusals exactly as before them.
-        assert_refused(
+        // And the self-read answers after those refusals exactly as before them.
+        assert_reported(
             &router,
             &format!("bare service after refusing {outsider}"),
             std::slice::from_ref(&own),
-            &own,
         )
         .await;
     }

@@ -20,14 +20,17 @@
 //! client polling for it waits forever and no gate built on it can fire.
 //!
 //! The rows differ along what the rule generalises over: the cadence the group was created with
-//! and the thresholds its verdict's run is counted to — the shortest cadence and fewest
-//! consecutive checks either threshold admits ("the range is 5-300", "the range is 2-10"), a
-//! group created with neither member so both stand at their documented defaults, and the
-//! longest cadence at the MOST consecutive checks either threshold admits, which is the longest
-//! run of checks a verdict can take. Each row is stood up twice — once checked on the port its
-//! workload serves and once on a port it does not — so what a row varies against the verdict is
-//! the schedule alone. The configuration a recording happens to show, a container port of 80
-//! health-checked on 8888, is one arm of one row.
+//! and the thresholds its verdict's run is counted to — the shortest cadence the member admits
+//! ("the range is 5-300") at the fewest consecutive checks either threshold admits ("the range
+//! is 2-10") and at the most either admits, which is the longest run of checks a verdict can
+//! take, and a group created with neither member, whose checks come at the span this emulator
+//! owes a transition of its own in. Each row is stood up twice — once checked on the
+//! port its workload serves and once on a port it does not — so what a row varies against the
+//! verdict is the schedule alone. The configuration a recording happens to show, a container
+//! port of 80 health-checked on 8888, is one arm of one row. The SPACING a group of any cadence
+//! stores, each published bound of the member among them, is tabled by
+//! `health_check_schedule_window.rs` beside this one, which reads it rather than
+//! waiting the minutes a run of checks at the longest cadence takes.
 //!
 //! WITHOUT any assertion on elapsed time: every wait polls its CONDITION — the state the
 //! registration reaches, and then the checks the store reports as counted since — so machine
@@ -55,7 +58,7 @@ use crate::provisioning_loop::{
 /// How long a leg waits for the condition it polls for, and how often it looks. Generous on
 /// purpose — many times the longest run of checks a row below can take — because the deadline
 /// is only here so a failure is a failure rather than a hang.
-const DEADLINE: Duration = Duration::from_secs(90);
+const DEADLINE: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(50);
 
 /// The `TargetHealthStateEnum` values a verdict can be, and the transient state a registration
@@ -102,8 +105,10 @@ struct Row {
     thresholds: Option<(&'static str, &'static str)>,
 }
 
-/// The rows: the ends of what the schedule members admit, and the schedule a create that names
-/// none of them leaves behind.
+/// The rows: the ends of what the THRESHOLD members admit at the shortest cadence the cadence
+/// member admits, and the schedule a create that names none of them leaves behind — whose checks
+/// come at the span this emulator owes a transition of its own in, so every row's run of checks
+/// is one the clock owes inside the deadline a leg polls under.
 const ROWS: [Row; 3] = [
     Row {
         case: "the shortest cadence and the fewest consecutive checks either threshold admits",
@@ -118,9 +123,9 @@ const ROWS: [Row; 3] = [
         thresholds: None,
     },
     Row {
-        case: "the longest cadence at the most consecutive checks either threshold admits",
+        case: "the shortest cadence at the most consecutive checks either threshold admits",
         slug: "long",
-        interval: Some("300"),
+        interval: Some("5"),
         thresholds: Some(("10", "10")),
     },
 ];
@@ -312,37 +317,55 @@ fn checks(engine: &Arc<engine::InMemoryEngine>, case: &str, arn: &str) -> (Syste
     (target.checks_due_at, elb::health_check_interval(group))
 }
 
-/// Keep reading `arn` until the store reports [`CHECKS_AFTER_THE_VERDICT`] further checks counted
-/// past `settled`, asserting at every read that the verdict is still the one it settled on: a
-/// terminal verdict is one the checks that keep coming do not take back.
-async fn verdict_survives_further_checks(
+/// Keep reading every arm until the store reports [`CHECKS_AFTER_THE_VERDICT`] further checks
+/// counted past the verdict each settled on, asserting at every read that the verdict is still
+/// the one it settled on: a terminal verdict is one the checks that keep coming do not take back.
+///
+/// Every arm is waited for in the ONE pass, because the checks of all of them are owed by the one
+/// clock at the same time: waiting them out one after another would add up the runs instead of
+/// overlapping them.
+async fn the_verdicts_survive_further_checks(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
-    case: &str,
-    arn: &str,
-    settled: &Reported,
+    settled: &[(&str, &str, Reported)],
 ) {
-    let (due_at, spacing) = checks(engine, case, arn);
-    let past = due_at
-        .checked_add(spacing * CHECKS_AFTER_THE_VERDICT)
-        .expect("the clock represents the end of a run of checks");
+    // The instant each arm's schedule has to have reached, taken before anything is waited for.
+    let mut marks: Vec<(&str, &str, &Reported, SystemTime)> = Vec::new();
+    for (case, arn, report) in settled {
+        let (due_at, spacing) = checks(engine, case, arn);
+        let past = due_at
+            .checked_add(spacing * CHECKS_AFTER_THE_VERDICT)
+            .expect("the clock represents the end of a run of checks");
+        marks.push((case, arn, report, past));
+    }
     let deadline = Instant::now() + DEADLINE;
     loop {
-        let found = health(router, case, arn).await;
-        assert_eq!(
-            found.as_slice(),
-            std::slice::from_ref(settled),
-            "case {case:?}: the verdict must survive the checks that keep coming, got {found:?}"
-        );
-        let (now_due_at, _) = checks(engine, case, arn);
-        if now_due_at >= past {
+        let mut remaining: Vec<(&str, &str, &Reported, SystemTime)> = Vec::new();
+        for (case, arn, report, past) in marks {
+            let found = health(router, case, arn).await;
+            assert_eq!(
+                found.as_slice(),
+                std::slice::from_ref(report),
+                "case {case:?}: the verdict must survive the checks that keep coming, got \
+                 {found:?}"
+            );
+            let (now_due_at, _) = checks(engine, case, arn);
+            if now_due_at < past {
+                remaining.push((case, arn, report, past));
+            }
+        }
+        if remaining.is_empty() {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected {CHECKS_AFTER_THE_VERDICT} further checks to be counted past \
-             the verdict, got the next one due at {now_due_at:?} rather than {past:?}"
+            "case {:?}: expected {CHECKS_AFTER_THE_VERDICT} further checks to be counted past the \
+             verdict, got the next one due at {:?} rather than {:?}",
+            remaining[0].0,
+            checks(engine, remaining[0].0, remaining[0].1).0,
+            remaining[0].3
         );
+        marks = remaining;
         ::tokio::time::sleep(POLL).await;
     }
 }
@@ -380,6 +403,7 @@ async fn both_the_served_and_the_unserved_port_settle_on_a_verdict_at_every_sche
         }
     }
 
+    let mut settled_arms: Vec<(&str, &str, Reported)> = Vec::new();
     for entry in &deployed {
         let case = entry.case.as_str();
         let (settled, seen) =
@@ -424,8 +448,9 @@ async fn both_the_served_and_the_unserved_port_settle_on_a_verdict_at_every_sche
         }
 
         // And the verdict is TERMINAL: the checks the clock keeps owing the registration do not
-        // take it back.
-        verdict_survives_further_checks(&router, &engine, case, &entry.target_group, &settled)
-            .await;
+        // take it back — waited out for every arm at once, below.
+        settled_arms.push((case, entry.target_group.as_str(), settled));
     }
+
+    the_verdicts_survive_further_checks(&router, &engine, &settled_arms).await;
 }

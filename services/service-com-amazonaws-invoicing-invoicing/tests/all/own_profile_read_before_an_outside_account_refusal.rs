@@ -442,30 +442,31 @@ async fn the_caller_reads_its_own_profile_where_state_links_it() {
     }
 }
 
-/// RULE, the state half: an account id is readable exactly when a
+/// RULE, the state half: an account id other than the caller's own is readable exactly when a
 /// stored configuration links it into the organization, so a create is what turns the very same
-/// refused batch into an answer and a delete takes that membership with it again — which holds
-/// for the account the caller authenticates as exactly as for any other id.
+/// refused batch into an answer and a delete takes that membership with it again — while the
+/// account the caller authenticates as is answered throughout, resting on the identity.
 #[tokio::test]
-async fn a_configuration_is_what_admits_an_id_the_callers_own_included() {
+async fn a_configuration_is_what_admits_an_id_other_than_the_callers_own() {
     let router = emulator();
     let own = own_account();
     let subject = outside_accounts()[0].clone();
     let batch = [own.clone(), subject.clone()];
 
-    // No configuration exists yet: neither id is readable, and a batch naming both is refused
-    // for the first of them in request order.
-    assert_refused(
+    // No configuration exists yet: the caller's own id is readable on its identity, the other
+    // is not, and a batch naming both is refused for the first id in request order it may not
+    // read.
+    assert_reported(
         &router,
         "the own account before any configuration",
         std::slice::from_ref(&own),
-        &own,
+        std::slice::from_ref(&own),
     )
     .await;
-    assert_refused(&router, "before any configuration", &batch, &own).await;
+    assert_refused(&router, "before any configuration", &batch, &subject).await;
 
-    // A configuration naming the account the caller authenticates as is what admits it: it
-    // was refused before and is answered after.
+    // A configuration naming the account the caller authenticates as changes nothing about it:
+    // it was answered before and is answered after.
     create_unit(
         &router,
         "links-the-own-account",
@@ -510,8 +511,8 @@ async fn a_configuration_is_what_admits_an_id_the_callers_own_included() {
     .await;
 
     // The unit is gone, so its accounts left the organization with it — while the account the
-    // caller authenticates as is answered still, because the unit that links IT was not the one
-    // deleted.
+    // caller authenticates as is answered still, resting on the identity rather than on any
+    // unit.
     assert_refused(&router, "after the delete retires the unit", &batch, &subject).await;
     assert_reported(
         &router,
