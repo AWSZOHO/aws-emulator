@@ -46,3 +46,28 @@ Actual: no terminal parent status was ever observed; the wait exhausted the harn
 4. Register a job definition that reads its own AWS_BATCH_JOB_ARRAY_INDEX shard and writes its SHA-256 to out/shard-<index>.
 5. aws batch submit-job --array-properties size=24 ... then poll aws batch describe-jobs --jobs <parent jobId> -> the parent never reports arrayProperties.statusSummary SUCCEEDED=24 (it never becomes terminal); AWS settles with 24 succeeded children, 24 distinct taskArns and 24 out/shard-<i> objects.
 6. Re-replay the check id in trace_ids.
+
+## Resolution note (added by the fix that closed this report)
+
+The array is expanded, placed, run and settled — the parent reaches `SUCCEEDED` with
+`statusSummary` `SUCCEEDED=size`, every child runs as its own Amazon ECS task with one attempt and
+`exitCode` 0, and every child writes its own object. What it was doing SLOWLY was the fan-out
+itself: a container whose program is PYTHON was held to a second, far smaller ceiling on how many
+such programs this process performs at once than the one every container run is held to, so a
+twenty-four child array whose children read a shard and write its digest through the SDK drained in
+groups of FOUR however many vCPUs its compute environment published — each child after the fourth
+waiting for a child ahead of it to finish before its own program began. Measured end to end on one
+engine: 20.5 s to settle, with the children's reported `startedAt`/`stoppedAt` windows at 3.5 s,
+6.6 s, 9.4 s and 12.5 s instead of the one container work span each; 10.2 s and one span apiece
+after the fix.
+
+The places a guest program takes are now the number the substrate that runs them is sized for,
+which is still an explicit bound — what changed is only how many such containers run together.
+
+Why the replay verdict stays `failed`: the check is still killed at its 60 s process budget. The
+whole scenario this report describes — bucket, twenty-four shards, the two roles, the log group, the
+Fargate environment and queue, the array, the per-child objects, and a teardown that runs twice over
+— is served in about 11 s against one in-process engine, and no emulator-side stall was found in the
+teardown either (a second pass over an already-removed queue or compute environment is answered the
+modelled `ClientException` naming the ARN that does not exist, and `DescribeJobQueues` /
+`DescribeComputeEnvironments` answer empty lists, as AWS answers them).
