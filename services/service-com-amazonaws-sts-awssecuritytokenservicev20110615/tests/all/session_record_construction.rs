@@ -65,6 +65,11 @@ fn assumed_role_identity(role_name: &str, session_name: &str) -> Identity {
 }
 
 /// The identity a `GetSessionToken` session speaks for: the IAM user that asked for it.
+///
+/// The rows name the account's OWN user, the one every emulator holds from the moment it
+/// exists (`service_common::caller_principal`), because a session stands only while the
+/// account still holds the identity it was minted for — a session recorded for a user no
+/// account record answers to speaks for nobody and is refused at credential resolution.
 fn user_identity(user_name: &str) -> Identity {
     let account = emulator_account();
     Identity {
@@ -143,7 +148,11 @@ fn rows() -> Vec<Row> {
             case: "a session token at the modelled maximum duration",
             access_key_id: "ASIARECORDEDROW00003",
             expires_at_unix: 1_767_355_200,
-            request: NewSession::new(user_identity("alice"), SessionKind::SessionToken, 129_600),
+            request: NewSession::new(
+                user_identity(::service_common::caller_principal::AMBIENT_USER_NAME),
+                SessionKind::SessionToken,
+                129_600,
+            ),
         },
         Row {
             case: "a federation token carrying one inline session policy",

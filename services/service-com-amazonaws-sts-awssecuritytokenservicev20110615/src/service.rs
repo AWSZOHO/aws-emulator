@@ -59,6 +59,16 @@
 //! and hands it the account's own answer for the presented key, read through the identity
 //! service's OWN accessor over the records its `CreateAccessKey` / `UpdateAccessKey` wrote
 //! ([`crate::state::iam_state`]).
+//!
+//! A TEMPORARY credential this service minted is in the same position once the account stops
+//! holding the principal it was minted for — the role an `AssumeRole` session was assumed
+//! from, the IAM user the other two kinds stand on — because that principal is what the
+//! credential speaks for: the key id then resolves to nobody, so there is no caller to report
+//! and none to mint a further session for. It is refused ahead of dispatch too, in the
+//! sentence AWS's credential-resolution stage carries ([`withdrawn_credential`]), and for
+//! EVERY operation this service serves including `GetCallerIdentity`, for which "no
+//! permissions are required": what fails is resolving the credential, which precedes every
+//! document and so is not lifted by needing none.
 
 /// The class a modelled `@pattern` of this model states where the engines that compile it read
 /// its text more widely than the validator in front of this service does.
@@ -74,9 +84,9 @@ mod quoted_value_text;
 pub mod sensitive_members;
 pub mod unresolved_action;
 
-/// The refusal this service answers a request whose session credential resolves to no
-/// identity of this account.
-pub mod withdrawn_identity;
+/// The refusal this service answers a request whose session credential speaks for a
+/// principal this account no longer holds.
+pub mod withdrawn_credential;
 
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
@@ -543,9 +553,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Answers a request presenting a credential this account will not accept.
     unusable_credential: ::service_common::unusable_credential::UnusableCredential,
     /// Answers a request whose session credential resolves to no principal of this account
-    /// ([`withdrawn_identity`]), held here because [`Service::override_operation`] hands
+    /// ([`withdrawn_credential`]), held here because [`Service::override_operation`] hands
     /// back a reference borrowed from `&self`.
-    withdrawn_identity: withdrawn_identity::WithdrawnIdentity,
+    withdrawn_credential: withdrawn_credential::WithdrawnCredential,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -580,20 +590,23 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 ::service_common::unusable_credential::UnusableCredential::stated_as(
                     UNRESOLVED_CREDENTIAL_CODE,
                 ),
-            withdrawn_identity: withdrawn_identity::WithdrawnIdentity,
+            withdrawn_credential: withdrawn_credential::WithdrawnCredential,
         }
     }
 
-    /// Whether `req` presents a session credential whose reported IDENTITY is gone, so it
-    /// resolves to no identity of this account at all
-    /// ([`crate::state::credential_identity_is_withdrawn`] is the rule).
+    /// Whether `req` presents a session credential whose PRINCIPAL the account no longer
+    /// holds, so the access key id it presented resolves to nobody at all
+    /// ([`crate::state::credential_principal_is_withdrawn`] is the rule).
     ///
-    /// ONE kind of session is in that position: one standing on an IAM user the account has
-    /// taken away, whose `Arn` and `UserId` ARE that user's own records. It has no identity
-    /// left for this service to report, which is why the refusal is taken before any operation
-    /// runs rather than being answered as an authorization denial. A session of a ROLE is not:
-    /// its identity is the session's own record, so it keeps resolving until it expires however
-    /// the account's roles change afterwards.
+    /// Every kind of session is in that position once the identity it was minted for is gone:
+    /// the role an `AssumeRole` session was assumed from, and the IAM user a
+    /// `GetSessionToken` session is of or a `GetFederationToken` session was minted by —
+    /// including a principal created again under the same name, which carries a unique id of
+    /// its own and is therefore another principal behind the same ARN. There is then no
+    /// identity left for this service to report and none to mint a further session for, which
+    /// is why the refusal is taken before any operation runs rather than being answered as an
+    /// authorization denial, and why it is taken for the operation that needs no permissions
+    /// too: what fails is resolving the credential, which precedes every document.
     ///
     /// Asked only of a request that both names an operation this service's protocol can route
     /// and presents a credential at all, exactly as the sibling pre-dispatch refusal is
@@ -602,7 +615,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// no credential presents no session whose principal could be gone.
     ///
     /// A READ of two stores and of nothing else.
-    fn presents_a_withdrawn_identity(&self, req: &aws_smithy_runtime_api::http::Request) -> bool {
+    fn presents_a_withdrawn_credential(&self, req: &aws_smithy_runtime_api::http::Request) -> bool {
         if self.protocol.routing_key(req).is_err() {
             return false;
         }
@@ -611,7 +624,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         else {
             return false;
         };
-        crate::state::credential_identity_is_withdrawn(&*self.engine, &access_key_id)
+        crate::state::credential_principal_is_withdrawn(&*self.engine, &access_key_id)
     }
 
     /// Whether `access_key_id` names a credential this emulator ISSUED, and so one an
@@ -746,13 +759,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return Some(refusal);
         }
-        // And a session credential whose own reported IDENTITY is gone: the key id it
-        // presented resolves to no identity of this account, so there is nothing for even a
-        // call that needs no permissions to answer with. Refused in the sentence AWS's
-        // credential-resolution stage carries rather than the token stage's, which is why
-        // this service renders it itself ([`withdrawn_identity`]).
-        if self.presents_a_withdrawn_identity(req) {
-            return Some(&self.withdrawn_identity);
+        // And a session credential whose PRINCIPAL the account no longer holds: the key id it
+        // presented resolves to nobody, so there is nothing for even a call that needs no
+        // permissions to answer with — deleting the identity a credential was minted for
+        // invalidates that credential outright, and a principal created again under the same
+        // name is another one. Refused in the sentence AWS's credential-resolution stage
+        // carries rather than the token stage's, which is why this service renders it itself
+        // ([`withdrawn_credential`]).
+        if self.presents_a_withdrawn_credential(req) {
+            return Some(&self.withdrawn_credential);
         }
         let action = self.protocol.routing_key(req).ok()?;
         self.stated.get(action)

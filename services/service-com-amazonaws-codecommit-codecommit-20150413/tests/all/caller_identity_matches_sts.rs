@@ -198,16 +198,25 @@ impl Credential {
                 Some(role_arn(role)),
                 now + SESSION_LIFETIME,
             ),
-            Self::SessionToken { user } => (
-                sts::Identity {
-                    user_id: sts::unique_id("AIDA", &user_arn(user)),
-                    account: account(),
-                    arn: user_arn(user),
-                },
-                sts::SessionKind::SessionToken,
-                None,
-                now + SESSION_LIFETIME,
-            ),
+            Self::SessionToken { user } => {
+                // "Returns a set of temporary credentials for an Amazon Web Services account
+                // or IAM user" (`GetSessionToken`): such a session is minted BY that user's
+                // own long-term credentials and speaks for that user, so the account has to
+                // HOLD the user for the session to resolve to anybody at all — the same
+                // record `iam:CreateUser` and `iam:CreateAccessKey` write, under the key id
+                // whose credentials made the mint.
+                hold_long_term_key_for(engine, user, &format!("AKID{}MINTER", user.to_uppercase()));
+                (
+                    sts::Identity {
+                        user_id: sts::unique_id("AIDA", &user_arn(user)),
+                        account: account(),
+                        arn: user_arn(user),
+                    },
+                    sts::SessionKind::SessionToken,
+                    None,
+                    now + SESSION_LIFETIME,
+                )
+            }
         };
         let vend = sts::NewSession {
             role_arn: role,

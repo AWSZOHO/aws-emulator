@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! One account, four endpoints: a request signed with a TEMPORARY credential whose PRINCIPAL
+//! One account, five endpoints: a request signed with a TEMPORARY credential whose PRINCIPAL
 //! no longer exists is refused as an UNKNOWN CREDENTIAL by every service it is presented to,
 //! each in its own error vocabulary.
 //!
 //! RULE: a role session's principal is the role it was minted from, identified by that role's
 //! `RoleId` — "the stable and unique string identifying the role" (`Role$RoleId`) — so once
 //! the account no longer holds that role, or holds another role under the same ARN, the
-//! session's access key id resolves to NO principal. A service that has to resolve one
-//! therefore refuses the request at CREDENTIAL RESOLUTION, with its own unknown-credential
+//! session's access key id resolves to NO principal. Every service it is presented to therefore
+//! refuses the request at CREDENTIAL RESOLUTION, with its own unknown-credential
 //! code and the fixed sentence that stage carries, before any policy is read — never with the
 //! authorization denial a resolved principal gets for an action its documents do not permit. A
 //! client must tell the two apart: the unknown-credential class is terminal and tells an SDK's
@@ -21,7 +21,7 @@
 //! answers — so no crate-local suite can drive the mint and then read the refusal.
 //!
 //! The rows differ along what the rule generalises over: the service presented the credential,
-//! its protocol family and wire form (an `awsQuery` form body, a `restXml` GET, two
+//! its protocol family and wire form (two `awsQuery` form bodies, a `restXml` GET, two
 //! `awsJson1_1` targets), HOW the principal came to be gone (the role deleted; the role
 //! deleted and created again under the same name, a new `RoleId` behind the same ARN), and
 //! WHICH credential class signs (a role session, a session chained from one, a sibling role's
@@ -29,11 +29,11 @@
 //! table, the boundaries: the very same session is SERVED by each endpoint immediately before
 //! the role is deleted, a session of the recreated role is served normally, a session CHAINED
 //! from the dead one keeps reading because the role IT was minted from still stands, and the
-//! refusal is never a signature or token failure — `sts:GetCallerIdentity`, which "returns
-//! details about the IAM user or role whose credentials are used to call the operation" and for
-//! which "no permissions are required" (the STS model), reports the session's own identity both
-//! while its role stands and after it is gone, because what it answers with is recorded on the
-//! session rather than read from the account's roles.
+//! refusal is never a signature failure — the credential's own key pair is untouched, so a
+//! request signed with it stays a correctly signed request and the refusal is about the
+//! principal alone. `sts:GetCallerIdentity`, for which "no permissions are required" (the STS
+//! model), is refused with the rest: needing no permission does not survive having no
+//! principal to report, because resolving the credential precedes every document.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -144,9 +144,19 @@ struct Endpoint {
     unknown_credential: (&'static str, &'static str),
 }
 
-/// The four endpoints the one session credential is presented to, each with its own vocabulary
+/// The five endpoints the one session credential is presented to, each with its own vocabulary
 /// for a credential that resolves to nothing.
-const ENDPOINTS: [Endpoint; 4] = [
+const ENDPOINTS: [Endpoint; 5] = [
+    Endpoint {
+        case: "sts GetCallerIdentity",
+        signing_name: "sts",
+        host: "sts.amazonaws.com",
+        call: Call::Query {
+            action: "GetCallerIdentity",
+            version: "2011-06-15",
+        },
+        unknown_credential: ("InvalidClientTokenId", SECURITY_TOKEN_INVALID),
+    },
     Endpoint {
         case: "s3 GetObject",
         signing_name: "s3",
@@ -650,10 +660,9 @@ async fn each_endpoint_refuses(
 ///
 /// The operation "returns details about the IAM user or role whose credentials are used to
 /// call the operation. No permissions are required to perform this operation" (the STS model,
-/// which declares no error for it at all), so it answers from the identity the credential
-/// itself carries — which is why it is served for a session both while the role it was minted
-/// from stands and after the account has stopped holding it: what the delete ends is the
-/// principal a call is authorized against, not the identity an issued credential reports.
+/// which declares no error for it at all), so while the principal the credential speaks for is
+/// held it answers from the identity the session carries — which is what makes its refusal
+/// once that principal is gone the withdrawal's doing rather than a missing grant.
 async fn served_caller_identity(
     router: &MultiServiceRouter,
     credential: &Presented,
@@ -722,14 +731,6 @@ async fn every_service_refuses_a_session_of_a_role_the_account_no_longer_holds()
         "a session of a role recreated under the same name",
     ] {
         each_endpoint_refuses(&router, &session.credential, stage).await;
-        // The identity service does not: it reports what the credential itself carries, and the
-        // session's own record is untouched by the delete.
-        let reported = served_caller_identity(&router, &session.credential, stage).await;
-        assert_eq!(
-            reported, minted_identity,
-            "case {stage:?}: the issued session must still report the identity it was minted \
-             for, got {reported:?}"
-        );
         if stage == "a session of a role the account deleted" {
             // Creating the role again under the SAME name mints a new RoleId behind the same
             // ARN, which is another principal: the loop then asserts the old session is still
@@ -789,8 +790,9 @@ async fn a_chained_session_outlives_the_role_its_parent_was_minted_from() {
     // Both read, so each credential resolves and each role grants the read.
     each_endpoint_serves(&router, &ENDPOINTS, &parent.credential, "the parent session").await;
     each_endpoint_serves(&router, &ENDPOINTS, &child.credential, "the chained session").await;
-    let parent_identity =
-        served_caller_identity(&router, &parent.credential, "the parent session").await;
+    // And the parent's own identity report answers while its role stands, which is what makes
+    // the refusal of that same report below the withdrawal's doing.
+    served_caller_identity(&router, &parent.credential, "the parent session").await;
 
     // `Credentials$Expiration` is rendered as a fixed-width ISO-8601 instant in UTC, so its
     // text orders chronologically: the chained mint asked for the longer lifetime, so it ends
@@ -810,19 +812,6 @@ async fn a_chained_session_outlives_the_role_its_parent_was_minted_from() {
         "the parent session once its role is gone",
     )
     .await;
-    // The identity service still answers for it: the principal a call is authorized against is
-    // gone, while the identity the parent credential carries is its own record.
-    let reported = served_caller_identity(
-        &router,
-        &parent.credential,
-        "the parent session once its role is gone",
-    )
-    .await;
-    assert_eq!(
-        reported, parent_identity,
-        "case 'the parent session once its role is gone': the issued session must still report \
-         the identity it was minted for, got {reported:?}"
-    );
     each_endpoint_serves(
         &router,
         &ENDPOINTS,
