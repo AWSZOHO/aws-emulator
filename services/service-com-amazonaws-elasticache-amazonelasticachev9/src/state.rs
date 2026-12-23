@@ -4934,7 +4934,15 @@ impl GlobalReplicationGroupRecord {
             status: Some(self.status.clone()),
             cache_node_type: self.cache_node_type.clone(),
             engine: Some(self.engine.clone()),
-            engine_version: Some(self.engine_version.clone()),
+            // "The Elasticache engine version": the RELEASE the datastore's
+            // members run, resolved the one way every read of an engine version
+            // resolves it ([`patch_release`]) — ElastiCache names some versions
+            // by their version LINE alone (`6.2`, `7.1`), which is the spelling
+            // a create has to use, while a resource running that line reports
+            // the release behind it. The datastore takes its configuration from
+            // its primary, so this is the very string the primary's member cache
+            // clusters report for themselves.
+            engine_version: Some(patch_release(&self.engine, &self.engine_version).to_string()),
             members: include_members.then(|| {
                 self.members
                     .iter()
