@@ -725,20 +725,24 @@ async fn the_record_set_changes_of_a_zone_are_reported_change_by_change() {
         listed.body
     );
 
-    // The filters select the changes to ONE record set, by name and by type.
-    let by_name = list_changes(&router, &zone, &format!("recordname=a.{APEX}")).await;
+    // The filters select the changes to ONE record set: the name and the type are
+    // specified TOGETHER, which is the only way this listing takes either of them
+    // ("If you specify RecordName, you must also specify RecordType").
+    let by_name_and_type =
+        list_changes(&router, &zone, &format!("recordname=a.{APEX}&recordtype=A")).await;
     assert_eq!(
-        by_name.all("ResourceRecordSetChange/Action"),
+        by_name_and_type.all("ResourceRecordSetChange/Action"),
         vec!["CREATE", "UPSERT"],
-        "a name selects the changes to the record sets with that name; body {}",
-        by_name.body
+        "a name and type select the changes to the record sets with that name and type; body {}",
+        by_name_and_type.body
     );
-    let by_type = list_changes(&router, &zone, "recordtype=TXT").await;
+    let other_type =
+        list_changes(&router, &zone, &format!("recordname=b.{APEX}&recordtype=TXT")).await;
     assert_eq!(
-        by_type.all("ResourceRecordSet/Name"),
+        other_type.all("ResourceRecordSet/Name"),
         vec![format!("b.{APEX}.")],
-        "a type selects the changes to the record sets of that type; body {}",
-        by_type.body
+        "a name and type select the changes to the record sets of that type; body {}",
+        other_type.body
     );
     let by_both = list_changes(
         &router,
