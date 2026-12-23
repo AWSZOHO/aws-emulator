@@ -2102,6 +2102,41 @@ pub fn members_must_not_be_null(member_paths: &[&str]) -> String {
         .unwrap_or_else(|| clauses.concat())
 }
 
+/// [`members_must_not_be_null`] for a surface whose clauses WITHHOLD the value: the same
+/// report with the `Value null ` half of every clause dropped, which is how an operation in
+/// [`crate::service`]'s withholding set states a constraint its request broke.
+///
+/// Reached by the SERVICE rather than by the layer in front of it — an operation that judges
+/// a member the model declares no `@required` trait for, so the validating walk lets a
+/// request carrying none of it through — and carried by that operation's own modelled
+/// `InvalidInputException`, which is the class this service judges a value it was given in.
+/// Everything else is [`members_must_not_be_null`]'s: the clause is the framework's own
+/// rendering of an absent member with its value half dropped by the shared renderer
+/// (`::service_common::validation_message::valueless_clause`), and the counting envelope
+/// around the clauses is the cross-service one, so the two spellings of a null-member clause
+/// cannot drift apart.
+pub fn members_must_not_be_null_withholding(member_paths: &[&str]) -> String {
+    let clauses: Vec<String> = member_paths
+        .iter()
+        .map(|path| {
+            let absent = ::aws_smithy_schema_server::Violation {
+                path: (*path).to_string(),
+                kind: ::aws_smithy_schema_server::ViolationKind::MissingRequiredMember,
+                // A member supplied no value has none for the clause to quote.
+                value: None,
+                sensitive: false,
+            };
+            // The drop is the shared renderer's; a clause it cannot take that half from is
+            // stated whole, which states the same requirement.
+            ::service_common::validation_message::valueless_clause(&absent)
+                .unwrap_or_else(|| absent.message())
+        })
+        .collect();
+    // See [`members_must_not_be_null`] on the envelope's one `None`.
+    ::service_common::validation_message::envelope_over(&clauses)
+        .unwrap_or_else(|| clauses.concat())
+}
+
 /// An entity read (`ListEntities`) that names no connection to read the entities of. The
 /// member is optional in the model (`ListEntitiesRequest$ConnectionName`) and nothing else in
 /// the request names a data source, so the layer in front of this service requires it and

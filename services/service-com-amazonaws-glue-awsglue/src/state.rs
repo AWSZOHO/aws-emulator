@@ -269,6 +269,7 @@ pub mod lake_formation;
 mod blueprint_layout;
 mod blueprints;
 mod catalog;
+mod catalog_discovery;
 mod catalog_entity_records;
 mod classifiers;
 mod clock_pump;
@@ -353,6 +354,7 @@ mod workflows;
 pub use blueprint_layout::*;
 pub use blueprints::*;
 pub use catalog::*;
+pub use catalog_discovery::*;
 pub use catalog_entity_records::*;
 pub use classifiers::*;
 pub use clock_pump::*;
@@ -1671,6 +1673,16 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// one is stored is therefore a duplicate rather than an overwrite, and a read, an
     /// update or a delete while none is stored is a miss.
     pub identity_center_configuration: Option<IdentityCenterConfigurationEntry>,
+    /// The CATALOG DISCOVERY mode of this account's Data Catalog — whether business context
+    /// and search is turned on for it — or `None` while no write has set one
+    /// ([`catalog_discovery`]).
+    ///
+    /// An ACCOUNT SINGLETON for the reason the Identity Center configuration above is one:
+    /// `PutCatalogDiscovery` carries its `Mode` and nothing else and `GetCatalogDiscovery`
+    /// carries nothing at all, so the account is the whole address of the setting. Read
+    /// through [`Self::reported_catalog_discovery_mode`], which answers the mode an account
+    /// no write has reached is in rather than storing one.
+    pub catalog_discovery_mode: Option<String>,
     /// The job-run state changes this store has observed and not published yet, oldest
     /// first ([`job_run_events`]).
     ///
