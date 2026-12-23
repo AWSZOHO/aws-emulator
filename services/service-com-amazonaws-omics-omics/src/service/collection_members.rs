@@ -17,8 +17,8 @@
 //!   succeeded. The report is on the wire for every answer, so the all-succeeded path stays
 //!   distinguishable from a partial failure by what the report holds.
 //!
-//! The convention is the OPERATION's: the listings named in
-//! [`PAGES_STATING_AN_EMPTY_ARRAY`] carry their item member as the EMPTY ARRAY the handler
+//! The convention is the PLANE's: the listings of the workflow plane, named in
+//! [`PAGES_STATING_AN_EMPTY_ARRAY`], carry their item member as the EMPTY ARRAY the handler
 //! built instead, so a client paging one of them reads a page of nothing rather than a member
 //! that is not there.
 //!
@@ -42,9 +42,10 @@
 //! top of the shared date-time codec, whose rendering of every instant this service reports
 //! is unchanged.
 //!
-//! Both lists are a TRANSCRIPTION of this model, so `tests/all/collection_member_presence.rs`
-//! re-derives them from the shipped model file rather than trusting them: a listing the model
-//! later gains, or an `items` binding it moves, fails there.
+//! Every list here is a TRANSCRIPTION of this model, so `tests/all/collection_member_presence.rs`
+//! and `tests/all/workflow_plane_page_items.rs` re-derive them from the shipped model file
+//! rather than trusting them: a listing the model later gains, an `items` binding it moves, or a
+//! listing it serves from another plane fails there.
 //!
 //! The REQUEST side is the framework's own: nothing here reads a body.
 
@@ -107,15 +108,34 @@ pub const OUTCOME_REPORT_MEMBERS: &[&str] =
 /// The page item members this API carries as an EMPTY ARRAY when the page produced no item,
 /// rather than with the null above — the exceptions to the rule, by absolute member id.
 ///
-/// The convention is the OPERATION's and not the API's: the recorded bodies of the
-/// workflow-plane listings (`workflows-` host prefix) carry `items` as `[]` for a page that
-/// produced nothing, while the storage-plane listings omit their item member altogether. A
-/// member named here is written exactly as the handler produced it, which for a page of
-/// nothing is the empty list the handler built.
+/// The convention is the PLANE's: a listing served by the workflow plane — the operations
+/// whose `@endpoint` host prefix is [`WORKFLOW_PLANE_HOST_PREFIX`] — carries its item member
+/// as `[]` for a page that produced nothing, while the storage and analytics planes state it
+/// with nothing. A member named here is written exactly as the handler produced it, which for
+/// a page of nothing is the empty list the handler built.
+///
+/// Source: the `@paginated` `items` binding of every operation this model gives that host
+/// prefix (`smithy_query(query="operation", operation="List…")` — `endpoint.hostPrefix`),
+/// transcribed operation by operation; `tests/all/workflow_plane_page_items.rs` re-derives the
+/// set from the shipped model, so a listing the model later adds to that plane fails there.
 pub const PAGES_STATING_AN_EMPTY_ARRAY: &[&str] = &[
+    "com.amazonaws.omics#ListBatchResponse$items",
+    "com.amazonaws.omics#ListConfigurationsResponse$items",
+    "com.amazonaws.omics#ListRunCachesResponse$items",
+    "com.amazonaws.omics#ListRunGroupsResponse$items",
+    "com.amazonaws.omics#ListRunTasksResponse$items",
+    "com.amazonaws.omics#ListRunsInBatchResponse$runs",
+    "com.amazonaws.omics#ListRunsResponse$items",
     "com.amazonaws.omics#ListWorkflowVersionsResponse$items",
     "com.amazonaws.omics#ListWorkflowsResponse$items",
 ];
+
+/// The `@endpoint` host prefix of the plane whose listings carry an empty page as `[]`.
+///
+/// Source: `smithy_query(query="operation", operation="ListWorkflows")` and its siblings —
+/// `endpoint.hostPrefix`, which this model gives every workflow, run, run-group, run-cache,
+/// run-batch and configuration operation.
+pub const WORKFLOW_PLANE_HOST_PREFIX: &str = "workflows-";
 
 /// Whether the member `schema` names is one this API states with null when it holds nothing:
 /// a page's items or a batch mutation's outcome report, less the pages that carry an empty
@@ -507,13 +527,14 @@ mod tests {
     /// is a different member.
     ///
     /// The rows span what the predicate generalises over: a `@required` and an optional item
-    /// member, an item member named `items` (which eight of this model's listings share), the
+    /// member of the storage plane, an analytics-plane one, two workflow-plane members (one
+    /// named `items`, which every workflow-plane listing but one shares, and one not), the
     /// batch report, an `errors` member of ANOTHER shape, and a collection member that is
     /// neither.
     #[test]
     fn a_members_own_id_decides_whether_it_is_stated_with_nothing() {
         // (the row, the member schema, stated with nothing)
-        let rows: [(&str, Schema, bool); 6] = [
+        let rows: [(&str, Schema, bool); 8] = [
             (
                 "a required item member",
                 member(
@@ -531,9 +552,22 @@ mod tests {
                 true,
             ),
             (
-                "an item member named items",
-                member("com.amazonaws.omics#ListRunsResponse$items", "items"),
+                "an analytics-plane item member",
+                member(
+                    "com.amazonaws.omics#ListAnnotationStoresResponse$annotationStores",
+                    "annotationStores",
+                ),
                 true,
+            ),
+            (
+                "a workflow-plane item member named items",
+                member("com.amazonaws.omics#ListRunsResponse$items", "items"),
+                false,
+            ),
+            (
+                "a workflow-plane item member named otherwise",
+                member("com.amazonaws.omics#ListRunsInBatchResponse$runs", "runs"),
+                false,
             ),
             (
                 "the batch delete's own outcome report",

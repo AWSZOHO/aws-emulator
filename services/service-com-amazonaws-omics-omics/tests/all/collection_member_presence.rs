@@ -7,8 +7,9 @@
 //! an empty array: a page that produced no item states the item member its `@paginated` trait
 //! binds with null, and the per-item outcome report of a batch mutation — which every answer
 //! of such a call carries — is stated with null when every item succeeded. The convention is
-//! the OPERATION's, so the workflow-plane listings named in `PAGES_STATING_AN_EMPTY_ARRAY`
-//! carry their item member as the empty array instead. Nothing else
+//! the PLANE's, so the workflow-plane listings named in `PAGES_STATING_AN_EMPTY_ARRAY`
+//! carry their item member as the empty array instead (`tests/all/workflow_plane_page_items.rs`
+//! owns that side). Nothing else
 //! changes: a map with no entries is still carried as `{}`, and a collection a response echoes
 //! back is carried as it was stated.
 //!
@@ -58,21 +59,24 @@ fn stated_by_an_empty_page(output_shape: &str, item_member: &str) -> Value {
 
 /// One listing of this API: how the row is reported in a failure, the request that drives it
 /// and the member its page of items is carried in.
-struct Listing {
-    case: &'static str,
-    method: &'static str,
-    uri: String,
+///
+/// `pub(crate)` with its fields, because `workflow_plane_page_items` drives the workflow
+/// plane's listings through this same harness rather than a second copy of it.
+pub(crate) struct Listing {
+    pub(crate) case: &'static str,
+    pub(crate) method: &'static str,
+    pub(crate) uri: String,
     /// The request body, for the bindings that carry a filter in one; `None` for the `GET`
     /// bindings, which carry every parameter in the query string.
-    body: Option<Value>,
-    item_member: &'static str,
+    pub(crate) body: Option<Value>,
+    pub(crate) item_member: &'static str,
     /// The output shape the page is reported in, which with `item_member` names the member
     /// whose empty-page form is asserted.
-    output_shape: &'static str,
+    pub(crate) output_shape: &'static str,
 }
 
 /// The status and the body of one listing, after asserting it answered 200.
-async fn listed(router: &MultiServiceRouter, row: &Listing) -> Value {
+pub(crate) async fn listed(router: &MultiServiceRouter, row: &Listing) -> Value {
     let (status, body) = call(router, row.method, &row.uri, row.body.as_ref()).await;
     assert_eq!(
         status, 200,
@@ -722,7 +726,11 @@ async fn a_collection_this_api_is_not_reporting_nothing_in_is_carried_as_it_is()
 
 /// Every `@paginated` `items` binding the shipped model declares, as the absolute member id
 /// of the output shape's member: `"<output shape>$<items>"`.
-fn paginated_item_members_of_the_model() -> Vec<String> {
+///
+/// `served_under` narrows the walk to the operations the model gives that `@endpoint` host
+/// prefix — the PLANE a listing is served on, which is what decides the convention its empty
+/// page follows (`workflow_plane_page_items` reads the workflow plane's own side of it).
+pub(crate) fn paginated_item_members_of_the_model(served_under: Option<&str>) -> Vec<String> {
     let model = model();
     let shapes = model
         .get("shapes")
@@ -732,6 +740,17 @@ fn paginated_item_members_of_the_model() -> Vec<String> {
     for shape in shapes.values() {
         if shape.get("type") != Some(&json!("operation")) {
             continue;
+        }
+        if let Some(host_prefix) = served_under {
+            let served_here = shape
+                .get("traits")
+                .and_then(|traits| traits.get("smithy.api#endpoint"))
+                .and_then(|endpoint| endpoint.get("hostPrefix"))
+                .and_then(Value::as_str)
+                == Some(host_prefix);
+            if !served_here {
+                continue;
+            }
         }
         let Some(items) = shape
             .get("traits")
@@ -755,7 +774,7 @@ fn paginated_item_members_of_the_model() -> Vec<String> {
 
 #[test]
 fn the_page_item_members_are_the_models_own_paginated_item_bindings() {
-    let declared = paginated_item_members_of_the_model();
+    let declared = paginated_item_members_of_the_model(None);
     let mut taken: Vec<String> = PAGE_ITEM_MEMBERS.iter().map(|id| (*id).to_string()).collect();
     taken.sort();
     assert_eq!(
