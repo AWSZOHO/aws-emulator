@@ -92,6 +92,10 @@ const GROUP_ALWAYS_PROJECTED: &[&str] = &[
     "NetworkType",
     "IpDiscovery",
     "ARN",
+    // Every replication group takes backups, so the daily window ElastiCache resolves for
+    // one is populated on every projection of it too ("If you do not specify this
+    // parameter, ElastiCache automatically chooses an appropriate time range").
+    "SnapshotWindow",
     // See [`CLUSTER_ALWAYS_PROJECTED`].
     "DeleteProtection",
 ];

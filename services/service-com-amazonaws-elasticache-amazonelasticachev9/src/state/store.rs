@@ -201,6 +201,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                 new.cache_subnet_group_name.as_deref(),
             ),
         );
+        // The engine this cluster runs, read before the record takes ownership of
+        // it: which of the members below the service resolves depends on it.
+        let record_engine = new.engine.clone();
         let mut record = CacheClusterRecord {
             arn: cluster_arn(&new.region, &new.cache_cluster_id),
             cache_cluster_id: new.cache_cluster_id.clone(),
@@ -250,7 +253,11 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             delete_protection: false,
             cache_parameter_group_name: new.cache_parameter_group_name,
             snapshot_retention_limit: new.snapshot_retention_limit,
-            snapshot_window: new.snapshot_window,
+            // The daily backup window is RESOLVED here as well, for the reason
+            // [`resolved_snapshot_window`] gives: a backup-capable cluster the
+            // request named no window for carries the service's own, so every
+            // read of it reports when its daily snapshot is taken.
+            snapshot_window: resolved_snapshot_window(&record_engine, new.snapshot_window),
             auto_minor_version_upgrade: Some(
                 new.auto_minor_version_upgrade
                     .unwrap_or(DEFAULT_AUTO_MINOR_VERSION_UPGRADE),
@@ -1630,6 +1637,12 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     /// clusters the group is made of.
     pub fn insert_replication_group(&mut self, new: NewReplicationGroup) {
         let log_delivery_enabled = !new.log_delivery_configurations.is_empty();
+        // The group's daily backup window, resolved ONCE for the reason
+        // [`resolved_snapshot_window`] gives — a group the request named no
+        // window for carries the service's own — and then written both on the
+        // group and on every member cluster it mints, because a member's window
+        // is the group's.
+        let snapshot_window = resolved_snapshot_window(&new.engine, new.snapshot_window.clone());
         let mut node_groups = Vec::with_capacity(new.shards.len());
         for shard in &new.shards {
             let mut members = Vec::with_capacity(shard.members.len());
@@ -1664,7 +1677,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                         cache_subnet_group_name: new.cache_subnet_group_name.clone(),
                         cache_parameter_group_name: new.cache_parameter_group_name.clone(),
                         snapshot_retention_limit: new.snapshot_retention_limit,
-                        snapshot_window: new.snapshot_window.clone(),
+                        snapshot_window: snapshot_window.clone(),
                         auto_minor_version_upgrade: new.auto_minor_version_upgrade,
                         security_group_ids: new.security_group_ids.clone(),
                         notification_topic_arn: new.notification_topic_arn.clone(),
@@ -1745,7 +1758,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             cache_subnet_group_name: new.cache_subnet_group_name,
             cache_parameter_group_name: new.cache_parameter_group_name,
             snapshot_retention_limit: new.snapshot_retention_limit,
-            snapshot_window: new.snapshot_window,
+            snapshot_window,
             auth_token_enabled: new.auth_token_enabled,
             auth_token_last_modified: new.auth_token_enabled.then_some(new.now),
             auth_token_digests: new.auth_token_digests,

@@ -76,7 +76,9 @@ struct SnapshotCase {
     /// `Snapshot$SnapshotRetentionLimit` "reflects the SnapshotRetentionLimit
     /// for the source cluster when the snapshot was created".
     retention_limit: &'static str,
-    /// The source cluster's `SnapshotWindow`, when it has one.
+    /// The source cluster's `SnapshotWindow`: the window its create named, or
+    /// the service-chosen one a backup-capable cluster that named none carries
+    /// (`state::DEFAULT_SNAPSHOT_WINDOW`).
     snapshot_window: Option<&'static str>,
     kms_key_id: Option<&'static str>,
 }
@@ -101,7 +103,11 @@ async fn a_created_snapshot_is_read_back_from_persisted_state() {
             // "Default: 0 (i.e., automatic backups are disabled for this cache
             // cluster)".
             retention_limit: "0",
-            snapshot_window: None,
+            // The cluster's create named no window, so it carries the one
+            // ElastiCache chooses ("If you do not specify this parameter,
+            // ElastiCache automatically chooses an appropriate time range"),
+            // and the snapshot of it reports that window.
+            snapshot_window: Some("05:00-09:00"),
             kms_key_id: None,
         },
         SnapshotCase {
@@ -112,7 +118,7 @@ async fn a_created_snapshot_is_read_back_from_persisted_state() {
                 ("Engine", "valkey"),
                 ("Port", "7000"),
                 ("SnapshotRetentionLimit", "5"),
-                ("SnapshotWindow", "05:00-09:00"),
+                ("SnapshotWindow", "10:00-11:00"),
             ],
             snapshot_extra: &[("KmsKeyId", "alias/aws-elasticache")],
             engine: "valkey",
@@ -120,7 +126,9 @@ async fn a_created_snapshot_is_read_back_from_persisted_state() {
             num_cache_nodes: "1",
             parameter_group: "default.valkey9",
             retention_limit: "5",
-            snapshot_window: Some("05:00-09:00"),
+            // A window the create NAMED, which is reported instead of the
+            // service-chosen one.
+            snapshot_window: Some("10:00-11:00"),
             kms_key_id: Some("alias/aws-elasticache"),
         },
         SnapshotCase {
@@ -137,7 +145,7 @@ async fn a_created_snapshot_is_read_back_from_persisted_state() {
             // (`state::PARAMETER_GROUP_FAMILIES`).
             parameter_group: "default.redis6.x",
             retention_limit: "1",
-            snapshot_window: None,
+            snapshot_window: Some("05:00-09:00"),
             kms_key_id: None,
         },
     ];
