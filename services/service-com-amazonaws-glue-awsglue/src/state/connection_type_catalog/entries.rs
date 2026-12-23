@@ -342,20 +342,25 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the support platform is published as reached through the vendor's own
+        // authorization server ALONE — the account's own user name and password reach its API
+        // but no connection of this type is created with them.
         "ZENDESK",
         ConnectionFamily::RestSource,
         "ZENDESK",
         SAAS,
-        BASIC_OR_OAUTH2,
+        OAUTH2_ONLY,
         READ_ONLY,
         SPARK,
     ),
     entry(
+        // Recorded beside it and published the same way: the issue tracker is reached through
+        // its vendor's authorization server alone.
         "JIRACLOUD",
         ConnectionFamily::RestSource,
         "JIRACLOUD",
         SAAS,
-        BASIC_OR_OAUTH2,
+        OAUTH2_ONLY,
         READ_ONLY,
         SPARK,
     ),
@@ -883,11 +888,14 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
     .federated()
     .service_managed(),
     entry(
+        // Recorded: the object store of a vendor whose other stores this service reaches with a
+        // service-account key is reached the same way — with the key its connector is given,
+        // whose key the connector itself defines ([`CONNECTOR_PROFILES`]).
         "GOOGLECLOUDSTORAGE",
         ConnectionFamily::RestSource,
         "GOOGLECLOUDSTORAGE",
         SAAS,
-        OAUTH2_ONLY,
+        API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -937,11 +945,13 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the identity provider is reached either through its own authorization
+        // server or with an API token the organization issues, whichever the caller holds.
         "OKTA",
         ConnectionFamily::RestSource,
         "OKTA",
         SAAS,
-        API_TOKEN,
+        OAUTH2_OR_API_TOKEN,
         READ_ONLY,
         SPARK,
     ),

@@ -501,9 +501,12 @@ async fn the_basic_credentials_are_keyed_as_a_create_states_them() {
     }
 }
 
-/// What the catalog states a value whose form is an ARN must be: one requirement for every
-/// ARN-valued property of the document.
+/// What the catalog states the ROLE a connection is reached as must be: an IAM ARN.
 const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
+
+/// What it states the stored SECRET must be: the ARN of a Secrets Manager secret — each
+/// ARN-valued property states the form of the resource IT names.
+const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in SecretsManager ARN format";
 
 /// One value of a validated property, and whether the published pattern must admit it.
 struct FormRow {
@@ -539,9 +542,9 @@ const SECRET_FORMS: &[FormRow] = &[
         admitted: true,
     },
     FormRow {
-        case: "an isolated partition",
+        case: "an isolated partition, which the published form does not name",
         value: "arn:aws-iso-e:secretsmanager:eu-isoe-west-1:000000000000:secret:warehouse",
-        admitted: true,
+        admitted: false,
     },
     FormRow {
         case: "an ARN naming no account",
@@ -693,7 +696,7 @@ async fn a_validated_propertys_pattern_admits_the_values_written_in_that_form() 
         (
             "the secret the credentials may be held in",
             &read["AuthenticationConfiguration"]["SecretArn"],
-            Some(ARN_VALIDATION_DESCRIPTION),
+            Some(SECRET_ARN_VALIDATION_DESCRIPTION),
             SECRET_FORMS,
         ),
         (

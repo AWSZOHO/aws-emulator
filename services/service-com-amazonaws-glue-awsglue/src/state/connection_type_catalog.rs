@@ -1204,6 +1204,14 @@ pub fn authentication_configuration(
             .map(|kind| allowed_value(kind, Some(authentication_type_description(kind))))
             .collect(),
     );
+    // A type the catalog publishes exactly ONE authentication type for is created with THAT
+    // type: a create has nothing to choose between, so the one published type is the value the
+    // property takes when a create states none. A type published with a CHOICE of several
+    // publishes no default, because which of them a connection is created with is the caller's
+    // to state.
+    if let [published] = authentication_types {
+        authentication_type.default_value = Some((*published).to_string());
+    }
 
     Some(AuthConfiguration {
         authentication_type: supplied_at_credential_phase(authentication_type),
@@ -1230,7 +1238,7 @@ fn secret_arn_property() -> Property {
     ));
     property.validations = Some(vec![regex_validation(
         SECRET_ARN_PATTERN,
-        ARN_VALIDATION_DESCRIPTION,
+        SECRET_ARN_VALIDATION_DESCRIPTION,
     )]);
     ordered(property, SECRET_ARN_ORDER)
 }
@@ -1264,23 +1272,27 @@ const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
 /// credentials that type calls for.
 const SECRET_ARN_ORDER: i32 = 3;
 
-/// What an ARN-valued property's validation requires of the value: an ARN, which is the form
-/// every ARN-valued property of this surface is written in — one requirement for every such
-/// property, the secret a connection's credentials are held in ([`secret_arn_property`]) and
-/// the role a connection is reached as ([`role_arn_property`]) alike.
+/// What the validation of the ROLE a connection is reached as requires of the value: an IAM
+/// ARN, which is the form that property is written in ([`role_arn_property`]).
 const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
 
-/// The pattern the catalog publishes for a `SecretArn`: the ARN of a Secrets Manager secret
-/// in any partition the catalog admits — the commercial one, China, GovCloud, the sovereign
-/// and the isolated partition — whose region and account fields may be empty or stated, and
-/// whose resource field is the secret's name followed by whatever stage or version the caller
-/// addressed.
-const SECRET_ARN_PATTERN: &str = r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):secretsmanager:[\w\d-]*:\d{0,12}:secret:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
+/// What the validation of the stored SECRET requires of the value: the ARN of a Secrets
+/// Manager secret. Each ARN-valued property states the form of the resource IT names, so the
+/// secret and the role state different requirements ([`ARN_VALIDATION_DESCRIPTION`]).
+const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in SecretsManager ARN format";
 
-/// The pattern the catalog publishes for a role: the ARN of an IAM resource of the account,
-/// in the same partitions, whose region and account fields may be empty or stated, followed by
-/// the resource type and the path and name the resource was created under — so a role carrying
-/// a path or a stated region field is admitted rather than refused.
+/// The pattern the catalog publishes for a `SecretArn`: the ARN of a Secrets Manager secret
+/// in any partition the catalog admits — the commercial one, China, GovCloud and the
+/// sovereign partition — whose region and account fields may be empty or stated, and whose
+/// resource field is the secret's name followed by whatever stage or version the caller
+/// addressed.
+const SECRET_ARN_PATTERN: &str = r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc):secretsmanager:[\w\d-]*:\d{0,12}:secret:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
+
+/// The pattern the catalog publishes for a role: the ARN of an IAM resource of the account, in
+/// the partitions that property's own form names — the four the secret's form names and the
+/// isolated partition beside them — whose region and account fields may be empty or stated,
+/// followed by the resource type and the path and name the resource was created under, so a
+/// role carrying a path or a stated region field is admitted rather than refused.
 const ROLE_ARN_PATTERN: &str =
     r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):iam:[\w\d-]*:\d{0,12}:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
 
@@ -1290,12 +1302,23 @@ const ROLE_ARN_PATTERN: &str =
 const AUTHENTICATION_TYPE_DESCRIPTION: &str = "Authentication type to connect to data source.";
 
 /// How one admitted authentication type describes itself in the `AllowedValues` of the
-/// `AuthenticationType` property: the value, followed by what it is — authentication. The
-/// description is composed from the VALUE, so a value the model adds later describes itself
-/// the same way the four it declares today do.
+/// `AuthenticationType` property: what the value IS — authentication of that kind — as the
+/// catalog publishes the wording for that value. The credentials a CONNECTOR defines the keys
+/// of are published under a wording of their own
+/// ([`CUSTOM_AUTHENTICATION_DESCRIPTION`]); a value the catalog publishes no wording of its
+/// own for describes itself by the value followed by what it is, so a value the model adds
+/// later is described the same way.
 fn authentication_type_description(kind: &str) -> String {
-    format!("{kind} Authentication")
+    match kind {
+        AUTHENTICATION_TYPE_CUSTOM => CUSTOM_AUTHENTICATION_DESCRIPTION.to_string(),
+        _ => format!("{kind} Authentication"),
+    }
 }
+
+/// What the CUSTOM authentication type is, as the catalog publishes it: credentials the
+/// connector itself defines the keys of, named as a kind of authentication rather than by the
+/// value's own spelling.
+const CUSTOM_AUTHENTICATION_DESCRIPTION: &str = "Custom Authentication";
 
 /// What the compute environment named here is, as its configuration describes it.
 fn compute_environment_description(environment: &str) -> &'static str {
@@ -1367,6 +1390,11 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             read_only_property(name, description),
             PHASE_AUTHENTICATION,
         );
+        // An address the caller only PICKS is still an address the exchange cannot be made
+        // without, so whether the create must carry one is the same requirement a written
+        // address states: the endpoints the authorization exchange addresses are due of every
+        // create that makes it.
+        endpoint.required = due_of_every_create;
         endpoint.allowed_values = Some(published.iter().map(published_allowed_value).collect());
         endpoint.default_value = Some(default.value.to_string());
         // The FORM such an address is written in is published whoever supplies the value: a
@@ -1420,15 +1448,15 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             endpoint("TokenUrl", TOKEN_URL_DESCRIPTION, token_urls, true),
             OAUTH2_GRANTS,
         ),
-        // The authorization endpoint is the one the USER is sent to, under the same rule; a
-        // create of the grant whose leg sends them there is the one it is due of, so it is
-        // conditional rather than required of every create even where the caller states it.
+        // The authorization endpoint is the one the USER is sent to, under the same rule: the
+        // leg that sends them there cannot be made without it, so it is due of every create
+        // that states the grant whose leg does — which is what its condition names.
         required_for_grants(
             endpoint(
                 "AuthorizationCodeUrl",
                 AUTHORIZATION_CODE_URL_DESCRIPTION,
                 authorization_code_urls,
-                false,
+                true,
             ),
             &connector_grants,
         ),

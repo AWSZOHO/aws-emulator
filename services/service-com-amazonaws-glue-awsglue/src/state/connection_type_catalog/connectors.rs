@@ -875,12 +875,14 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     )
     .required()
     .credential()]),
-    profile("FRESHSALES").credentials(&[PropertySpec::new(
-        "apiKey",
-        "Your Freshsales API key.",
-    )
-    .required()
-    .credential()]),
+    profile("FRESHSALES").credentials(&[
+        PropertySpec::new("apiKey", "Your Freshsales API key.")
+            .required()
+            .credential(),
+        PropertySpec::new("apiSecretKey", "Your Freshsales API secret key.")
+            .required()
+            .credential(),
+    ]),
     profile("SENDGRID").credentials(&[PropertySpec::new("apiKey", "Your SendGrid API key.")
         .required()
         .credential()]),
@@ -917,13 +919,37 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     )
     .required()
     .credential()]),
+    // The ads platform whose API is called with a developer token issued to the account the
+    // calls are made under, and on behalf of the manager account that account belongs to: both
+    // are the connection's own properties rather than credentials, because neither authorizes
+    // the call — the access token does.
     profile("GOOGLEADS")
+        .properties(&[
+            PropertySpec::new(
+                "DEVELOPER_TOKEN",
+                "Enter the developer token your Google Ads API access is granted under.",
+            )
+            .required(),
+            PropertySpec::new(
+                "MANAGER_ID",
+                "Enter the customer ID of the Google Ads manager account the API calls are made \
+                 on behalf of.",
+            )
+            .required(),
+        ])
         .authorization_urls(GOOGLE_AUTHORIZATION_URLS)
         .token_urls(GOOGLE_TOKEN_URLS)
         .asking_for("https://www.googleapis.com/auth/adwords"),
     profile("GOOGLESHEETS")
         .authorization_urls(GOOGLE_AUTHORIZATION_URLS)
         .token_urls(GOOGLE_TOKEN_URLS)
+        // The code itself is published with this connector's own account of what it is: the
+        // value the third leg of the authorization-code grant exchanges for a token.
+        .oauth2(&[PropertySpec::new(
+            "AuthorizationCode",
+            "The OAuth2 authorization code that can be exchanged for an access token or refresh \
+             token.",
+        )])
         .asking_for("https://www.googleapis.com/auth/spreadsheets.readonly"),
     profile("GOOGLEANALYTICS4")
         .authorization_urls(GOOGLE_AUTHORIZATION_URLS)
@@ -933,6 +959,15 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .authorization_urls(GOOGLE_AUTHORIZATION_URLS)
         .token_urls(GOOGLE_TOKEN_URLS)
         .asking_for("https://www.googleapis.com/auth/webmasters.readonly"),
+    // The object store of the same vendor, reached not through its authorization server but
+    // with the service-account key its connector is given — the same credential the vendor's
+    // warehouse connector takes, under the key that connector publishes.
+    profile("GOOGLECLOUDSTORAGE").credentials(&[PropertySpec::new(
+        "credentials",
+        "Your Google Cloud service account key, base64 encoded.",
+    )
+    .required()
+    .credential()]),
     profile("HUBSPOT")
         .authorization_urls(&[described_value(
             "https://app.hubspot.com/oauth/authorize",
@@ -942,6 +977,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "https://api.hubapi.com/oauth/v1/token",
             "HubSpot token URL.",
         )])
+        .oauth2(&[PropertySpec::new("AuthorizationCode", "Authorization Code.")])
         .asking_for("crm.objects.contacts.read"),
     profile("SLACK")
         .authorization_urls(&[described_value(
@@ -979,6 +1015,14 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         )])
         .asking_for("read"),
     profile("JIRACLOUD")
+        // The site the issues are read from is the tenant's own Atlassian domain, which is what
+        // a create of such a connection has to name.
+        .properties(&[PropertySpec::new(
+            "DOMAIN_URL",
+            "Enter the URL of the Jira Cloud site this connection reads.",
+        )
+        .required()
+        .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION)])
         .authorization_urls(&[described_value(
             "https://auth.atlassian.com/authorize",
             "JiraCloud auth code URL.",
@@ -1134,6 +1178,23 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "MicrosoftTeams token URL.",
         )]),
     profile("MICROSOFTDYNAMICS365CRM")
+        // The provider addresses the tenant's own authorization server and the organization's
+        // own API host, so a create of such a connection names both: the tenant it authorizes
+        // against and the instance of the product the records are read from.
+        .properties(&[
+            PropertySpec::new(
+                "TENANT_URL",
+                "Enter the URL of the Microsoft Entra tenant this connection authorizes against.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+            PropertySpec::new(
+                INSTANCE_URL,
+                "Enter the URL of the Dynamics 365 organization this connection reads.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+        ])
         .authorization_urls(&[described_value(
             "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
             "MicrosoftDynamics365Crm auth code URL.",
@@ -1218,6 +1279,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "AuthorizationCodeUrl",
             "AdobeAnalytics authorization code URL.",
         )
+        .required()
         .published()
         .defaulting_to("https://ims-na1.adobelogin.com/ims/authorize/v2")])
         .asking_for("openid AdobeID additional_info.projectedProductContext"),
@@ -1232,6 +1294,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "AuthorizationCodeUrl",
             "Blackbaud authorization code URL.",
         )
+        .required()
         .published()
         .defaulting_to("https://app.blackbaud.com/oauth/authorize")]),
     // The provider authorizes the client APPLICATION rather than a user, so the grant its
@@ -1255,6 +1318,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .credential()])
         .oauth2(&[
             PropertySpec::new("AuthorizationCodeUrl", "Monday authorization code URL.")
+                .required()
                 .published()
                 .defaulting_to("https://auth.monday.com/oauth2/authorize"),
             PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
@@ -1284,6 +1348,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         // token endpoint is written by the caller.
         .oauth2(&[
             PropertySpec::new("AuthorizationCodeUrl", "NetSuiteERP authorization code URL.")
+                .required()
                 .published()
                 .defaulting_to(
                     "https://{ACCOUNT_ID}.app.netsuite.com/app/login/oauth2/authorize.nl",
@@ -1305,6 +1370,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .credential()])
         .oauth2(&[
             PropertySpec::new("AuthorizationCodeUrl", "Productboard authorization code URL.")
+                .required()
                 .published()
                 .defaulting_to("https://app.productboard.com/oauth2/authorize"),
             PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
@@ -1317,6 +1383,52 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         "The subdomain of the Freshdesk account this connection reads.",
     )
     .required()]),
+    // The customer-service platform whose API is called with an API key the account issues,
+    // read one version of that API at a time.
+    profile("KUSTOMER")
+        .credentials(&[PropertySpec::new("apiKey", "Your Kustomer API key.")
+            .required()
+            .credential()])
+        .options(&[api_version("Select the Kustomer API version.")
+            .required()
+            .admitting(&[value("v1")])
+            .defaulting_to("v1")
+            .scoped_to(&[DATA_OPERATION_READ])]),
+    // The identity provider reached either through its own authorization server or with an API
+    // token the organization issues, whose key the connector itself defines. Both its
+    // endpoints are the organization's own, addressed on the tenant's subdomain.
+    profile("OKTA")
+        .properties(&[
+            PropertySpec::new(
+                SUBDOMAIN,
+                "Enter the subdomain of the Okta organization this connection reads.",
+            )
+            .required()
+            // The subdomain is what the provider's endpoints are addressed by, so it is
+            // supplied in the authorization exchange rather than on the create.
+            .supplied_at_authentication(),
+            PropertySpec::new(
+                "DOMAIN_URL",
+                "Enter the URL of that organization's own Okta domain.",
+            )
+            .required()
+            .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
+        ])
+        .credentials(&[PropertySpec::new(
+            "OktaApiToken",
+            "The API token the Okta organization issues this connection.",
+        )
+        .required()
+        .credential()])
+        .authorization_urls(&[described_value(
+            "https://{SUBDOMAIN}.okta.com/oauth2/v1/authorize",
+            "Okta auth code URL.",
+        )])
+        .token_urls(&[described_value(
+            "https://{SUBDOMAIN}.okta.com/oauth2/v1/token",
+            "Okta token URL.",
+        )])
+        .asking_for("okta.users.read"),
     profile("WOOCOMMERCE").properties(&[PropertySpec::new(
         INSTANCE_URL,
         "The URL of the WooCommerce store this connection reads.",
@@ -1408,6 +1520,21 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("SAPHANA").listening_on("30015"),
     profile("CLOUDERAHIVE").listening_on("10000"),
     profile("CLOUDERAIMPALA").listening_on("21050"),
+    // The wide-column store reached through two servers rather than one: its own master node
+    // and the ZooKeeper quorum the cluster's state is held in, each on the port that service
+    // listens on.
+    profile("HBASE").properties(&[
+        PropertySpec::new(
+            "HBASE_PORT",
+            "Enter the port the HBase master node of the cluster serves on.",
+        )
+        .required(),
+        PropertySpec::new(
+            "ZOOKEEPER_PORT",
+            "Enter the port the ZooKeeper quorum of that cluster serves on.",
+        )
+        .required(),
+    ]),
     profile("TERADATA")
         .listening_on("1025")
         .in_environments(STAGED_LOAD_ENVIRONMENTS),

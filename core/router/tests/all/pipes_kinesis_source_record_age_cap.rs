@@ -370,7 +370,7 @@ async fn a_kinesis_sourced_pipe_discards_the_records_its_maximum_age_puts_past_i
         },
         Row {
             case: "a-cap-over-a-record-that-arrives-while-the-pipe-runs",
-            cap: Some(60),
+            cap: Some(SHORTEST_CAP),
             put_at: PutAt::WhileItRuns,
             delivered: true,
         },
