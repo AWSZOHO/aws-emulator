@@ -9,6 +9,36 @@ Issue-Commit: b86b83ec27debed2fb097e8c76de0ff620d743b5
 
 # ds: a Managed Microsoft AD never presents a settled Stage 'Active' to a polling DescribeDirectories client, so the conditional-forwarder DnsIpAddrs order-preservation contract reaches no verdict
 
+## Resolution (cause 1 of 1: DECLINED — not a defect of this service)
+
+The reported cause does not exist. A created Managed Microsoft AD leaves `Requested`, dwells in
+`Creating` and settles on `Active` about six seconds after the create — one
+`DIRECTORY_REQUESTED_SPAN` then one `DIRECTORY_BUILD_SPAN`, walked by
+`state::directory_stage_chain::walk`, materialised by `advance_clock` on every read and projected
+by `DescribeDirectories` with `StageLastUpdatedDateTime` set to the instant each step fell due.
+The polled walk and the graded `DnsIpAddrs` order round-trip are pinned by
+`tests/all/conditional_forwarders.rs`, `tests/all/directory_build_stages.rs` and
+`tests/all/polled_lifecycles.rs`.
+
+What the check's 60 s budget actually goes on, measured by bisecting the replayed scenario: the
+scenario's OWN network teardown. It mints a per-run VPC with two subnets, creates the shared
+directory in them, and at the end deletes those subnets and that VPC while the directory is still
+live; EC2 refuses both with `DependencyViolation` — the directory's server interfaces are in those
+subnets and its domain controller security group is in that VPC — and the client retries that
+doomed delete until it is killed. Setting both legs of the stage chain to zero changes nothing;
+skipping the create's EC2 placement, or releasing it again, makes the check pass; bypassing only
+EC2's `vpc_dependencies`/`subnet_dependencies` gates makes it pass with the stage chain untouched.
+AWS refuses those same deletes for the same reason (`DeleteVpc`: "you must … delete all security
+groups associated with the VPC (except the default one)"), so no faithful change to this emulator
+makes that teardown succeed.
+
+Still open against the replay: the three check ids remain unverdicted for that reason, and nothing
+of this service is refused or diverges in them. What this resolution adds is the regression guard
+the teardown depends on — `tests/all/directory_network_release.rs`'s
+`a_caller_gets_its_network_back_when_the_directory_in_it_is_deleted`, which asserts end to end that
+a live directory holds the caller's subnets and VPC and that `DeleteDirectory` releases every one
+of them, after which the caller's own deletes are served.
+
 > _Note: this issue was identified against the code base at commit `b86b83ec27debed2fb097e8c76de0ff620d743b5`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
