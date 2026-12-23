@@ -647,8 +647,8 @@ pub enum IdentitySourceConfiguration {
 
 /// An Amazon Cognito user pool identity source. `region` and `user_pool_id` are
 /// the segments [`resolve_user_pool_arn`] read out of `user_pool_arn`, so the
-/// derived issuer and discovery URL below are computed from the ARN rather than
-/// taken from the request.
+/// derived issuer below is computed from the ARN rather than taken from the
+/// request.
 #[derive(Debug, Clone)]
 pub struct CognitoUserPoolSource {
     pub user_pool_arn: String,
@@ -681,13 +681,6 @@ impl CognitoUserPoolSource {
         )
     }
 
-    /// The discovery URL under [`Self::issuer`], in the form the model documents for
-    /// `IdentitySourceDetails$discoveryUrl` — built by the same locator every read builds
-    /// under the issuer it reports
-    /// ([`crate::state::user_pool_issuer::discovery_url_under`]).
-    pub fn discovery_url(&self) -> String {
-        crate::state::user_pool_issuer::discovery_url_under(&self.issuer())
-    }
 }
 
 /// An OpenID Connect identity source.

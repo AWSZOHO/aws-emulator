@@ -123,11 +123,12 @@ async fn identity_source_round_trips_every_configuration_it_was_created_with() {
         "round-trip-client-two",
     )
     .await;
-    // The issuer and discovery URL the model documents for a Cognito user pool:
-    // `https://cognito-idp.<region>.amazonaws.com/<user-pool-id>`, and that URL
-    // plus `/.well-known/openid-configuration`.
+    // The issuer the model documents for a Cognito user pool:
+    // `https://cognito-idp.<region>.amazonaws.com/<user-pool-id>`. The deprecated
+    // `details.discoveryUrl` was replaced by that same member and carries the same
+    // value.
     let issuer = format!("https://cognito-idp.{REGION}.amazonaws.com/{pool}");
-    let discovery = format!("{issuer}/.well-known/openid-configuration");
+    let discovery = issuer.clone();
     let arn = arn.as_str();
 
     // (case, request members beside policyStoreId, expected principalEntityType,
@@ -829,4 +830,165 @@ async fn a_store_at_its_identity_source_bound_refuses_the_next_one() {
         got["identitySourceId"], json!(first_id),
         "case \"at-the-bound\": expected the first identity source to still read back, got {got}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The deprecated `discoveryUrl`
+// ---------------------------------------------------------------------------
+
+/// The deprecated `discoveryUrl` of one reported identity source: it carries the
+/// issuer the SAME response reports for the source, and that issuer is the one
+/// `expected_issuer` names.
+fn assert_discovery_url_is_the_issuer(
+    case: &str,
+    reader: &str,
+    reported: &Value,
+    expected_issuer: &str,
+) {
+    let issuer = &reported["configuration"]["cognitoUserPoolConfiguration"]["issuer"];
+    let discovery = &reported["details"]["discoveryUrl"];
+    assert_eq!(
+        issuer,
+        &json!(expected_issuer),
+        "case {case:?} read through {reader}: expected issuer {expected_issuer:?}, \
+         got {issuer:?} in {reported}"
+    );
+    assert_eq!(
+        discovery, issuer,
+        "case {case:?} read through {reader}: the deprecated discoveryUrl carries the issuer \
+         {issuer:?}, got {discovery:?}"
+    );
+}
+
+/// RULE: the deprecated `discoveryUrl` of a Cognito identity source — the member
+/// the model marks "replaced by configuration.cognitoUserPoolConfiguration.issuer"
+/// — carries exactly that issuer identifier of the user pool the source points at,
+/// with no path appended to it.
+///
+/// The rows move both variable parts of the issuer the service reports (the pool's
+/// Region and the pool itself) and what else the source carries beside it (no app
+/// client id, one, two). Every row is checked through BOTH readers of the
+/// deprecated view, `GetIdentitySource` and `ListIdentitySources`, and once more
+/// after an `UpdateIdentitySource` has rewritten the source, since every read
+/// reaches the same projection.
+#[tokio::test]
+async fn the_deprecated_discovery_url_is_the_reported_issuer() {
+    // (case, the Region the store and the pool live in, how many app clients the
+    //  source names)
+    let cases: &[(&str, &str, usize)] = &[
+        ("home-region-no-client-ids", "us-east-1", 0),
+        ("home-region-one-client-id", "us-east-1", 1),
+        ("eu-region-two-client-ids", "eu-west-1", 2),
+        ("ap-region-one-client-id", "ap-southeast-2", 1),
+    ];
+
+    let router = router();
+    for (case, region, clients) in cases {
+        let store_id = super::harness::store_with_validation_off_in(&router, region).await;
+        let pool =
+            super::harness::user_pool_in(&router, region, &format!("discovery-pool-{case}")).await;
+        let arn = user_pool_arn(region, &pool);
+        // `clientIds` names app clients OF the pool the source points at, so each
+        // one is minted by the service that owns pools.
+        let mut client_ids: Vec<String> = Vec::new();
+        for index in 0..*clients {
+            let created = super::harness::cognito_in(
+                &router,
+                region,
+                "CreateUserPoolClient",
+                &json!({
+                    "UserPoolId": pool,
+                    "ClientName": format!("discovery-client-{case}-{index}"),
+                }),
+            )
+            .await;
+            client_ids.push(
+                created["UserPoolClient"]["ClientId"]
+                    .as_str()
+                    .expect("a minted app client id")
+                    .to_string(),
+            );
+        }
+        // The issuer the model documents for a Cognito user pool, with both of its
+        // variable parts taken from this row:
+        // `https://cognito-idp.<region>.amazonaws.com/<user-pool-id>`.
+        let expected_issuer = format!("https://cognito-idp.{region}.amazonaws.com/{pool}");
+
+        let created = super::harness::ok_in(
+            &router,
+            region,
+            "CreateIdentitySource",
+            &json!({
+                "policyStoreId": store_id,
+                "configuration": {
+                    "cognitoUserPoolConfiguration": {
+                        "userPoolArn": arn,
+                        "clientIds": client_ids,
+                    }
+                },
+            }),
+        )
+        .await;
+        let id = created["identitySourceId"]
+            .as_str()
+            .expect("identitySourceId is required on the CreateIdentitySource response")
+            .to_string();
+
+        let got = super::harness::ok_in(
+            &router,
+            region,
+            "GetIdentitySource",
+            &json!({ "policyStoreId": store_id, "identitySourceId": id }),
+        )
+        .await;
+        assert_discovery_url_is_the_issuer(case, "GetIdentitySource", &got, &expected_issuer);
+
+        let listed = super::harness::ok_in(
+            &router,
+            region,
+            "ListIdentitySources",
+            &json!({ "policyStoreId": store_id }),
+        )
+        .await;
+        let item = listed["identitySources"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|item| item["identitySourceId"] == json!(id))
+            .unwrap_or_else(|| panic!("case {case:?}: {id} must be listed, got {listed}"));
+        assert_discovery_url_is_the_issuer(case, "ListIdentitySources", &item, &expected_issuer);
+
+        // The source is rewritten — the client ids it names are dropped — and the
+        // pool it points at, so the issuer both members carry, is unchanged.
+        super::harness::ok_in(
+            &router,
+            region,
+            "UpdateIdentitySource",
+            &json!({
+                "policyStoreId": store_id,
+                "identitySourceId": id,
+                "updateConfiguration": {
+                    "cognitoUserPoolConfiguration": {
+                        "userPoolArn": arn,
+                        "clientIds": [],
+                    }
+                },
+            }),
+        )
+        .await;
+        let after = super::harness::ok_in(
+            &router,
+            region,
+            "GetIdentitySource",
+            &json!({ "policyStoreId": store_id, "identitySourceId": id }),
+        )
+        .await;
+        assert_discovery_url_is_the_issuer(
+            case,
+            "GetIdentitySource after UpdateIdentitySource",
+            &after,
+            &expected_issuer,
+        );
+    }
 }

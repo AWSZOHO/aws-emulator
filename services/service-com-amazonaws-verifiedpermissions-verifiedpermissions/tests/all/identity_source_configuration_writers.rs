@@ -114,11 +114,12 @@ async fn both_writers_store_one_provider_description_the_same_way() {
     let router = router();
     let pool = crate::harness::user_pool(&router, "writers-pool").await;
     let arn = user_pool_arn(REGION, &pool);
-    // The issuer and discovery URL the model documents for a Cognito user pool:
-    // `https://cognito-idp.<region>.amazonaws.com/<user-pool-id>`, and that URL
-    // plus `/.well-known/openid-configuration`.
+    // The issuer the model documents for a Cognito user pool:
+    // `https://cognito-idp.<region>.amazonaws.com/<user-pool-id>`. The deprecated
+    // `details.discoveryUrl` was replaced by that same member and carries the same
+    // value, so every row below reports the one string in both places.
     let issuer = format!("https://cognito-idp.{REGION}.amazonaws.com/{pool}");
-    let discovery = format!("{issuer}/.well-known/openid-configuration");
+    let discovery = issuer.clone();
     // Two app clients of that pool, for the row that configures `clientIds`: the
     // member names app clients OF the pool the source points at, so the ids come
     // from the service that mints them.
