@@ -12,8 +12,7 @@
 //! a list.
 //!
 //! The sibling suite `range_refusal_wording.rs` holds the same value-free rule for the
-//! `@range` class, and pins that a `@length` violation — a class this service has no
-//! recorded value-free wording for — keeps the framework's own sentence. What this suite
+//! `@range` and `@length` classes. What this suite
 //! adds beside it is the `@pattern` class, the expression rendering (anchors included, as
 //! the model writes it) and the multi-violation envelope.
 //!
@@ -115,10 +114,9 @@ async fn a_pattern_violation_states_the_member_and_the_expression_without_the_va
     }
 }
 
-/// A violation of a class this service has no recorded value-free wording for keeps the
-/// framework's own clause: it still states the member and the requirement under the same
-/// envelope, so the value-free rewording is the recorded classes and nothing wider. An
-/// absent `@required` member IS one of those classes — its clause carries no value token
+/// A violation of another class states the member and the requirement under the same
+/// envelope, so the value-free rendering is the envelope's and not one class's. An
+/// absent `@required` member's clause carries no value token
 /// at all, which `tests/all/trail_identifier_classification.rs` pins exactly — so it is
 /// asserted here only for the member and the requirement it names.
 #[tokio::test]

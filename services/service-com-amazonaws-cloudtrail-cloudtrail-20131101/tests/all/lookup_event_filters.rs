@@ -54,11 +54,6 @@ const UNREADABLE_VALUE: &str = "Lookup attribute value cannot be null or empty."
 /// CloudTrail's fixed sentence for a lookup attribute that is otherwise not valid.
 const INVALID_ATTRIBUTE: &str = "Lookup attribute key is invalid.";
 
-/// CloudTrail's fixed sentence for an `AttributeValue` past the longest one a lookup reads
-/// (`@length` 1..2000 on `LookupAttributeValue`), which states the limit and nothing of the
-/// value.
-const OVER_LONG_VALUE: &str = "The maximum attribute value length is 2000 characters.";
-
 /// CloudTrail's fixed sentence for an `EventCategory` outside the categories a lookup
 /// selects on.
 const INVALID_CATEGORY: &str = "Invalid event category specified.";
@@ -66,11 +61,18 @@ const INVALID_CATEGORY: &str = "Invalid event category specified.";
 /// CloudTrail's fixed sentence for a lookup window whose start is after its end.
 const INVERTED_WINDOW: &str = "The start time precedes the end time.";
 
-/// An `AttributeValue` longer than the modelled maximum (`@length` 1..2000 on
-/// `LookupAttributeValue`), which is the one past that published bound.
-fn over_long_value() -> String {
-    "v".repeat(2_001)
-}
+/// The longest `AttributeValue` the member publishes (`@length` 1..2000 on
+/// `LookupAttributeValue`, which the member's own doc repeats), which CloudTrail does NOT
+/// enforce on this path: the recorded answer to a lookup carrying a longer value is a served
+/// page, so the rows below drive such a value through the FILTER rather than through a
+/// refusal.
+const PUBLISHED_VALUE_LIMIT: usize = 2_000;
+
+/// The characters the member documents as weighing TWO towards that limit ("The following
+/// characters ('_', ' ', ',', '\n') count as two characters towards the 2000 character
+/// limit"), so a row can state a value whose plain count is inside the published bound while
+/// its weighed measure is past it.
+const DOUBLE_WEIGHT_CHARACTER: char = '_';
 
 /// How many attributes one lookup filters on, at most: the bound the handler states
 /// (`src/ops/lookup_events.rs`), far above the one item the member documents and the two a
@@ -157,14 +159,6 @@ async fn every_lookup_refusal_states_its_description_in_the_modelled_member() {
             request: json!({"LookupAttributes": [{"AttributeKey": "EventName"}]}),
             code: "InvalidLookupAttributesException",
             sentence: UNREADABLE_VALUE.to_string(),
-        },
-        RefusalCase {
-            case: "a value one past the modelled maximum length",
-            request: json!({"LookupAttributes": [
-                {"AttributeKey": "EventName", "AttributeValue": over_long_value()},
-            ]}),
-            code: "InvalidLookupAttributesException",
-            sentence: OVER_LONG_VALUE.to_string(),
         },
         RefusalCase {
             case: "a flag value outside the domain its key filters on",
@@ -374,6 +368,31 @@ async fn a_lookup_filters_on_every_attribute_it_carries() {
         FilterCase {
             case: "one attribute naming a resource nothing addressed",
             attributes: vec![("ResourceName", "no-such-trail".to_string())],
+            selects: false,
+        },
+        // The published value limit is NOT enforced on this path (the recorded answer to a
+        // lookup carrying a longer value is a served page), so a value past it is a filter
+        // nothing satisfies. The rows span how a value passes the limit: one plain character
+        // past it, far past it in plain characters, and a value whose plain count is inside
+        // the bound while the documented weighing carries its measure past it.
+        FilterCase {
+            case: "a value one character past the published limit",
+            attributes: vec![("EventName", "v".repeat(PUBLISHED_VALUE_LIMIT + 1))],
+            selects: false,
+        },
+        FilterCase {
+            case: "a value far past the published limit",
+            attributes: vec![("EventName", "v".repeat(PUBLISHED_VALUE_LIMIT * 2))],
+            selects: false,
+        },
+        FilterCase {
+            case: "a value inside the published limit whose weighed measure passes it",
+            attributes: vec![(
+                "EventName",
+                DOUBLE_WEIGHT_CHARACTER
+                    .to_string()
+                    .repeat(PUBLISHED_VALUE_LIMIT - 1),
+            )],
             selects: false,
         },
     ];

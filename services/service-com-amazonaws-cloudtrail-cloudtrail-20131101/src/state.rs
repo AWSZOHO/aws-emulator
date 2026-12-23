@@ -3561,6 +3561,19 @@ pub mod page_token {
     /// an id this service mints carries one, so the split is unambiguous.
     const FIELD_SEPARATOR: char = '|';
 
+    /// How CloudTrail words a `NextToken` a listing cannot resume: the FIXED sentence for
+    /// that error class, carrying no part of the request — not the token, not the member
+    /// path, not the operation that issued the walk.
+    ///
+    /// The recorded `ListChannels` refusal of a token the service never issued is exactly
+    /// this sentence, whichever way the token fails to belong to the walk, so the refusal
+    /// reflects nothing of an opaque value the caller handed back. It is stated here, with
+    /// the reader every listing of this service decodes through, so no two of them word one
+    /// class differently. (A listing whose own recording shows ANOTHER sentence words it
+    /// where that operation reads its token — `ops::list_insights_data` names the token its
+    /// recorded sentence names.)
+    pub const NOT_VALID_MESSAGE: &str = "The NextToken is not valid.";
+
     /// The token for resuming at `resume_at`: the hex of
     /// `<page size>|<region>|<resume key>`.
     ///
@@ -3575,47 +3588,36 @@ pub mod page_token {
         ))
     }
 
-    /// The resume key a token that `operation` issued for THIS walk carries, where
-    /// `is_minted_key` is what that operation's resume keys look like.
+    /// The resume key a token issued for THIS walk carries, where `is_minted_key` is what
+    /// that operation's resume keys look like, and `None` for a value that belongs to no
+    /// page of this walk — one this service did not mint, one issued for another page size
+    /// or another Region, or one naming a resume key it never mints.
     ///
-    /// `Err` is the refusal text for the caller's own
-    /// `InvalidNextTokenException`, naming the way the token does not belong to this
-    /// walk, so a caller can fix the request from it alone.
+    /// The REFUSAL is the caller's to word ([`NOT_VALID_MESSAGE`] is the sentence every
+    /// listing reading through here states): CloudTrail words that class with one fixed
+    /// sentence, so the way the token failed to belong to the walk is not part of it.
     pub fn decode(
         token: &str,
         page_size: usize,
         region: &str,
-        operation: &str,
         is_minted_key: impl Fn(&str) -> bool,
-    ) -> Result<String, String> {
-        let invalid = |reason: String| format!("Invalid NextToken '{token}': {reason}");
-        let unissued = || invalid(format!("it was not issued by {operation}"));
-
+    ) -> Option<String> {
         let decoded = ::hex::decode(token)
             .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .ok_or_else(unissued)?;
-        let (issued_for, rest) = decoded.split_once(FIELD_SEPARATOR).ok_or_else(unissued)?;
-        let (issued_in, resume_at) = rest.split_once(FIELD_SEPARATOR).ok_or_else(unissued)?;
-        if issued_for.parse::<usize>() != Ok(page_size) {
-            return Err(invalid(format!(
-                "it was issued for a different MaxResults than the {page_size} this request \
-                 asks for"
-            )));
-        }
-        if issued_in != region {
-            return Err(invalid(format!(
-                "it was issued for another Region than {region}"
-            )));
+            .and_then(|bytes| String::from_utf8(bytes).ok())?;
+        let (issued_for, rest) = decoded.split_once(FIELD_SEPARATOR)?;
+        let (issued_in, resume_at) = rest.split_once(FIELD_SEPARATOR)?;
+        if issued_for.parse::<usize>() != Ok(page_size) || issued_in != region {
+            return None;
         }
         // Every token a listing issues resumes at a key the service minted, so
         // anything else is a position no page of this walk ever stopped at. A
         // resource released since the page was issued is NOT refused here: the walk
         // resumes where it stopped whether or not that resource is still stored.
         if !is_minted_key(resume_at) {
-            return Err(unissued());
+            return None;
         }
-        Ok(resume_at.to_string())
+        Some(resume_at.to_string())
     }
 }
 
