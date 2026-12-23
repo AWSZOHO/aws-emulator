@@ -824,7 +824,9 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // for the class, which is what a client of it branches on
     // ([`in_process_calls::call_query_compatible_json_rpc`]). Every type this emulator
     // provisions over this signing name is that service's (the two alarm types, the dashboard
-    // and the metric stream).
+    // and the metric stream), and the METRIC ALARM's own provider words another shape under
+    // another name, which is recorded per provider ([`SDK_PROVIDER_SHAPES`],
+    // [`SDK_PROVIDER_SERVICE_NAMES`]).
     (
         crate::state::provisioner::CLOUDWATCH_SIGNING_NAME,
         "AmazonCloudWatch",
@@ -2267,6 +2269,27 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ),
     ("xray", "ListResourcePolicies", SdkDiagnostic::Attempts),
     ("xray", "DeleteResourcePolicy", SdkDiagnostic::Attempts),
+    // The `AWS::CloudWatch::Alarm` type's provider holds a client of a later generation than the
+    // rest of that service's providers: it words the comma-separated ATTEMPT-counting shape and
+    // names the service by that model's own `sdkId` ([`SDK_PROVIDER_SERVICE_NAMES`]), where that
+    // service's entry above carries the semicolon-separated PROXIED shape and the legacy client
+    // name its COMPOSITE ALARM provider words. Read from the recorded `ResourceStatusReason` of
+    // an `AWS::CloudWatch::Alarm` whose declared `Period` is outside the cadences that service
+    // admits for an alarm evaluated over a wall-clock window (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__cloudwatch.deploy-cloudwatch-alarm-\
+    // wall-clock-window-invalid-period-rejected-rollback`, whose reason reads `Resource handler
+    // returned message: "<the service's sentence> (Service: CloudWatch, Status Code: 400, Request
+    // ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode:
+    // GeneralServiceException)`). The put is the one call of that provider this crate can name
+    // here — it is both the create and the in-place update of an alarm's configuration — because
+    // the reads, the delete and the tag calls it makes are operations that service's OTHER
+    // providers make too, and a row is keyed by the operation alone; those take their service's
+    // own shape until a recording tells the providers apart.
+    (
+        crate::state::provisioner::CLOUDWATCH_SIGNING_NAME,
+        CLOUDWATCH_PUT_METRIC_ALARM,
+        SdkDiagnostic::Attempts,
+    ),
     // The `AWS::BedrockAgentCore::ResourcePolicy` provider — the one that PUTS a policy
     // document on another AgentCore resource — reports the control plane through a client of
     // another generation than the rest of that estate's providers: it words the
@@ -2820,7 +2843,26 @@ const SDK_PROVIDER_SERVICE_NAMES: &[(&str, &str, &str)] = &[
         "DescribeCapacityProviders",
         ECS_SDK_ID_NAME,
     ),
+    // The `AWS::CloudWatch::Alarm` type's provider reports Amazon CloudWatch by that model's own
+    // `sdkId` (`CloudWatch`, `smithy_query(query="service_info")` on that service's model) —
+    // where that service's entry names it by the client of its query-era surface for the
+    // COMPOSITE ALARM provider its own reason was read from. Read from the same recorded reason
+    // its row of [`SDK_PROVIDER_SHAPES`] cites, and keyed by the same call.
+    (
+        crate::state::provisioner::CLOUDWATCH_SIGNING_NAME,
+        CLOUDWATCH_PUT_METRIC_ALARM,
+        CLOUDWATCH_SDK_ID_NAME,
+    ),
 ];
+
+/// The one call of the metric-alarm provider this crate can key a row on, as Amazon CloudWatch's
+/// own model names it ([`SDK_PROVIDER_SHAPES`]).
+const CLOUDWATCH_PUT_METRIC_ALARM: &str =
+    crate::state::provisioner::cloudwatch_alarms::PUT_METRIC_ALARM;
+
+/// See [`SDK_PROVIDER_SERVICE_NAMES`]: Amazon CloudWatch's own `sdkId`, which is the name the
+/// generation of SDK client the metric-alarm provider holds reports that service under.
+const CLOUDWATCH_SDK_ID_NAME: &str = "CloudWatch";
 
 /// See [`SDK_PROVIDER_SERVICE_NAMES`]: Amazon ECS's `sdkId` as the capacity provider's own SDK
 /// client spells it.

@@ -178,6 +178,52 @@ pub(crate) async fn call_query_compatible_json_rpc(
     target: &str,
     request: &Value,
 ) -> Result<Value, Refusal> {
+    query_compatible_json_rpc(ctx, signing_name, region, content_type, target, None, request).await
+}
+
+/// [`call_query_compatible_json_rpc`] for a caller that states WHICH operation of that service
+/// it is calling, exactly as [`call_json_rpc_named`] does on the plain awsJson wire: that is
+/// what says which of the service's resource PROVIDERS made the call, and so which name and
+/// which diagnostic shape the exception its own SDK client raised carries
+/// ([`super::sdk_diagnostics::SDK_PROVIDER_SHAPES`],
+/// [`super::sdk_diagnostics::SDK_PROVIDER_SERVICE_NAMES`]).
+///
+/// Stated by the arm that knows it is needed rather than read back off the target, for the
+/// reason [`call_json_rpc_named`] records: a target ends with the operation's name, so reading
+/// it there would state one for every call this crate makes over this wire, including the
+/// providers whose recorded diagnostics name none.
+pub(crate) async fn call_query_compatible_json_rpc_named(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    content_type: &str,
+    target: &str,
+    operation: &str,
+    request: &Value,
+) -> Result<Value, Refusal> {
+    query_compatible_json_rpc(
+        ctx,
+        signing_name,
+        region,
+        content_type,
+        target,
+        Some(operation),
+        request,
+    )
+    .await
+}
+
+/// The ONE body behind the two query-compatible callers above, so a call that names its
+/// operation and one that does not cannot sign, route or read an answer differently.
+async fn query_compatible_json_rpc(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    content_type: &str,
+    target: &str,
+    operation: Option<&str>,
+    request: &Value,
+) -> Result<Value, Refusal> {
     // Under the stack's service role, exactly as [`call_json_rpc`] is.
     if let Some(denied) = denied_by_the_service_role(signing_name, target.rsplit('.').next()) {
         return Err(denied);
@@ -215,7 +261,7 @@ pub(crate) async fn call_query_compatible_json_rpc(
         .and_then(|report| reported_query_code(report));
     Err(refusal_naming(
         signing_name,
-        None,
+        operation,
         None,
         status,
         &document,

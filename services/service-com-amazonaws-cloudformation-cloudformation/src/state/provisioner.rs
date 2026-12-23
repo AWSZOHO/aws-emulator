@@ -482,6 +482,7 @@ pub(super) use super::{
 
 use super::provisioning::{
     call_json_rpc, call_json_rpc_named, call_query, call_query_as, call_query_compatible_json_rpc,
+    call_query_compatible_json_rpc_named,
     call_rest_json,
     call_rest_json_named, call_rest_xml_named,
     invalid_request_exception,
