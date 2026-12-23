@@ -170,6 +170,12 @@ pub mod boolean_parameters;
 /// walk anything.
 pub mod integer_parameters;
 
+/// The parameter a request states that the shape it placed it ON does not declare, found along
+/// the walk the reader [`Ec2QueryEnvelope::deserialize_input`] hands the framework makes — the
+/// only place a nested shape's own members are known — and answered by
+/// [`FinishedEnvelope::served`] with EC2's own `UnknownParameter`.
+pub mod unrecognized_parameters;
+
 /// How this front door reads the value of every BLOB request parameter — as the base64 text an
 /// ec2Query request carries a blob member's bytes as — and the refusal it answers for a value no
 /// blob can be read out of, which [`Ec2QueryEnvelope::deserialize_input`] asks beside the integer
@@ -801,7 +807,17 @@ impl ServerProtocol for Ec2QueryEnvelope {
             Some(rewritten) => Box::new(QueryShapeDeserializer::new(&rewritten, true)),
             None => Box::new(QueryShapeDeserializer::new(parameters, true)),
         };
-        Ok(Box::new(boolean_parameters::Flags::over(read)))
+        // WHETHER EVERY PARAMETER THE REQUEST STATED NAMES A MEMBER of the shape it placed it on,
+        // asked along the walk rather than in front of it: the shape nested under a member is not
+        // reachable from the input schema at all, and becomes known only where the walk reads it
+        // ([`unrecognized_parameters`]). A parameter no shape declares stops the walk, so no
+        // handler reads a request EC2 refuses, and the front door answers EC2's own
+        // `UnknownParameter` for it ([`FinishedEnvelope::served`]).
+        let flagged: Box<dyn ShapeDeserializer> = Box::new(boolean_parameters::Flags::over(read));
+        Ok(Box::new(unrecognized_parameters::Declared::over(
+            flagged,
+            unrecognized_parameters::StatedKeys::of(parameters),
+        )))
     }
 
     fn serialize_output(
@@ -1118,6 +1134,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for FinishedEnvelope<Eng> {
             // ([`values_as_sent`]): cleared before the walk that fills it, so one call's
             // resource can never report another call's spelling.
             values_as_sent::forget_values_as_sent();
+            // Same for the parameter a request stated that no shape of the model declares
+            // ([`unrecognized_parameters`]): cleared before the walk that fills it, so one
+            // call can never be refused for another call's parameter.
+            unrecognized_parameters::forget_unrecognized_parameter();
             // Same for the subnet option sets a projection hands the response renderer
             // ([`recorded_response_members`]): cleared before the call that fills the slot,
             // so one call's reported subnets can never carry another call's answer.
@@ -1258,9 +1278,50 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         {
             response = verdict;
         }
+        // The PARAMETER BINDER's own refusal, answered last because it is found while the
+        // request is read: a parameter the shape it was placed on does not declare stopped that
+        // read, so nothing was performed and nothing but this refusal can be the answer — the
+        // `DryRun` verdict above included, which EC2 answers for a request it could bind
+        // ([`unrecognized_parameters`]).
+        if let Some(refusal) = unrecognized_parameter_response() {
+            response = refusal;
+        }
         stamp_envelope(&mut response);
         response
     }
+}
+
+/// EC2's `UnknownParameter` response for a request that stated a parameter the shape it placed
+/// it on does not declare, or `None` when every parameter it stated names a member — which is
+/// every request the reader this front door hands the framework's walk read to the end
+/// ([`unrecognized_parameters`]).
+///
+/// The code and the sentence are EC2's own
+/// ([`unrecognized_parameters::unrecognized_parameter_message`]); the status and the envelope
+/// are the protocol's, taken from the framework's own ec2Query error renderer the way the gates
+/// above take theirs, so this refusal is rendered exactly like every other pre-dispatch one.
+fn unrecognized_parameter_response() -> Option<RtResponse> {
+    let parameter = unrecognized_parameters::unrecognized_parameter()?;
+    let message = unrecognized_parameters::unrecognized_parameter_message(&parameter);
+    let response = smithy_server_runtime::protocol_error_response_with(
+        smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },
+        ProtocolError::Invalid(Vec::new()),
+        Some(Refused {
+            code: unrecognized_parameters::UNKNOWN_PARAMETER.to_string(),
+            message: message.clone(),
+        }),
+    );
+    // The AUDIT leg of this refusal ([`management_events`]): a call refused here was still a call
+    // this account's API served, so the code and the sentence the caller is answered with are
+    // what the management event records for it. The status is read off the response rather than
+    // restated.
+    management_events::hold_refusal(
+        unrecognized_parameters::UNKNOWN_PARAMETER,
+        &message,
+        response.status().as_u16(),
+        false,
+    );
+    Some(response)
 }
 
 /// EC2's `AuthFailure` response for a request signed for a Region this account has not
