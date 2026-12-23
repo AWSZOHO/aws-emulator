@@ -63,6 +63,18 @@
 //! call from anybody ([`super::drive_lifecycle_clock`]), which is what a client polling
 //! CloudWatch alone needs. So what a caller sees does not depend on whether anybody called.
 //!
+//! A minute is one AGGREGATE, and it is aggregated until the minute is over: while the minute
+//! a series has published is still the minute the clock is in, a change to the group RE-STATES
+//! that datapoint ([`AutoScalingState::restated_group_metric_datapoints`]) rather than leaving
+//! the reading the minute opened with standing or adding a second reading beside it. That is
+//! what keeps the LATEST datapoint of a series agreeing with the group's own reads: a member
+//! the clock has taken out of the group is out of the minute's count from the instant it left,
+//! so a client reconciling a group metric against `DescribeAutoScalingGroups` converges as
+//! soon as the group itself has, rather than waiting out the minute the change fell in. The
+//! minute still carries ONE observation, because the restatement supersedes the datapoint it
+//! re-states ([`cloudwatch::ComAmazonawsCloudwatchGraniteserviceversion20100801State::republish_datapoint`]):
+//! a group metric is a reading of the group, never a blend of two.
+//!
 //! The datapoints go into the CloudWatch emulator's OWN metric store — the store
 //! `PutMetricData` writes and `ListMetrics`, `GetMetricStatistics` and `GetMetricData` read —
 //! reached through the shared engine, so one metric has one home. They are appended to it
@@ -147,6 +159,21 @@ struct SeriesClock {
     next_stamp: SystemTime,
     /// The instant that datapoint comes due; see [`ACCELERATED_SPACING`].
     next_due_at: SystemTime,
+    /// The minute this series has already published, and what the group read then: what
+    /// [`AutoScalingState::restated_group_metric_datapoints`] holds the group's state against
+    /// to decide whether the open minute still reports it. `None` until the series has
+    /// published anything, which is a minute nothing can disagree with yet.
+    published: Option<Published>,
+}
+
+/// The observation a series has already published into the minute it is still aggregating.
+#[derive(Debug, Clone, Copy)]
+struct Published {
+    /// The stamp that datapoint carries — the minute the restatement re-states.
+    stamp: SystemTime,
+    /// The value it reported, which is what a reader of that minute finds until the minute is
+    /// re-stated.
+    value: f64,
 }
 
 /// Where every group-metric series of this store has got to.
@@ -369,7 +396,12 @@ impl AutoScalingState {
         now: SystemTime,
     ) {
         self.sync_group_metric_series(now);
-        let published = self.due_group_metric_datapoints(now);
+        let mut published = self.due_group_metric_datapoints(now);
+        // And the minutes still open that no longer report the group: a change this instant
+        // made to a group it is already aggregating re-states that minute. After the pass
+        // above, so a minute this pass has just published is read against the state it was
+        // published from and nothing is re-stated that nothing disagrees with.
+        published.extend(self.restated_group_metric_datapoints());
         append_datapoints(engine, published, now);
     }
 
@@ -454,6 +486,7 @@ impl AutoScalingState {
                         SeriesClock {
                             next_stamp: opens_at.checked_sub(run_up).unwrap_or(opens_at),
                             next_due_at: now,
+                            published: None,
                         },
                     );
                 }
@@ -472,16 +505,13 @@ impl AutoScalingState {
     ///
     /// Every schedule the pass TAKES is advanced, whether or not it had a value to publish, so
     /// a pass always makes progress and no schedule can stay due for ever.
-    fn due_group_metric_datapoints(
-        &mut self,
-        now: SystemTime,
-    ) -> Vec<(cloudwatch::MetricKey, cloudwatch::StoredDatum)> {
+    fn due_group_metric_datapoints(&mut self, now: SystemTime) -> Vec<Publication> {
         let Self {
             groups,
             group_metrics,
             ..
         } = self;
-        let mut published: Vec<(cloudwatch::MetricKey, cloudwatch::StoredDatum)> = Vec::new();
+        let mut published: Vec<Publication> = Vec::new();
         for (group_name, schedules) in &mut group_metrics.series {
             let Some(group) = groups.get(group_name) else {
                 continue;
@@ -506,12 +536,90 @@ impl AutoScalingState {
                 // schedule like every other.
                 let stamp = advance(clock, now);
                 if let Some(value) = metric_value(group, &metric) {
-                    published.push((series_key(group_name, &metric), datum(stamp, value)));
+                    clock.published = Some(Published { stamp, value });
+                    published.push(Publication {
+                        key: series_key(group_name, &metric),
+                        datum: datum(stamp, value),
+                        supersedes_its_stamp: false,
+                    });
                 }
             }
         }
         published
     }
+
+    /// The minutes whose published datapoint no longer reports the group it is about, re-stated
+    /// at the value the group reads NOW.
+    ///
+    /// One aggregate per minute, aggregated while the minute is open: a change to the group
+    /// inside the minute a series has already published is part of THAT minute's observation,
+    /// so the datapoint is re-stated rather than left standing until the next minute falls due.
+    /// A series publishes at the start of each of its minutes ([`advance`]), so the minute a
+    /// restatement re-states is the one the clock is in — and each restatement carries the stamp
+    /// its own datapoint was published with, so it supersedes that datapoint and the minute
+    /// keeps reporting ONE reading of the group.
+    ///
+    /// Owed by the CHANGE rather than by whoever looked: a series whose group reads what the
+    /// series last published re-states nothing however often this is called, and a series whose
+    /// group has moved owed the restatement from the instant it moved.
+    fn restated_group_metric_datapoints(&mut self) -> Vec<Publication> {
+        let Self {
+            groups,
+            group_metrics,
+            ..
+        } = self;
+        let mut restated: Vec<Publication> = Vec::new();
+        for (group_name, schedules) in &mut group_metrics.series {
+            let Some(group) = groups.get(group_name) else {
+                continue;
+            };
+            for (metric, clock) in schedules.iter_mut() {
+                let Some(published) = clock.published else {
+                    continue;
+                };
+                let Some(value) = metric_value(group, metric) else {
+                    continue;
+                };
+                if same_reading(value, published.value) {
+                    continue;
+                }
+                if restated.len() >= MAX_DATAPOINTS_PER_PASS {
+                    return restated;
+                }
+                clock.published = Some(Published {
+                    stamp: published.stamp,
+                    value,
+                });
+                restated.push(Publication {
+                    key: series_key(group_name, metric),
+                    datum: datum(published.stamp, value),
+                    supersedes_its_stamp: true,
+                });
+            }
+        }
+        restated
+    }
+}
+
+/// Whether two readings of one metric are the same observation.
+///
+/// The values are counts of instances and of capacity units carried as doubles, so two readings
+/// are compared as the quantities they are rather than bit for bit.
+fn same_reading(left: f64, right: f64) -> bool {
+    (left - right).abs() < f64::EPSILON
+}
+
+/// One datapoint a pass publishes: the series it belongs to, the observation itself, and
+/// whether it RE-STATES the stamp it carries.
+#[derive(Debug)]
+struct Publication {
+    /// The series the datapoint is published into.
+    key: cloudwatch::MetricKey,
+    /// The observation, stamped with the minute it aggregates.
+    datum: cloudwatch::StoredDatum,
+    /// Whether this datapoint supersedes one the series already holds at that same stamp —
+    /// true for a restatement of an open minute, false for the minute's first observation.
+    supersedes_its_stamp: bool,
 }
 
 /// `now` rounded DOWN to the whole minute it falls in, which is the instant CloudWatch
@@ -568,8 +676,11 @@ fn datum(at: SystemTime, value: f64) -> cloudwatch::StoredDatum {
     }
 }
 
-/// Append the datapoints this pass published to the CloudWatch metric store, and make every
+/// Store the datapoints this pass published in the CloudWatch metric store, and make every
 /// alarm over the series they belong to due for evaluation.
+///
+/// A datapoint that RE-STATES the minute its series is still aggregating supersedes the
+/// observation that minute already carries; every other one is appended.
 ///
 /// Nothing is published on an engine that holds no metric store to reach: a datapoint has one
 /// home, and this path never makes a second one. An alarm is evaluated FROM these datapoints,
@@ -578,7 +689,7 @@ fn datum(at: SystemTime, value: f64) -> cloudwatch::StoredDatum {
 /// over a group metric sound.
 fn append_datapoints<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    published: Vec<(cloudwatch::MetricKey, cloudwatch::StoredDatum)>,
+    published: Vec<Publication>,
     now: SystemTime,
 ) {
     if published.is_empty() {
@@ -589,10 +700,24 @@ fn append_datapoints<Eng: Send + Sync + 'static>(
     };
     let mut store = state.lock();
     let mut written: Vec<cloudwatch::WrittenSeries> = Vec::with_capacity(published.len());
-    for (key, datum) in published {
+    for Publication {
+        key,
+        datum,
+        supersedes_its_stamp,
+    } in published
+    {
         let watched = key.clone();
         let unit = datum.unit().to_string();
-        if store.append_datapoints(key, vec![datum]).is_err() {
+        // A restatement of an open minute supersedes the observation that minute already
+        // carries, so the minute reports one reading of the group rather than a blend of the
+        // one it opened with and the one it ends with; every other datapoint is the first
+        // observation of its own minute and is appended.
+        let stored = if supersedes_its_stamp {
+            store.republish_datapoint(key, datum)
+        } else {
+            store.append_datapoints(key, vec![datum])
+        };
+        if stored.is_err() {
             // The metric store holds no more series. The group itself is unaffected, so
             // nothing is failed for it; the dropped observation is reported where a developer
             // can see it.

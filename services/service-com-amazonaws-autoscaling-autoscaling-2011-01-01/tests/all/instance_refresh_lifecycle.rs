@@ -19,7 +19,7 @@
 //! third the CloudWatch monitors a refresh may not START under.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -86,7 +86,74 @@ struct Row {
     expected_to_update: i32,
 }
 
-/// Create one group holding `capacity` instances and wait until they are placed.
+/// The `InstanceRefreshStatus` values a refresh is still RUNNING under, from the model's own
+/// enumeration (`smithy_query(query="shape",shape="InstanceRefreshStatus")`): every other
+/// value of it is a status the refresh has come to rest in.
+const IN_FLIGHT_STATUSES: &[&str] = &[
+    "Pending",
+    "InProgress",
+    "Baking",
+    "Cancelling",
+    "RollbackInProgress",
+];
+
+/// How long a poll in this suite keeps looking before it gives up. Generous on purpose: every
+/// wait here is for a CONDITION — an instance reaching service, a refresh coming to rest —
+/// that nothing inside the emulator sleeps for, so a loaded host may need many passes to
+/// reach it.
+const POLL_DEADLINE: Duration = Duration::from_secs(300);
+
+/// How long one poll waits before looking again.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
+
+/// Look again until the newest refresh of `name` has come to REST, and answer what the group
+/// then reports about it.
+///
+/// The CONDITION, never a fixed wait: every step of a refresh is owed on a clock nothing
+/// sleeps for, so a reader waits for the status rather than for a span.
+async fn refresh_at_rest(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    name: &str,
+    case: &str,
+) -> ReportedRefresh {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let (_, reported) = newest_refresh(router, name).await;
+        if !IN_FLIGHT_STATUSES.contains(&reported.status.as_str()) {
+            return reported;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the refresh never came to rest, it reports {reported:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// Look again until the group reports `capacity` instances, and answer their ids.
+///
+/// The CONDITION, never a fixed wait: a launch is owed on a clock nothing sleeps for.
+async fn placed_instances(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    name: &str,
+    capacity: usize,
+    case: &str,
+) -> Vec<String> {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let ids = group_instance_ids(router, name).await;
+        if ids.len() == capacity {
+            return ids;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the group never held {capacity} instance(s), it reports {ids:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// Create one group holding `capacity` instances.
 async fn create_group(
     router: &smithy_server_runtime::MultiServiceRouter,
     name: &str,
@@ -110,7 +177,6 @@ async fn create_group(
         status, 200,
         "CreateAutoScalingGroup for {name} expected 200, got {status}: {body}"
     );
-    past_refresh_steps(0).await;
 }
 
 /// The instance ids one group reports.
@@ -201,10 +267,174 @@ async fn start_refresh(
 
 /// Every row: the refresh is stored, reported while it runs, and once it has succeeded
 /// the group holds the instances it launched.
+///
+/// One row per test, so each row's own clock spans run beside the others' rather than after
+/// them, and each test's name says which case failed.
+async fn a_refresh_replaces_the_groups_instances(index: usize, row: &Row) {
+    // One emulator per row: each row is its own account, so the ids of one row
+    // never explain another's.
+    let router = router_with(new_engine());
+    let name = format!("asg-refresh-{index}");
+    create_group(&router, &name, row.capacity).await;
+    let capacity = usize::try_from(row.capacity).expect("a capacity is a count");
+    let before = placed_instances(&router, &name, capacity, row.case).await;
+
+    let (status, body) = start_refresh(&router, &name, row).await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: StartInstanceRefresh expected 200, got {status}: {body}",
+        row.case
+    );
+    let instance_refresh_id = tag_value(&body, "InstanceRefreshId");
+    assert!(
+        !instance_refresh_id.is_empty(),
+        "case {:?}: the answer must carry the refresh's id, got {body}",
+        row.case
+    );
+
+    // Asked for FIRST, while the refresh it was started beside is certainly still
+    // running: a group has only one active refresh at a time.
+    let (status, body) = start_refresh(&router, &name, row).await;
+    assert_eq!(
+        status, 400,
+        "case {:?}: a second refresh must be refused, got {status}: {body}",
+        row.case
+    );
+    assert_eq!(
+        tag_value(&body, "Code"),
+        "InstanceRefreshInProgress",
+        "case {:?}: expected the InstanceRefreshInProgress code, got {body}",
+        row.case
+    );
+    assert_eq!(
+        xml_unescape(&tag_value(&body, "Message")),
+        IN_PROGRESS_MESSAGE,
+        "case {:?}: expected the fixed in-progress sentence, got {body}",
+        row.case
+    );
+
+    // While it runs it is the group's refresh, under that same id.
+    let (ids, running) = newest_refresh(&router, &name).await;
+    assert_eq!(
+        ids,
+        vec![instance_refresh_id.clone()],
+        "case {:?}: the group reports exactly the refresh it was given, got {ids:?}",
+        row.case
+    );
+    assert_eq!(
+        running.auto_scaling_group_name, name,
+        "case {:?}: the refresh belongs to the group it was started on, got {running:?}",
+        row.case
+    );
+    assert!(
+        running.status == "Pending" || running.status == "InProgress",
+        "case {:?}: a refresh that has just started is still running, got {running:?}",
+        row.case
+    );
+    assert_eq!(
+        running.strategy,
+        row.strategy.unwrap_or("Rolling"),
+        "case {:?}: expected the strategy the request asked for, got {running:?}",
+        row.case
+    );
+    assert_eq!(
+        running.instances_to_update,
+        row.expected_to_update.to_string(),
+        "case {:?}: expected {} instances to update, got {running:?}",
+        row.case,
+        row.expected_to_update
+    );
+    if row.desired_configuration {
+        assert_eq!(
+            running.desired_template, DESIRED_TEMPLATE,
+            "case {:?}: the refresh reports the desired configuration it carries, \
+             got {running:?}",
+            row.case
+        );
+    }
+
+    let (status, body) = start_refresh(&router, &name, row).await;
+    assert_eq!(
+        status, 400,
+        "case {:?}: a second refresh must still be refused, got {status}: {body}",
+        row.case
+    );
+
+    // Once every replacement the clock owed has come due, the refresh has
+    // succeeded and reports no instance left to update.
+    let finished = refresh_at_rest(&router, &name, row.case).await;
+    assert_eq!(
+        finished.status, "Successful",
+        "case {:?}: expected the refresh to have succeeded, got {finished:?}",
+        row.case
+    );
+    assert_eq!(
+        finished.percentage_complete, "100",
+        "case {:?}: a succeeded refresh is complete, got {finished:?}",
+        row.case
+    );
+    assert_eq!(
+        finished.instances_to_update, "0",
+        "case {:?}: a succeeded refresh has nothing left to update, got {finished:?}",
+        row.case
+    );
+    assert!(
+        !finished.end_time.is_empty(),
+        "case {:?}: a succeeded refresh reports when it ended, got {finished:?}",
+        row.case
+    );
+    assert_eq!(
+        finished.instance_refresh_id, instance_refresh_id,
+        "case {:?}: the refresh keeps the id it was given, got {finished:?}",
+        row.case
+    );
+
+    // The group holds its capacity again, and every instance the refresh replaced
+    // is gone: the ids are the ids of the instances it launched.
+    let after = placed_instances(&router, &name, capacity, row.case).await;
+    let kept = after.iter().filter(|id| before.contains(id)).count();
+    let expected_kept = usize::try_from(row.capacity - row.expected_to_update)
+        .expect("the instances the refresh skipped are a count");
+    assert_eq!(
+        kept, expected_kept,
+        "case {:?}: expected {expected_kept} of the instances {before:?} to be kept, \
+         got {after:?}",
+        row.case
+    );
+
+    // "Once the instance refresh succeeds, Amazon EC2 Auto Scaling updates the
+    // settings of the Auto Scaling group to reflect the new desired configuration"
+    // (smithy_query(query="operation",operation="StartInstanceRefresh")).
+    let (status, body) = query(
+        &router,
+        "DescribeAutoScalingGroups",
+        &[("AutoScalingGroupNames.member.1", name.as_str())],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: the read-back expected 200, got {status}: {body}",
+        row.case
+    );
+    let expected_template = if row.desired_configuration {
+        DESIRED_TEMPLATE
+    } else {
+        LAUNCH_TEMPLATE
+    };
+    assert_eq!(
+        tag_value(&body, "LaunchTemplateName"),
+        expected_template,
+        "case {:?}: expected the group to launch from {expected_template}, got {body}",
+        row.case
+    );
+}
+
+/// A group holding no instance: the refresh has nothing to replace.
 #[tokio::test]
-async fn an_instance_refresh_replaces_the_groups_instances() {
-    let rows = [
-        Row {
+async fn a_refresh_of_a_group_holding_no_instance() {
+    a_refresh_replaces_the_groups_instances(
+        0,
+        &Row {
             case: "a group holding no instance: the refresh has nothing to replace",
             capacity: 0,
             strategy: None,
@@ -212,7 +442,16 @@ async fn an_instance_refresh_replaces_the_groups_instances() {
             skip_matching: false,
             expected_to_update: 0,
         },
-        Row {
+    )
+    .await;
+}
+
+/// One instance, the strategy left to the model's default.
+#[tokio::test]
+async fn a_refresh_of_one_instance_under_the_default_strategy() {
+    a_refresh_replaces_the_groups_instances(
+        1,
+        &Row {
             case: "one instance, the strategy left to the model's default",
             capacity: 1,
             strategy: None,
@@ -220,7 +459,16 @@ async fn an_instance_refresh_replaces_the_groups_instances() {
             skip_matching: false,
             expected_to_update: 1,
         },
-        Row {
+    )
+    .await;
+}
+
+/// Two instances, the `Rolling` strategy named explicitly.
+#[tokio::test]
+async fn a_refresh_of_two_instances_under_the_rolling_strategy() {
+    a_refresh_replaces_the_groups_instances(
+        2,
+        &Row {
             case: "two instances, the Rolling strategy named explicitly",
             capacity: 2,
             strategy: Some("Rolling"),
@@ -228,7 +476,16 @@ async fn an_instance_refresh_replaces_the_groups_instances() {
             skip_matching: false,
             expected_to_update: 2,
         },
-        Row {
+    )
+    .await;
+}
+
+/// Three instances, the `ReplaceRootVolume` strategy.
+#[tokio::test]
+async fn a_refresh_of_three_instances_under_the_replace_root_volume_strategy() {
+    a_refresh_replaces_the_groups_instances(
+        3,
+        &Row {
             case: "three instances, the ReplaceRootVolume strategy",
             capacity: 3,
             strategy: Some("ReplaceRootVolume"),
@@ -236,7 +493,16 @@ async fn an_instance_refresh_replaces_the_groups_instances() {
             skip_matching: false,
             expected_to_update: 3,
         },
-        Row {
+    )
+    .await;
+}
+
+/// Two instances and a desired configuration the group moves to.
+#[tokio::test]
+async fn a_refresh_carrying_a_desired_configuration() {
+    a_refresh_replaces_the_groups_instances(
+        4,
+        &Row {
             case: "two instances and a desired configuration the group moves to",
             capacity: 2,
             strategy: None,
@@ -244,7 +510,16 @@ async fn an_instance_refresh_replaces_the_groups_instances() {
             skip_matching: false,
             expected_to_update: 2,
         },
-        Row {
+    )
+    .await;
+}
+
+/// `SkipMatching` on instances that already run the group's own template.
+#[tokio::test]
+async fn a_refresh_skipping_instances_that_already_match() {
+    a_refresh_replaces_the_groups_instances(
+        5,
+        &Row {
             case: "SkipMatching on instances that already run the group's own template",
             capacity: 2,
             strategy: None,
@@ -252,7 +527,16 @@ async fn an_instance_refresh_replaces_the_groups_instances() {
             skip_matching: true,
             expected_to_update: 0,
         },
-        Row {
+    )
+    .await;
+}
+
+/// `SkipMatching` with a desired configuration none of the instances runs.
+#[tokio::test]
+async fn a_refresh_skipping_matches_against_a_desired_configuration() {
+    a_refresh_replaces_the_groups_instances(
+        6,
+        &Row {
             case: "SkipMatching with a desired configuration none of them runs",
             capacity: 2,
             strategy: Some("Rolling"),
@@ -260,179 +544,8 @@ async fn an_instance_refresh_replaces_the_groups_instances() {
             skip_matching: true,
             expected_to_update: 2,
         },
-    ];
-
-    for (index, row) in rows.iter().enumerate() {
-        // One emulator per row: each row is its own account, so the ids of one row
-        // never explain another's.
-        let router = router_with(new_engine());
-        let name = format!("asg-refresh-{index}");
-        create_group(&router, &name, row.capacity).await;
-        let before = group_instance_ids(&router, &name).await;
-        assert_eq!(
-            before.len(),
-            usize::try_from(row.capacity).expect("a capacity is a count"),
-            "case {:?}: the group must hold the capacity it was created with, got {before:?}",
-            row.case
-        );
-
-        let (status, body) = start_refresh(&router, &name, row).await;
-        assert_eq!(
-            status, 200,
-            "case {:?}: StartInstanceRefresh expected 200, got {status}: {body}",
-            row.case
-        );
-        let instance_refresh_id = tag_value(&body, "InstanceRefreshId");
-        assert!(
-            !instance_refresh_id.is_empty(),
-            "case {:?}: the answer must carry the refresh's id, got {body}",
-            row.case
-        );
-
-        // Asked for FIRST, while the refresh it was started beside is certainly still
-        // running: a group has only one active refresh at a time.
-        let (status, body) = start_refresh(&router, &name, row).await;
-        assert_eq!(
-            status, 400,
-            "case {:?}: a second refresh must be refused, got {status}: {body}",
-            row.case
-        );
-        assert_eq!(
-            tag_value(&body, "Code"),
-            "InstanceRefreshInProgress",
-            "case {:?}: expected the InstanceRefreshInProgress code, got {body}",
-            row.case
-        );
-        assert_eq!(
-            xml_unescape(&tag_value(&body, "Message")),
-            IN_PROGRESS_MESSAGE,
-            "case {:?}: expected the fixed in-progress sentence, got {body}",
-            row.case
-        );
-
-        // While it runs it is the group's refresh, under that same id.
-        let (ids, running) = newest_refresh(&router, &name).await;
-        assert_eq!(
-            ids,
-            vec![instance_refresh_id.clone()],
-            "case {:?}: the group reports exactly the refresh it was given, got {ids:?}",
-            row.case
-        );
-        assert_eq!(
-            running.auto_scaling_group_name, name,
-            "case {:?}: the refresh belongs to the group it was started on, got {running:?}",
-            row.case
-        );
-        assert!(
-            running.status == "Pending" || running.status == "InProgress",
-            "case {:?}: a refresh that has just started is still running, got {running:?}",
-            row.case
-        );
-        assert_eq!(
-            running.strategy,
-            row.strategy.unwrap_or("Rolling"),
-            "case {:?}: expected the strategy the request asked for, got {running:?}",
-            row.case
-        );
-        assert_eq!(
-            running.instances_to_update,
-            row.expected_to_update.to_string(),
-            "case {:?}: expected {} instances to update, got {running:?}",
-            row.case,
-            row.expected_to_update
-        );
-        if row.desired_configuration {
-            assert_eq!(
-                running.desired_template, DESIRED_TEMPLATE,
-                "case {:?}: the refresh reports the desired configuration it carries, \
-                 got {running:?}",
-                row.case
-            );
-        }
-
-        let (status, body) = start_refresh(&router, &name, row).await;
-        assert_eq!(
-            status, 400,
-            "case {:?}: a second refresh must still be refused, got {status}: {body}",
-            row.case
-        );
-
-        // Once every replacement the clock owed has come due, the refresh has
-        // succeeded and reports no instance left to update.
-        let instances = u32::try_from(row.expected_to_update).expect("a count of instances");
-        past_refresh_replacements(instances).await;
-        let (_, finished) = newest_refresh(&router, &name).await;
-        assert_eq!(
-            finished.status, "Successful",
-            "case {:?}: expected the refresh to have succeeded, got {finished:?}",
-            row.case
-        );
-        assert_eq!(
-            finished.percentage_complete, "100",
-            "case {:?}: a succeeded refresh is complete, got {finished:?}",
-            row.case
-        );
-        assert_eq!(
-            finished.instances_to_update, "0",
-            "case {:?}: a succeeded refresh has nothing left to update, got {finished:?}",
-            row.case
-        );
-        assert!(
-            !finished.end_time.is_empty(),
-            "case {:?}: a succeeded refresh reports when it ended, got {finished:?}",
-            row.case
-        );
-        assert_eq!(
-            finished.instance_refresh_id, instance_refresh_id,
-            "case {:?}: the refresh keeps the id it was given, got {finished:?}",
-            row.case
-        );
-
-        // The group holds its capacity again, and every instance the refresh replaced
-        // is gone: the ids are the ids of the instances it launched.
-        let after = group_instance_ids(&router, &name).await;
-        assert_eq!(
-            after.len(),
-            usize::try_from(row.capacity).expect("a capacity is a count"),
-            "case {:?}: the group holds its capacity after the refresh, got {after:?}",
-            row.case
-        );
-        let kept = after.iter().filter(|id| before.contains(id)).count();
-        let expected_kept = usize::try_from(row.capacity - row.expected_to_update)
-            .expect("the instances the refresh skipped are a count");
-        assert_eq!(
-            kept, expected_kept,
-            "case {:?}: expected {expected_kept} of the instances {before:?} to be kept, \
-             got {after:?}",
-            row.case
-        );
-
-        // "Once the instance refresh succeeds, Amazon EC2 Auto Scaling updates the
-        // settings of the Auto Scaling group to reflect the new desired configuration"
-        // (smithy_query(query="operation",operation="StartInstanceRefresh")).
-        let (status, body) = query(
-            &router,
-            "DescribeAutoScalingGroups",
-            &[("AutoScalingGroupNames.member.1", name.as_str())],
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {:?}: the read-back expected 200, got {status}: {body}",
-            row.case
-        );
-        let expected_template = if row.desired_configuration {
-            DESIRED_TEMPLATE
-        } else {
-            LAUNCH_TEMPLATE
-        };
-        assert_eq!(
-            tag_value(&body, "LaunchTemplateName"),
-            expected_template,
-            "case {:?}: expected the group to launch from {expected_template}, got {body}",
-            row.case
-        );
-    }
+    )
+    .await;
 }
 
 /// The sentence a second refresh on one group is refused with, which has no variable
@@ -857,6 +970,11 @@ async fn create_empty_group(router: &smithy_server_runtime::MultiServiceRouter, 
     );
 }
 
+/// The fixed lead of the sentence a refresh naming a monitor the account holds no alarm for
+/// is refused with: the names that did not resolve follow it as a bracketed list.
+const MISSING_MONITORS_LEAD: &str =
+    "One or more of the following CloudWatch alarms do not exist or are not valid: ";
+
 /// One row of the monitor table: the state of each monitor the request names, and whether
 /// the refresh is allowed to start.
 struct Monitors {
@@ -867,85 +985,114 @@ struct Monitors {
     /// The healthy-percentage preferences the request carries beside the specification,
     /// so the gate is pinned for a request that states other preferences too.
     healthy_percentages: Option<(&'static str, &'static str)>,
-    /// Whether the refresh starts.
-    starts: bool,
+}
+
+impl Monitors {
+    /// Which monitors of this row the account holds no alarm for, by their position in the
+    /// request: a name the row leaves uncreated resolves to nothing.
+    fn missing(&self) -> Vec<usize> {
+        self.states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| state.is_none())
+            .map(|(position, _)| position)
+            .collect()
+    }
+
+    /// Whether any monitor of this row is sounding.
+    fn sounding(&self) -> bool {
+        self.states.contains(&Some("ALARM"))
+    }
+
+    /// Whether the refresh starts: every monitor it names exists, and none of them sounds.
+    fn starts(&self) -> bool {
+        self.missing().is_empty() && !self.sounding()
+    }
 }
 
 /// A refresh does not START while a monitor its `AlarmSpecification` names is in ALARM, and
-/// starts when none of them is.
+/// does not start AT ALL while one of them names no alarm the account holds.
 ///
 /// The rule: "the names of one or more CloudWatch alarms to monitor for the instance
 /// refresh" (`smithy_query(query="doc",shape="AlarmSpecification",member="Alarms")`) — the
-/// alarms named there are what the refresh is watched against, so Amazon EC2 Auto Scaling
-/// refuses to begin one while any of them is sounding, with `ValidationError` and
-/// [`MONITOR_IN_ALARM_MESSAGE`], and creates nothing.
+/// alarms named there are what the refresh is watched against, so each name must resolve to
+/// an alarm of the account before the refresh is admitted (`ValidationError` and
+/// [`MISSING_MONITORS_LEAD`] followed by the names that did not resolve), and Amazon EC2 Auto
+/// Scaling refuses to begin a refresh while any monitor is sounding (`ValidationError` and
+/// [`MONITOR_IN_ALARM_MESSAGE`]). Either refusal creates nothing, and the identical call is
+/// served once the monitors exist and none of them sounds.
 ///
 /// The rows differ along what the rule generalises over: how many monitors the request
 /// names, which of the three `StateValue` values each is in, WHERE in the list the sounding
-/// one sits, whether a named monitor exists at all, and whether the request states other
-/// preferences beside the specification.
+/// one and the unresolved one sit, how many names do not resolve, and whether the request
+/// states other preferences beside the specification.
 #[tokio::test]
-async fn a_sounding_monitor_refuses_the_start_of_a_refresh() {
+async fn a_refresh_starts_only_under_monitors_that_exist_and_are_not_sounding() {
     let rows = [
         Monitors {
             case: "no monitor named at all",
             states: &[],
             healthy_percentages: None,
-            starts: true,
         },
         Monitors {
             case: "one monitor, in OK",
             states: &[Some("OK")],
             healthy_percentages: None,
-            starts: true,
         },
         Monitors {
             case: "one monitor, in INSUFFICIENT_DATA",
             states: &[Some("INSUFFICIENT_DATA")],
             healthy_percentages: None,
-            starts: true,
         },
         Monitors {
             case: "one monitor, in ALARM",
             states: &[Some("ALARM")],
             healthy_percentages: None,
-            starts: false,
         },
         Monitors {
             case: "one monitor in ALARM, beside the healthy-percentage preferences",
             states: &[Some("ALARM")],
             healthy_percentages: Some(("100", "200")),
-            starts: false,
         },
         Monitors {
             case: "two monitors, the first of them sounding",
             states: &[Some("ALARM"), Some("OK")],
             healthy_percentages: None,
-            starts: false,
         },
         Monitors {
             case: "three monitors, the last of them sounding",
             states: &[Some("OK"), Some("INSUFFICIENT_DATA"), Some("ALARM")],
             healthy_percentages: None,
-            starts: false,
         },
         Monitors {
             case: "three monitors, none of them sounding",
             states: &[Some("OK"), Some("INSUFFICIENT_DATA"), Some("OK")],
             healthy_percentages: Some(("90", "110")),
-            starts: true,
         },
         Monitors {
             case: "a name no alarm answers to",
             states: &[None],
             healthy_percentages: None,
-            starts: true,
+        },
+        Monitors {
+            case: "a name no alarm answers to, beside the healthy-percentage preferences",
+            states: &[None],
+            healthy_percentages: Some(("90", "110")),
         },
         Monitors {
             case: "a name no alarm answers to, beside one that is sounding",
             states: &[None, Some("ALARM")],
             healthy_percentages: None,
-            starts: false,
+        },
+        Monitors {
+            case: "two names no alarm answers to, between two that exist",
+            states: &[Some("OK"), None, None, Some("INSUFFICIENT_DATA")],
+            healthy_percentages: None,
+        },
+        Monitors {
+            case: "the last of three names unresolved",
+            states: &[Some("OK"), Some("OK"), None],
+            healthy_percentages: None,
         },
     ];
 
@@ -993,7 +1140,7 @@ async fn a_sounding_monitor_refuses_the_start_of_a_refresh() {
         let borrowed = crate::support::borrowed(&params);
         let (status, body) = query(&router, "StartInstanceRefresh", &borrowed).await;
 
-        if row.starts {
+        if row.starts() {
             assert_eq!(
                 status, 200,
                 "case {:?}: expected the refresh to start, got {status}: {body}",
@@ -1015,6 +1162,20 @@ async fn a_sounding_monitor_refuses_the_start_of_a_refresh() {
             continue;
         }
 
+        // Which refusal the row expects: a name that resolves to no alarm is answered with
+        // the unresolved names, and a monitor that exists and sounds with the fixed
+        // sentence. The names come from the request, in the order it named them.
+        let missing = row.missing();
+        let expected_message = if missing.is_empty() {
+            MONITOR_IN_ALARM_MESSAGE.to_string()
+        } else {
+            let unresolved: Vec<String> = missing
+                .iter()
+                .map(|position| names[*position].clone())
+                .collect();
+            format!("{MISSING_MONITORS_LEAD}[{}]", unresolved.join(", "))
+        };
+
         assert_eq!(
             status, 400,
             "case {:?}: expected the refresh to be refused, got {status}: {body}",
@@ -1028,8 +1189,8 @@ async fn a_sounding_monitor_refuses_the_start_of_a_refresh() {
         );
         assert_eq!(
             xml_unescape(&tag_value(&body, "Message")),
-            MONITOR_IN_ALARM_MESSAGE,
-            "case {:?}: expected the fixed monitor sentence, got {body}",
+            expected_message,
+            "case {:?}: expected {expected_message:?}, got {body}",
             row.case
         );
         // Nothing was created: the group has no refresh at all, so nothing is left in
@@ -1052,28 +1213,17 @@ async fn a_sounding_monitor_refuses_the_start_of_a_refresh() {
             }
         }
 
-        // With every monitor back in OK the identical call starts a refresh: the gate is
-        // the monitors' CURRENT state, not a mark left on the group.
-        for (name, state) in names.iter().zip(row.states) {
-            if state.is_some() {
-                cloudwatch_call(
-                    &router,
-                    row.case,
-                    "SetAlarmState",
-                    json!({
-                        "AlarmName": name,
-                        "StateValue": "OK",
-                        "StateReason": "cleared by this suite",
-                    }),
-                )
-                .await;
-            }
+        // With every monitor the row left unresolved CREATED, and every one of them back in
+        // OK, the identical call starts a refresh: the gate is what the monitors are right
+        // now, not a mark left on the group.
+        for name in &names {
+            monitor_in_state(&router, row.case, name, "OK").await;
         }
         let (status, body) = query(&router, "StartInstanceRefresh", &borrowed).await;
         assert_eq!(
             status, 200,
-            "case {:?}: with the monitors cleared the same call must start a refresh, got \
-             {status}: {body}",
+            "case {:?}: with the monitors in place and cleared the same call must start a \
+             refresh, got {status}: {body}",
             row.case
         );
         assert!(

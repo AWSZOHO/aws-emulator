@@ -3970,6 +3970,29 @@ impl ComAmazonawsCloudwatchGraniteserviceversion20100801State {
         Ok(())
     }
 
+    /// Store `datum` as the observation the series `key` names carries AT THE STAMP `datum`
+    /// itself carries, superseding an observation that series already holds at that stamp.
+    ///
+    /// The seam for a publisher that aggregates ONE observation per period and keeps that
+    /// period's aggregate up to date while the period is still open: a service publishing its
+    /// own aggregate re-states the period rather than adding a second reading of it, so the
+    /// period reports one observation whenever it is read. Everything else about the write is
+    /// [`Self::append_datapoints`]' — the series is created when it does not exist, the same
+    /// `Err(())` is answered when the store already holds [`MAX_SERIES`] series and `key` names
+    /// a new one, and the publication instant is stamped the same way — so the two writers
+    /// cannot disagree about what storing a datapoint does.
+    pub fn republish_datapoint(
+        &mut self,
+        key: MetricKey,
+        datum: StoredDatum,
+    ) -> Result<(), AtCapacity> {
+        #[allow(clippy::float_cmp)]
+        if let Some(series) = self.metrics.get_mut(&key) {
+            series.retain(|held| held.timestamp_secs != datum.timestamp_secs);
+        }
+        self.append_datapoints(key, vec![datum])
+    }
+
     /// When the series `key` names last had datapoints published into it, or `None` for one
     /// nothing has published into.
     ///

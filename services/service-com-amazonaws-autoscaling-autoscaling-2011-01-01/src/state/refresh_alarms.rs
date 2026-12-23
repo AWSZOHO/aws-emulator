@@ -14,8 +14,16 @@
 //! CloudWatch store through the shared engine — the same store `PutMetricAlarm` writes,
 //! `SetAlarmState` forces and `DescribeAlarms` reports. Nothing about an alarm is copied
 //! into this service's store, so a refresh is never gated on a state the alarm no longer
-//! holds. A name that store resolves to no alarm at all reads as no monitor, so it gates
-//! nothing: only an alarm that IS sounding stops a refresh.
+//! holds.
+//!
+//! A monitor the request names is RESOLVED before the refresh is admitted: a name that store
+//! holds no alarm under is no monitor at all, so a refresh asked to run under it would run
+//! with nothing watching it — which is the very thing the member exists to arrange. Amazon EC2
+//! Auto Scaling refuses such a request with `ValidationError` and
+//! [`MISSING_MONITORS_LEAD`] followed by the names it could not resolve
+//! ([`missing_monitors_message`]), and creates nothing; the identical request is accepted once
+//! the alarms exist. Resolved BEFORE the states are weighed, because a name that resolves to no
+//! alarm has no state to weigh.
 //!
 //! LOCKING. CloudWatch's store is taken here for the one read and released when it ends,
 //! and this module is called with this service's own store UNLOCKED, so no request holds
@@ -90,4 +98,52 @@ pub fn a_monitor_is_in_alarm<Eng: Send + Sync + 'static>(
     specification: Option<&AlarmSpecification>,
 ) -> bool {
     !sounding_monitors(engine, specification).is_empty()
+}
+
+/// The fixed lead of the sentence a request naming a monitor that does not exist is refused
+/// with.
+///
+/// Fixed text: the names the request could not resolve follow it as the bracketed list
+/// [`missing_monitors_message`] renders, so the sentence states WHICH monitors the account
+/// holds no alarm for and nothing else of the request.
+pub const MISSING_MONITORS_LEAD: &str =
+    "One or more of the following CloudWatch alarms do not exist or are not valid: ";
+
+/// What Amazon EC2 Auto Scaling answers a request naming monitors the account holds no alarm
+/// for: the fixed lead, then the unresolved names as a bracketed list.
+///
+/// The names come from the REQUEST, in the order it names them, so the sentence tells the
+/// caller which of the monitors it asked for is the one that does not exist.
+#[must_use]
+pub fn missing_monitors_message(missing: &[String]) -> String {
+    format!("{MISSING_MONITORS_LEAD}[{}]", missing.join(", "))
+}
+
+/// The monitors of `specification` the account holds NO alarm under, in the order the
+/// specification names them.
+///
+/// Call it with this service's own store guard RELEASED, exactly as [`sounding_monitors`] is
+/// called. A name is resolved against every kind of alarm one name can hold
+/// (`cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State::alarm_kind`),
+/// because "this name must be unique within the Amazon Web Services account and Region" — one
+/// name names one alarm whatever kind it is. A specification that names no monitor resolves
+/// nothing, and an engine carrying no CloudWatch store at all resolves nothing either: there is
+/// no store for a name to be absent from.
+#[must_use]
+pub fn missing_monitors<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    specification: Option<&AlarmSpecification>,
+) -> Vec<String> {
+    let monitored = monitored_alarms(specification);
+    if monitored.is_empty() {
+        return Vec::new();
+    }
+    let Some(store) = cloudwatch::state::service_state(engine) else {
+        return Vec::new();
+    };
+    let store = store.lock();
+    monitored
+        .into_iter()
+        .filter(|name| store.alarm_kind(name).is_none())
+        .collect()
 }
