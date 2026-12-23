@@ -10,6 +10,12 @@
 //! never touched; `LastModifiedTime` and `LastModifiedRegion` move only when a member
 //! actually changed — the region to the one this call was made in.
 //!
+//! An update that would leave the application in a state the model forbids is refused as
+//! an invalid request (HTTP 400 `InvalidRequestException`) and writes nothing: the
+//! authentication rules `CreateApplication` applies are applied here too, to the
+//! `ApplicationType` and `AuthConfig` the record carries once the request's members are
+//! applied ([`crate::state::application_auth_problem`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -190,11 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let id = state.application_id(&input.arn).ok_or_else(not_found)?;
 
         // The same shared rule the create applies, so the two cannot disagree about which
-        // members an `AuthConfig` may carry. It judges the REQUEST rather than the stored
-        // resource, so it runs before the state the request would collide with is read: a
-        // request that is invalid in itself is invalid whatever else is stored. Nothing is
-        // written either way, so a refused update leaves the record, timestamp included,
-        // as it was.
+        // members an `AuthConfig` may carry. This half of it judges the REQUEST rather
+        // than the stored resource, so it runs before the state the request would collide
+        // with is read: a request that is invalid in itself is invalid whatever else is
+        // stored. Nothing is written either way, so a refused update leaves the record,
+        // timestamp included, as it was.
         if let Some(problem) = input
             .auth_config
             .as_ref()
@@ -234,6 +240,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(format!(
                             "An application named {name} already exists in namespace {namespace}."
                         )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The sentence of the same member-doc block that is keyed to the APPLICATION's
+        // type is about the resource this update would leave behind rather than about the
+        // request on its own, so it is judged on the pair the record carries once the
+        // request's members are applied: the type the request names or the stored one, and
+        // the authentication setting the request carries or the stored one. The same
+        // shared rule the create applies, so no sequence of calls can leave a stored
+        // application of a type that must authenticate to its endpoint without an
+        // authentication type. Checked before any member is written, so a refused update
+        // leaves the record, timestamp included, as it was.
+        {
+            let stored = state.applications.get(&id).ok_or_else(not_found)?;
+            let resulting_type = input
+                .application_type
+                .as_deref()
+                .unwrap_or(stored.application_type.as_str());
+            let resulting_auth_config = input.auth_config.as_ref().or(stored.auth_config.as_ref());
+            if let Some(problem) =
+                crate::state::application_auth_problem(resulting_type, resulting_auth_config)
+            {
+                return Err(UpdateApplicationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(problem),
                     },
                 )
                 .into());

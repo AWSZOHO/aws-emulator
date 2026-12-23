@@ -873,6 +873,56 @@ pub const EXECUTION_MODE_SCHEDULED: &str = "SCHEDULED";
 pub const AUTH_TYPE_API_KEY: &str = "API_KEY";
 pub const AUTH_TYPE_CONNECT_JWT: &str = "CONNECT_JWT";
 
+/// The `ApplicationType` a caller names itself when the application must authenticate
+/// to an external endpoint, beside the two [`assigned_application_type`] assigns — from
+/// the modelled enum (`smithy_query(query="shape", shape="ApplicationType")`: STANDARD |
+/// SERVICE | MCP_SERVER | A2A_SERVER).
+pub const APPLICATION_TYPE_A2A_SERVER: &str = "A2A_SERVER";
+
+/// Whether an application of this type can only exist with an authentication type.
+///
+/// `AuthType`'s own documentation keys that requirement to the application's TYPE —
+/// "you must specify an authentication type for `A2A_SERVER` applications"
+/// (`smithy_query(query="doc", shape="AuthConfig", member="AuthType")`) — and names
+/// exactly one of the four modelled types, so the other three may be stored with no
+/// authentication setting at all.
+pub fn requires_auth_type(application_type: &str) -> bool {
+    application_type == APPLICATION_TYPE_A2A_SERVER
+}
+
+/// How this service refuses an application whose type demands an authentication type
+/// its authentication setting does not name: the member the caller has to fill in, and
+/// the application type that demands it, read from the request rather than fixed, so
+/// every type [`requires_auth_type`] covers is reported about itself.
+fn auth_type_required(application_type: &str) -> String {
+    format!("AuthConfig.AuthType must be specified when ApplicationType is {application_type}.")
+}
+
+/// Why an application that would be STORED with this `ApplicationType` and this
+/// `AuthConfig` is not one this service can hold, or `None` when it is.
+///
+/// Both sentences of the `AuthConfig` member documentation apply to the RESOURCE, not
+/// to one request: the type-keyed one ([`requires_auth_type`]), which is about the
+/// application's type and so cannot be judged from an authentication setting alone, and
+/// the member-combination one ([`auth_config_problem`]). Every write path that persists
+/// an application judges the pair it would leave behind through this one helper — the
+/// create from the type and setting it is about to store, the update from the type and
+/// setting the application carries once the request's members are applied — so no
+/// sequence of calls can leave a stored application the documentation says cannot exist.
+pub fn application_auth_problem(
+    application_type: &str,
+    config: Option<&AuthConfig>,
+) -> Option<String> {
+    if requires_auth_type(application_type)
+        && config
+            .and_then(|config| config.auth_type.as_deref())
+            .is_none()
+    {
+        return Some(auth_type_required(application_type));
+    }
+    config.and_then(auth_config_problem)
+}
+
 /// The host an `AudienceOverride` may not name, from the member's own documentation
 /// (`smithy_query(query="doc", shape="AuthConfig", member="AudienceOverride")`): the
 /// audience of a token this service issues is the application's, never the service's own.
@@ -892,10 +942,12 @@ const RESERVED_AUDIENCE_SUBSTRING: &str = "connect.amazonaws.com";
 /// `AudienceOverride` names the audience of that token, so it may not name this service
 /// itself ("the value can't contain `connect.amazonaws.com`").
 ///
-/// A configuration that names no `AuthType` at all is left to the caller: the model makes
-/// the member optional, and the two rules keyed to a type then name none — except
+/// A configuration that names no `AuthType` at all is legal HERE: the model makes the
+/// member optional and the two rules keyed to a type then name none — except
 /// `AudienceOverride`, which is allowed ONLY alongside `CONNECT_JWT` and so has no type
-/// to travel with.
+/// to travel with. Whether the application it belongs to may be stored without an
+/// authentication type is the one sentence of the same member-doc block that is keyed to
+/// the APPLICATION's type instead, which [`application_auth_problem`] judges.
 ///
 /// The returned sentence is built from the request (the member and the constraint it
 /// broke), which is what the caller needs to fix it; the operations report it as the
