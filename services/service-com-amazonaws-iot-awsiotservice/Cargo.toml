@@ -55,6 +55,14 @@ aws-sdk-dynamodb = { version = "1", default-features = false }
 # process is reachable.
 aws-sdk-firehose = { version = "1", default-features = false }
 
+# A `cloudwatchMetric` topic-rule action captures the datapoint it renders with `PutMetricData`
+# and a `cloudwatchAlarm` action sets the alarm it names with `SetAlarmState`
+# (`state::rules_engine::cloudwatch_metric_action`,
+# `state::rules_engine::cloudwatch_alarm_action`), through the one construction of that client
+# this tree has (`service_common::cloudwatch_client`): the SDK's generated client only, over the
+# emulator's own in-process callback, so nothing off this process is reachable.
+aws-sdk-cloudwatch = { version = "1", default-features = false }
+
 # `chrono`: `parse_time(<format>, <time>)` of the AWS IoT SQL library writes an instant out
 # through a date pattern (`state::rule_expression::library`), so the calendar arithmetic that
 # turns milliseconds since the epoch into a year, a month and a day is this maintained crate's

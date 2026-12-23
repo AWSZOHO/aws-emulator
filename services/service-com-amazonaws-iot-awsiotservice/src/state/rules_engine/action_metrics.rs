@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `AWS/IoT` series the RULES ENGINE publishes about the actions it ATTEMPTED: one count
-//! per attempt, on the [`SUCCESS_METRIC`] series of the rule when the action was carried out
-//! and on its [`FAILURE_METRIC`] series when it was not.
+//! The `AWS/IoT` series the RULES ENGINE publishes about the messages it MATCHED and the
+//! actions it ATTEMPTED: one count per matched message on the rule's [`TOPIC_MATCH_METRIC`]
+//! series, and one count per attempt on its [`SUCCESS_METRIC`] series when the action was
+//! carried out and on its [`FAILURE_METRIC`] series when it was not.
 //!
 //! A rule action's outcome is reported to nobody on the data plane — the publisher is answered
 //! the same whether every action ran or none did ([`super`]) — so these series are the ONLY
@@ -11,6 +12,11 @@
 //! ([`RULE_NAME_DIMENSION`]), which is the series a client's rule-health alarm is built on:
 //! without them a rule dropping every message looks exactly like a rule delivering every
 //! message.
+//!
+//! A MATCH is the message itself: every message published on a topic the rule is listening on is
+//! counted once for that rule, before its statement is read and whatever its condition then
+//! decides — so a rule whose `WHERE` clause drops most of its traffic counts every message it
+//! saw and acts on the few it selected, which is how the two series are told apart.
 //!
 //! What counts is the ATTEMPT and its outcome, whatever made the attempt fail: a target
 //! service that refused the call, a grant that does not admit it, a role that bars it, a
@@ -41,6 +47,11 @@ pub const SUCCESS_METRIC: &str = "Success";
 
 /// The series counting the rule actions that were attempted and FAILED.
 pub const FAILURE_METRIC: &str = "Failure";
+
+/// The series counting the messages a rule MATCHED: "the number of incoming messages published
+/// on a topic on which a rule is listening", which is counted for every such message whatever
+/// the rule's statement then selected and whatever its actions came to.
+pub const TOPIC_MATCH_METRIC: &str = "TopicMatch";
 
 /// The `StandardUnit` a bare count of things carries: `Count`.
 pub const COUNT_UNIT: &str = "Count";
@@ -91,19 +102,41 @@ pub fn publish_action_outcome<Eng: Send + Sync + 'static>(
     rule_name: &str,
     outcome: Outcome,
 ) {
+    count_one(engine, rule_name, outcome.metric_name());
+}
+
+/// Count ONE message the rule `rule_name` MATCHED: a single observation of 1 on its
+/// [`TOPIC_MATCH_METRIC`] series, so a `Sum` over a window is how many messages that window
+/// published on a topic the rule is listening on.
+///
+/// Counted for the message itself rather than for anything done with it: a statement whose
+/// condition dropped the message and an action that was never performed both leave the match
+/// counted, which is what tells a client that a rule SAW a message apart from what it did with
+/// it.
+///
+/// Call it with NO IoT store lock held: it takes the CloudWatch store's own lock.
+pub fn publish_topic_match<Eng: Send + Sync + 'static>(engine: &Eng, rule_name: &str) {
+    count_one(engine, rule_name, TOPIC_MATCH_METRIC);
+}
+
+/// Count ONE occurrence on the `metric` series of the rule `rule_name`: the one write every
+/// count of this module makes, so two of them cannot publish the same kind of observation
+/// differently.
+fn count_one<Eng: Send + Sync + 'static>(engine: &Eng, rule_name: &str, metric: &str) {
     let Some(state) = cloudwatch::service_state(engine) else {
         return;
     };
     let at_secs = cloudwatch::now_secs();
-    let key = series(outcome.metric_name(), rule_name);
+    let key = series(metric, rule_name);
     let watched = cloudwatch::WrittenSeries {
         key: key.clone(),
         units: vec![COUNT_UNIT.to_string()],
     };
     let datum = cloudwatch::StoredDatum {
         timestamp_secs: at_secs,
-        // One attempt: the datapoint IS that one action's outcome, never a running total kept
-        // here — the totals a client reads are the sum CloudWatch computes over the series.
+        // One occurrence: the datapoint IS that one action's outcome or that one matched
+        // message, never a running total kept here — the totals a client reads are the sum
+        // CloudWatch computes over the series.
         sample_count: 1.0,
         sum: 1.0,
         minimum: 1.0,
@@ -115,8 +148,8 @@ pub fn publish_action_outcome<Eng: Send + Sync + 'static>(
     if store.append_datapoints(key, vec![datum]).is_err() {
         ::tracing::warn!(
             rule = %rule_name,
-            metric = outcome.metric_name(),
-            "the CloudWatch metric store is at capacity, so this rule action's outcome was not \
+            metric,
+            "the CloudWatch metric store is at capacity, so this rule's observation was not \
              published"
         );
         return;

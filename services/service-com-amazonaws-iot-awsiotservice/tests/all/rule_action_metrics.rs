@@ -28,8 +28,10 @@
 //! * the third is the differential a client reads a rule's health by: of three sibling rules on
 //!   one topic, the permitted one reports successes and no failures, the unpermitted one
 //!   failures and no successes;
-//! * the fourth pins what carries NO series at all — a disabled rule and a rule whose topic
-//!   filter does not cover the published topic attempt nothing, so neither has a series.
+//! * the fourth pins what carries NO ACTION series at all — a disabled rule and a rule whose
+//!   topic filter does not cover the published topic attempt nothing, so neither has one — and,
+//!   beside it, the topic-match series each rule that SAW the message carries whatever was
+//!   attempted for it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -38,6 +40,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::state::rules_engine::action_metrics::{
     COUNT_UNIT, FAILURE_METRIC, NAMESPACE, RULE_NAME_DIMENSION, SUCCESS_METRIC,
+    TOPIC_MATCH_METRIC,
 };
 use service_com_amazonaws_iot_awsiotservice::state::rules_engine::IOT_PUBLISH_ACTION;
 use service_com_amazonaws_iot_awsiotservice::state::rules_engine::MAX_ACTIONS_PER_MESSAGE;
@@ -924,7 +927,8 @@ async fn every_attempted_lambda_action_is_counted_on_its_rules_own_series() {
     }
 
     // What a client enumerating the namespace finds: one series per outcome each rule had,
-    // dimensioned by that rule's name and nothing else.
+    // dimensioned by that rule's name and nothing else — and, beside it, the topic-match series
+    // each of those rules carries for the messages it saw.
     let listed = listed_series(&emulator, "the listing of the namespace").await;
     let mut expected: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for row in &rows {
@@ -935,6 +939,10 @@ async fn every_attempted_lambda_action_is_counted_on_its_rules_own_series() {
         };
         expected.push((
             metric.to_string(),
+            vec![(RULE_NAME_DIMENSION.to_string(), row.rule.to_string())],
+        ));
+        expected.push((
+            TOPIC_MATCH_METRIC.to_string(),
             vec![(RULE_NAME_DIMENSION.to_string(), row.rule.to_string())],
         ));
     }
@@ -1279,6 +1287,9 @@ struct UncountedRow {
 /// substitution template it does not evaluate, an endpoint no topic rule destination admits).
 /// The control rule in the same store, whose action IS attempted, is what keeps the assertion
 /// from passing on an engine that publishes nothing at all.
+///
+/// A MATCH is not an attempt, so the topic-match series is asserted beside those: each rule the
+/// published message reached counts it, and the two the engine never reached count none.
 #[tokio::test]
 async fn a_rule_that_attempted_nothing_has_no_series() {
     let emulator = emulator();
@@ -1404,18 +1415,50 @@ async fn a_rule_that_attempted_nothing_has_no_series() {
         );
     }
 
-    // The namespace holds exactly the control's one failure: every other rule above attempted
-    // nothing, so none of them has a series at all.
+    // The ACTION series of the namespace hold exactly the control's one failure: every other
+    // rule above attempted nothing, so none of them is counted on either of them. A rule's
+    // topic-match series is not an attempt — it counts the message the rule SAW — so the listing
+    // is read for the two action series alone.
     let listed = listed_series(&emulator, case).await;
+    let attempted: Vec<(String, Vec<(String, String)>)> = listed
+        .iter()
+        .filter(|(metric, _)| metric == SUCCESS_METRIC || metric == FAILURE_METRIC)
+        .cloned()
+        .collect();
     assert_eq!(
-        listed,
+        attempted,
         vec![(
             FAILURE_METRIC.to_string(),
             vec![(RULE_NAME_DIMENSION.to_string(), control_rule.to_string())],
         )],
-        "case {case:?}: only the rule whose action was attempted may have a series, got \
+        "case {case:?}: only the rule whose action was attempted may have an action series, got \
          {listed:?}"
     );
+
+    // The other half of the same message: a rule whose filter COVERED the published topic
+    // counted the message it saw even though nothing was attempted for it, and the two rules the
+    // engine never reached counted none.
+    for row in &rows {
+        let matched = metric_sum(
+            &emulator,
+            row.case,
+            NAMESPACE,
+            TOPIC_MATCH_METRIC,
+            &rule_dimensions(row.rule),
+        )
+        .await;
+        let expected = if row.disabled || row.filter != row.topic {
+            0.0
+        } else {
+            1.0
+        };
+        assert_eq!(
+            matched, expected,
+            "case {:?}: expected {expected} matched message(s) on the {TOPIC_MATCH_METRIC} \
+             series of {:?}, got {matched}",
+            row.case, row.rule
+        );
+    }
 }
 
 /// RULE applied to the chain an `http` action can close: a rule whose endpoint is this

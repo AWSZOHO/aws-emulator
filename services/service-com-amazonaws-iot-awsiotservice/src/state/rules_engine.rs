@@ -33,12 +33,15 @@
 //! the failures, so a client using `errorAction` as its dead-letter path for rule failures
 //! gets the failure it was promised rather than silence.
 //!
-//! Every action this engine ATTEMPTS is also counted where a client can read it, since nothing
-//! about an action's outcome reaches the publisher: one count per attempt on the rule's own
-//! `AWS/IoT` series — the success series for an action that was carried out and the failure
-//! series for one that was not ([`action_metrics`]) — which is what a rule-health alarm is
+//! Every message this engine MATCHES and every action it ATTEMPTS is also counted where a client
+//! can read it, since nothing
+//! about an action's outcome reaches the publisher: one count per matched message on the rule's
+//! own `AWS/IoT` topic-match series, and one count per attempt on that rule's
+//! success series for an action that was carried out and on its failure series for one that was
+//! not ([`action_metrics`]) — which is what a rule-health alarm is
 //! built on and the only way a rule dropping every message can be told from one delivering
-//! them. An action nothing attempted is counted on neither series ([`Attempt`]).
+//! them. An action nothing attempted is counted on neither of the two action series
+//! ([`Attempt`]).
 //!
 //! An action's PARAMETERS are not always literals: a value carrying `${…}` is a substitution
 //! template, which AWS IoT renders from the message before it makes the action's call, so each
@@ -77,7 +80,13 @@
 //! admits that URL is `ENABLED` ([`super::topic_rule_destinations::http_action_is_allowed`]),
 //! and nothing is sent otherwise — "the destination must be confirmed prior to use"
 //! (`CreateTopicRuleDestination`), which is the gate the whole confirm/enable lifecycle
-//! exists for. Every other member of `Action` is a target service with its own semantics (an
+//! exists for. The two CloudWatch actions are performed over that same transport as well:
+//! `cloudwatchMetric`, "an action that captures a CloudWatch metric", one datapoint per
+//! selected message on the series the action names, carrying the value it renders
+//! ([`cloudwatch_metric_action`]), and `cloudwatchAlarm`, "an action that updates a CloudWatch
+//! alarm", which sets the alarm the action names to the state value and reason it renders, so
+//! the alarm's own history records that update ([`cloudwatch_alarm_action`]). Every other member
+//! of `Action` is a target service with its own semantics (an
 //! OpenSearch document, a Timestream record) and
 //! its own open issue; an action this engine does not perform is left alone rather than
 //! approximated.
@@ -94,12 +103,14 @@ use super::rule_action_role::{role_bars_action, IamState};
 use super::rule_sql::{selected_message, Selected};
 use super::topic_rule_destinations::{http_action_is_allowed, http_action_unperformable};
 use crate::ops::types::{
-    Action, DynamoDBAction, DynamoDBv2Action, FirehoseAction, HttpAction, KinesisAction,
-    LambdaAction, RepublishAction, S3Action, SnsAction, SqsAction,
+    Action, CloudwatchAlarmAction, CloudwatchMetricAction, DynamoDBAction, DynamoDBv2Action,
+    FirehoseAction, HttpAction, KinesisAction, LambdaAction, RepublishAction, S3Action, SnsAction,
+    SqsAction,
 };
 use substitution_template::Parameters;
 
-/// The `AWS/IoT` series this engine publishes about the actions it attempted: what a client
+/// The `AWS/IoT` series this engine publishes about the messages it matched and the actions it
+/// attempted: what a client
 /// reads to tell a rule that is delivering from one that is dropping every message.
 pub mod action_metrics;
 
@@ -114,6 +125,14 @@ pub mod dynamodb_v1_action;
 /// What a publication the MESSAGE BROKER took is evaluated by: this engine, reached from the
 /// broker's own MQTT wire.
 pub mod broker_publications;
+
+/// `Action$cloudwatchAlarm`: the state a rule's `cloudwatchAlarm` action sets the alarm it names
+/// to for one selected message.
+pub mod cloudwatch_alarm_action;
+
+/// `Action$cloudwatchMetric`: the datapoint a rule's `cloudwatchMetric` action captures for one
+/// selected message.
+pub mod cloudwatch_metric_action;
 
 /// `Action$firehose`: the records a rule's `firehose` action puts onto its delivery stream for
 /// one selected message.
@@ -423,6 +442,15 @@ async fn dispatch<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         // outside the critical section, so no caller's statement is evaluated under a lock
         // over shared state and no lock is held across an await.
         //
+        // Each rule the message is about MATCHED it, which is counted on that rule's own
+        // `AWS/IoT` series before its statement is read: the match is about the message
+        // arriving on a topic the rule listens on, so it is counted whatever the statement's
+        // condition then decides and whatever the actions come to ([`action_metrics`]). The
+        // IoT store's guard is released above, and this takes the CloudWatch store's own.
+        for rule in &selecting {
+            action_metrics::publish_topic_match(engine, &rule.rule_name);
+        }
+
         // The parameters of every action of every rule are rendered against THIS message —
         // read once here, because a template is evaluated over the message the broker took
         // and the topic it was published to rather than over what a rule's statement selected
@@ -669,6 +697,13 @@ enum Performed<'a> {
     /// `Action$http`: one POST of the selected message to the endpoint URL the action names,
     /// made only while a topic rule destination admits that URL.
     Http(&'a HttpAction),
+    /// `Action$cloudwatchMetric`: one
+    /// [`cloudwatch_metric_action::PUT_METRIC_DATA_ACTION`] of the datapoint the action renders
+    /// onto the series it names.
+    CloudwatchMetric(&'a CloudwatchMetricAction),
+    /// `Action$cloudwatchAlarm`: one [`cloudwatch_alarm_action::SET_ALARM_STATE_ACTION`] setting
+    /// the alarm the action names to the state value and reason it renders.
+    CloudwatchAlarm(&'a CloudwatchAlarmAction),
 }
 
 impl<'a> Performed<'a> {
@@ -690,6 +725,18 @@ impl<'a> Performed<'a> {
             .or_else(|| action.firehose.as_ref().map(Performed::Firehose))
             .or_else(|| action.republish.as_ref().map(Performed::Republish))
             .or_else(|| action.http.as_ref().map(Performed::Http))
+            .or_else(|| {
+                action
+                    .cloudwatch_metric
+                    .as_ref()
+                    .map(Performed::CloudwatchMetric)
+            })
+            .or_else(|| {
+                action
+                    .cloudwatch_alarm
+                    .as_ref()
+                    .map(Performed::CloudwatchAlarm)
+            })
     }
 
     /// Whether this action is performed by DELIVERING to an endpoint over this emulator's own
@@ -756,8 +803,149 @@ impl<'a> Performed<'a> {
             Self::Http(action) => {
                 post_to_endpoint(ctx, state, &rule.rule_name, action, message, budget).await
             }
+            Self::CloudwatchMetric(action) => {
+                capture_metric(ctx, region, iam, &rule.rule_name, parameters, action).await
+            }
+            Self::CloudwatchAlarm(action) => {
+                update_alarm(ctx, region, iam, &rule.rule_name, parameters, action).await
+            }
         }
     }
+}
+
+/// Capture one CloudWatch datapoint for the selected message, under the action's role: the
+/// observation is the action's own `metricValue` rendered for this message, on the series its
+/// `metricNamespace` and `metricName` render to ([`cloudwatch_metric_action`]).
+///
+/// The message's own bytes are no part of the datapoint — what the action captures is the value
+/// it names, which is why this is the one action performed from the PARAMETERS alone.
+///
+/// Nothing is published when the role bars the call, and nothing when CloudWatch refuses the
+/// datapoint (a namespace no publisher may write into, a unit it does not know, a timestamp
+/// outside the window it accepts); either is the action FAILING, which is what the rule's
+/// `errorAction` reports and which AWS does not surface to the publisher either.
+async fn capture_metric(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    iam: Option<&::engine::ServiceState<IamState>>,
+    rule_name: &str,
+    parameters: &Parameters,
+    action: &CloudwatchMetricAction,
+) -> Result<Attempt, Failure> {
+    use cloudwatch_metric_action::{Datapoint, NoDatapoint};
+
+    let datapoint = match Datapoint::of(action, parameters) {
+        Ok(datapoint) => datapoint,
+        Err(NoDatapoint::Unrenderable(member)) => {
+            unrenderable(rule_name, "cloudwatchMetric", member);
+            return Ok(Attempt::NotAttempted);
+        }
+        Err(NoDatapoint::NoMeasurement(rendered)) => {
+            ::tracing::debug!(
+                rule = %rule_name,
+                value = %rendered,
+                "a cloudwatchMetric rule action's metricValue is no measurement for this \
+                 message, so no datapoint was captured"
+            );
+            return Ok(Attempt::NotAttempted);
+        }
+        Err(NoDatapoint::NoTimestamp(rendered)) => {
+            ::tracing::debug!(
+                rule = %rule_name,
+                timestamp = %rendered,
+                "a cloudwatchMetric rule action's metricTimestamp is no Unix timestamp for this \
+                 message, so no datapoint was captured"
+            );
+            return Ok(Attempt::NotAttempted);
+        }
+    };
+    // The verdict is read under the IAM guard and the guard is released before the publish: no
+    // lock is held across an await.
+    let barred = iam.is_some_and(|iam| {
+        role_bars_action(
+            &iam.lock(),
+            &action.role_arn,
+            SERVICE_PRINCIPAL,
+            cloudwatch_metric_action::PUT_METRIC_DATA_ACTION,
+            cloudwatch_metric_action::METRIC_DATA_RESOURCE,
+        )
+    });
+    if barred {
+        return Err(Failure {
+            failed_action: cloudwatch_metric_action::FAILED_ACTION,
+            failed_resource: datapoint.metric_name.clone(),
+            error_message: role_refusal(
+                &action.role_arn,
+                cloudwatch_metric_action::PUT_METRIC_DATA_ACTION,
+                cloudwatch_metric_action::METRIC_DATA_RESOURCE,
+            ),
+        });
+    }
+    cloudwatch_metric_action::put_metric_data(ctx, region, &datapoint)
+        .await
+        .map_err(|error_message| Failure {
+            failed_action: cloudwatch_metric_action::FAILED_ACTION,
+            failed_resource: datapoint.metric_name.clone(),
+            error_message,
+        })?;
+    Ok(Attempt::Carried)
+}
+
+/// Set the state of the alarm a `cloudwatchAlarm` action names, under the action's role: the
+/// value and the reason are the action's own, rendered for this message, and the alarm is the one
+/// its `alarmName` renders to in this publish's Region ([`cloudwatch_alarm_action`]).
+///
+/// Nothing is set when the role bars the call, and nothing when CloudWatch refuses it (an alarm
+/// the account does not hold, a state value outside the three it accepts); either is the action
+/// FAILING, which is what the rule's `errorAction` reports and which AWS does not surface to the
+/// publisher either.
+async fn update_alarm(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    iam: Option<&::engine::ServiceState<IamState>>,
+    rule_name: &str,
+    parameters: &Parameters,
+    action: &CloudwatchAlarmAction,
+) -> Result<Attempt, Failure> {
+    let state = match cloudwatch_alarm_action::AlarmState::of(action, parameters) {
+        Ok(state) => state,
+        Err(member) => {
+            unrenderable(rule_name, "cloudwatchAlarm", member);
+            return Ok(Attempt::NotAttempted);
+        }
+    };
+    // The alarm the state is set on, which is also the resource the role is granted the call on.
+    let arn = cloudwatch_alarm_action::alarm_arn(region, &state.alarm_name);
+    // The verdict is read under the IAM guard and the guard is released before the call: no lock
+    // is held across an await.
+    let barred = iam.is_some_and(|iam| {
+        role_bars_action(
+            &iam.lock(),
+            &action.role_arn,
+            SERVICE_PRINCIPAL,
+            cloudwatch_alarm_action::SET_ALARM_STATE_ACTION,
+            &arn,
+        )
+    });
+    if barred {
+        return Err(Failure {
+            failed_action: cloudwatch_alarm_action::FAILED_ACTION,
+            failed_resource: state.alarm_name.clone(),
+            error_message: role_refusal(
+                &action.role_arn,
+                cloudwatch_alarm_action::SET_ALARM_STATE_ACTION,
+                &arn,
+            ),
+        });
+    }
+    cloudwatch_alarm_action::set_alarm_state(ctx, region, &state)
+        .await
+        .map_err(|error_message| Failure {
+            failed_action: cloudwatch_alarm_action::FAILED_ACTION,
+            failed_resource: state.alarm_name.clone(),
+            error_message,
+        })?;
+    Ok(Attempt::Carried)
 }
 
 /// Write one DynamoDB item for the selected message, under the action's role: the item is the
