@@ -31,12 +31,18 @@ use crate::ops::types::{
 /// The memories a space holds, and what `CreateMemory` and `GetMemory` do with them.
 pub mod memories;
 
+/// The constraints a metadata map's KEYS carry, which no walk ahead of a handler applies.
+pub mod metadata_constraints;
+
 /// The query language a search of this service runs, and the chunks it ranks.
 pub mod search;
 
 /// A space's configuration, and how `UpdateSpace` resolves a change to it.
 pub mod space_update;
 
+pub use metadata_constraints::{
+    metadata_key_refusal, METADATA_FILTERS_MEMBER, METADATA_MEMBER,
+};
 pub use space_update::{SpaceConfiguration, SpaceConfigurationChange};
 
 /// This service's ARN namespace (`OPERATIONS.md`, "Wire protocol": `osm`).

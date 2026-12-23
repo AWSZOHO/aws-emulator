@@ -237,6 +237,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let requested_metadata: Option<::std::collections::BTreeMap<String, String>> =
             input.metadata.map(|metadata| metadata.into_iter().collect());
         if let Some(metadata) = requested_metadata.as_ref() {
+            // The key shape's own constraints, which no walk ahead of this handler applies.
+            if let Some(refusal) =
+                crate::state::metadata_key_refusal(crate::state::METADATA_MEMBER, metadata.keys())
+            {
+                return Err(UpdateMemoryErrorModeled::ValidationException(refusal).into());
+            }
             crate::state::check_metadata_keys(metadata.keys())
                 .map_err(UpdateMemoryErrorModeled::ValidationException)?;
         }

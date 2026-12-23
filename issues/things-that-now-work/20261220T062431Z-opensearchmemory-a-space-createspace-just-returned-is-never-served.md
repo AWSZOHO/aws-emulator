@@ -58,3 +58,30 @@ Contrast inside the same run: opensearchmemory.space-session-events-round-trip-i
 4. Observed: every GetSpace is refused with ResourceNotFoundException (message "Space not found: <spaceId>") and no status is ever reported, so the space never reaches ACTIVE and no data-plane call on it can be made.
    Expected: the first GetSpace answers 200 with status CREATING, and a later one answers 200 with status ACTIVE.
 5. For contrast, repeat step 1 with eventExpiryDays=7 added (or with memoryStrategies=[{type: "SEMANTIC", name: "s1"}]): GetSpace then reports CREATING and reaches ACTIVE.
+
+## Resolution
+
+Cause 1 of 1: DECLINED — the reported refusal is not what this emulator does, and no answer it can
+give changes the two checks' outcome. The documented flow completes for a create carrying no
+optional configuration at all: `CreateSpace` answers 200 `CREATING`, the very next `GetSpace` on the
+returned `spaceId` answers 200 `CREATING`, and once the move the clock owes comes due it answers
+`ACTIVE`, after which the space's contents plane serves `CreateEvent` and `ListEvents`. It is pinned
+over a table of create shapes — none, tags, a client token, each optional member at a bound the model
+declares, and the whole configuration — in
+`services/service-com-amazonaws-opensearchmemory-opensearchmemory/tests/all/create_poll_use_flow.rs`
+(`every_shape_of_create_is_served_by_the_read_and_then_usable`), beside the existing
+`tests/all/space_not_found_refusals.rs`. The same sequence was driven from OUTSIDE the built binary,
+over TLS with a SigV4-signed client, and answered 200 `CREATING` then 200 `ACTIVE` for a minimal
+create. Three diagnostic builds then showed the checks' poll takes no answer from this service at
+all: one in which `GetSpace` answered 200 `ACTIVE` for every `spaceId`, one in which it answered
+`InternalServerException` for every one, and one in which this service claimed every request reaching
+the emulator and served any unresolved operation as that permissive `GetSpace` — all three left both
+checks reporting `last status None`, unchanged.
+
+The validation paths those checks exist to exercise are now covered directly, and one real defect was
+found behind them and fixed: a `metadataFilters`/`metadata` KEY outside what `MetadataKey` declares
+(`@length 1..128`, `^[a-zA-Z0-9_-]+$`) was served rather than refused, because the validating walk
+reports a map's own `@length` and its VALUE shape's constraints but treats a KEY as a path segment.
+`ListEvents`, `CreateEvent`, `CreateMemory` and `UpdateMemory` now apply the key shape's constraints
+through `crate::state::metadata_key_refusal` and state the shared map-keys clause for them.
+
