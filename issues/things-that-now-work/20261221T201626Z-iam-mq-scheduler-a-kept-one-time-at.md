@@ -45,3 +45,40 @@ Actual: [mismatch] iam__mq__scheduler.update-schedule-to-read-only-mq-target-rej
 6. scheduler get-schedule --name <s> -> Target.Arn, Target.Input and ScheduleExpression must be unchanged.
 7. Poll mq list-tags --resource-arn <cfg arn> -> the scheduled-marker key never appears; AWS adds it once the kept schedule fires.
 8. Re-replay the check id in trace_ids.
+
+## Resolution
+
+Cause 1 of 1 was DECLINED as a per-run value: the fire instant the check's own request asks
+for.
+
+Neither half of the hypothesis holds against the code base.
+
+The occurrence dispatch for a universal `aws-sdk:<service>:<operation>` target IS implemented,
+in `services/service-com-amazonaws-scheduler-awschronosservice/src/state/invocation.rs` (the
+invocation clock and `perform`) over `src/state/universal_target.rs` (`universal_call`): it
+assumes `Target.RoleArn`, decides the access request the invoked operation publishes over the
+resource its own request names, and makes the call in process with `Target.Input` as that
+operation's request, reporting a failure through the retry policy and `Target.DeadLetterConfig`.
+The call is SIGNED with the emulator's own credential, so it is served on an emulator that
+verifies request signatures as well as on one that does not — which
+`tests/all/signed_universal_target_invocation.rs` now pins, over a router with request
+authentication ON, for a REST service's tag write and an RPC service's.
+
+Nor is the execution role the blocker: a role written by `iam:CreateRole` plus
+`iam:PutRolePolicy` is assumable at once, so the `CreateSchedule` of that same suite is served
+on its first attempt and no retry loop burns the check's budget.
+
+What the recorded check reaches no verdict on is the lead instant it states: it arms its one
+occurrence at `at(now+75s)` while the per-check cap is 60 s, so the instant the request asked
+for falls past the whole window in which anything is observable. An `at(<instant>)` occurrence
+is due when the caller said and never earlier, so no faithful change makes that check reach its
+closing assertion — the same measurement the sibling resolutions
+`issues/things-that-now-work/20261218T095935Z-scheduler-sqs-a-one-time-at-schedule-with.md` and
+`issues/things-that-now-work/20261206T105849Z-iam-mq-scheduler-after-the-now-correctly-refused.md`
+record for this family.
+
+The rule the check's last leg states is pinned by
+`tests/all/refused_write_keeps_the_universal_target_firing.rs` (a table over the class of refused
+writes, each asserting the refusal's status, code and message and then the occurrence's own
+effect in the called service), by `tests/all/universal_target_broker_invocation.rs`, and now by
+`tests/all/signed_universal_target_invocation.rs` for the signed front door.
