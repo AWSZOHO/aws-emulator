@@ -318,7 +318,7 @@ pub fn placed_zones(
     Ok(zones)
 }
 
-/// Ask Amazon EC2 to instantiate the firewall endpoint for `subnet_id`, and answer the id it
+/// Ask Amazon EC2 to create the firewall endpoint for `subnet_id`, and answer the id it
 /// minted — or `None` where it created none (see the module docs).
 ///
 /// `vpc_id` is the VPC the firewall filters in and `service_name` the endpoint service all of
@@ -326,6 +326,16 @@ pub fn placed_zones(
 /// created with the firewall's own service id and subnet as its client token, so an ask
 /// repeated for one firewall subnet replays EC2's own create rather than standing up a second
 /// endpoint.
+///
+/// The endpoint is created in NO subnet. "The current status of the firewall endpoint
+/// INSTANTIATION in the subnet … when this value is `READY`, the endpoint is available to
+/// handle network traffic. Otherwise, this value reflects its state, for example `CREATING`"
+/// (`Attachment$Status`): the attachment carries its endpoint's id from the start, and the
+/// endpoint is put IN the subnet — where it stands up the endpoint network interface that
+/// serves it — as that instantiation completes ([`place_in_subnet`], driven by
+/// [`settle_placements`]). So a subnet whose attachment is still `CREATING` carries no
+/// interface of this firewall's and is still the caller's to delete, exactly as it is while
+/// AWS is instantiating the endpoint there.
 pub async fn instantiate(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -343,7 +353,6 @@ pub async fn instantiate(
             .create_vpc_endpoint()
             .vpc_endpoint_type(FIREWALL_ENDPOINT_TYPE)
             .vpc_id(vpc_id)
-            .subnet_ids(subnet_id)
             .service_name(service_name)
             .client_token(format!("{service_name}-{subnet_id}"))
             .send(),
@@ -389,6 +398,164 @@ fn unasked(subnet_id: &str, why: &str) {
         why = %why,
         "the firewall endpoint for a firewall subnet was not instantiated in Amazon EC2"
     );
+}
+
+/// Ask Amazon EC2 to put the firewall endpoint `endpoint_id` in `subnet_id`, which is where it
+/// stands up the endpoint network interface that serves it, and say whether EC2 answered that
+/// it did.
+///
+/// The second half of instantiating a firewall endpoint: [`instantiate`] creates the endpoint
+/// and this puts it in its subnet as the attachment's provisioning completes, so the subnet is
+/// occupied exactly while the attachment is in service rather than from the instant the change
+/// was asked for. `false` where EC2 answered nothing or refused — nothing is resolved then and
+/// the attachment goes on waiting, which is traced at `warn` the way every other unanswered ask
+/// of this module is.
+pub async fn place_in_subnet(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    endpoint_id: &str,
+    subnet_id: &str,
+) -> bool {
+    let Some(client) = ec2_client(ctx, region) else {
+        unplaced(subnet_id, "there is no Amazon EC2 in this process to ask");
+        return false;
+    };
+    let answer = super::peer_answers::answered(
+        "the subnet a firewall endpoint is instantiated in",
+        client
+            .modify_vpc_endpoint()
+            .vpc_endpoint_id(endpoint_id)
+            .add_subnet_ids(subnet_id)
+            .send(),
+    )
+    .await;
+    let Some(answer) = answer else {
+        unplaced(subnet_id, "Amazon EC2 did not answer within the bound");
+        return false;
+    };
+    match answer {
+        Ok(output) => {
+            if !output.r#return().unwrap_or(false) {
+                unplaced(subnet_id, "Amazon EC2 did not take the change");
+                return false;
+            }
+            true
+        }
+        Err(error) => {
+            unplaced(
+                subnet_id,
+                &::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string(),
+            );
+            false
+        }
+    }
+}
+
+/// Trace a firewall endpoint Amazon EC2 did not put in its subnet, which leaves the attachment
+/// waiting for the instantiation it is the status of (see the module docs).
+///
+/// At `warn`, and with the subnet id in its escaped `Debug` form, for the reasons [`unasked`]
+/// states.
+fn unplaced(subnet_id: &str, why: &str) {
+    ::tracing::warn!(
+        subnet_id = ?subnet_id,
+        why = %why,
+        "the firewall endpoint of a firewall subnet was not instantiated IN that subnet in \
+         Amazon EC2"
+    );
+}
+
+/// The `State` Amazon EC2 reports a VPC endpoint in once it is in service
+/// (`com.amazonaws.ec2#VpcEndpoint$State`), which is what says the firewall endpoint is there
+/// to handle traffic rather than still being stood up.
+const ENDPOINT_AVAILABLE: &str = "available";
+
+/// What Amazon EC2 holds about ONE firewall endpoint: the state it is in and the subnets it
+/// has been put in — or `None` where EC2 answered nothing about it (see the module docs).
+async fn endpoint_placement(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    endpoint_id: &str,
+) -> Option<(String, Vec<String>)> {
+    let client = ec2_client(ctx, region)?;
+    let answer = super::peer_answers::answered(
+        "the state of a firewall's own endpoint",
+        client
+            .describe_vpc_endpoints()
+            .vpc_endpoint_ids(endpoint_id)
+            .send(),
+    )
+    .await?;
+    let output = answer.ok()?;
+    let endpoint = output
+        .vpc_endpoints()
+        .iter()
+        .find(|endpoint| endpoint.vpc_endpoint_id() == Some(endpoint_id))?;
+    Some((
+        endpoint.state().map(|state| state.as_str().to_string())?,
+        endpoint.subnet_ids().to_vec(),
+    ))
+}
+
+/// Instantiate, in Amazon EC2, the firewall endpoints of every attachment whose instantiation
+/// the clock has already made due, and settle the attachments whose endpoint is in service.
+///
+/// The materialisation pass of [`crate::state::SyncStateRecord::placed_in_subnet`]: an
+/// attachment that has been `CREATING` for its firewall's provisioning span is owed its
+/// endpoint IN its subnet at that instant whether or not anybody asked, so the operation that
+/// REPORTS a firewall's attachments drives this before it answers — and reports the attachment
+/// `READY` only once the endpoint it carries is in its subnet and in service there, which is
+/// the one thing `Attachment$Status` `READY` promises ("the endpoint is available to handle
+/// network traffic"). A firewall is the composite of its attachments, so it takes one span for
+/// its own provisioning and one for its endpoints' to be in service.
+///
+/// Holds no store guard across a hop: what is due is read under the guard, the asks are made
+/// with none held, and what EC2 answered is written back under it again. Nothing is refused
+/// here — an ask EC2 does not answer leaves the attachment `CREATING`, the state it was
+/// already in.
+pub async fn settle_placements<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    engine: &Eng,
+    region: &str,
+) {
+    let Some(state) = crate::state::service_state(engine) else {
+        return;
+    };
+    let now = ::std::time::SystemTime::now();
+    let due: Vec<(String, String, String)> = {
+        let state = state.lock();
+        state
+            .firewalls
+            .iter()
+            .flat_map(|(key, record)| {
+                record
+                    .attachments_awaiting_placement(now)
+                    .into_iter()
+                    .map(|(subnet_id, endpoint_id)| (key.clone(), subnet_id, endpoint_id))
+            })
+            .collect()
+    };
+    for (key, subnet_id, endpoint_id) in due {
+        let Some((endpoint_state, placed_in)) =
+            endpoint_placement(ctx, region, &endpoint_id).await
+        else {
+            continue;
+        };
+        if !placed_in.iter().any(|named| named == &subnet_id) {
+            // The endpoint is not in its subnet yet: ask for it, and leave the attachment
+            // `CREATING` until EC2 reports it in service there.
+            place_in_subnet(ctx, region, &endpoint_id, &subnet_id).await;
+            continue;
+        }
+        if endpoint_state != ENDPOINT_AVAILABLE {
+            continue;
+        }
+        let mut state = state.lock();
+        if let Some(record) = state.firewalls.get_mut(&key) {
+            record.placed_in_subnet(&subnet_id);
+            record.settle(::std::time::SystemTime::now());
+        }
+    }
 }
 
 /// Instantiate the firewall endpoint of every subnet of `subnet_ids`, and answer the
