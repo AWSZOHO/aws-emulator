@@ -24,6 +24,8 @@
 //!    page carries no marker.
 //! 6. The report is a read: two calls in a row answer the same thing, and asking leaves the
 //!    account holding nothing.
+//! 7. An engine has ONE expanded name: the one the catalog publishes for it is the one a
+//!    created endpoint of that engine reports.
 //!
 //! The rows span what the rules generalise over: which engine an entry is for (engines DMS
 //! runs in both directions, as a source only, as a target only, and one it supports for a full
@@ -79,11 +81,12 @@ async fn the_report_lists_an_entry_per_engine_and_direction_the_service_runs() {
     let emulator = Emulator::new();
     let all = reported(&emulator, "the whole catalog", &json!({ "MaxRecords": 100 })).await;
 
-    // The rows are engines the model's own `EngineName` docs publish, spanning the directions
-    // DMS runs an engine in and whether it can keep replicating changes there: an engine DMS
-    // migrates both ways, one it only reads, one it only writes, one it supports for a full
-    // load only (Azure SQL Database as a source), and the engines whose published entry
-    // carries a minimum replication engine version.
+    // The rows are engines the model carries an endpoint for, spanning the directions DMS
+    // runs an engine in and whether it can keep replicating changes there: an engine DMS
+    // migrates both ways, one it only reads, one it only writes, ones it supports for a full
+    // load only (Azure SQL Database as a source, Babelfish as a target), engines whose
+    // published entry carries a minimum replication engine version, and engines whose entry
+    // carries none because DMS ran them before it reported the member.
     for (engine_name, directions, display_name, supports_cdc, minimum_version) in [
         (
             "mysql",
@@ -111,9 +114,51 @@ async fn the_report_lists_an_entry_per_engine_and_direction_the_service_runs() {
         (
             "kafka",
             &["target"][..],
-            "Apache Kafka",
+            "Kafka",
             true,
-            Some("3.3.0"),
+            Some("3.3.1"),
+        ),
+        (
+            "opensearch",
+            &["target"][..],
+            "Amazon OpenSearch Service (successor to Amazon Elasticsearch Service)",
+            true,
+            None,
+        ),
+        (
+            "timestream",
+            &["target"][..],
+            "Amazon Timestream",
+            true,
+            Some("3.5.1"),
+        ),
+        (
+            "dms-transfer",
+            &["source"][..],
+            "AWS DMS Transfer",
+            true,
+            None,
+        ),
+        (
+            "babelfish",
+            &["target"][..],
+            "Babelfish",
+            false,
+            Some("3.4.7"),
+        ),
+        (
+            "db2",
+            &["source", "target"][..],
+            "IBM Db2 LUW",
+            true,
+            None,
+        ),
+        (
+            "sybase",
+            &["source", "target"][..],
+            "SAP Sybase ASE",
+            true,
+            None,
         ),
         (
             "neptune",
@@ -378,6 +423,69 @@ async fn the_report_lists_the_engine_and_direction_an_endpoint_was_created_for()
             pairs(&narrowed).contains(&(engine_name.to_string(), endpoint_type.to_string())),
             "case {identifier:?}: expected the catalog to list the engine in the direction \
              the endpoint was created in, got {narrowed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_created_endpoint_and_the_catalog_publish_one_expanded_engine_name() {
+    let emulator = Emulator::new();
+
+    // One expanded name per engine, wherever it is read: the rows span the forms the name
+    // takes — the data store's own brand, a name DMS writes its own prefix into, one that
+    // names the service it succeeded, one spelled as the vendor publishes the product, and
+    // a control whose name is the engine itself.
+    for (case, engine_name, endpoint_type) in [
+        ("a streaming target", "kafka", "target"),
+        ("a search target", "opensearch", "target"),
+        ("a file-transfer source", "dms-transfer", "source"),
+        ("a relational target", "db2", "target"),
+        ("a time-series target", "timestream", "target"),
+        ("a relational source", "mysql", "source"),
+    ] {
+        let identifier = format!("display-name-{engine_name}");
+        let arn = emulator
+            .endpoint(&identifier, endpoint_type, engine_name)
+            .await;
+
+        // What the created endpoint reports, read back through the implemented describe.
+        let read_back = emulator
+            .ok(
+                case,
+                "DescribeEndpoints",
+                &json!({ "Filters": [{ "Name": "endpoint-arn", "Values": [arn] }] }),
+            )
+            .await;
+        let on_the_endpoint = text(&read_back, "/Endpoints/0/EngineDisplayName");
+
+        // What the catalog publishes for the same engine and direction.
+        let narrowed = reported(
+            &emulator,
+            case,
+            &json!({
+                "Filters": [
+                    { "Name": "engine-name", "Values": [engine_name] },
+                    { "Name": "endpoint-type", "Values": [endpoint_type] },
+                ],
+            }),
+        )
+        .await;
+        assert_eq!(
+            narrowed.len(),
+            1,
+            "case {case:?}: expected the catalog to list {engine_name} as a {endpoint_type}, \
+             got {narrowed:?}"
+        );
+        let in_the_catalog = text(&narrowed[0], "/EngineDisplayName");
+        assert!(
+            !in_the_catalog.is_empty() && in_the_catalog != engine_name,
+            "case {case:?}: expected the catalog to carry the engine's EXPANDED name, got \
+             {in_the_catalog:?}"
+        );
+        assert_eq!(
+            on_the_endpoint, in_the_catalog,
+            "case {case:?}: expected the endpoint and the catalog to publish one expanded \
+             name, got {on_the_endpoint:?} and {in_the_catalog:?}"
         );
     }
 }

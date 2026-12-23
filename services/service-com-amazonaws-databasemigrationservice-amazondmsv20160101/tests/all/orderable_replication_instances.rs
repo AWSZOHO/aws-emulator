@@ -394,6 +394,83 @@ async fn every_published_entry_is_orderable_and_an_unpublished_class_is_not() {
 }
 
 #[tokio::test]
+async fn every_family_the_report_offers_is_published_in_full_and_can_be_ordered() {
+    let (emulator, _ec2, _iam) = Emulator::with_network();
+    let catalog = whole_catalog(&emulator, REGION, None).await;
+    let offers: BTreeSet<(String, String, String)> = catalog.iter().map(offer).collect();
+
+    // Rule 1, read family by family: a family the report offers is offered in EVERY size the
+    // class catalog holds for it, on every version and storage type, and a family it no
+    // longer offers appears in no size at all. The rows span the generations and the sizes:
+    // the smallest and the largest size of each offered family, a mid-range size, and the
+    // same sizes of previous-generation families.
+    for (case, class, offered) in [
+        ("the smallest burstable size", "dms.t3.micro", true),
+        ("a compute-optimized size", "dms.c5.4xlarge", true),
+        ("the largest compute-optimized size", "dms.c6i.32xlarge", true),
+        ("the smallest size of the newest family", "dms.c7i.large", true),
+        ("a mid-range size of the newest family", "dms.c7i.8xlarge", true),
+        ("the largest size of the newest family", "dms.c7i.48xlarge", true),
+        ("a memory-optimized size", "dms.r6i.24xlarge", true),
+        ("a previous-generation burstable size", "dms.t2.medium", false),
+        ("a previous-generation compute-optimized size", "dms.c4.large", false),
+        ("a previous-generation memory-optimized size", "dms.r4.8xlarge", false),
+        ("a size no family is offered in", "dms.c7i.96xlarge", false),
+    ] {
+        for version in ENGINE_VERSIONS {
+            for storage_type in ORDERABLE_STORAGE_TYPES {
+                let wanted = (
+                    version.version.to_string(),
+                    class.to_string(),
+                    (*storage_type).to_string(),
+                );
+                assert_eq!(
+                    offers.contains(&wanted),
+                    offered,
+                    "case {case:?}: expected {class} on {} with {storage_type} to be offered: \
+                     {offered}, got the opposite",
+                    version.version
+                );
+            }
+        }
+    }
+
+    // The other half of rule 2 for a family the catalog gained: an offer of it is orderable,
+    // and the instance it orders is backed by a record carrying that class.
+    let identifier = "orderable-newest-family";
+    let class = "dms.c7i.8xlarge";
+    emulator
+        .ok(
+            "the newest family",
+            "CreateReplicationInstance",
+            &json!({
+                "ReplicationInstanceIdentifier": identifier,
+                "ReplicationInstanceClass": class,
+                "EngineVersion": DEFAULT_ENGINE_VERSION,
+            }),
+        )
+        .await;
+    let described = emulator
+        .ok(
+            "the newest family",
+            "DescribeReplicationInstances",
+            &json!({
+                "Filters": [{ "Name": "replication-instance-id", "Values": [identifier] }],
+            }),
+        )
+        .await;
+    assert_eq!(
+        (
+            text(&described, "/ReplicationInstances/0/ReplicationInstanceClass"),
+            text(&described, "/ReplicationInstances/0/EngineVersion"),
+        ),
+        (class.to_string(), DEFAULT_ENGINE_VERSION.to_string()),
+        "case \"the newest family\": expected the ordered instance to carry the class the \
+         report offered, got {described}"
+    );
+}
+
+#[tokio::test]
 async fn an_entry_offers_the_zones_of_the_region_the_request_was_signed_for() {
     let (emulator, ec2, _iam) = Emulator::with_network();
 

@@ -325,7 +325,7 @@ const ENGINE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("babelfish", "Babelfish"),
     ("db2", "IBM Db2 LUW"),
     ("db2-zos", "IBM Db2 for z/OS"),
-    ("dms-transfer", "DMS Transfer"),
+    ("dms-transfer", "AWS DMS Transfer"),
     ("docdb", "Amazon DocumentDB (with MongoDB compatibility)"),
     ("documentdb", "Amazon DocumentDB (with MongoDB compatibility)"),
     ("dynamodb", "Amazon DynamoDB"),
@@ -334,13 +334,16 @@ const ENGINE_DISPLAY_NAMES: &[(&str, &str)] = &[
         "Amazon Elasticsearch Service (Deprecated. Please use Amazon OpenSearch Service)",
     ),
     ("gcp-mysql", "Google Cloud SQL for MySQL"),
-    ("kafka", "Apache Kafka"),
+    ("kafka", "Kafka"),
     ("kinesis", "Amazon Kinesis"),
     ("mariadb", "MariaDB"),
     ("mongodb", "MongoDB"),
     ("mysql", "MySQL"),
     ("neptune", "Amazon Neptune"),
-    ("opensearch", "Amazon OpenSearch Service"),
+    (
+        "opensearch",
+        "Amazon OpenSearch Service (successor to Amazon Elasticsearch Service)",
+    ),
     ("oracle", "Oracle"),
     ("postgres", "PostgreSQL"),
     ("redis", "Redis"),
@@ -348,7 +351,7 @@ const ENGINE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("redshift-serverless", "Amazon Redshift Serverless"),
     ("s3", "Amazon S3"),
     ("sqlserver", "Microsoft SQL Server"),
-    ("sybase", "SAP ASE"),
+    ("sybase", "SAP Sybase ASE"),
     ("timestream", "Amazon Timestream"),
 ];
 
@@ -482,6 +485,13 @@ const REPLICATION_INSTANCE_CLASS_FAMILIES: &[(&str, &[&str])] = &[
             "32xlarge",
         ],
     ),
+    (
+        "c7i",
+        &[
+            "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge", "24xlarge",
+            "48xlarge",
+        ],
+    ),
     ("r4", &["large", "xlarge", "2xlarge", "4xlarge", "8xlarge"]),
     (
         "r5",
@@ -506,7 +516,7 @@ const REPLICATION_INSTANCE_CLASS_FAMILIES: &[(&str, &[&str])] = &[
 /// `ReplicationInstanceClass` doc's own example, `dms.c4.large`, is one — but no longer
 /// offers it for a new replication instance, so the catalog of what can be ordered leaves it
 /// out.
-pub const CURRENT_CLASS_FAMILIES: &[&str] = &["t3", "c5", "c6i", "r5", "r6i"];
+pub const CURRENT_CLASS_FAMILIES: &[&str] = &["t3", "c5", "c6i", "c7i", "r5", "r6i"];
 
 /// Whether `class` names a replication instance class DMS offers.
 ///

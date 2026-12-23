@@ -284,6 +284,11 @@ mod tests {
         for (case, class, published) in [
             ("a current burstable class", "dms.t3.medium", true),
             ("a current compute-optimized class", "dms.c5.12xlarge", true),
+            (
+                "the newest current compute-optimized class",
+                "dms.c7i.48xlarge",
+                true,
+            ),
             ("a current memory-optimized class", "dms.r5.24xlarge", true),
             ("a previous generation burstable class", "dms.t2.micro", false),
             (

@@ -145,6 +145,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every paginated DMS describe shares.
         let size = crate::state::page_size(input.max_records)?;
 
+        let catalog = crate::state::orderable_replication_instances();
+
         // "List of Availability Zones for this replication instance": the zones of the
         // Region the request was signed for, read from the service that owns the account's
         // network rather than written down here, because those are the zones an instance
@@ -152,7 +154,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let availability_zones = crate::state::region_availability_zones(ctx, &region).await;
 
-        let catalog = crate::state::orderable_replication_instances();
         let (page, marker) =
             crate::state::paginate(&catalog, input.marker.as_ref(), size, |entry| {
                 entry.key.as_str()

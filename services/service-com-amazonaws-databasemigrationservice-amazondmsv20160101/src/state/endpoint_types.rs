@@ -80,12 +80,13 @@ const FULL_LOAD_ONLY: bool = false;
 /// second entry: `documentdb` is `docdb`'s other spelling, and DMS publishes the data store
 /// once.
 ///
-/// The change-data-capture flag is the DMS user guide's source and target engine tables: a
-/// direction the guide supports ongoing replication for carries [`WITH_CDC`], and one it
-/// supports a full load only for carries [`FULL_LOAD_ONLY`]. The versions are the DMS release
-/// each pair's support was added in, left `None` for the pairs DMS has run since before it
-/// reported the member at all ("endpoint engines released with DMS versions earlier than
-/// 3.1.1 do not return a value for this parameter").
+/// The change-data-capture flag and the minimum engine version are the ones the catalog
+/// itself publishes per pair: a direction DMS can keep replicating changes in carries
+/// [`WITH_CDC`] and one it performs a full load only for carries [`FULL_LOAD_ONLY`], while
+/// the version is the release that direction's support arrived in — absent for a pair the
+/// catalog does not date at all, which is every pair DMS ran before it reported the member
+/// ("endpoint engines released with DMS versions earlier than 3.1.1 do not return a value
+/// for this parameter") and a few later ones the catalog leaves undated as well.
 pub const ENDPOINT_ENGINES: &[EndpointEngine] = &[
     source("aurora", WITH_CDC, None),
     target("aurora", WITH_CDC, None),
@@ -97,20 +98,23 @@ pub const ENDPOINT_ENGINES: &[EndpointEngine] = &[
     // "AWS DMS supports a full load migration only" for Azure SQL Database as a source:
     // the guide publishes no ongoing replication for it.
     source("azuredb", FULL_LOAD_ONLY, None),
-    target("babelfish", WITH_CDC, Some("3.4.6")),
+    // DMS loads a Babelfish target from what a task reads; the guide publishes no ongoing
+    // replication into it.
+    target("babelfish", FULL_LOAD_ONLY, Some("3.4.7")),
     source("db2", WITH_CDC, None),
+    target("db2", WITH_CDC, None),
     // "AWS DMS doesn't support change data capture (CDC) with IBM Db2 for z/OS databases":
     // the guide publishes a full load only for it.
     source("db2-zos", FULL_LOAD_ONLY, Some("3.4.7")),
-    // The DMS transfer endpoint moves the files DMS has been pointed at; there is no change
-    // stream behind it to keep replicating.
-    source("dms-transfer", FULL_LOAD_ONLY, None),
+    // The transfer endpoint moves the files DMS has been pointed at, and the catalog
+    // publishes ongoing-change support for it.
+    source("dms-transfer", WITH_CDC, None),
     source("docdb", WITH_CDC, Some("3.1.1")),
     target("docdb", WITH_CDC, Some("3.1.1")),
     target("dynamodb", WITH_CDC, None),
     target("elasticsearch", WITH_CDC, Some("3.1.1")),
     source("gcp-mysql", WITH_CDC, Some("3.4.6")),
-    target("kafka", WITH_CDC, Some("3.3.0")),
+    target("kafka", WITH_CDC, Some("3.3.1")),
     target("kinesis", WITH_CDC, Some("3.1.3")),
     source("mariadb", WITH_CDC, None),
     target("mariadb", WITH_CDC, None),
@@ -120,7 +124,9 @@ pub const ENDPOINT_ENGINES: &[EndpointEngine] = &[
     // Neptune is loaded from the data a task reads; DMS publishes no ongoing replication
     // into it.
     target("neptune", FULL_LOAD_ONLY, Some("3.3.2")),
-    target("opensearch", WITH_CDC, Some("3.4.6")),
+    // The search targets are published undated: the catalog carries no minimum engine
+    // version for the OpenSearch entry even though it dates the Elasticsearch one.
+    target("opensearch", WITH_CDC, None),
     source("oracle", WITH_CDC, None),
     target("oracle", WITH_CDC, None),
     source("postgres", WITH_CDC, None),
@@ -134,6 +140,7 @@ pub const ENDPOINT_ENGINES: &[EndpointEngine] = &[
     target("sqlserver", WITH_CDC, None),
     source("sybase", WITH_CDC, None),
     target("sybase", WITH_CDC, None),
+    target("timestream", WITH_CDC, Some("3.5.1")),
 ];
 
 /// The entry for an engine DMS migrates data OUT of, written as a function so the table
@@ -258,8 +265,13 @@ pub fn matches_endpoint_type_filters(
 mod tests {
     use super::*;
 
-    /// Every engine `CreateEndpoint$EngineName` publishes, in the order that member's doc
-    /// lists them: "Valid values, depending on the EndpointType value, include "mysql",
+    /// Every engine an endpoint can be created for: the ones `CreateEndpoint$EngineName`
+    /// publishes, in the order that member's doc lists them, plus the ones the model carries
+    /// an endpoint settings structure for that the doc's list — introduced with "include",
+    /// so a reading of it rather than a closed set — leaves out (`Endpoint$TimestreamSettings`,
+    /// "Settings in JSON format for the target Amazon Timestream endpoint").
+    ///
+    /// The doc's own list: "Valid values, depending on the EndpointType value, include "mysql",
     /// "oracle", "postgres", "mariadb", "aurora", "aurora-postgresql", "opensearch",
     /// "redshift", "s3", "db2", "db2-zos", "azuredb", "sybase", "dynamodb", "mongodb",
     /// "kinesis", "kafka", "elasticsearch", "docdb", "sqlserver", "neptune", "babelfish",
@@ -295,6 +307,7 @@ mod tests {
         "azure-sql-managed-instance",
         "redis",
         "dms-transfer",
+        "timestream",
     ];
 
     #[test]
