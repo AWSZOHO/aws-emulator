@@ -263,12 +263,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ... and the write may equally have pointed it at another S3 source, or taken its S3
         // source away: the flow is followed at the source it reads NOW, each object put under
         // that source's prefix beginning its own run, and a flow left reading no S3 source is
-        // followed no longer.
+        // followed no longer. WHERE those sources are read is the flow's own property, read
+        // from the store (the Region of its instance) rather than handed over from here, so an
+        // update signed for another Region changes nothing about it.
         crate::state::watch_written_flow(
             &mut store,
             &self.engine,
             ctx.callback(),
-            &crate::state::request_region(ctx),
             &instance_id,
             &name,
         );

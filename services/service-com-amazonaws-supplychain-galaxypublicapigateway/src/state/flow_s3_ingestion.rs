@@ -119,6 +119,29 @@ impl ServiceState {
         )
     }
 
+    /// What one round of following flow `flow_name` of `instance_id` reads: the Region its S3
+    /// sources are read IN, and the source configurations it reads.
+    ///
+    /// `None` when this store holds no such flow, or holds no instance under that id — either
+    /// way there is nothing left to follow.
+    ///
+    /// THE REGION IS THE INSTANCE'S ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::instance_region`]),
+    /// never the Region a call was signed for: a data-integration flow is a resource inside its
+    /// instance exactly as a namespace or a dataset is, so it is addressed where that instance
+    /// lives ([`super::InstanceRecord::region`]) and one instance's flows are never followed
+    /// under two Regions. Read here, from the store, on every round and beside the sources, so
+    /// no write of the flow can hand the following a Region of its own.
+    #[must_use]
+    pub fn flow_s3_following(
+        &self,
+        instance_id: &str,
+        flow_name: &str,
+    ) -> Option<(String, Vec<DataIntegrationFlowS3SourceConfiguration>)> {
+        let sources = self.flow_s3_sources(instance_id, flow_name)?;
+        let region = self.instance_region(instance_id)?;
+        Some((region.to_string(), sources))
+    }
+
     /// Begin one run of flow `flow_name` of `instance_id` over each of the objects `keys` of
     /// `bucket` the flow has not already read, at `now`, and report how many began.
     ///
@@ -207,17 +230,19 @@ impl ServiceState {
 /// Returns at once: the following is work the flow OWES for the rest of its life, and the
 /// objects it reads belong to another service, which the call that starts this cannot wait on
 /// while it holds this store. The caller hands over its own clone of the in-process callback,
-/// so the sources are read exactly where the starting call was made, and REGISTERS the handle
-/// this returns ([`ServiceState::register_flow_watcher`]).
+/// so the sources are read over this emulator's own transport, and REGISTERS the handle this
+/// returns ([`ServiceState::register_flow_watcher`]).
+///
+/// It hands over no Region: WHERE the sources are read is the flow's own property, read from
+/// the store on every round ([`ServiceState::flow_s3_following`]).
 pub fn watch_flow_s3_sources<Eng: Send + Sync + 'static>(
     engine: Arc<Eng>,
     callback: EmbeddedEmulator,
-    region: String,
     instance_id: String,
     flow_name: String,
 ) -> ::tokio::task::JoinHandle<()> {
     ::tokio::spawn(async move {
-        follow(&engine, &callback, &region, &instance_id, &flow_name).await;
+        follow(&engine, &callback, &instance_id, &flow_name).await;
     })
 }
 
@@ -230,7 +255,6 @@ pub fn watch_written_flow<Eng: Send + Sync + 'static>(
     store: &mut ServiceState,
     engine: &Arc<Eng>,
     callback: &EmbeddedEmulator,
-    region: &str,
     instance_id: &str,
     flow_name: &str,
 ) {
@@ -244,7 +268,6 @@ pub fn watch_written_flow<Eng: Send + Sync + 'static>(
     let task = watch_flow_s3_sources(
         Arc::clone(engine),
         callback.clone(),
-        region.to_string(),
         instance_id.to_string(),
         flow_name.to_string(),
     );
@@ -264,7 +287,6 @@ pub fn watch_written_flow<Eng: Send + Sync + 'static>(
 async fn follow<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     callback: &EmbeddedEmulator,
-    region: &str,
     instance_id: &str,
     flow_name: &str,
 ) {
@@ -276,15 +298,19 @@ async fn follow<Eng: Send + Sync + 'static>(
         // The pause comes first, so the write that started this task has released the store
         // before the first round takes it.
         ::tokio::time::sleep(pause).await;
-        let sources = {
+        // The Region these sources are read in, and the sources themselves, both come out of
+        // the store: the Region is the flow's instance's ([`ServiceState::flow_s3_following`]),
+        // so it is a property of the flow rather than of whichever call last wrote it.
+        let (region, sources) = {
             let store = state.lock();
-            match store.flow_s3_sources(instance_id, flow_name) {
+            match store.flow_s3_following(instance_id, flow_name) {
                 // A flow that is gone — deleted, or taken with its instance — owes nothing
                 // further, which is how the delete stops this task.
                 None => return,
-                Some(sources) => sources,
+                Some(following) => following,
             }
         };
+        let region = region.as_str();
         if sources.is_empty() {
             return;
         }

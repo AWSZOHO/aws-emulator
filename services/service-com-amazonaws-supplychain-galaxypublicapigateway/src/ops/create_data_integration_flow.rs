@@ -291,12 +291,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An S3 source's own changes arrive LATER, as objects are put under the prefix the
         // model documents as the trigger for ingestion, so a flow that reads one is followed
-        // from here on and each object it comes to hold begins its own run.
+        // from here on and each object it comes to hold begins its own run. WHERE those
+        // sources are read is the flow's own property, read from the store (the Region of its
+        // instance) rather than handed over from here, so a create signed for another Region
+        // than the instance's does not move it.
         crate::state::watch_written_flow(
             &mut store,
             &self.engine,
             ctx.callback(),
-            &crate::state::request_region(ctx),
             &output.instance_id,
             &output.name,
         );
