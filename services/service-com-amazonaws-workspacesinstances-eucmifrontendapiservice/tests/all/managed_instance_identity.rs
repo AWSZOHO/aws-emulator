@@ -20,7 +20,11 @@
 //! The rows span what the rule generalises over: the image, the instance type and the
 //! network a launch names, the tag that identifies it, and how many unrelated instances the
 //! account already holds when the launch is made (none, one, several) — so an id taken from
-//! a counter of this service's own, or seeded ahead of the launch, cannot pass.
+//! a counter of this service's own, or seeded ahead of the launch, cannot pass. The last
+//! case spans the other half of the rule, the record's LIFE: every call that touches a
+//! record (tagging, untagging, attaching and detaching a volume, a launch made beside it,
+//! the delete) and every transition its clock owes it leaves the reported identity exactly
+//! where the launch put it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -30,8 +34,9 @@ use service_com_amazonaws_workspacesinstances_eucmifrontendapiservice as wsinst;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ec2_managed_instance_propagation::ec2_client;
+use crate::volume_lifecycle::{create_volume, simple_create};
 use crate::workspace_instance_lifecycle::{
-    call, create, harness, ok, ACCOUNT_IMAGES, ACCOUNT_SUBNETS, POLL_DEADLINE,
+    call, create, harness, ok, ACCOUNT_IMAGES, ACCOUNT_SUBNETS, ACCOUNT_ZONE, POLL_DEADLINE,
 };
 
 /// The tag key each case marks its own WorkSpace Instance with, so the instance behind it
@@ -445,6 +450,277 @@ async fn the_reported_managed_instance_does_not_change_from_one_read_to_the_next
         assert!(
             described(&ec2, expected).await.is_some(),
             "case {id}: expected Amazon EC2 to hold {expected}, it resolves no such instance"
+        );
+    }
+}
+
+/// The `EC2ManagedInstance.InstanceId` `ListWorkspaceInstances` reports for `id`, which is
+/// this service's other view of the same identity.
+async fn listed(router: &MultiServiceRouter, id: &str) -> Option<String> {
+    let listing = ok(router, "ListWorkspaceInstances", json!({})).await;
+    listing["WorkspaceInstances"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {id}: no WorkspaceInstances in {listing}"))
+        .iter()
+        .find(|entry| entry["WorkspaceInstanceId"].as_str() == Some(id))
+        .and_then(|entry| entry["EC2ManagedInstance"]["InstanceId"].as_str())
+        .map(str::to_string)
+}
+
+/// One thing that happens to a record between two reads of it: the dimension the stability
+/// of the managed-instance identity generalises over. Each variant is a call of this
+/// service, a launch made beside the record, or a transition this service's clock owes it.
+#[derive(Debug)]
+enum Step {
+    /// Nothing at all — a plain second read.
+    Nothing,
+    /// `TagResource` with these key/value pairs.
+    Tag(&'static [(&'static str, &'static str)]),
+    /// `UntagResource` of these keys.
+    Untag(&'static [&'static str]),
+    /// `CreateVolume` plus `AssociateVolume` of it at this device path.
+    AttachVolume(&'static str),
+    /// `DisassociateVolume` of the volume the attach step created.
+    DetachVolume,
+    /// Another WorkSpace Instance, created and launched beside this one.
+    NeighbourLaunch,
+    /// Read until the clock has taken the record to this `ProvisionStateEnum` value.
+    SettledIn(&'static str),
+    /// `DeleteWorkspaceInstance`.
+    Delete,
+}
+
+/// The steps, in the order one record goes through them: the identity is asserted after
+/// every one of them, so a reader that re-derives the id, clears it, or picks up a
+/// neighbour's launch fails on the step that did it.
+///
+/// The transient states come before the terminal ones because this service's clock only
+/// moves a record forwards: `ALLOCATING -> ALLOCATED` (reached while the volume and tag
+/// calls above are made), then the teardown `DEALLOCATING -> DEALLOCATED`.
+fn steps() -> Vec<(&'static str, Step)> {
+    vec![
+        ("a second read with no call in between", Step::Nothing),
+        (
+            "after TagResource added two tags",
+            Step::Tag(&[("owner", "alice"), ("env", "dev")]),
+        ),
+        ("after UntagResource removed one", Step::Untag(&["env"])),
+        (
+            "after a volume was attached to the instance",
+            Step::AttachVolume("/dev/sdf"),
+        ),
+        ("after that volume was detached", Step::DetachVolume),
+        (
+            "after another WorkSpace Instance was launched beside it",
+            Step::NeighbourLaunch,
+        ),
+        (
+            "after the clock allocated the record",
+            Step::SettledIn(wsinst::state::PROVISION_STATE_ALLOCATED),
+        ),
+        ("after a delete was accepted for it", Step::Delete),
+        (
+            "after the clock deallocated the record",
+            Step::SettledIn(wsinst::state::PROVISION_STATE_DEALLOCATED),
+        ),
+    ]
+}
+
+/// Carry out `step` against `instance`, answering the volume it left attached (if any).
+///
+/// `attached` is the volume the earlier [`Step::AttachVolume`] created, so the detach step
+/// names the volume that is really there rather than one of its own.
+async fn apply(
+    router: &MultiServiceRouter,
+    case: &str,
+    instance: &str,
+    managed: &str,
+    attached: Option<String>,
+    step: &Step,
+) -> Option<String> {
+    match step {
+        Step::Nothing => attached,
+        Step::Tag(tags) => {
+            let body: Vec<Value> = tags
+                .iter()
+                .map(|(key, value)| json!({ "Key": key, "Value": value }))
+                .collect();
+            ok(
+                router,
+                "TagResource",
+                json!({ "WorkspaceInstanceId": instance, "Tags": body }),
+            )
+            .await;
+            attached
+        }
+        Step::Untag(keys) => {
+            ok(
+                router,
+                "UntagResource",
+                json!({ "WorkspaceInstanceId": instance, "TagKeys": keys }),
+            )
+            .await;
+            attached
+        }
+        Step::AttachVolume(device) => {
+            // The volume sits in the zone the launch was placed in, which is the only zone a
+            // volume can be attached to this instance from.
+            let volume = create_volume(router, simple_create(ACCOUNT_ZONE)).await;
+            ok(
+                router,
+                "AssociateVolume",
+                json!({
+                    "WorkspaceInstanceId": instance,
+                    "VolumeId": &volume,
+                    "Device": device,
+                }),
+            )
+            .await;
+            Some(volume)
+        }
+        Step::DetachVolume => {
+            let volume = attached
+                .unwrap_or_else(|| panic!("case {case:?}: no volume was attached to detach"));
+            ok(
+                router,
+                "DisassociateVolume",
+                json!({ "WorkspaceInstanceId": instance, "VolumeId": &volume }),
+            )
+            .await;
+            None
+        }
+        Step::NeighbourLaunch => {
+            // A launch of its own, made between two reads of THIS record: a reader that
+            // reports the account's newest instance rather than its record's reports this
+            // one from here on.
+            create(
+                router,
+                json!({
+                    "ManagedInstance": {
+                        "ImageId": ACCOUNT_IMAGES[2],
+                        "InstanceType": "m5.large",
+                        "SubnetId": ACCOUNT_SUBNETS[0],
+                    },
+                    "Tags": [{ "Key": CASE_TAG, "Value": "the-neighbour" }],
+                }),
+            )
+            .await;
+            attached
+        }
+        Step::SettledIn(wanted) => {
+            // Look again until the clock has made the move due, never for a span — and every
+            // read in between reports the same managed instance, including the ones taken
+            // while the record is still in the state it is leaving.
+            let deadline = std::time::Instant::now() + POLL_DEADLINE;
+            loop {
+                let (status, payload) = call(
+                    router,
+                    "GetWorkspaceInstance",
+                    json!({ "WorkspaceInstanceId": instance }),
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected HTTP 200, got {status} with {payload}"
+                );
+                assert_eq!(
+                    payload["EC2ManagedInstance"]["InstanceId"].as_str(),
+                    Some(managed),
+                    "case {case:?}: expected the record's own managed instance while it \
+                     reaches {wanted}, got {payload}"
+                );
+                if payload["ProvisionState"].as_str() == Some(wanted) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "case {case:?}: expected the record to reach {wanted} inside the poll \
+                     deadline, last read {payload}"
+                );
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+            attached
+        }
+        Step::Delete => {
+            ok(
+                router,
+                "DeleteWorkspaceInstance",
+                json!({ "WorkspaceInstanceId": instance }),
+            )
+            .await;
+            attached
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_managed_instance_is_the_same_one_for_the_whole_life_of_the_record() {
+    let (router, _engine) = harness();
+    let ec2 = ec2_client(&router);
+    /// What this record's own launch is marked with, so it can be told from every other
+    /// instance of the account without reading anything this service stored.
+    const MARKER: &str = "stable-for-the-whole-lifecycle";
+
+    // The account already holds instances of its own when the launch is made, so an id taken
+    // from "the account's newest instance" or from a counter is not this record's.
+    let unrelated = launch_unrelated(&ec2, "the account's own instances", 2).await;
+
+    let id = create(
+        &router,
+        json!({
+            "ManagedInstance": { "ImageId": ACCOUNT_IMAGES[1], "InstanceType": "t3.medium" },
+            "Tags": [{ "Key": CASE_TAG, "Value": MARKER }],
+        }),
+    )
+    .await;
+
+    // The EC2 side establishes WHICH instance this record is, before this service is asked.
+    let tagged = ids_tagged(&ec2, CASE_TAG, MARKER).await;
+    assert_eq!(
+        tagged.len(),
+        1,
+        "case the launch: expected exactly one instance of the account to carry \
+         {CASE_TAG}={MARKER}, got {tagged:?}"
+    );
+    let launched = tagged[0].clone();
+    assert!(
+        !unrelated.contains(&launched),
+        "case the launch: expected an instance of its own, got the directly launched \
+         {launched:?}"
+    );
+
+    let mut attached: Option<String> = None;
+    for (case, step) in steps() {
+        attached = apply(&router, case, &id, &launched, attached, &step).await;
+
+        // Both of this service's views of the record report the instance EC2 holds for it.
+        let (managed, state, got) = reported(&router, &id).await;
+        assert_eq!(
+            managed.as_deref(),
+            Some(launched.as_str()),
+            "case {case:?}: expected the record's own managed instance in state {state:?}, got \
+             {got}"
+        );
+        assert_eq!(
+            listed(&router, &id).await.as_deref(),
+            Some(launched.as_str()),
+            "case {case:?}: expected the listing to report the same managed instance in state \
+             {state:?}"
+        );
+
+        // And it is still the instance the account holds under this record's tag: the id did
+        // not drift onto a neighbour's launch, and EC2 still resolves it — a terminated
+        // instance is still an instance of the account.
+        assert_eq!(
+            ids_tagged(&ec2, CASE_TAG, MARKER).await,
+            vec![launched.clone()],
+            "case {case:?}: expected {CASE_TAG}={MARKER} to stay on exactly the record's own \
+             launch"
+        );
+        assert!(
+            described(&ec2, &launched).await.is_some(),
+            "case {case:?}: expected Amazon EC2 to resolve {launched}, it holds no such \
+             instance"
         );
     }
 }
