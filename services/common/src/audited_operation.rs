@@ -102,7 +102,7 @@ use smithy_server_runtime::{
 };
 
 use crate::management_events::{
-    recorded_caller, recorded_failure_of, recorded_request_parameters, recorded_shape_in,
+    recorded_caller, recorded_failure_of, recorded_request_parameters, recorded_shape_as,
     recorded_user_agent, RecordedDocumentForm, RecordedSession, ServedApiCall, WithheldFromRecord,
 };
 use crate::query_error_envelope::named_request;
@@ -408,10 +408,28 @@ pub fn recorded_detail_in(
     withheld: WithheldFromRecord<'_>,
     form: RecordedDocumentForm,
 ) -> serde_json::Map<String, serde_json::Value> {
+    recorded_detail_as(
+        refusal,
+        schema,
+        withheld,
+        form,
+        ::std::default::Default::default(),
+    )
+}
+
+/// [`recorded_detail_in`], carrying each blob member as `blobs` says this API's records
+/// carry one ([`crate::management_events::RecordedBlobForm`]).
+pub fn recorded_detail_as(
+    refusal: &dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &::aws_smithy_schema::Schema,
+    withheld: WithheldFromRecord<'_>,
+    form: RecordedDocumentForm,
+    blobs: crate::management_events::RecordedBlobForm,
+) -> serde_json::Map<String, serde_json::Value> {
     /// The member of a rendered fault shape that IS its text.
     const RENDERED_MESSAGE_MEMBER: &str = "message";
 
-    recorded_shape_in(refusal, schema, withheld, form)
+    crate::management_events::recorded_shape_as(refusal, schema, withheld, form, blobs)
         .as_object()
         .map(|members| {
             members
@@ -700,6 +718,18 @@ pub trait AuditedService: Send + Sync + 'static {
         RecordedDocumentForm::ModelledMembers
     }
 
+    /// What this service's records carry for a BLOB member
+    /// ([`crate::management_events::RecordedBlobForm`]).
+    ///
+    /// The default is the payload reading — the blob's size and never its bytes — which is
+    /// what a record of a call that carries CONTENTS reports. A service whose blob members
+    /// are parameters of the call, riding its own document as base64 text, answers with that
+    /// form instead, because the record of such a call reports the document the request
+    /// carried.
+    fn recorded_blob_form(&self) -> crate::management_events::RecordedBlobForm {
+        crate::management_events::RecordedBlobForm::Size
+    }
+
     /// The document this service's records carry as `requestParameters`, from the members
     /// the call carried rendered against the input shape.
     ///
@@ -945,7 +975,13 @@ fn recorded_parameters_of(
     schema: &'static ::aws_smithy_schema::Schema,
     withheld: WithheldFromRecord<'_>,
 ) -> serde_json::Value {
-    let rendered = recorded_shape_in(input, schema, withheld, service.recorded_document_form());
+    let rendered = recorded_shape_as(
+        input,
+        schema,
+        withheld,
+        service.recorded_document_form(),
+        service.recorded_blob_form(),
+    );
     service.recorded_parameters(operation, rendered)
 }
 
@@ -1091,11 +1127,13 @@ fn served_api_call_of(
     // the form THIS service's records name their members in, which is the form its parameters
     // were rendered in above.
     let form = call.service.recorded_document_form();
-    let answered_document =
-        move || answered.map(|(output, schema)| recorded_shape_in(output, schema, withheld, form));
+    let blobs = call.service.recorded_blob_form();
+    let answered_document = move || {
+        answered.map(|(output, schema)| recorded_shape_as(output, schema, withheld, form, blobs))
+    };
     let detail = move || {
         read.detail.map_or_else(serde_json::Map::new, |(refusal, schema)| {
-            recorded_detail_in(refusal, schema, withheld, form)
+            recorded_detail_as(refusal, schema, withheld, form, blobs)
         })
     };
     call.record(
