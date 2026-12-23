@@ -146,10 +146,12 @@ impl ServiceState {
     /// `bucket` the flow has not already read, at `now`, and report how many began.
     ///
     /// Each object is one change at the source, so each gets its own run — and an object the
-    /// flow has a run over is data the flow has already read, which is what makes a second
-    /// listing of an unchanged source begin nothing
-    /// ([`ServiceState::begin_flow_run`] puts that question of
-    /// [`super::FlowSourceChange::DataAlreadyHeld`]).
+    /// flow has READ is data the flow already holds, which is what makes a second listing of
+    /// an unchanged source begin nothing ([`ServiceState::begin_flow_run`] puts that question
+    /// of [`super::FlowSourceChange::DataAlreadyHeld`] to the flow's read ledger
+    /// ([`ServiceState::flow_has_read`]), which the cap on the runs the store REPORTS does not
+    /// evict from — so following a source whose objects outnumber that cap still begins each
+    /// object's run once and then goes quiet).
     ///
     /// WHAT A RUN ACCOUNTS FOR: the OBJECT it read, which is what the modelled execution
     /// reports of its source (`DataIntegrationFlowS3Source`, and the locations the run's

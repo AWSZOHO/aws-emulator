@@ -136,6 +136,12 @@ pub use flow_s3_ingestion::*;
 mod flow_dataset_load;
 pub use flow_dataset_load::*;
 
+/// WHAT DATA each flow has already READ, kept apart from the bounded run history it reports,
+/// so the question "has this flow read this already?" is never asked of state a run eviction
+/// can take away.
+mod flow_read_ledger;
+pub use flow_read_ledger::*;
+
 /// The number of instances this store holds.
 ///
 /// A generated emulator keeps its resources in memory for the life of the process and
@@ -1551,30 +1557,6 @@ pub fn flow_execution_key(
     )
 }
 
-/// WHICH source one run reports, as a value two runs can be compared by: its type, the
-/// dataset it names and the S3 object it names.
-///
-/// What makes two runs runs over the SAME data at a source — the question
-/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::flow_has_run_over`] puts before it
-/// begins a run over data a source is ALREADY holding ([`FlowSourceChange::DataAlreadyHeld`]).
-/// A dataset source is named by its identifier alone, so a flow re-stated over one dataset
-/// has already read what that dataset held; an S3 source is named by the OBJECT a run read,
-/// bucket and key, so a second listing that reports an object already read reports no data
-/// the flow has not read.
-fn flow_run_source_identity(
-    info: &DataIntegrationFlowExecutionSourceInfo,
-) -> (String, Option<String>, Option<(String, String)>) {
-    (
-        info.source_type.clone(),
-        info.dataset_source
-            .as_ref()
-            .map(|source| source.dataset_identifier.clone()),
-        info.s3_source
-            .as_ref()
-            .map(|source| (source.bucket_name.clone(), source.key.clone())),
-    )
-}
-
 /// WHICH change at a flow's source is offering a run — the one thing
 /// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::begin_flow_run`] needs beside the
 /// source itself, because it decides whether a flow already running over that source is owed
@@ -1591,7 +1573,10 @@ pub enum FlowSourceChange {
     ///
     /// Every later look at the same definition offers it again — a re-stated definition, a
     /// further listing of an unchanged source — so it is owed ONE run per source: a flow that
-    /// has a run over that very data has already read it.
+    /// has READ that very data already holds it
+    /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::flow_has_read`], answered from
+    /// the flow's read ledger rather than from the bounded run history, so the answer does not
+    /// depend on which runs the per-instance cap has since dropped).
     DataAlreadyHeld,
     /// Data WRITTEN into the source while the flow reads it: the records one load appended to
     /// (or merged into, or removed from) the data-lake dataset a DATASET source names.
@@ -1907,6 +1892,17 @@ pub struct ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// ([`Self::abort_flow_watcher`]), so no ingestion goes on for a flow that is gone and a
     /// flow is followed by exactly one task however often it is written.
     pub flow_watchers: BTreeMap<FlowKey, ::tokio::task::JoinHandle<()>>,
+    /// WHAT DATA each flow has already read, keyed by the flow that read it ([`FlowKey`]).
+    ///
+    /// Held beside [`Self::flow_executions`] rather than read out of it, because the two
+    /// answer different questions and only one of them is evictable: the run table is the
+    /// bounded REPORT a client reads ([`MAX_FLOW_EXECUTIONS_PER_INSTANCE`], oldest dropped to
+    /// make room), while this is the evidence that a source change has already been read
+    /// ([`FlowSourceChange::DataAlreadyHeld`], asked through [`Self::flow_has_read`]). Asking
+    /// the run table would lose that evidence to its own eviction, and the data whose run was
+    /// dropped would be read again on the next round, for ever. Bounded on its own terms
+    /// ([`MAX_READ_SOURCES_PER_FLOW`]) and dropped with the flow it belongs to.
+    pub flow_reads: BTreeMap<FlowKey, FlowReadLedger>,
 }
 
 impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
@@ -2606,6 +2602,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
                 .retain(|(instance, flow_name, _), _| {
                     instance != instance_id || flow_name != name
                 });
+            self.drop_flow_reads(instance_id, name);
             self.abort_flow_watcher(instance_id, name);
         }
         removed
@@ -2617,6 +2614,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// followed its S3 sources.
     pub fn drop_instance_flows(&mut self, instance_id: &str) {
         self.flows.retain(|(instance, _), _| instance != instance_id);
+        self.drop_instance_flow_reads(instance_id);
         self.abort_instance_flow_watchers(instance_id);
     }
 
@@ -2666,24 +2664,6 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         let identifier = &source.dataset_source.as_ref()?.dataset_identifier;
         let dataset = self.instance_dataset(instance_id, identifier)?;
         Some(dataset_run_info(&dataset.arn))
-    }
-
-    /// Whether flow `flow_name` of `instance_id` already holds a run over the source
-    /// `source_info` describes — a run reporting the same source is a run over it.
-    fn flow_has_run_over(
-        &self,
-        instance_id: &str,
-        flow_name: &str,
-        source_info: &DataIntegrationFlowExecutionSourceInfo,
-    ) -> bool {
-        let source = flow_run_source_identity(source_info);
-        self.flow_executions_from(instance_id, flow_name, "")
-            .any(|record| {
-                record
-                    .source_info
-                    .as_ref()
-                    .is_some_and(|stored| flow_run_source_identity(stored) == source)
-            })
     }
 
     /// Begin the runs flow `flow_name` of `instance_id` is owed BY ITS DEFINITION at `now`,
@@ -2751,8 +2731,9 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     ///
     /// Nothing begins for a flow this store no longer holds. What `change` offers decides the
     /// rest: data the source was ALREADY holding ([`FlowSourceChange::DataAlreadyHeld`]) begins
-    /// nothing where the flow already has a run over that source
-    /// ([`Self::flow_has_run_over`]), so such a change offered twice adds one run, while data
+    /// nothing where the flow has already READ that data ([`Self::flow_has_read`], answered
+    /// from the flow's own read ledger rather than from the evictable run history), so such a
+    /// change offered twice adds one run, while data
     /// WRITTEN into the source ([`FlowSourceChange::DataWrittenIn`]) is data no earlier run
     /// read and begins a run of its own every time.
     ///
@@ -2776,7 +2757,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             return false;
         }
         if change == FlowSourceChange::DataAlreadyHeld
-            && self.flow_has_run_over(instance_id, flow_name, &source_info)
+            && self.flow_has_read(instance_id, flow_name, &source_info)
         {
             return false;
         }
@@ -2793,6 +2774,10 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         let Some(execution_id) = self.fresh_flow_execution_id(instance_id, flow_name) else {
             return false;
         };
+        // What the flow has read is remembered beside the run that read it, and outlives the
+        // eviction above: the run history is the bounded REPORT of the most recent runs, while
+        // this is the evidence that makes a second offering of the same data begin nothing.
+        self.record_flow_read(instance_id, flow_name, &source_info);
         let record = DataIntegrationFlowExecutionRecord::started(
             instance_id,
             flow_name,
