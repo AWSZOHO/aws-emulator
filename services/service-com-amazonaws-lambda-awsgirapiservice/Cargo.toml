@@ -376,8 +376,10 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 #   handler holding the deadline and the step ceiling, and the host-driven timer queue.
 #   It is also a NATIVE component: `rquickjs-sys` compiles the QuickJS C sources with
 #   `cc` at build time, which is outside this crate's forbidden `unsafe_code`; the
-#   version is pinned and resolves with a checksum in Cargo.lock. No advisory stands
-#   against this line.
+#   version is pinned and resolves with a checksum in Cargo.lock. 0.15 is the first
+#   release whose vendored QuickJS snapshot carries the memory-safety fixes
+#   RUSTSEC-2026-0709 reports against every earlier one, so no advisory stands against
+#   this line.
 rquickjs = { version = "0.15", features = ["loader"] }
 # The WebAssembly interpreter a `nodejs*` handler's `WebAssembly` global stands on
 # (`crate::state::execution::node::wasm`): the managed runtimes are stock Node.js, where a

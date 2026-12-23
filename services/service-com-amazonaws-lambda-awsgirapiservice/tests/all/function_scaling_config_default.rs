@@ -5,10 +5,10 @@
 //!
 //! The rule under test: scaling a Lambda Managed Instances function is the SERVICE's job
 //! from the moment the function exists, so every qualifier of a function whose
-//! configuration names a capacity provider reports a requested scaling configuration
+//! configuration names a capacity provider reports an APPLIED scaling configuration
 //! straight away — the service-managed floor of execution environments, with no maximum,
-//! because nothing caps the function until a caller asks for a cap. No qualifier reports an
-//! APPLIED configuration until one is in effect, a `PutFunctionScalingConfig` call on a
+//! because nothing caps the function until a caller asks for a cap — and no REQUESTED one,
+//! there being no outstanding request to report. A `PutFunctionScalingConfig` call on a
 //! qualifier REPLACES what the service manages for that qualifier alone, and reading
 //! changes nothing a later caller sees. (A function that runs on no capacity provider is
 //! outside the surface these operations serve at all; its refusal is covered by
@@ -353,14 +353,15 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// The requested configuration every row expects before any `PutFunctionScalingConfig`
-/// call: the service-managed floor, with no maximum.
+/// The configuration every row expects before any `PutFunctionScalingConfig` call: the
+/// service-managed floor, with no maximum.
 fn expected_default() -> Value {
     json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM })
 }
 
-/// Every row: a qualifier nobody has configured reports what the service scales it by, and
-/// reports no applied configuration, and reading it twice answers the same thing.
+/// Every row: a qualifier nobody has configured reports what the service scales it by as
+/// the configuration in effect, reports no outstanding request, and reading it twice
+/// answers the same thing.
 #[tokio::test]
 async fn unconfigured_qualifier_reports_the_service_managed_configuration() {
     for case in cases() {
@@ -384,17 +385,17 @@ async fn unconfigured_qualifier_reports_the_service_managed_configuration() {
             answer.text()
         );
         assert_eq!(
-            answer.at("/RequestedFunctionScalingConfig"),
+            answer.at("/AppliedFunctionScalingConfig"),
             expected_default(),
-            "case {:?}: expected the requested configuration {}, got {}",
+            "case {:?}: expected the configuration in effect {}, got {}",
             case.name,
             expected_default(),
             answer.text()
         );
         assert_eq!(
-            answer.at("/AppliedFunctionScalingConfig"),
+            answer.at("/RequestedFunctionScalingConfig"),
             Value::Null,
-            "case {:?}: nothing is in effect before a configuration is applied, got {}",
+            "case {:?}: nothing is outstanding before a call asks for anything, got {}",
             case.name,
             answer.text()
         );
@@ -478,7 +479,7 @@ async fn an_explicit_configuration_replaces_the_service_managed_one() {
         };
         let other = get_scaling(&router, &reference, other_qualifier).await;
         assert_eq!(
-            other.at("/RequestedFunctionScalingConfig"),
+            other.at("/AppliedFunctionScalingConfig"),
             json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
             "case {:?}: qualifier {other_qualifier:?} must still report the service-managed \
              configuration, got {}",

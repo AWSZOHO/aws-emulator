@@ -76,22 +76,18 @@ pub(crate) const STATE_DISABLED: &str = "Disabled";
 
 /// The `State` the create of a mapping asked for with `extras` must answer.
 ///
-/// What a create stands up is the POLLER that reads the event source, and `Enabled` is what
-/// asks for that reading — "when true, the event source mapping is active. When false, Lambda
-/// pauses polling and invocation. Default: True". So a mapping asked for with polling ON is the
-/// one being stood up and is answered in the transitional [`STATE_CREATING`], which the clock
-/// then settles into the [`STATE_ENABLED`] it asked for ([`settled_state`]), while a mapping
-/// asked for with polling OFF has no poller being stood up for it and is answered in the
-/// terminal [`STATE_DISABLED`] its setting asks for straight away.
+/// `CreateEventSourceMapping` only ACCEPTS the mapping — it answers 202 — so what it stored
+/// is still being stood up when the answer is written, whatever polling the request asked
+/// for ("when true, the event source mapping is active. When false, Lambda pauses polling
+/// and invocation. Default: True"): every create is answered in the transitional
+/// [`STATE_CREATING`], which the clock then settles into the state the request asked for
+/// ([`settled_state`]).
 ///
 /// Stated here independently of the store's own resolution of the same rule, so these
 /// assertions check the emulator rather than restate it. `pub(crate)` so every suite that
 /// creates a mapping reads the rule from this one place.
-pub(crate) fn created_state(extras: &Value) -> &'static str {
-    match extras.get("Enabled").and_then(Value::as_bool) {
-        Some(false) => STATE_DISABLED,
-        _ => STATE_CREATING,
-    }
+pub(crate) fn created_state(_extras: &Value) -> &'static str {
+    STATE_CREATING
 }
 
 /// The terminal `State` the mapping a create asked for with `extras` settles into once the
@@ -111,8 +107,9 @@ pub(crate) fn settled_state(extras: &Value) -> &'static str {
 /// state names the change being applied: the pause's own window, the resume's own window, and
 /// the configuration window of a poller that is already running. An update of a mapping that
 /// polls on NEITHER side has no poller to reconfigure, so it is in force when the call returns
-/// and answers the terminal [`STATE_DISABLED`] instead — the same reading
-/// [`created_state`] makes of a create that asks for no polling.
+/// and answers the terminal [`STATE_DISABLED`] instead — where a CREATE stands the mapping
+/// itself up and answers the transitional state whatever polling it asked for
+/// ([`created_state`]).
 /// `tests/all/event_source_mapping_polling_transition_state.rs` owns that rule as a table of
 /// its own; this is the one place every other suite reads it from.
 pub(crate) fn accepted_update_state(polled_before: bool, polls_after: bool) -> &'static str {

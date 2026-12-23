@@ -8,12 +8,12 @@
 //! Two rules under test, over the one `EventSourceMappingConfiguration` every mapping
 //! operation answers:
 //!
-//! 1. What a create stands up is the POLLER that reads the event source, and `Enabled` is what
-//!    asks for that reading, so a mapping asked for with polling ON is the one being stood up:
-//!    it reports the transitional
-//!    `Creating` and the clock then settles it into the `Enabled` it asked for, while one
-//!    asked for with polling OFF has no poller being stood up and is created in the terminal
-//!    `Disabled` its setting asks for ("when false, Lambda pauses polling and invocation") —
+//! 1. A create only ACCEPTS the mapping — it answers 202 — so what it stored is still being
+//!    stood up when the answer is written, whatever polling it asked for: it reports the
+//!    transitional
+//!    `Creating` and the clock then settles it into the state its setting asks for, the
+//!    `Enabled` of a mapping that polls or the `Disabled` of one that rests ("when false,
+//!    Lambda pauses polling and invocation") —
 //!    which is what
 //!    every later read
 //!    reports.
@@ -58,8 +58,8 @@ struct Row {
     event_source: &'static str,
     /// What the create states beside the function and the event source.
     extras: Value,
-    /// The `State` the create must answer: the transitional one for a mapping with polling to
-    /// stand up, and the terminal `Disabled` for one created with polling off.
+    /// The `State` the create must answer: the transitional one, whatever polling the
+    /// request asked for.
     created_state: &'static str,
     /// The `State` the mapping must be in once the create's settle is due.
     settles_into: &'static str,
@@ -75,7 +75,7 @@ fn rows() -> Vec<Row> {
             function: "esm-paused-queue",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false, "ScalingConfig": { "MaximumConcurrency": 2 } }),
-            created_state: STATE_DISABLED,
+            created_state: STATE_CREATING,
             settles_into: STATE_DISABLED,
             response_types: json!([]),
         },
@@ -88,7 +88,7 @@ fn rows() -> Vec<Row> {
                 "StartingPosition": "LATEST",
                 "FunctionResponseTypes": [REPORT_BATCH_ITEM_FAILURES],
             }),
-            created_state: STATE_DISABLED,
+            created_state: STATE_CREATING,
             settles_into: STATE_DISABLED,
             response_types: json!([REPORT_BATCH_ITEM_FAILURES]),
         },
@@ -101,7 +101,7 @@ fn rows() -> Vec<Row> {
                 "Topics": ["orders"],
                 "FunctionResponseTypes": [],
             }),
-            created_state: STATE_DISABLED,
+            created_state: STATE_CREATING,
             settles_into: STATE_DISABLED,
             response_types: json!([]),
         },
@@ -142,7 +142,7 @@ fn response_types(configuration: &Value) -> Value {
 /// Whether `state` is one this row's mapping may report BEFORE the instant its create
 /// made a transition due.
 ///
-/// A mapping with a poller to stand up is `Creating` when its create answers, and the clock may
+/// A mapping is `Creating` when its create answers, and the clock may
 /// have made the move to
 /// its terminal state due before the next read reached the store, so that state is admissible
 /// here too (the terminal state is asserted on its own once the move is certainly due).
@@ -151,7 +151,7 @@ fn state_before_settle_is_admissible(row: &Row, state: Option<&str>) -> bool {
 }
 
 #[tokio::test]
-async fn every_mapping_is_created_as_its_polling_asks_and_settles_there() {
+async fn every_mapping_is_created_transitional_and_settles_where_its_polling_asks() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 

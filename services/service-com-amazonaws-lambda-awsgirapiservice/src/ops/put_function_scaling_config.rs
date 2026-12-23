@@ -29,9 +29,10 @@
 //! the requested configuration and the move to applied is owed by the clock (see
 //! [`crate::state::FUNCTION_SCALING_APPLY_DELAY`]); nothing here sleeps for it.
 //!
-//! The answer is a REPORT on the function: `FunctionState` is "the current state of the
-//! function after applying the scaling configuration", so it comes off the record this
-//! call resolved rather than being asserted by it.
+//! The answer is a REPORT on the qualifier the configuration was applied to:
+//! `FunctionState` is "the current state of the function after applying the scaling
+//! configuration", so it comes off the record this call resolved, at the qualifier it set
+//! the configuration on, rather than being asserted by it.
 //!
 //! ## Shape of an operation
 //!
@@ -243,17 +244,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the applied one is owed by the clock. Nothing waits for it here.
         record
             .function_scaling_configs
-            .entry(qualifier)
+            .entry(qualifier.clone())
             .or_default()
             .request(requested, now);
 
-        // "The current state of the function after applying the scaling configuration":
-        // the state a read of the FUNCTION reports — its unpublished configuration's, the
-        // one this operation's `UnqualifiedFunctionName` addresses — so this call states
-        // the same thing `GetFunctionConfiguration` does rather than a state of its own,
-        // including the `ActiveNonInvocable` a function that runs on a capacity provider
-        // settles into.
-        let function_state = record.reported_state(crate::state::VERSION_LATEST);
+        // "The current state of the function after applying the scaling configuration": the
+        // configuration was applied to the QUALIFIER the required `Qualifier` named, so the
+        // state reported is that qualifier's — the same one a read of it reports
+        // ([`crate::state::FunctionRecord::reported_state`]) rather than a state of this
+        // call's own. The unpublished configuration is NOT what it answers for: a published
+        // version of a Managed Instances function is what the capacity provider runs, so it
+        // is usable where `$LATEST` reports the `ActiveNonInvocable` such a function settles
+        // its unpublished configuration into.
+        let function_state = record.reported_state(&qualifier);
         Ok(PutFunctionScalingConfigOutput {
             function_state: Some(function_state),
         })

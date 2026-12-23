@@ -3,18 +3,16 @@
 //! End-to-end tests for the `State` a mapping is CREATED in, over every operation that
 //! answers an `EventSourceMappingConfiguration`.
 //!
-//! THE RULE: what a create stands up is the POLLER that reads the event source, and `Enabled`
-//! is what asks for that reading — "when true, the event source
-//! mapping is active. When false, Lambda pauses polling and invocation. Default: True"
-//! (`smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`). So
-//! a mapping asked for with polling ON is the one being stood up:
-//! `CreateEventSourceMapping` reports the transitional `Creating` and the CLOCK then settles it
-//! into the `Enabled` it asked for, while a mapping asked for with polling OFF has no poller
-//! being stood up and is created in the terminal `Disabled` its setting asks for. Every later
-//! read
+//! THE RULE: `CreateEventSourceMapping` only ACCEPTS the mapping — it answers 202 — so what
+//! it stored is still being stood up when the answer is written, whatever polling the request
+//! asked for ("when true, the event source
+//! mapping is active. When false, Lambda pauses polling and invocation. Default: True",
+//! `smithy_query(query="doc", shape="CreateEventSourceMappingRequest", member="Enabled")`).
+//! So every create reports the transitional `Creating` and the CLOCK then settles the mapping
+//! into the state its setting asks for — `Enabled` for the mapping that polls, `Disabled` for
+//! the one that rests. Every later read
 //! of the record reports the same state. A client that polls a mapping it has just created
-//! therefore watches a polling mapping leave `Creating` for the state it asked for, and finds a
-//! paused one already in it.
+//! therefore watches it leave `Creating` for the state it asked for, whichever that is.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) and WHICH event source the mapping polls — a queue, each of the two
@@ -77,7 +75,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-queue-paused",
             event_source: QUEUE_SOURCE,
             extras: json!({ "Enabled": false }),
-            created_as: STATE_DISABLED,
+            created_as: STATE_CREATING,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -85,7 +83,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-kinesis-paused",
             event_source: KINESIS_SOURCE,
             extras: json!({ "Enabled": false, "StartingPosition": "LATEST" }),
-            created_as: STATE_DISABLED,
+            created_as: STATE_CREATING,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -101,7 +99,7 @@ fn rows() -> Vec<Row> {
             function: "created-state-msk-paused",
             event_source: MSK_SOURCE,
             extras: json!({ "Enabled": false, "Topics": ["orders"] }),
-            created_as: STATE_DISABLED,
+            created_as: STATE_CREATING,
             settles_into: STATE_DISABLED,
         },
     ]
@@ -165,7 +163,7 @@ async fn a_mapping_is_created_transitional_and_settles_where_its_polling_asks() 
             )
         });
 
-        // A polling mapping is still being stood up when the create answers, and the clock may
+        // A mapping is still being stood up when the create answers, and the clock may
         // have settled it before a read-back arrives, so the STORED state is asserted below
         // once the settle is certainly due — which is what makes the state a reader answers
         // one the record carries rather than a value an answer made up.

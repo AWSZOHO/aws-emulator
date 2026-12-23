@@ -303,6 +303,12 @@ impl FunctionRecord {
         // something was owed at the same instant even if nobody had called
         // ([`crate::state::VersionLifecycle`]).
         for version in self.versions.values_mut() {
+            // The creation of a version the clock has already made due is no longer what the
+            // version reports ([`FunctionVersionRecord::creating_due`]): it was over at that
+            // same instant even if nobody had called.
+            if version.creating_due.is_some_and(|due| now >= due) {
+                version.creating_due = None;
+            }
             if let Some(lifecycle) = version.lifecycle.as_mut() {
                 lifecycle.materialize(now);
             }
@@ -569,6 +575,16 @@ impl FunctionRecord {
         config.revision_id = mint_revision_id();
         let unpublished_revision_id = mint_revision_id();
         self.config.revision_id = unpublished_revision_id.clone();
+        // A version of a function placed on a capacity provider's MANAGED INSTANCES has to be
+        // taken on by that provider before it serves, so the publish only starts its creation
+        // and the version reports that creation until the clock makes it due
+        // ([`FunctionVersionRecord::creating_due`]). A version of a function Lambda places on
+        // its own fleet has nothing to be taken on by: it froze a configuration of compute
+        // Lambda already provisioned, so it is created with no such span at all.
+        let creating_due = crate::state::runs_on_managed_instances(
+            config.capacity_provider_config.as_ref(),
+        )
+        .then(|| now + crate::state::ACTIVATION_DELAY);
         self.versions.insert(
             version,
             FunctionVersionRecord {
@@ -577,6 +593,7 @@ impl FunctionRecord {
                 unpublished_revision_id,
                 code: self.code.clone(),
                 created: iso8601(now),
+                creating_due,
                 // A version is as ready as the function it froze unless something has to
                 // SUCCEED before it can serve, which the caller records on it
                 // ([`FunctionVersionRecord::lifecycle`]).
@@ -740,6 +757,22 @@ impl FunctionRecord {
             .get(&resolved.parse::<u64>().ok()?)?
             .lifecycle
             .as_ref()
+    }
+
+    /// Whether the qualifier `version` names a published version whose own CREATION is still
+    /// what it reports — the span the publish that minted a MANAGED INSTANCES version opened
+    /// ([`FunctionVersionRecord::creating_due`]).
+    ///
+    /// `version` is read through [`Self::resolved_version`], so an alias answers for the
+    /// version it invokes, and the unpublished configuration — which no publish minted — never
+    /// does. Read it only after [`Self::materialize`], so a span the clock has already closed
+    /// is not reported as still open.
+    #[must_use]
+    pub fn version_being_created(&self, version: &str) -> bool {
+        self.resolved_version(version)
+            .and_then(|resolved| resolved.parse::<u64>().ok())
+            .and_then(|number| self.versions.get(&number))
+            .is_some_and(|published| published.creating_due.is_some())
     }
 
     /// The `State` the qualifier `version` is SERVED in: the version's own where it has one,
@@ -1077,9 +1110,10 @@ impl FunctionRecord {
     /// A qualifier a `PutFunctionScalingConfig` call has set bounds on reports that record
     /// ([`FunctionScalingConfigRecord::reported`]). A qualifier nobody has configured
     /// reports the configuration the SERVICE manages for it: a Managed Instances function
-    /// is scaled by the service from the moment it exists, so its requested configuration
-    /// is [`service_managed_function_scaling_config`]. Neither reports an APPLIED
-    /// configuration before one is in effect.
+    /// is scaled by the service from the moment it exists, so the bounds in effect for it
+    /// are [`service_managed_function_scaling_config`] — the APPLIED configuration, "the
+    /// actual scaling settings in effect", with no outstanding request to report beside it,
+    /// because nobody has asked for anything the service is not already doing.
     ///
     /// Read it only after [`Self::materialize`], so bounds the clock has already applied
     /// are not reported as still only requested, and only through a qualifier
@@ -1096,8 +1130,8 @@ impl FunctionRecord {
         }
         GetFunctionScalingConfigOutput {
             function_arn: Some(function_arn),
-            applied_function_scaling_config: None,
-            requested_function_scaling_config: Some(service_managed_function_scaling_config()),
+            applied_function_scaling_config: Some(service_managed_function_scaling_config()),
+            requested_function_scaling_config: None,
         }
     }
 
@@ -1298,17 +1332,27 @@ impl FunctionRecord {
             state: Some(self.reported_state(version)),
             // And the reason beside it: the version's own where its lifecycle states one — a
             // SnapStart version whose snapshot failed reports the failure of the function's
-            // initialization ([`crate::state::VersionLifecycle::state_reason`]) — and the
-            // function's otherwise.
+            // initialization ([`crate::state::VersionLifecycle::state_reason`]) — then the
+            // CREATION of a version a publish has just minted on a capacity provider's
+            // managed instances, for the span the clock owes it
+            // ([`FunctionVersionRecord::creating_due`]), and the function's otherwise.
             state_reason: self
                 .version_lifecycle(version)
                 .and_then(crate::state::VersionLifecycle::state_reason)
                 .map(|(reason, _)| reason.to_string())
+                .or_else(|| {
+                    self.version_being_created(version)
+                        .then(|| STATE_REASON_CREATING.to_string())
+                })
                 .or_else(|| self.state_reason.clone()),
             state_reason_code: self
                 .version_lifecycle(version)
                 .and_then(crate::state::VersionLifecycle::state_reason)
                 .map(|(_, code)| code.to_string())
+                .or_else(|| {
+                    self.version_being_created(version)
+                        .then(|| STATE_REASON_CODE_CREATING.to_string())
+                })
                 .or_else(|| self.state_reason_code.clone()),
             last_update_status,
             last_update_status_reason: update_in_flight

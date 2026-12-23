@@ -146,6 +146,25 @@ pub struct FunctionVersionRecord {
     pub code: CodeRecord,
     /// ISO-8601 instant the version was published.
     pub created: String,
+    /// When this version stops reporting its own CREATION, which the publish that minted it
+    /// started; `None` once the clock has made that due ([`FunctionRecord::materialize`]),
+    /// and for a version that reports no such span at all.
+    ///
+    /// A version of a function placed on a capacity provider's MANAGED INSTANCES is a
+    /// resource that provider has to take on — what the provider runs is the versions
+    /// registered with it ([`super::managed_instances`]) — so it is still being created when
+    /// its publish answers, exactly as the function is when `CreateFunction` answers, and it
+    /// reports the pair the model documents for that phase: [`STATE_REASON_CREATING`] with
+    /// [`STATE_REASON_CODE_CREATING`] ("When the code is Creating, you can't invoke or
+    /// modify the function"). What its `State` reports beside that is the state of the
+    /// function whose configuration it froze ([`FunctionRecord::reported_state`]): the code
+    /// and the compute a version serves on are the function's, and the provider has them
+    /// provisioned already.
+    ///
+    /// A version of a function Lambda places on its OWN fleet has nothing to be taken on by,
+    /// so it carries none of this: "creates a version from the current code and
+    /// configuration of a function" is all it takes to publish one.
+    pub creating_due: Option<SystemTime>,
     /// The lifecycle this version carries of its OWN, for a version whose state is not simply
     /// the function's: a SnapStart version, which is usable only once the snapshot of an
     /// initialized execution environment has been taken for it ([`VersionLifecycle`]).

@@ -406,7 +406,7 @@ async fn an_update_is_refused_only_while_the_create_is_still_standing_the_mappin
         assert_eq!(
             (created.status, created.string("State")),
             (202, Some(STATE_CREATING.to_string())),
-            "case {case:?}: a create that stands a poller up answers {STATE_CREATING}, got {} {}",
+            "case {case:?}: a create answers {STATE_CREATING}, got {} {}",
             created.status,
             created.text()
         );

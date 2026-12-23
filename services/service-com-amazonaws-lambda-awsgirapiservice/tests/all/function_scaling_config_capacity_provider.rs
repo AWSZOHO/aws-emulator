@@ -461,7 +461,7 @@ async fn a_qualifier_on_no_capacity_provider_is_refused_by_both_operations() {
             read.text()
         );
         assert_eq!(
-            read.at("/RequestedFunctionScalingConfig"),
+            read.at("/AppliedFunctionScalingConfig"),
             json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
             "case {:?}: a served qualifier reports what the service scales it by, got {}",
             case.name,
@@ -607,7 +607,7 @@ async fn each_qualifier_is_judged_by_the_configuration_it_froze() {
         served.text()
     );
     assert_eq!(
-        served.at("/RequestedFunctionScalingConfig"),
+        served.at("/AppliedFunctionScalingConfig"),
         json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
         "the refused write must have stored nothing, so the service-managed configuration is \
          what is reported, got {}",

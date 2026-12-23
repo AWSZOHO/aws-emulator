@@ -111,8 +111,8 @@
 //! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. Once they are
 //! applied there is no outstanding request left to report, so the requested configuration
 //! is reported only while one is (see [`FunctionScalingConfigRecord::reported`]). A
-//! qualifier nobody has configured still reports what the SERVICE scales it by, because a
-//! Managed Instances function is scaled from the moment it exists (see
+//! qualifier nobody has configured already has the bounds the SERVICE scales it by in
+//! effect, because a Managed Instances function is scaled from the moment it exists (see
 //! [`FunctionRecord::reported_function_scaling_config`]), and a qualifier that runs on no
 //! capacity provider is outside the surface both operations serve, so the call is refused
 //! rather than answered for (see
@@ -2100,7 +2100,7 @@ pub const FUNCTION_SCALING_APPLY_DELAY: Duration = Duration::from_millis(500);
 /// Scaling such a function is the SERVICE's job from the moment the function exists —
 /// `PutFunctionScalingConfig` only "defines the minimum and maximum number of execution
 /// environments that CAN be provisioned" on top of that — so a qualifier nobody has
-/// configured still has a requested configuration, and this floor is it. It sits inside
+/// configured already has a configuration in effect, and this floor is it. It sits inside
 /// the model's `FunctionScalingConfigExecutionEnvironments` range (`0..15000`), and no
 /// maximum goes with it, because nothing caps the function until a caller asks for a cap.
 pub const DEFAULT_MIN_EXECUTION_ENVIRONMENTS: i32 = 3;

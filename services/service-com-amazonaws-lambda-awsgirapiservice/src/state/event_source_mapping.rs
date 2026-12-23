@@ -28,45 +28,43 @@ use super::{metrics, ARN_NAMESPACE};
 /// `EventSourceMappingConfiguration$State` documentation: "The state of the event source
 /// mapping. It can be one of the following: Creating, Enabling, Enabled, Disabling,
 /// Disabled, Updating, or Deleting."
-/// The `State` a mapping `CreateEventSourceMapping` has just accepted WITH POLLING ON is
-/// in.
+/// The `State` a mapping `CreateEventSourceMapping` has just accepted is in.
 ///
-/// What such a create stands up is the poller that reads the source, and it is ACCEPTED
-/// rather than applied — the operation answers 202 — so the mapping reports this
-/// transitional state from the create's own answer until the clock settles it
-/// ([`EventSourceMappingRecord::materialize`]) into the
-/// [`EVENT_SOURCE_MAPPING_STATE_ENABLED`] its setting asks for ("when true, the event
-/// source mapping is active"). A client that creates a polling mapping and reads it back
+/// Such a create is ACCEPTED rather than applied — the operation answers 202 — so the
+/// mapping reports this transitional state from the create's own answer until the clock
+/// settles it ([`EventSourceMappingRecord::materialize`]) into the state its `Enabled`
+/// setting asks for ("when true, the event source mapping is active. When false, Lambda
+/// pauses polling and invocation"). A client that creates a mapping and reads it back
 /// therefore watches it leave `Creating`, which is the lifecycle `State` enumerates, for
-/// the state it asked for. A mapping created with polling OFF has no poller being stood up
-/// at all and is created in its terminal state instead
-/// ([`created_event_source_mapping_state`]).
+/// the state it asked for ([`created_event_source_mapping_state`]).
 pub const EVENT_SOURCE_MAPPING_STATE_CREATING: &str = "Creating";
 /// See [`EVENT_SOURCE_MAPPING_STATE_CREATING`].
 pub const EVENT_SOURCE_MAPPING_STATE_ENABLED: &str = "Enabled";
 /// See [`EVENT_SOURCE_MAPPING_STATE_CREATING`].
 pub const EVENT_SOURCE_MAPPING_STATE_DISABLED: &str = "Disabled";
 
-/// The `State` a mapping `CreateEventSourceMapping` has just accepted is in, for a create
-/// that asked for polling (`enabled`) and for one that asked for none.
+/// The `State` a mapping `CreateEventSourceMapping` has just accepted is in.
 ///
-/// What a create stands up is the POLLER that reads the event source: "Lambda reads items
-/// from the event source and invokes the function", and `Enabled` is what asks for that
-/// reading — "when true, the event source mapping is active. When false, Lambda pauses
-/// polling and invocation". So a mapping asked for with polling ON is the one being stood
-/// up and reports the transitional [`EVENT_SOURCE_MAPPING_STATE_CREATING`] until the clock
-/// settles it ([`EventSourceMappingRecord::materialize`]), while a mapping asked for with
-/// polling OFF has nothing being stood up for it and is created in the terminal
-/// [`EVENT_SOURCE_MAPPING_STATE_DISABLED`] its setting asks for — which is already the
-/// state the create's own answer reports, there being no later move for the clock to owe
-/// it.
+/// The operation only ACCEPTS the mapping — it answers 202 — so what it stored is still
+/// being STOOD UP when the answer is written, whatever polling the request asked for: the
+/// mapping reports the transitional [`EVENT_SOURCE_MAPPING_STATE_CREATING`] from the
+/// create's own answer until the clock settles it
+/// ([`EventSourceMappingRecord::materialize`]) into the state its `Enabled` setting asks
+/// for — [`EVENT_SOURCE_MAPPING_STATE_ENABLED`] for the mapping that polls ("when true, the
+/// event source mapping is active") and [`EVENT_SOURCE_MAPPING_STATE_DISABLED`] for the one
+/// that rests ("when false, Lambda pauses polling and invocation"). So a client that
+/// creates a mapping and reads it back watches it leave `Creating` for the state it asked
+/// for, which is the lifecycle `State` enumerates.
+///
+/// RECORDED behaviour: AWS answers the create of a mapping asked for with polling OFF in
+/// `Creating` too, so the state the create answers is keyed on the create rather than on the
+/// polling (corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-esm-dynamodb-stream-at-timestamp-starting-position-rejected`). An accepted
+/// UPDATE of a mapping that was already resting is the one call that answers a terminal
+/// state, because it stands nothing up ([`EventSourceMappingRecord::begin_update`]).
 #[must_use]
-pub fn created_event_source_mapping_state(enabled: bool) -> &'static str {
-    if enabled {
-        EVENT_SOURCE_MAPPING_STATE_CREATING
-    } else {
-        EVENT_SOURCE_MAPPING_STATE_DISABLED
-    }
+pub fn created_event_source_mapping_state() -> &'static str {
+    EVENT_SOURCE_MAPPING_STATE_CREATING
 }
 /// See [`EVENT_SOURCE_MAPPING_STATE_CREATING`]. `DeleteEventSourceMapping` is the one
 /// call that moves a mapping into it: "When you delete an event source mapping, it
@@ -1140,11 +1138,11 @@ impl EventSourceMappingRecord {
     /// reports NO transitional state: "when false, Lambda pauses polling and invocation", so
     /// there is no poller to reconfigure and nothing for the clock to owe — the change is in
     /// force when the call returns and the mapping reports the terminal
-    /// [`EVENT_SOURCE_MAPPING_STATE_DISABLED`] its own setting asks for, exactly as a create
-    /// that asks for no polling reports it from its own answer
-    /// ([`created_event_source_mapping_state`]). RECORDED from AWS's own 202 to an
-    /// `UpdateEventSourceMapping` that changed a paused mapping's batch size, which carries
-    /// `Disabled`.
+    /// [`EVENT_SOURCE_MAPPING_STATE_DISABLED`] its own setting asks for. RECORDED from AWS's
+    /// own 202 to an `UpdateEventSourceMapping` that changed a paused mapping's batch size,
+    /// which carries `Disabled` — where the CREATE of a resting mapping stands the mapping
+    /// itself up and carries `Creating`
+    /// ([`created_event_source_mapping_state`]).
     ///
     /// An update that leaves the mapping with polling PAUSED also leaves it with no
     /// processing attempt to report: `LastProcessingResult` is "the result of the event

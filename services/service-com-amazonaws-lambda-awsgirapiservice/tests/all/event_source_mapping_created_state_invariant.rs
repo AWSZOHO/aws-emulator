@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `CreateEventSourceMapping` answers is ONE state per polling setting, and nothing else
-//! the request carries moves it.
+//! What `CreateEventSourceMapping` answers is ONE state, and nothing the request carries moves
+//! it.
 //!
-//! THE RULE: what a create stands up is the POLLER that reads the event source, and `Enabled` is
-//! what asks for that reading ("when true, the event source
+//! THE RULE: a create only ACCEPTS the mapping — it answers 202 — so what it stored is still being
+//! stood up when the answer is written, whatever polling it asked for ("when true, the event source
 //! mapping is active"; "when false, Lambda
-//! pauses polling and invocation. Default: True"). So a create that asked to POLL answers the
-//! transitional `Creating` of the poller being stood up and the CLOCK then settles it into
-//! `Enabled`, while a create that asked to be PAUSED has no poller being stood up and answers
-//! the terminal `Disabled` it asked for straight away.
+//! pauses polling and invocation. Default: True"). So every create answers the transitional
+//! `Creating` and the CLOCK then settles the mapping into the state its setting asks for.
 //!
 //! Where the suites beside this one assert the rule row by row, this one asserts the
-//! invariant over the SETS: every create that asked to poll answered the same single
-//! transitional state and every create that asked to be paused the same single terminal one,
-//! and NOTHING else the request carries — the event source it polls, the position it reads
-//! from — moves either answer. Every mapping still ends in the
+//! invariant over the SETS: every create answered the same single transitional state, whether it
+//! asked to poll or to be paused, and NOTHING the request carries — the event source it polls,
+//! the position it reads
+//! from — moves that answer. Every mapping still ends in the
 //! state its own request asked for, read back through `GetEventSourceMapping`.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
@@ -88,7 +86,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn the_state_a_create_answers_is_keyed_on_the_polling_it_asked_for_alone() {
+async fn the_state_a_create_answers_is_the_creates_own_whatever_the_request_carries() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
@@ -138,25 +136,25 @@ async fn the_state_a_create_answers_is_keyed_on_the_polling_it_asked_for_alone()
         created.push((case, uuid, settled_state(&row.extras)));
     }
 
-    // The invariant: ONE state for every create that asked to poll — the transitional one,
-    // which is neither terminal state — and ONE for every create that asked to be paused, the
-    // terminal state it asked for; nothing else the request carries moves either.
-    for (asked, answered, expected) in [
-        ("to poll", &polling_states, STATE_CREATING),
-        ("to be paused", &paused_states, STATE_DISABLED),
+    // The invariant: ONE state for every create, the transitional one — which is neither
+    // terminal state — whether it asked to poll or to be paused; nothing the request carries
+    // moves it.
+    for (asked, answered) in [
+        ("to poll", &polling_states),
+        ("to be paused", &paused_states),
     ] {
         assert_eq!(
             answered.iter().map(String::as_str).collect::<Vec<_>>(),
-            vec![expected],
-            "case a create that asked {asked}: expected the one state {expected}, got \
+            vec![STATE_CREATING],
+            "case a create that asked {asked}: expected the one state {STATE_CREATING}, got \
+             {answered:?}"
+        );
+        assert!(
+            !answered.contains(STATE_ENABLED) && !answered.contains(STATE_DISABLED),
+            "case a create that asked {asked}: it answers neither terminal state, got \
              {answered:?}"
         );
     }
-    assert!(
-        !polling_states.contains(STATE_ENABLED) && !polling_states.contains(STATE_DISABLED),
-        "case a create that asked to poll: it answers neither terminal state, got \
-         {polling_states:?}"
-    );
 
     // And every mapping still ends in the state its own request asked for, out of the store.
     for (case, uuid, settles_into) in created {

@@ -243,9 +243,8 @@ async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
         )
         .await;
         // The create is accepted rather than applied, so what it answers is the transitional
-        // state where it has a poller to stand up and the state its setting asks for where it
-        // has none — read off the one statement of that rule these suites share rather than
-        // off the answer being checked.
+        // state whatever polling it asked for — read off the one statement of that rule these
+        // suites share rather than off the answer being checked.
         assert_eq!(
             (created.status, created.string("State")),
             (202, Some(created_state(&row.create_extras).to_string())),
@@ -265,10 +264,8 @@ async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
             "case {case:?}: a row states at least one update"
         );
 
-        // A create that stood a poller up left a move the clock owes outstanding, so an update
-        // sent inside that window is refused and changes nothing — while a create that stood
-        // none up has no window at all, so its first step below is taken in the very next
-        // call.
+        // A create leaves the move the clock owes outstanding, so an update
+        // sent inside that window is refused and changes nothing.
         if created_state(&row.create_extras) == STATE_CREATING {
             let refused = update_mapping(&router, &uuid, &row.steps[0].0).await;
             assert_eq!(

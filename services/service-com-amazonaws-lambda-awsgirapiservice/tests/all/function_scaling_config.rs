@@ -6,11 +6,12 @@
 //!
 //! The rule under test: a scaling configuration is ONE pair of execution-environment
 //! bounds per QUALIFIER of a function — a published version number, or the published view
-//! of the unpublished configuration (`$LATEST.PUBLISHED`) — the service-managed one until a
-//! `PutFunctionScalingConfig` call sets one on THAT qualifier, from then on exactly the
-//! bounds of the most recent such call on it (replacing rather than merging), reported as
-//! the REQUESTED configuration while that request is still outstanding and as the APPLIED
-//! one ("the actual scaling settings in effect") — and as that one alone — once the clock
+//! of the unpublished configuration (`$LATEST.PUBLISHED`) — the service-managed one, in
+//! effect from the moment the function exists, until a `PutFunctionScalingConfig` call sets
+//! one on THAT qualifier, from then on exactly the bounds of the most recent such call on
+//! it (replacing rather than merging), reported as the REQUESTED configuration while that
+//! request is still outstanding and as the APPLIED one ("the actual scaling settings in
+//! effect") — and as that one alone — once the clock
 //! has made the request due. A qualifier that names no
 //! published version, and a name that names no function, are refused
 //! `ResourceNotFoundException` (HTTP 404); a configuration whose minimum exceeds its
@@ -84,10 +85,11 @@ const ENVIRONMENTS_MIN: i64 = 0;
 /// See [`ENVIRONMENTS_MIN`].
 const ENVIRONMENTS_MAX: i64 = 15_000;
 
-/// The `State` the unpublished configuration of the function every row creates reports
-/// once its activation is due, from `smithy_query(query="shape", shape="State")`: a
-/// function that runs on a capacity provider settles into the non-invocable one.
-const STATE_ACTIVE_NON_INVOCABLE: &str = "ActiveNonInvocable";
+/// The `State` the published qualifier of the function every row creates reports once its
+/// activation is due, from `smithy_query(query="shape", shape="State")`: a published
+/// version, and the published view of the unpublished configuration, are what a capacity
+/// provider runs, so they settle into the invocable one.
+const STATE_ACTIVE: &str = "Active";
 
 /// The minimum number of execution environments the service itself keeps a Managed
 /// Instances function's qualifier at while no call has asked for anything else. Written as
@@ -468,7 +470,8 @@ async fn stored_bounds_round_trip_through_get() {
             .map_or_else(|| function.to_string(), |build| build(function));
 
         // Nothing a CALL has asked for until one sets something: the qualifier is scaled
-        // by the service, so the read succeeds and reports the service-managed floor.
+        // by the service, so the read succeeds and reports the service-managed floor as the
+        // configuration in effect.
         let before = get_scaling(&router, &reference, case.qualifier).await;
         assert_eq!(
             before.status,
@@ -479,17 +482,18 @@ async fn stored_bounds_round_trip_through_get() {
             before.text()
         );
         assert_eq!(
-            before.at("/RequestedFunctionScalingConfig"),
+            before.at("/AppliedFunctionScalingConfig"),
             json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
             "case {:?}: an unconfigured qualifier must report the service-managed \
-             configuration, got {}",
+             configuration as the one in effect, got {}",
             case.name,
             before.text()
         );
         assert_eq!(
-            before.at("/AppliedFunctionScalingConfig"),
+            before.at("/RequestedFunctionScalingConfig"),
             Value::Null,
-            "case {:?}: an unconfigured qualifier must report no applied configuration, got {}",
+            "case {:?}: an unconfigured qualifier has no request outstanding, so none must be \
+             reported as requested, got {}",
             case.name,
             before.text()
         );
@@ -513,8 +517,9 @@ async fn stored_bounds_round_trip_through_get() {
             );
             assert_eq!(
                 answer.string("/FunctionState").as_deref(),
-                Some(STATE_ACTIVE_NON_INVOCABLE),
-                "case {:?}: the answer must report the function's own state, got {}",
+                Some(STATE_ACTIVE),
+                "case {:?}: the answer must report the state of the qualifier it was applied \
+                 to, got {}",
                 case.name,
                 answer.text()
             );
@@ -671,7 +676,7 @@ async fn bounds_that_describe_no_range_are_refused_and_store_nothing() {
             // service, and no call, manages for it.
             let read = get_scaling(&router, function, qualifier).await;
             assert_eq!(
-                read.at("/RequestedFunctionScalingConfig"),
+                read.at("/AppliedFunctionScalingConfig"),
                 json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
                 "bounds {bounds:?} on {qualifier:?} must store nothing, got {}",
                 read.text()

@@ -819,6 +819,9 @@ async fn publishing_past_the_version_ceiling_is_refused() {
                     unpublished_revision_id: unpublished_revision_id.clone(),
                     code: code.clone(),
                     created: created.clone(),
+                    // As `publish_next_version` writes one: the creation the publish that
+                    // minted it started, which the clock has long since closed here.
+                    creating_due: None,
                     // As `publish_next_version` writes one: a version carries a lifecycle of
                     // its own only where something had to succeed before it could serve.
                     lifecycle: None,

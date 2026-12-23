@@ -421,13 +421,14 @@ fn paused_cases() -> Vec<PausedCase> {
     ]
 }
 
-/// RULE: a create that asks for polling to be PAUSED stands no poller up, so the mapping it
-/// answers is already in the paused state its setting asks for — "when false, Lambda pauses
-/// polling and invocation" — from which every
+/// RULE: a create is only ACCEPTED, so the mapping it answers is still being stood up — the one
+/// state an update is refused in — and the clock then settles a mapping asked for with polling
+/// off in the paused state its setting asks for, "when false, Lambda pauses polling and
+/// invocation", from which every
 /// update of it is accepted; and the value each update states is what every later reader
 /// reports, the empty scaling configuration removing the member altogether.
 #[tokio::test]
-async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
+async fn a_mapping_created_paused_takes_its_scaling_updates_once_it_has_settled() {
     for case in paused_cases() {
         let label = case.name;
         let engine = Arc::new(engine::InMemoryEngine::new());
@@ -443,13 +444,13 @@ async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
             &create_request(case.function, Some(QUEUE_SOURCE), &extras),
         )
         .await;
-        // A create answers the state its polling setting asks for, read
+        // A create answers the transitional state whatever polling it asked for, read
         // off the one statement of that rule these suites share ([`created_state`]) rather
         // than off the answer being checked.
         let answered_state = created_state(&extras);
         assert_eq!(
-            answered_state, STATE_DISABLED,
-            "case {label:?}: a create with polling off answers {STATE_DISABLED}"
+            answered_state, STATE_CREATING,
+            "case {label:?}: every create answers {STATE_CREATING}"
         );
         assert_eq!(
             (created.status, created.string("State")),
@@ -459,9 +460,9 @@ async fn a_mapping_created_paused_takes_its_scaling_updates_straight_away() {
             created.text()
         );
         let uuid = uuid_of(label, &created);
-        // The paused state the create answered is the one the store holds, and it is the one
-        // every later reader reports: the run looks again until the mapping reports it
-        // ([`await_mapping_state`]) rather than sleeping for any span.
+        // The paused state the clock settles the mapping in is the one the store holds, and it
+        // is the one every later reader reports: the run looks again until the mapping reports
+        // it ([`await_mapping_state`]) rather than sleeping for any span.
         await_mapping_state(&router, label, &uuid, STATE_DISABLED).await;
 
         // Each update follows the settled mapping, so each one must be accepted on the spot,

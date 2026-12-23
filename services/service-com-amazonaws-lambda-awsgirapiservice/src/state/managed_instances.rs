@@ -23,6 +23,10 @@
 //! * the function carries a `ConfigSha256`, the hash of the configuration the provider is
 //!   running ([`config_sha256`]);
 //! * the function carries NO `SnapStart` setting ([`reports_snap_start`]).
+//!
+//! And a version PUBLISHED from such a configuration is a resource the provider has to take
+//! on, so it reports its own creation until the clock makes that due
+//! ([`super::FunctionVersionRecord::creating_due`]).
 
 use super::{CapacityProviderConfig, FunctionConfig};
 use crate::ops::types::LambdaManagedInstancesCapacityProviderConfig;
