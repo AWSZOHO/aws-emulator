@@ -422,12 +422,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                 })?,
         };
-        // Only the set the decision below reads is taken out of the store, so the
-        // immutable borrow ends before the ledger writes without copying the whole
-        // product record. What the identified product decides about each record's
-        // dimension is read inside that borrow, through the service's one decision
+        // Only what the decisions below need is taken out of the store, so the immutable
+        // borrow ends before the ledger writes without copying the whole product record.
+        // What the identified product decides about each record's dimension is read inside
+        // that borrow, through the service's one decision
         // ([`crate::state::Product::dimension_refusal`]).
-        let entitled_customers = {
+        {
             // The same lookup as above, through the same accessor: whichever member
             // identified the product, the catalog is what the code resolves against.
             let product = state
@@ -441,8 +441,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             }
-            product.entitled_customers.clone()
-        };
+        }
 
         let mut results = Vec::with_capacity(input.usage_records.len());
         for record in input.usage_records {
@@ -470,11 +469,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Not entitled: the record is reported back unhonored, and nothing is
             // written for it. A license IS the buyer's agreement for the product it
             // grants, so a record naming one is entitled by the license the batch already
-            // resolved; a record naming none is billable only for a customer the product's
-            // seller entitled — named in EITHER of the two forms the record identifies its
-            // buyer by, because the seller's set holds buyers in either form and both name
-            // the same buyer.
-            if license_arn.is_none() && !identity.in_set(&entitled_customers) {
+            // resolved; a record naming none is billable only for a customer who holds a
+            // grant of the product that is IN FORCE at the instant the record reports —
+            // `CustomerNotSubscribed` is owed when the buyer "does not have an active
+            // agreement or subscription with this product" (`UsageRecordResult$Status`), so
+            // a grant that ran to its end date or has not started yet honors nothing. The
+            // buyer is named in EITHER of the two forms the record identifies it by, because
+            // the seller's set holds buyers in either form and both name the same buyer (the
+            // service's one decision,
+            // [`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::entitles_at`]).
+            if license_arn.is_none() && !state.entitles_at(&product_code, identity, timestamp_secs) {
                 results.push(UsageRecordResult {
                     usage_record: Some(record),
                     metering_record_id: None,

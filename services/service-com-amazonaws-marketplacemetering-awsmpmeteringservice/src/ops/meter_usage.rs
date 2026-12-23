@@ -381,10 +381,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let product = state
             .published_product(&input.product_code)
             .map_err(MeterUsageErrorModeled::InvalidProductCodeException)?;
-        // Whether this product's seller entitled this caller, and the sentence it is refused
-        // with, are the service's one decision ([`crate::state::Product::entitlement_refusal`]).
-        // The buyer's own credentials sign this call, so the caller is named by its account id.
-        if let Some(refusal) = product.entitlement_refusal(caller, &input.product_code) {
+        // Whether a grant of this product to this caller is in force at the instant this
+        // call meters, and the sentence a caller without one is refused with, are the
+        // service's one decision ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::entitlement_refusal_at`]):
+        // the seller's published set says who holds a grant and the granted licences say
+        // when those grants are in force, so a grant that ran to its end date or has not
+        // started yet entitles nobody. The buyer's own credentials sign this call, so the
+        // caller is named by its account id.
+        if let Some(refusal) =
+            state.entitlement_refusal_at(&input.product_code, caller, timestamp_secs)
+        {
             return Err(MeterUsageErrorModeled::CustomerNotEntitledException(refusal).into());
         }
         // Whether the product was published with the dimension this call reports, and the

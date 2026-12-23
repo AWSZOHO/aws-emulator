@@ -274,14 +274,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
-        // Whether this product's seller entitled this caller, and the sentence it is refused
-        // with, are the service's one decision
-        // ([`crate::state::Product::entitlement_refusal`]) — taken here, where the product is
-        // in hand, and owed only on the initial call below. The buyer's own credentials sign
-        // this call, so the caller is named by its account id.
-        let not_entitled = product.entitlement_refusal(
-            crate::state::CustomerIdentity::new(None, Some(&customer)),
+        // Whether a grant of this product to this caller is in force now, and the sentence a
+        // caller without one is refused with, are the service's one decision
+        // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::entitlement_refusal_at`])
+        // — taken here, where the product is in hand, and owed only on the initial call
+        // below. This operation reports no instant of its own, so the registration is judged
+        // against the grants in force at the instant it is made. The buyer's own credentials
+        // sign this call, so the caller is named by its account id.
+        let not_entitled = state.entitlement_refusal_at(
             &input.product_code,
+            crate::state::CustomerIdentity::new(None, Some(&customer)),
+            crate::state::now_epoch_secs(),
         );
 
         let registration = match stored {
