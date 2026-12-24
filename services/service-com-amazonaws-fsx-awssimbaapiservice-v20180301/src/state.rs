@@ -845,11 +845,14 @@ pub fn fsx_arn(region: &str, resource_type: &str, resource_id: &str) -> String {
 }
 
 /// Resolving the subnet identifiers a create names against the subnets the ACCOUNT has,
-/// which is Amazon EC2's state and not this service's. Re-exported below, so a handler
-/// reaches [`resolve_requested_subnets`] through `crate::state` the way it reaches
+/// which is Amazon EC2's state and not this service's, and reading the instance tenancy of
+/// the VPCs those subnets belong to. Re-exported below, so a handler reaches
+/// [`resolve_requested_subnets`] through `crate::state` the way it reaches
 /// everything else here.
 mod ec2_subnets;
-pub use ec2_subnets::resolve_requested_subnets;
+pub use ec2_subnets::{
+    placement_has_dedicated_tenancy, resolve_requested_subnets, DEDICATED_TENANCY_MESSAGE,
+};
 
 /// The backup slice: the records `CreateBackup` writes and `DescribeBackups` reads, and
 /// what a backup keeps of the file system it was taken of. Re-exported, so a handler
