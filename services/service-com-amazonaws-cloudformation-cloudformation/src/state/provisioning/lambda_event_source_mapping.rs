@@ -75,6 +75,32 @@ const UUID_MEMBER: &str = "UUID";
 /// requires.
 const FUNCTION_NAME_PROPERTY: &str = "FunctionName";
 
+/// The error codes a refusal this type's PROVIDER raised ITSELF carries — the `HandlerErrorCode`
+/// class it filed the declaration under, which is no code AWS Lambda's own calls answer: every
+/// error those operations declare is an `…Exception`
+/// (`smithy_query(query="operation",operation="CreateEventSourceMapping,\
+/// UpdateEventSourceMapping,DeleteEventSourceMapping,GetEventSourceMapping")`).
+///
+/// A refusal carrying one of these was decided before anything was asked of that service: this
+/// module's own arms for a declaration naming no function ([`function_of`]), for a property no
+/// call here applies ([`refuse_unmapped_properties`]) and for a create that answered no id, and
+/// the MODEL VALIDATION every type's provider runs against its schema first
+/// ([`super::model_validation`]).
+const PROVIDER_INVALID_REQUEST: &str = "InvalidRequest";
+/// See [`PROVIDER_INVALID_REQUEST`].
+const PROVIDER_NOT_IMPLEMENTED: &str = "NotImplemented";
+
+/// Whether `code` is one of those ([`PROVIDER_INVALID_REQUEST`]), which is what says the refusal
+/// is this provider's OWN report of the declaration rather than one AWS Lambda answered.
+///
+/// Read by [`super::Owner::handler_message`]: the wording that provider puts a refusal of the
+/// service it CALLED in belongs to the refusals that service answered, so a sentence the provider
+/// worded itself — the schema validator's own, naming the template property — reaches the
+/// resource's event as it is.
+pub(in crate::state) fn refused_before_the_call(code: &str) -> bool {
+    [PROVIDER_INVALID_REQUEST, PROVIDER_NOT_IMPLEMENTED].contains(&code)
+}
+
 /// The property CloudFormation spells differently from the API member it is
 /// (`KmsKeyArn` / `KMSKeyArn`), as on a function.
 const KMS_KEY_PROPERTY: &str = "KmsKeyArn";
@@ -275,7 +301,7 @@ pub(super) async fn create(
     // call about this mapping addresses it by. A create that answered none leaves the resource
     // addressable by nothing, so it is refused rather than recorded.
     let uuid = reported_text(&answered, UUID_MEMBER).ok_or_else(|| Refusal {
-        code: "InvalidRequest".to_string(),
+        code: PROVIDER_INVALID_REQUEST.to_string(),
         message: format!(
             "AWS Lambda reported no {UUID_MEMBER} for the mapping declared by \
              {LAMBDA_EVENT_SOURCE_MAPPING}, which its own calls address a mapping by"
@@ -535,7 +561,7 @@ fn function_of(properties: &Value) -> Result<String, Refusal> {
     match declared_in(properties, FUNCTION_NAME_PROPERTY).and_then(Value::as_str) {
         Some(function) if !function.is_empty() => Ok(function.to_string()),
         _ => Err(Refusal {
-            code: "InvalidRequest".to_string(),
+            code: PROVIDER_INVALID_REQUEST.to_string(),
             message: format!(
                 "{LAMBDA_EVENT_SOURCE_MAPPING} requires the {FUNCTION_NAME_PROPERTY} property"
             ),
@@ -575,7 +601,7 @@ fn refuse_unmapped_properties(resource: &StoredResource) -> Result<(), Refusal> 
             continue;
         }
         return Err(Refusal {
-            code: "NotImplemented".to_string(),
+            code: PROVIDER_NOT_IMPLEMENTED.to_string(),
             message: format!(
                 "this emulator does not apply the {property} property of {}",
                 resource.resource_type
@@ -588,6 +614,156 @@ fn refuse_unmapped_properties(resource: &StoredResource) -> Result<(), Refusal> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a number a declaration states for one of this type's bounded properties is judged
+    /// against the closed range the type's schema publishes BEFORE any call is made, and the
+    /// refusal is the provider's OWN — the schema validator's sentence, under a code
+    /// [`refused_before_the_call`] recognizes, so the class's opener is not put around it.
+    ///
+    /// The rows span what the rule generalises over: which of the six bounded properties states
+    /// the number, which end of the range it breaks, whether that bound is positive, zero or
+    /// negative, each published bound itself, and the quoted scalar a YAML template gives a
+    /// number.
+    #[test]
+    fn a_number_outside_the_published_range_is_this_providers_own_refusal() {
+        // (case, the declared properties, the keyword the validator must name, if any)
+        type BoundedCase = (&'static str, Value, Option<(&'static str, &'static str)>);
+        let rows: &[BoundedCase] = &[
+            (
+                "a parallelization factor one past its ceiling",
+                ::serde_json::json!({"ParallelizationFactor": 11}),
+                Some(("ParallelizationFactor", "maximum")),
+            ),
+            (
+                "the same factor as the quoted scalar a YAML template gives one",
+                ::serde_json::json!({"ParallelizationFactor": "11"}),
+                Some(("ParallelizationFactor", "maximum")),
+            ),
+            (
+                "a parallelization factor that IS its ceiling",
+                ::serde_json::json!({"ParallelizationFactor": 10}),
+                None,
+            ),
+            (
+                "a parallelization factor below its floor",
+                ::serde_json::json!({"ParallelizationFactor": 0}),
+                Some(("ParallelizationFactor", "minimum")),
+            ),
+            (
+                "a batch past its ceiling",
+                ::serde_json::json!({"BatchSize": 10_001}),
+                Some(("BatchSize", "maximum")),
+            ),
+            (
+                "a batch that IS its ceiling",
+                ::serde_json::json!({"BatchSize": 10_000}),
+                None,
+            ),
+            (
+                "a batching window below its floor of zero",
+                ::serde_json::json!({"MaximumBatchingWindowInSeconds": -1}),
+                Some(("MaximumBatchingWindowInSeconds", "minimum")),
+            ),
+            (
+                "a batching window past its ceiling",
+                ::serde_json::json!({"MaximumBatchingWindowInSeconds": 301}),
+                Some(("MaximumBatchingWindowInSeconds", "maximum")),
+            ),
+            (
+                "a record age below its negative floor",
+                ::serde_json::json!({"MaximumRecordAgeInSeconds": -2}),
+                Some(("MaximumRecordAgeInSeconds", "minimum")),
+            ),
+            (
+                "a record age that IS its negative floor",
+                ::serde_json::json!({"MaximumRecordAgeInSeconds": -1}),
+                None,
+            ),
+            (
+                "a retry count past its ceiling",
+                ::serde_json::json!({"MaximumRetryAttempts": 10_001}),
+                Some(("MaximumRetryAttempts", "maximum")),
+            ),
+            (
+                "a tumbling window past its ceiling",
+                ::serde_json::json!({"TumblingWindowInSeconds": 901}),
+                Some(("TumblingWindowInSeconds", "maximum")),
+            ),
+            (
+                "every bounded property at a value inside its range",
+                ::serde_json::json!({
+                    "BatchSize": 5,
+                    "MaximumBatchingWindowInSeconds": 30,
+                    "MaximumRecordAgeInSeconds": 3_600,
+                    "MaximumRetryAttempts": 2,
+                    "ParallelizationFactor": 4,
+                    "TumblingWindowInSeconds": 60,
+                }),
+                None,
+            ),
+        ];
+        for (case, properties, broken) in rows {
+            let refused = super::super::model_validation::refusal(
+                LAMBDA_EVENT_SOURCE_MAPPING,
+                properties,
+            );
+            let expected = broken.map(|(property, keyword)| {
+                format!(
+                    "Model validation failed (#/{property}: failed validation constraint for \
+                     keyword [{keyword}])"
+                )
+            });
+            assert_eq!(
+                refused.as_ref().map(|refusal| refusal.message.clone()),
+                expected,
+                "case {case:?}: expected the failure {expected:?}, got {refused:?}"
+            );
+            if let Some(refusal) = &refused {
+                assert!(
+                    refused_before_the_call(&refusal.code),
+                    "case {case:?}: expected a refusal this provider raised itself, got the code \
+                     {:?}",
+                    refusal.code
+                );
+            }
+        }
+    }
+
+    /// RULE: every refusal this module raises ITSELF — before anything is asked of AWS Lambda —
+    /// is recognised as the provider's own ([`refused_before_the_call`]), so none of them is
+    /// reported with the wording that belongs to a refusal the owning service answered.
+    ///
+    /// The rows are the arms that refuse without calling: a declaration naming no function, and
+    /// one stating a property no call here applies.
+    #[test]
+    fn every_refusal_this_arm_raises_itself_is_recognised_as_its_own() {
+        let nameless = function_of(&::serde_json::json!({ "BatchSize": 1 }))
+            .expect_err("a declaration naming no function is refused");
+        assert!(
+            refused_before_the_call(&nameless.code),
+            "case \"a declaration naming no function\": expected a refusal this provider raised \
+             itself, got the code {:?}",
+            nameless.code
+        );
+        let unapplied = refuse_unmapped_properties(&StoredResource {
+            logical_id: "Trigger".to_string(),
+            resource_type: LAMBDA_EVENT_SOURCE_MAPPING.to_string(),
+            physical_resource_id: String::new(),
+            attributes: ::std::collections::BTreeMap::new(),
+            metadata: None,
+            properties: ::serde_json::json!({ "NotAPropertyOfTheType": 1 }),
+            materialised: false,
+            deletion_policy: None,
+            update_replace_policy: None,
+        })
+        .expect_err("a property no call here applies is refused");
+        assert!(
+            refused_before_the_call(&unapplied.code),
+            "case \"a property no call here applies\": expected a refusal this provider raised \
+             itself, got the code {:?}",
+            unapplied.code
+        );
+    }
 
     /// Every member the create sends is a published property of the type, and every published
     /// property is either a create member or one of the three this module maps itself — so no

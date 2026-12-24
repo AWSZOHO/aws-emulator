@@ -2743,8 +2743,16 @@ impl Owner {
             // InvalidRequest)`). Every refusal of this type that falls in that class is
             // worded this way, whichever call made it, and a refusal of any other class is
             // reported as it came.
+            //
+            // The wording belongs to the refusals AWS LAMBDA ANSWERED: a refusal this provider
+            // raised ITSELF before it called that service
+            // ([`lambda_event_source_mapping::refused_before_the_call`]) — its own model
+            // validation against the type's schema ([`model_validation`]) among them — is its own
+            // report of the declaration, and the class's opener would attribute it to a call that
+            // was never made and throw away the sentence that names the template property.
             Self::LambdaEventSourceMapping
-                if class == super::HANDLER_ERROR_INVALID_REQUEST =>
+                if class == super::HANDLER_ERROR_INVALID_REQUEST
+                    && !lambda_event_source_mapping::refused_before_the_call(code) =>
             {
                 format!(
                     "{}{message}",
