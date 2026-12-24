@@ -256,7 +256,8 @@ pub use match_groups::{
 pub mod segment_snapshots;
 
 pub use segment_snapshots::{
-    export_content_type, export_failed, export_format_unsupported, export_key, export_segment,
+    canonical_destination_uri, export_content_type, export_failed, export_format_unsupported,
+    export_key, export_segment,
     exported_file, new_snapshot_id, role_assume_failed, segment_snapshot_not_found,
     snapshot_destination_invalid, snapshot_member_required,
     snapshot_segment_definition_not_found, FileNotWritten, ReportedSegmentSnapshot, SegmentExport,
