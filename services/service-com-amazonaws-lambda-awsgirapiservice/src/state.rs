@@ -3486,149 +3486,6 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
         entries
     }
 
-    /// `AccountUsage`: "The number of functions and amount of storage in use", computed
-    /// from the functions this store holds.
-    ///
-    /// `FunctionCount` is "The number of Lambda functions", so it counts functions rather
-    /// than their versions. `TotalCodeSize` is "The amount of storage space, in bytes,
-    /// that's being used by deployment packages and layer archives": each published
-    /// version keeps its own package, and AWS counts every one of them against the code
-    /// storage quota, so the sum covers `$LATEST` and each published version. Every
-    /// published layer version's archive is the other term that sentence names.
-    #[must_use]
-    pub fn account_usage(&self) -> AccountUsage {
-        let package_code_size = self
-            .functions
-            .values()
-            .flat_map(|function| {
-                std::iter::once(function.config.code_size).chain(
-                    function
-                        .versions
-                        .values()
-                        .map(|published| published.config.code_size),
-                )
-            })
-            .fold(0i64, i64::saturating_add);
-        let archive_code_size = self
-            .layers
-            .values()
-            .flat_map(|layer| layer.versions.values().map(|version| version.code_size))
-            .fold(0i64, i64::saturating_add);
-        let total_code_size = package_code_size.saturating_add(archive_code_size);
-        AccountUsage {
-            total_code_size,
-            function_count: i64::try_from(self.functions.len()).unwrap_or(i64::MAX),
-        }
-    }
-
-    /// The concurrency the stored functions reserve, leaving out the one function
-    /// `exclude` names when it names one.
-    ///
-    /// `PutFunctionConcurrency` REPLACES the reservation of the function it addresses, so
-    /// a caller checking what a new reservation would leave the account asks for the sum
-    /// without that function's current one.
-    #[must_use]
-    pub fn reserved_concurrency_except(&self, exclude: Option<&str>) -> i32 {
-        self.functions
-            .iter()
-            .filter(|(name, _)| exclude.is_none_or(|excluded| name.as_str() != excluded))
-            .filter_map(|(_, function)| function.reserved_concurrent_executions)
-            .fold(0i32, i32::saturating_add)
-    }
-
-    /// The provisioned concurrency the stored functions have allocated out of the
-    /// account's UNRESERVED capacity, leaving out what `exclude` names when it names
-    /// something: a function name beside one of its qualifiers leaves out that one
-    /// configuration, and a function name beside `None` leaves out every configuration of
-    /// that function.
-    ///
-    /// A function that reserves concurrency allocates its provisioned concurrency out of
-    /// that reservation — `PutFunctionConcurrency` "reserves capacity for that
-    /// concurrency level", and the reservation is the whole of what the account commits
-    /// to that function — so only the functions reserving nothing commit anything here
-    /// beyond what [`Self::reserved_concurrency_except`] already counts. That is also why
-    /// a caller weighing a NEW reservation for a function leaves out the whole of that
-    /// function's provisioned concurrency: the reservation it is weighing is what that
-    /// capacity would come out of from then on.
-    #[must_use]
-    pub fn unreserved_provisioned_concurrency_except(
-        &self,
-        exclude: Option<(&str, Option<&str>)>,
-    ) -> i32 {
-        self.functions
-            .iter()
-            .filter(|(_, function)| function.reserved_concurrent_executions.is_none())
-            .filter_map(|(name, function)| {
-                let excluded = exclude.filter(|(excluded_name, _)| *excluded_name == name.as_str());
-                match excluded {
-                    // Every configuration of this function is left out.
-                    Some((_, None)) => None,
-                    Some((_, Some(qualifier))) => {
-                        Some(function.provisioned_concurrency_except(Some(qualifier)))
-                    }
-                    None => Some(function.provisioned_concurrency_except(None)),
-                }
-            })
-            .fold(0i32, i32::saturating_add)
-    }
-
-    /// The concurrency this account has ALLOCATED to individual functions: what every
-    /// function reserves, plus the provisioned concurrency allocated on the functions that
-    /// reserve none.
-    ///
-    /// This is the one quantity the account's unreserved capacity is measured against, so
-    /// [`Self::account_limit`] reports the limit less this, and an operation that commits
-    /// more capacity weighs its documented floor against the same sum with its own
-    /// allocation left out.
-    #[must_use]
-    pub fn allocated_concurrency(&self) -> i32 {
-        self.reserved_concurrency_except(None)
-            .saturating_add(self.unreserved_provisioned_concurrency_except(None))
-    }
-
-    /// Whether any function this account holds is configured with a runtime Lambda no
-    /// longer supports.
-    ///
-    /// A function runs the runtime its configuration names, and a published version keeps
-    /// the runtime it froze and still runs when it is invoked, so a deprecated runtime
-    /// anywhere among them — the unpublished configuration or any published version — is
-    /// one this account still has a function on. A function whose package type is an
-    /// image names no runtime at all, so it holds none to be deprecated.
-    #[must_use]
-    pub fn has_function_with_deprecated_runtime(&self) -> bool {
-        self.functions.values().any(|function| {
-            std::iter::once(&function.config)
-                .chain(function.versions.values().map(|version| &version.config))
-                .filter_map(|config| config.runtime.as_deref())
-                .any(is_deprecated_runtime)
-        })
-    }
-
-    /// `AccountLimit`: the account's quotas, with the one limit that is not a constant
-    /// computed from the store.
-    ///
-    /// `UnreservedConcurrentExecutions` is modelled as "The maximum number of
-    /// simultaneous function executions, minus the capacity that's reserved for
-    /// individual functions with PutFunctionConcurrency", so it is the account's
-    /// concurrency limit less every allocation the account has committed to an individual
-    /// function — each reservation, and the provisioned concurrency of the functions that
-    /// reserve nothing, which is capacity kept initialised for one alias or version and so
-    /// is no longer available to a function without a per-function limit (see
-    /// [`Self::allocated_concurrency`]). The member is `@range(min: 0)`, so the
-    /// subtraction is floored at zero.
-    #[must_use]
-    pub fn account_limit(&self) -> AccountLimit {
-        let allocated = self.allocated_concurrency();
-        AccountLimit {
-            total_code_size: TOTAL_CODE_SIZE_LIMIT,
-            code_size_unzipped: CODE_SIZE_UNZIPPED_LIMIT,
-            code_size_zipped: CODE_SIZE_ZIPPED_LIMIT,
-            concurrent_executions: CONCURRENT_EXECUTIONS_LIMIT,
-            unreserved_concurrent_executions: Some(
-                CONCURRENT_EXECUTIONS_LIMIT.saturating_sub(allocated).max(0),
-            ),
-        }
-    }
 }
 
 /// Drop the members a LISTING of function configurations does not report.
@@ -4311,9 +4168,10 @@ pub struct FunctionReference {
     pub qualifier: Option<String>,
     /// Whether the reference was given as a full or partial ARN rather than a name.
     pub was_arn: bool,
-    /// The REGION the reference named, when it was a full ARN — the only documented form
-    /// that carries one. A bare name, the `function:` prefix form and the partial ARN name
-    /// no region, so a request that uses one addresses the endpoint's own.
+    /// The REGION the reference named, when it was a full ARN carrying one — the only
+    /// documented form that does. A bare name, the `function:` prefix form, the partial ARN
+    /// and an ARN whose Region field is EMPTY name no region, so a request that uses one
+    /// addresses the endpoint's own.
     pub region: Option<String>,
 }
 
@@ -4346,13 +4204,18 @@ pub fn parse_function_reference(value: &str) -> Option<FunctionReference> {
     // configuration is not read as a function named after its resource type.
     if value.starts_with("arn:") {
         let arn = service_common::arn::parse_of(value, ARN_NAMESPACE)?;
-        let region = arn.region.to_string();
+        // The member's own pattern writes the Region as an OPTIONAL group after the
+        // service prefix (`(arn:(aws[a-zA-Z-]*)?:lambda:)?([a-z]{2}(-gov)?-[a-z]+-\d{1}:)?`),
+        // so a reference whose Region field is EMPTY names no Region at all — it is the
+        // partial form written with the service prefix in front of it — and addresses the
+        // endpoint's own Region exactly as the account-only partial ARN does.
+        let region = Some(arn.region.to_string()).filter(|region| !region.is_empty());
         let after_type = match arn.resource.strip_prefix(FUNCTION_RESOURCE_TYPE_PREFIX) {
             Some(after_type) => after_type,
             None if names_another_resource_type(arn.resource) => return None,
             None => arn.resource,
         };
-        return name_and_qualifier(after_type, true, Some(region));
+        return name_and_qualifier(after_type, true, region);
     }
 
     // Partial ARN: <account>:function:<name>[:<qualifier>]. The `function` literal is
@@ -4992,4 +4855,10 @@ pub use allowed_publishers::distinct_signing_profile_version_arns;
 /// module's own header. Every item is re-exported here, so a handler names them as
 /// `crate::state::…`.
 pub mod durable_jobs;
+
+/// What this account's CONCURRENCY and its storage are SPENT ON — the figures
+/// `GetAccountSettings` reports and the ones a reservation is weighed against — lives in
+/// [`account_concurrency`]; see the module's own header. Its items are inherent members of
+/// this store's own type, so a handler reaches them through it as before.
+mod account_concurrency;
 pub use durable_jobs::*;

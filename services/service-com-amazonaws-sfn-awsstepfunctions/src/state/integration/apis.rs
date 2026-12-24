@@ -526,8 +526,10 @@ pub const APIS: &[Api] = &[
 /// ONE service words its own way ([`Api::access_denied_code`]) is stated here, per service,
 /// from that service's own model.
 ///
-/// Each entry below is the code that service's authorization layer answers an unauthorized
-/// call with, checked against that service's model for an error shape of the same name:
+/// Each entry below is a code that service's front door answers — its authorization layer's
+/// for an unauthorized call, and its request framework's for a parameter outside the
+/// constraints its member declares — checked against that service's model for an error shape
+/// of the same name:
 /// `smithy_query(query="shape",shape="AccessDenied")` finds none in
 /// `services/service-com-amazonaws-iam-awsidentitymanagementv20100508/smithy-model/
 /// com-amazonaws-iam-awsidentitymanagementv20100508.json`,
@@ -547,7 +549,20 @@ pub(super) const UNMODELED_CODES: &[(&str, &[&str])] = &[
     (rds::RDS_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
     (SQS_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
     (cloudwatch::MONITORING_NAMESPACE, &[QUERY_ACCESS_DENIED_CODE]),
+    // The code AWS Lambda's request framework answers a parameter that breaks its member's
+    // own constraints with — a `FunctionName` outside the pattern that member declares, for
+    // one. Its model declares NO shape of that name
+    // (`smithy_query(query="shape",shape="ValidationException",model_path="services/
+    // service-com-amazonaws-lambda-awsgirapiservice/smithy-model/
+    // com-amazonaws-lambda-awsgirapiservice.json")` finds none), so that service's client
+    // resolves such an answer to its base exception.
+    (LAMBDA_NAMESPACE, &[FRAMEWORK_VALIDATION_CODE]),
 ];
+
+/// The code a service's request framework answers a parameter that breaks the constraints
+/// its own member declares with, for the services whose model declares no shape of that
+/// name ([`UNMODELED_CODES`]).
+pub(super) const FRAMEWORK_VALIDATION_CODE: &str = "ValidationException";
 
 /// The Query code AWS's authorization layer answers an unauthorized call of a service whose
 /// protocol is `awsQuery` with, which is the code such an answer names the class by — the
