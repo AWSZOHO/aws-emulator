@@ -49,8 +49,9 @@ use crate::harness::{call, emulator, Answer};
 const INVALID: (u16, &str) = (400, "ValidationException");
 
 // The `@pattern` of each member these tables exercise, as a clause must state it: the
-// model's expression with the anchors removed. Source: `smithy_query(query="shape",
-// shape="DomainName,RepositoryName,PackageName")` — `DomainName`
+// model's expression with the anchors removed and each abbreviated whitespace class written
+// out as the two Unicode classes this service publishes it as. Source:
+// `smithy_query(query="shape", shape="DomainName,RepositoryName,PackageName")` — `DomainName`
 // `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$` (@length 2..50), `RepositoryName`
 // `^[A-Za-z0-9][A-Za-z0-9._\-]{1,99}$` (@length 2..100), `PackageName` `^[^#/\s]+$`
 // (@length 1..255).
@@ -59,7 +60,7 @@ const DOMAIN_NAME_PATTERN: &str = r"[a-z][a-z0-9\-]{0,48}[a-z0-9]";
 /// `smithy_query(query="shape", shape="AccountId")`.
 const ACCOUNT_ID_PATTERN: &str = r"[0-9]{12}";
 const REPOSITORY_NAME_PATTERN: &str = r"[A-Za-z0-9][A-Za-z0-9._\-]{1,99}";
-const PACKAGE_NAME_PATTERN: &str = r"[^#/\s]+";
+const PACKAGE_NAME_PATTERN: &str = r"[^#/\p{C}\p{IsWhitespace}]+";
 /// `AssetName` — @length(min 1, max 255), @pattern `\P{C}+`, and `TagKey` — @length(min 1,
 /// max 128), @pattern `\P{C}+`. Source: `smithy_query(query="shape",
 /// shape="AssetName,TagKey")`.

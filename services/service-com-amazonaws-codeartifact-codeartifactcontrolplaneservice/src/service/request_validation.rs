@@ -43,30 +43,39 @@
 //!    ([`::service_common::validation_message::in_hashed_enum_order`]). Derived from the
 //!    declared values themselves, so it holds for EVERY enum of this model rather than for a
 //!    table of them.
-//! 6. MEMBER, for a constraint one of a MAP's VALUES broke. The framework's walk checks a
-//!    map's value shape on each ENTRY and reports it at that entry (`<map member>.<key>`)
-//!    with the one constraint that failed; this service states it at the MAP MEMBER — the
-//!    whole map the request carried as the value, the value shape's WHOLE declared set nested
-//!    inside `Map value must satisfy constraint: [ … ]` — so one offending map is ONE
-//!    validation error however many of its entries, or of one value's constraints, were
-//!    broken. That clause needs the REQUEST, which this seam is not handed, so it is built
-//!    where the request still is ([`super::stated_constraints`]) and handed to
-//!    [`stated_refusal_over_maps`]; a refusal that reaches this seam without one states the
-//!    framework's per-entry clause, which is what a refusal naming no map entry earns anyway.
+//! 6. MEMBER, for a constraint one of a COLLECTION's elements broke. The framework's walk
+//!    checks a collection's element shape on each POSITION or ENTRY and reports it there (a
+//!    list element at `<member>.<position>.member`, a map value at `<map member>.<key>`) with
+//!    the one constraint that failed; this service states it at the COLLECTION MEMBER — the
+//!    whole collection the request carried as the value, the element shape's WHOLE declared
+//!    set nested inside `Member must satisfy constraint: [ … ]` for a list and
+//!    `Map value must satisfy constraint: [ … ]` for a map — so one offending collection is
+//!    ONE validation error however many of its positions or entries, or of one element's
+//!    constraints, were broken. Both clauses need the REQUEST, which this seam is not handed,
+//!    so they are built where the request still is ([`super::stated_constraints`]) and handed
+//!    to [`stated_refusal_over_collections`]; a refusal that reaches this seam without them
+//!    states the framework's per-position clause, which is what a refusal naming no element
+//!    earns anyway.
 //!
 //! 7. EXPRESSION. A clause ADVERTISES the expression this service publishes for the member's
-//!    value, which for a package version's REVISION is not the one the local model declares
-//!    ([`PACKAGE_VERSION_REVISION_SOURCE`] against
-//!    [`PACKAGE_VERSION_REVISION_EXPRESSION`]). The CHECK is the model's expression as
+//!    value, which where the local model ABBREVIATES a character class is not the text that
+//!    model declares: the whitespace class is written out as the two Unicode classes it stands
+//!    for ([`published_expression`]). The CHECK is the model's expression as
 //!    written, here as everywhere — only the advertised text is this service's — and every
 //!    other expression is quoted as the shared renderer quotes one (the model's own without
 //!    the whole-value anchors).
+//!
+//! 8. ELEMENT SET. The set a clause grouped at a LIST member nests is the element shape's
+//!    whole declared set, every `@pattern` among them advertised as rule 7 advertises one
+//!    ([`stated_element_set`]). Read off the operation's own input schema, so it holds for
+//!    EVERY list member of this model rather than for a table of them.
 //!
 //! [`stated`] is the one place those choices meet, for the pre-handler layer and for a
 //! refusal that does not reach it alike, so one refusal cannot be worded two ways.
 
 use ::std::collections::HashMap;
 
+use ::aws_smithy_schema::Schema;
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
 /// The inputs this service names in a refusal by a name of its own, as
@@ -85,72 +94,27 @@ const PUBLISHED_MEMBER_NAMES: &[(&str, &str)] = &[("package", "packageName")];
 /// ([`crate::state::package_group_pattern_requirement`]).
 const PACKAGE_GROUP_MEMBER: &str = "packageGroup";
 
-/// The `@pattern` the LOCAL model declares for `PackageVersionRevision` — the shape of a
-/// package version's revision, which a request pins a per-version precondition with
-/// (`smithy_query(query="shape", shape="PackageVersionRevision")`: @length 1..50, @pattern
-/// `^\S+$`). It is what every revision value is CHECKED against.
-const PACKAGE_VERSION_REVISION_SOURCE: &str = r"^\S+$";
-
-/// The expression this service PUBLISHES for that shape: the class of characters a revision
-/// may carry — anything that is neither a control character nor whitespace — which is the text
-/// AWS's own refusal advertises for it and the form this model writes the same class in where
-/// it writes it out (`PackageGroupPattern`, `^[^\p{C}\p{IsWhitespace}]+$`).
-///
-/// It is the ADVERTISED text alone: the check is [`PACKAGE_VERSION_REVISION_SOURCE`], which
-/// admits the same values but for a control character, so nothing about which requests are
-/// refused depends on this.
-const PACKAGE_VERSION_REVISION_EXPRESSION: &str = r"[^\p{C}\p{IsWhitespace}]+";
-
-/// The inputs this service advertises an expression of its own for, as
-/// `(the member a clause names, the expression it advertises)`.
-///
-/// Keyed by the member path so the rule holds at EVERY operation that takes the input rather
-/// than at the ones a recording happens to cover. The VALUES of a map member are not reached
-/// through a member path — the walk reports them at `<member>.<key>` and the set a grouped
-/// clause states is read off the model — so that half of the same rule is
-/// [`published_map_value_expression`].
-const PUBLISHED_EXPRESSIONS: &[(&str, &str)] = &[(
-    "packageVersionRevision",
-    PACKAGE_VERSION_REVISION_EXPRESSION,
-)];
-
-/// The expression a requirement nested at a MAP member advertises for that map's VALUES: the
-/// one this service publishes for the value shape, else the model's own as the shared renderer
-/// quotes it (without the whole-value anchors).
-///
-/// The ONE map member of this model whose value shape declares an expression at all is
-/// `versionRevisions`, whose values are `PackageVersionRevision`
-/// (`smithy_query(query="shape", shape="PackageVersionRevisionMap")`), so that shape's source
-/// expression is the one substitution this makes — the same substitution
-/// [`PUBLISHED_EXPRESSIONS`] makes for the member that carries one value of it, read off the
-/// same two constants so the two cannot drift.
+/// The expression a requirement nested at a MAP member advertises for that map's VALUES — the
+/// same rule every other advertised expression of this service follows
+/// ([`published_expression`]), reached under its own name because the shared walk asks the
+/// service for it by that seam.
 pub(super) fn published_map_value_expression(expression: &str) -> String {
-    if expression == PACKAGE_VERSION_REVISION_SOURCE {
-        return PACKAGE_VERSION_REVISION_EXPRESSION.to_string();
-    }
-    ::service_common::validation::unanchored(expression)
+    published_expression(expression)
 }
 
 /// `violation` with its `@pattern` requirement quoted as this service PUBLISHES the expression
-/// for that member ([`PUBLISHED_EXPRESSIONS`]), and everything else — the class, the value,
-/// the member, whether the value is withheld — the walk's own.
+/// for that class of value ([`published_expression`]), and everything else — the class, the
+/// value, the member, whether the value is withheld — the walk's own.
 ///
-/// A member this service publishes no expression of its own for keeps the model's, which the
-/// shared renderer then quotes without the anchors a whole-value expression wraps it in; an
-/// expression published HERE is already written as the refusal advertises it, and carries no
-/// anchors for that renderer to drop.
+/// The published text carries no whole-value anchors, so the shared renderer's own quoting of
+/// it (which drops them) leaves it as written.
 fn publishing_the_expression(violation: Violation) -> Violation {
-    let ViolationKind::Pattern(_) = &violation.kind else {
+    let ViolationKind::Pattern(declared) = &violation.kind else {
         return violation;
     };
-    let Some((_, published)) = PUBLISHED_EXPRESSIONS
-        .iter()
-        .find(|(member, _)| *member == violation.path)
-    else {
-        return violation;
-    };
+    let published = published_expression(declared);
     Violation {
-        kind: ViolationKind::Pattern((*published).to_string()),
+        kind: ViolationKind::Pattern(published),
         ..violation
     }
 }
@@ -198,6 +162,73 @@ fn own_requirement_clause(violation: &Violation) -> Option<String> {
     ))
 }
 
+/// The requirement a clause states at a LIST member for a constraint one of its ELEMENTS
+/// broke: the element shape's whole declared set, nested inside
+/// `Member must satisfy constraint: [ … ]`.
+///
+/// RULE 8. The constraints come from `input_schemas`, the wrapped operation's own input shape,
+/// because a refusal carries only the constraints that FAILED. Every sentence and the nesting
+/// are the shared renderer's, so a requirement nested at a collection member reads exactly like
+/// one stated at a member the walk reported; the `@pattern` among them advertises the
+/// expression this service publishes for that class of value
+/// ([`published_expression`]).
+///
+/// `None` for a member those schemas declare no element constraint set for, which leaves the
+/// clause to the shared renderer's own reading of the same schemas.
+fn stated_element_set(input_schemas: &[&'static Schema], collection: &str) -> Option<String> {
+    let declared =
+        ::service_common::validation_message::element_constraint_set(input_schemas, collection)?;
+    let requirements: Vec<String> = declared
+        .into_iter()
+        .map(|kind| match kind {
+            // The CHECK is the model's expression as written; only the advertised text is this
+            // service's.
+            ViolationKind::Pattern(expression) => ::service_common::validation_message::requirement(
+                ViolationKind::Pattern(published_expression(&expression)),
+            ),
+            other => ::service_common::validation_message::requirement(other),
+        })
+        .collect();
+    Some(::service_common::validation_message::element_set_requirement(
+        &requirements,
+    ))
+}
+
+/// The expression this service ADVERTISES for the model's `declared`: the model's own without
+/// the whole-value anchors, with each ABBREVIATED whitespace class written out as the two
+/// Unicode classes this service publishes it as.
+///
+/// RULE 7 as a substitution rather than as a table of members, because two recorded refusals
+/// of this service show the same substitution over two different shapes and two different
+/// abbreviations:
+///
+/// * a package version's REVISION is advertised `[^\p{C}\p{IsWhitespace}]+` where the local
+///   model declares `^\S+$` (`smithy_query(query="shape", shape="PackageVersionRevision")`) —
+///   `\S`, the complement of the class, written as "neither a control character nor
+///   whitespace"; and
+/// * a package VERSION of a version list is advertised `[^#/\p{C}\p{IsWhitespace}]+` where the
+///   model declares `^[^#/\s]+$` — the same class written out INSIDE a negated class beside the
+///   two characters a coordinate may not carry.
+///
+/// It is the same class either way, and the form this model itself writes it in where it writes
+/// it out (`PackageGroupPattern`, `^[^\p{C}\p{IsWhitespace}]+$`); the abbreviation is what the
+/// LOCAL model substitutes, so writing it back out is one rule over every expression and every
+/// position a clause advertises one at — a member the walk reported, a map's values and a
+/// list's elements alike.
+///
+/// The CHECK is always the model's expression as written — only the advertised text is this
+/// service's — so nothing about which requests are refused depends on this.
+fn published_expression(declared: &str) -> String {
+    ::service_common::validation::unanchored(declared)
+        .replace(r"\S", &format!("[^{WHITESPACE_CLASSES}]"))
+        .replace(r"\s", WHITESPACE_CLASSES)
+}
+
+/// How this service WRITES OUT the whitespace class the local model abbreviates: neither a
+/// control character nor whitespace, the two Unicode classes the model itself names where it
+/// names them (`PackageGroupPattern`).
+const WHITESPACE_CLASSES: &str = r"\p{C}\p{IsWhitespace}";
+
 /// The `400 ValidationException` this service answers the constraint violations `violations`
 /// with, or `None` when there is nothing to state.
 ///
@@ -208,22 +239,26 @@ fn own_requirement_clause(violation: &Violation) -> Option<String> {
 /// requirements are then stated into that same envelope, each ahead of its member's first
 /// modelled clause.
 pub(super) fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
-    stated_refusal_over_maps(violations, &HashMap::new())
+    stated_refusal_over_collections(violations, &HashMap::new(), &[], &HashMap::new())
 }
 
-/// [`stated_refusal`], with a constraint one of a MAP's VALUES broke stated at the MAP
-/// MEMBER: `grouped` holds that clause keyed by the violation's own member path, for the
-/// layer that holds the request and can therefore quote the map
+/// [`stated_refusal`], with a constraint one of a COLLECTION's elements broke stated at the
+/// COLLECTION MEMBER: `grouped` holds a MAP's clause keyed by the violation's own member
+/// path, `input_schemas` are the schemas a LIST's element constraint set is read off, and
+/// `lists` holds the list each clause quotes keyed by the collection member — all three from
+/// the layer that holds the request and can therefore quote the collection
 /// ([`super::stated_constraints`]).
 ///
-/// The clause itself, the set it nests and the dedupe that makes one offending map ONE
+/// The clause itself, the set it nests and the dedupe that makes one offending collection ONE
 /// validation error are the shared renderer's; this adds only the orderings and namings
-/// above, and states this service's own requirements into the same counted envelope. An
-/// EMPTY `grouped` is the refusal [`stated_refusal`] words, so the two cannot differ in
-/// anything but that clause.
-pub(super) fn stated_refusal_over_maps(
+/// above, and states this service's own requirements into the same counted envelope. EMPTY
+/// arguments are the refusal [`stated_refusal`] words, so the two cannot differ in anything
+/// but those clauses.
+pub(super) fn stated_refusal_over_collections(
     violations: &[Violation],
     grouped: &HashMap<String, String>,
+    input_schemas: &[&'static Schema],
+    lists: &HashMap<String, String>,
 ) -> Option<Refused> {
     let stated: Vec<Violation> =
         ::service_common::validation_message::in_length_bounds_first_order(violations)
@@ -236,17 +271,20 @@ pub(super) fn stated_refusal_over_maps(
             .collect();
     let refusal = Refusal::Invalid(stated.clone());
     let grouped_clause = |path: &str| grouped.get(path).cloned();
+    let quoted_collection = |collection: &str| lists.get(collection).cloned();
+    let element_set = |collection: &str| stated_element_set(input_schemas, collection);
     // The code travels with the message from the shared renderer, so the two are never
     // chosen apart; only the clause list is this service's to extend.
     let mut refused =
-        ::service_common::validation_message::aws_validation_refusal_over_collections_quoting(
+        ::service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting(
             &refusal,
-            // No list ELEMENT is grouped at its collection: the only collections this model
-            // declares a constrained element shape for are MAPS, so a clause about a list is
-            // the framework's own.
-            &[],
+            // A constraint one of a LIST's elements broke is grouped at the list member, with
+            // the element shape's declared set read off these schemas and the list the request
+            // carried quoted back.
+            input_schemas,
             ::service_common::validation::unanchored,
-            |_| None,
+            quoted_collection,
+            element_set,
             grouped_clause,
         )?;
 
@@ -254,11 +292,12 @@ pub(super) fn stated_refusal_over_maps(
     // requirement of this service's own is the same message plus that clause rather than a
     // second rendering of the rest.
     let mut clauses =
-        ::service_common::validation_message::aws_validation_clauses_over_collections_quoting(
+        ::service_common::validation_message::aws_validation_clauses_over_collections_stating_quoting(
             &refusal,
-            &[],
+            input_schemas,
             ::service_common::validation::unanchored,
-            |_| None,
+            quoted_collection,
+            element_set,
             grouped_clause,
         );
     // The clause each violation earns on its own, which is what a member's own requirement is
@@ -436,9 +475,12 @@ mod tests {
         );
     }
 
-    /// RULE 7: the member whose expression this service publishes advertises the published
-    /// text, and every other member advertises the model's own with the whole-value anchors
-    /// dropped. The rows are the two classes, over the expression classes a clause can carry.
+    /// RULE 7: a clause advertises the expression this service publishes for that class of
+    /// value — the model's own with the whole-value anchors dropped and each abbreviated
+    /// whitespace class written out — whichever member carries it. The rows span the
+    /// abbreviations a clause can meet: the complement class `\S`, the same class inside a
+    /// negated class beside literal characters, a class the model already writes out, and an
+    /// expression naming none of them.
     #[test]
     fn a_clause_advertises_the_expression_this_service_publishes() {
         let rows: &[(&str, &str, &str)] = &[
@@ -448,16 +490,38 @@ mod tests {
                 r"Member must satisfy regular expression pattern: [^\p{C}\p{IsWhitespace}]+",
             ),
             (
-                // The same model expression at a member this service publishes none of its
-                // own for keeps the model's, unanchored.
-                "namespace",
+                // The rule is the EXPRESSION's, not the member's: the same model expression at
+                // another member advertises the same written-out class.
+                "resourceArn",
                 r"^\S+$",
-                r"Member must satisfy regular expression pattern: \S+",
+                r"Member must satisfy regular expression pattern: [^\p{C}\p{IsWhitespace}]+",
             ),
             (
+                // The package coordinate: the abbreviation sits inside a negated class, beside
+                // the two characters a coordinate may not carry.
+                "namespace",
+                r"^[^#/\s]+$",
+                r"Member must satisfy regular expression pattern: [^#/\p{C}\p{IsWhitespace}]+",
+            ),
+            (
+                // Already written out by the model (`PackageGroupPattern`): advertised as
+                // declared, anchors aside. Stated at a member this service enforces no
+                // requirement of its own on, so the row is about the expression alone.
+                "contactInfo",
+                r"^[^\p{C}\p{IsWhitespace}]+$",
+                r"Member must satisfy regular expression pattern: [^\p{C}\p{IsWhitespace}]+",
+            ),
+            (
+                // An expression naming no abbreviated class at all.
                 "domain",
                 r"^[a-z][a-z0-9\-]{0,48}[a-z0-9]$",
                 r"Member must satisfy regular expression pattern: [a-z][a-z0-9\-]{0,48}[a-z0-9]",
+            ),
+            (
+                // The control-character class carries no whitespace abbreviation either.
+                "assetName",
+                r"^\P{C}+$",
+                r"Member must satisfy regular expression pattern: \P{C}+",
             ),
         ];
         for (member, declared, requirement) in rows {
@@ -498,8 +562,13 @@ mod tests {
             ),
             violation(PACKAGE_GROUP_MEMBER, ViolationKind::MinLength(2), "/"),
         ];
-        let refused =
-            stated_refusal_over_maps(&violations, &grouped).expect("the violations are stated");
+        let refused = stated_refusal_over_collections(
+            &violations,
+            &grouped,
+            &[],
+            &HashMap::new(),
+        )
+        .expect("the violations are stated");
         assert_eq!(
             refused.message,
             "3 validation errors detected: Value '{2.1.0=r}' at 'versionRevisions' failed to \
@@ -519,12 +588,14 @@ mod tests {
             .map(|clause| ("versionRevisions.3.1.4".to_string(), clause.clone()))
             .chain(grouped.clone())
             .collect();
-        let twice = stated_refusal_over_maps(
+        let twice = stated_refusal_over_collections(
             &[
                 violation("versionRevisions.2.1.0", ViolationKind::MaxLength(50), "r"),
                 violation("versionRevisions.3.1.4", ViolationKind::MaxLength(50), "r"),
             ],
             &both,
+            &[],
+            &HashMap::new(),
         )
         .expect("the violations are stated");
         assert!(

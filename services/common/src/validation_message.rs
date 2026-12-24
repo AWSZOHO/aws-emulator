@@ -2701,6 +2701,43 @@ pub fn aws_validation_clauses_over_collections_stating_quoting(
     )
 }
 
+/// The REFUSAL [`aws_validation_clauses_over_collections_stating_quoting`] states the clauses
+/// of: [`aws_validation_refusal_over_collections_quoting`] with the nested REQUIREMENT a
+/// grouped clause states decided by the caller as well.
+///
+/// The entry point for a service showing BOTH collection groupings whose LIST element set is
+/// its own — one whose recordings state that an element of a list that is not `@sparse` also
+/// has to be PRESENT, beside the constraints the element shape declares. `element_set` is
+/// asked for that requirement BY THE MEMBER PATH the clause is stated at, exactly as
+/// [`aws_validation_refusal_over_elements_stating`] asks it, and `None` falls back to the set
+/// read off `input_schemas`, so a service states only the collections whose set is its own;
+/// the requirement is nested with [`element_set_requirement`] by whoever builds it.
+/// `map_value_clause` is the map half ([`aws_validation_refusal_over_collections_quoting`]),
+/// and everything else — the grouping, the collection a clause quotes, the envelope, the
+/// member paths and every other clause — is that function's.
+///
+/// The SIBLING of [`aws_validation_clauses_over_collections_stating_quoting`], over the same
+/// [`grouped_refusal`] body, so a service that needs the clause list to count a finding of its
+/// own beside them and one that takes the whole refusal cannot word one violation two ways.
+pub fn aws_validation_refusal_over_collections_stating_quoting(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: impl Fn(&str) -> String,
+    quoted_collection: impl Fn(&str) -> Option<String>,
+    element_set: impl Fn(&str) -> Option<String>,
+    map_value_clause: impl Fn(&str) -> Option<String>,
+) -> Option<Refused> {
+    grouped_refusal(
+        refusal,
+        input_schemas,
+        &quote_pattern,
+        &quoted_collection,
+        &|_| false,
+        &element_set,
+        &map_value_clause,
+    )
+}
+
 /// [`aws_validation_refusal_over_collections_quoting`], with the clauses that state NO VALUE
 /// decided from the VIOLATION rather than from its member path — the entry point for a
 /// service whose recordings show the map grouping AND a value half withheld for a whole
