@@ -128,11 +128,16 @@ impl ContainerInstanceRecord {
             // Attachments are created for a trunk elastic network interface, which this
             // emulator never provisions, so a registered instance has none.
             attachments: Some(Vec::new()),
-            tags: if fields.tags {
-                Some(self.tags.clone())
+            // `DescribeContainerInstances$include`: "If `TAGS` is specified, the tags are
+            // included in the response. If this field is omitted, tags aren't included" — so
+            // the tags an instance carries are reported only to a caller that asked for them.
+            // The MEMBER itself is always serialized: the recorded container instances of the
+            // real service carry it as an empty list where there are none to report.
+            tags: Some(if fields.tags {
+                self.tags.clone()
             } else {
-                None
-            },
+                Vec::new()
+            }),
             health_status: fields.health.then(|| self.health()),
             // "This field is present only for container instances that support GPU
             // sharing": nothing here shares a GPU between containers, so a registered

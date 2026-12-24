@@ -422,10 +422,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 if due <= now {
                     instance.agent_update_due_at = None;
                     instance.agent_update_status = Some(AGENT_UPDATE_UPDATED.to_string());
-                    let mut version_info = instance.version_info.clone().unwrap_or_default();
-                    version_info.agent_version =
-                        Some(LATEST_CONTAINER_AGENT_VERSION.to_string());
-                    instance.version_info = Some(version_info);
+                    instance.version_info =
+                        Some(updated_agent_version_info(instance.version_info.as_ref()));
                     // "Every time a container instance experiences a change ... the
                     // version counter is incremented."
                     instance.version += 1;

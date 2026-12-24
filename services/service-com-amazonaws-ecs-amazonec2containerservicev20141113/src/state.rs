@@ -888,6 +888,11 @@ pub use gateway_wire_refusals::*;
 mod container_instance_records;
 pub use container_instance_records::*;
 
+/// The container AGENT a host runs: the version information the host reports for it, and the
+/// release an accepted agent update brings it to.
+mod container_agent_versions;
+pub use container_agent_versions::*;
+
 /// The TASK record's own readings and moves: what a stored task answers about where it is in
 /// its lifecycle, and the transitions it takes.
 mod task_record;
@@ -1444,18 +1449,16 @@ pub const AGENT_UPDATE_UPDATED: &str = "UPDATED";
 /// (`UPDATED`) nor terminal failure (`FAILED`).
 pub const AGENT_UPDATE_IN_FLIGHT: [&str; 4] = ["PENDING", "STAGING", "STAGED", "UPDATING"];
 
-/// The container-agent version this emulator publishes as the update target: the version
-/// an instance's agent is brought to by `UpdateContainerAgent`, and the one an instance
-/// already reporting it has no update available for. EMULATOR-CHOSEN — no model member
-/// carries it — and the single source for both halves of that rule.
-pub const LATEST_CONTAINER_AGENT_VERSION: &str = "1.89.3";
-
-/// `NoUpdateAvailableException$message` for an instance whose agent already runs
-/// [`LATEST_CONTAINER_AGENT_VERSION`], as the error's own doc states the condition
-/// ("There's no update available for this Amazon ECS container agent. This might be
-/// because the agent is already running the latest version").
+/// `NoUpdateAvailableException$message` for an instance whose agent has nothing to update to
+/// ([`agent_update_available`]).
+///
+/// The sentence Amazon ECS sends for this error class, which is NOT the error shape's
+/// documentation: a shape's doc describes the condition for a reader, while the wire
+/// `message` is the service's own text for it. This one is fixed in full — it names neither
+/// the version the agent runs nor the one it was weighed against — so nothing of the request
+/// or of the stored instance reaches it.
 pub const NO_AGENT_UPDATE_AVAILABLE_MESSAGE: &str =
-    "There is no update available for this Amazon ECS container agent.";
+    "There is no update available for your container agent.";
 
 /// `MissingVersionException$message` for an instance this service has recorded no agent
 /// version for.
