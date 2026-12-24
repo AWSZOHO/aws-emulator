@@ -85,29 +85,18 @@ pub(crate) fn ids(summaries: &[Value], member: &str) -> Vec<String> {
     summaries.iter().map(|item| text(item, member)).collect()
 }
 
-/// The review-count-weighted average rating a listing summary reports, which is what
-/// `sortBy=AVERAGE_CUSTOMER_RATING` orders by.
+/// The rating a listing summary exposes, which is what `sortBy=AVERAGE_CUSTOMER_RATING` and
+/// the `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters read: the highest `averageRating` among
+/// the summary's `reviewSourceSummaries`, i.e. a value the response states verbatim.
 pub(crate) fn average_rating(summary: &Value) -> f64 {
     let sources = summary
         .get("reviewSummary")
         .map(|review| array(review, "reviewSourceSummaries"))
         .unwrap_or_default();
-    let mut weighted = 0.0;
-    let mut reviews = 0.0;
-    for source in &sources {
-        let rating: f64 = text(source, "averageRating").parse().unwrap_or(0.0);
-        let count = source
-            .get("totalReviews")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        weighted += rating * count;
-        reviews += count;
-    }
-    if reviews > 0.0 {
-        weighted / reviews
-    } else {
-        0.0
-    }
+    sources
+        .iter()
+        .filter_map(|source| text(source, "averageRating").parse::<f64>().ok())
+        .fold(0.0_f64, f64::max)
 }
 
 /// The keywords a `searchText` is matched by, as `state::search_terms` resolves them: the
