@@ -104,6 +104,18 @@ const WRONG_SECRET_KEY_MESSAGE: &str =
     "Requests specifying Server Side Encryption with Customer provided keys must provide the \
      correct secret key.";
 
+/// The sentence Amazon S3 answers a COMPLETION whose customer-provided key is well formed and
+/// is not the one the upload was initiated under. A completion is the one call here that does
+/// not read the stored object's bytes for the caller: "this parameter is required only when the
+/// object was created using a checksum algorithm"
+/// (`CompleteMultipartUploadRequest$SSECustomerAlgorithm`), so what such a request is told is
+/// that the parameters this call needs for the parts' checksums are not the right ones — 400
+/// `InvalidRequest` rather than the 403 a READ of the assembled object earns (recorded Amazon S3
+/// behaviour).
+const COMPLETION_PARAMETERS_MESSAGE: &str =
+    "The object was stored using a form of Server Side Encryption. Correct SSE-C request \
+     parameters are required for this request when specifying checksums for each part.";
+
 /// The GENERIC authorization sentence, which the refusal above is NOT: "AccessDenied — Access
 /// Denied" (Amazon S3 "Error responses", list of error codes) is what a caller lacking the
 /// object's grant is told, and the two have completely different fixes — so a client, or an
@@ -651,17 +663,17 @@ async fn a_multipart_upload_under_a_customer_key_is_carried_out_with_that_key() 
     .await;
     assert_eq!(
         wrong_completion.error_code(),
-        ACCESS_DENIED,
-        "case \"a completion under another key\": expected the {ACCESS_DENIED} code, got {:?} \
+        INVALID_REQUEST,
+        "case \"a completion under another key\": expected the {INVALID_REQUEST} code, got {:?} \
          with status {}",
         wrong_completion.error_code(),
         wrong_completion.status
     );
     assert_eq!(
         wrong_completion.error_message(),
-        WRONG_SECRET_KEY_MESSAGE,
-        "case \"a completion under another key\": expected AWS's sentence for a wrong secret \
-         key, got {:?}",
+        COMPLETION_PARAMETERS_MESSAGE,
+        "case \"a completion under another key\": expected AWS's sentence for a completion \
+         whose SSE-C parameters are not the upload's own, got {:?}",
         wrong_completion.error_message()
     );
 
