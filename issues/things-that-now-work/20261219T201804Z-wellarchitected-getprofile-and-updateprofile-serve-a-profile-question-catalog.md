@@ -21,6 +21,33 @@ Issue-Commit: d737b3e401ee4886a3e3f26e9b3bec2a101ae0b2
 
 # GetProfile and UpdateProfile serve a profile question catalog that diverges from AWS's
 
+## Resolution
+
+Two faults, one in the projection and one in the catalog data.
+
+* `Profile$ProfileQuestions` reported a row for EVERY question the published template asks, where
+  the service reports the questions the profile holds an ANSWER to: `state/profiles.rs::
+  profile_questions_of` now emits one row per answered question, in the published order, and none
+  for a question nothing has answered (a question answered by selecting none of its choices is
+  still a row, with an empty selection). That closes causes 2 and 4 (the invented extra row at
+  `ProfileQuestions[4]` on `GetProfile` and on the `UpdateProfile` echo) and the row positions
+  causes 3 and 5 report.
+* The catalog in `state/profile_template.rs`: the question about the business value the workloads
+  represent now publishes the `value-…` choices under their published titles; the question about
+  the workloads' architectural and operational lifecycle phase is published third, under its
+  published title and asking for exactly one of the phases it offers; the question about the type
+  of organization is published last and is the one a create may leave unanswered; and the
+  cloud-adoption choices carry the AWS Cloud Adoption Framework's own wording for each phase.
+
+RESIDUE, for whoever picks the remaining keys up: `ProfileQuestions[*].QuestionDescription`,
+`[*].QuestionChoices[*].ChoiceDescription` and the labels of the lifecycle phases are long-form
+published PROSE. A wire replay withholds the recorded value, nothing in this checkout carries that
+text, and so the emulator still answers its own wording for them (the module documents which
+wording is the service's and which is this emulator's). Everything about the catalog that is
+structure — which questions, in which order, with which ids, bounds and selection semantics — is
+pinned by `tests/all/profile_answers_reported.rs`, `tests/all/published_profile_questions.rs` and
+`tests/all/profile_multi_choice_revisions.rs`, so closing the residue is a data edit in one table.
+
 > _Note: this issue was identified against the code base at commit `d737b3e401ee4886a3e3f26e9b3bec2a101ae0b2`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
