@@ -14,13 +14,12 @@
 //! named, and records no task at all, while the same export to the bucket the stack created is
 //! accepted at a running status.** No step of the chain may leave a client polling.
 //!
-//! What this suite adds is ONE axis, and it is the only thing that differs from the suites that
-//! already drive this chain: the emulator is the BINARY, out of process. The same rows run in
+//! What this suite adds is ONE axis, and it is the only thing that differs from the suite that
+//! already drives this chain: the emulator is the BINARY, out of process. The same rows run in
 //! process on a router that verifies nothing
 //! ([`crate::cloudformation_rds_s3_export_estate_chain`], which this suite takes its declaration
-//! and the fault's sentence from) and on a router that verifies every signature
-//! ([`crate::cloudformation_rds_export_estate_on_a_signing_router`]); neither of those is this
-//! process. Here the credentials are the ones that process PUBLISHED, each call arrives over its
+//! and the fault's sentence from); that is not this process. Here the credentials are the ones
+//! that process PUBLISHED, each call arrives over its
 //! own TLS connection to a port it chose, the request is parsed off the wire by its own front
 //! door, and the deployment's task runs on the binary's own multi-thread runtime while the client
 //! reads — so a chain that holds in process and stalls or answers differently on the started

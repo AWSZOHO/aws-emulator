@@ -25,6 +25,10 @@
 //!    anything else about the request is looked at; a write for an identifier the domain
 //!    holds no blueprint under is a miss; and a blueprint nothing has written a
 //!    configuration for has none to report.
+//! 5. `DeleteEnvironmentBlueprintConfiguration` takes the configuration of the ONE blueprint
+//!    it addresses in the ONE domain it addresses, leaving the blueprint itself and every
+//!    other configuration where they are; the operation declares no not-found error and is
+//!    modelled `@idempotent`, so a delete with nothing to take answers the same empty 204.
 
 use crate::harness::{Answer, Emulator};
 use serde_json::{json, Value};
@@ -622,5 +626,225 @@ async fn a_configuration_call_is_denied_outside_a_served_domain_and_misses_witho
         "expected a refused write to store nothing, got {} {:?}",
         still_absent.status,
         still_absent.body
+    );
+}
+
+/// Write a configuration for `blueprint` of `domain` the way a client does, naming
+/// `marker` as its manage-access role so a later read can only have come from this write.
+async fn configure(dz: &Emulator, domain: &str, blueprint: &str, marker: &str) {
+    let written = dz
+        .call(
+            "PUT",
+            &configuration_path(domain, blueprint),
+            Some(json!({
+                "enabledRegions": ["us-east-1"],
+                "manageAccessRoleArn": role(marker),
+            })),
+        )
+        .await;
+    assert_eq!(
+        written.status, 200,
+        "configuring blueprint {blueprint:?} of {domain:?}: expected 200, got {} {:?}",
+        written.status, written.body
+    );
+}
+
+#[tokio::test]
+async fn a_delete_takes_one_blueprints_configuration_and_leaves_every_other() {
+    let dz = Emulator::new();
+    let domain = dz.available_domain("blueprint-configuration-deletes").await;
+    let neighbour = dz
+        .available_domain("blueprint-configuration-delete-neighbour")
+        .await;
+    let held: Vec<(String, String)> = blueprints(&dz, &domain).await.into_iter().collect();
+    assert!(
+        held.len() > 1,
+        "expected a domain to hold several blueprints to tell one delete from another, got \
+         {held:?}"
+    );
+    let next_door = blueprint_id(&dz, &neighbour, "DefaultDataLake").await;
+
+    for (name, id) in &held {
+        configure(&dz, &domain, id, &format!("ManageAccess-{name}")).await;
+    }
+    configure(&dz, &neighbour, &next_door, "ManageAccess-Neighbour").await;
+
+    // The rows are the blueprints of the domain, deleted one at a time: after each delete the
+    // blueprint addressed carries no configuration, while every blueprint not yet addressed —
+    // and the blueprint of the other domain — still carries the one its own write stated.
+    for (index, (name, id)) in held.iter().enumerate() {
+        let deleted = dz
+            .call("DELETE", &configuration_path(&domain, id), None)
+            .await;
+        assert_eq!(
+            (deleted.status, deleted.raw.is_empty()),
+            (204, true),
+            "case {name:?}: expected an empty 204 from the delete, got {} {:?}",
+            deleted.status,
+            deleted.body
+        );
+
+        let read = dz.call("GET", &configuration_path(&domain, id), None).await;
+        assert_eq!(
+            (read.status, read.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {name:?}: expected the deleted configuration to be gone, got {} {:?}",
+            read.status,
+            read.body
+        );
+        // The blueprint itself is NOT deleted with its configuration: it is still one of the
+        // blueprints the domain holds, so it can be configured again.
+        assert!(
+            blueprints(&dz, &domain).await.contains_key(name),
+            "case {name:?}: expected the blueprint itself to survive its configuration, got {:?}",
+            blueprints(&dz, &domain).await
+        );
+
+        for (still, still_id) in &held[index + 1..] {
+            let kept = dz
+                .call("GET", &configuration_path(&domain, still_id), None)
+                .await;
+            assert_eq!(
+                (kept.status, kept.s("manageAccessRoleArn")),
+                (200, role(&format!("ManageAccess-{still}"))),
+                "case {name:?}: expected {still:?} to keep its own configuration, got {} {:?}",
+                kept.status,
+                kept.body
+            );
+        }
+        let elsewhere = dz
+            .call("GET", &configuration_path(&neighbour, &next_door), None)
+            .await;
+        assert_eq!(
+            (elsewhere.status, elsewhere.s("manageAccessRoleArn")),
+            (200, role("ManageAccess-Neighbour")),
+            "case {name:?}: expected the other domain's configuration to be untouched, got {} \
+             {:?}",
+            elsewhere.status,
+            elsewhere.body
+        );
+    }
+
+    // A blueprint whose configuration was taken takes a new one, which the read then reports:
+    // the delete removed the record, not the blueprint's ability to carry one.
+    let (name, id) = &held[0];
+    configure(&dz, &domain, id, "ManageAccess-Rewritten").await;
+    let rewritten = dz.call("GET", &configuration_path(&domain, id), None).await;
+    assert_eq!(
+        (rewritten.status, rewritten.s("manageAccessRoleArn")),
+        (200, role("ManageAccess-Rewritten")),
+        "case {name:?}: expected a configuration written after the delete to be reported, got {} \
+         {:?}",
+        rewritten.status,
+        rewritten.body
+    );
+}
+
+#[tokio::test]
+async fn a_delete_with_nothing_to_take_answers_the_same_empty_204() {
+    let dz = Emulator::new();
+    let domain = dz
+        .available_domain("blueprint-configuration-delete-repeats")
+        .await;
+    let unconfigured = blueprint_id(&dz, &domain, "DefaultDataLake").await;
+    let configured = blueprint_id(&dz, &domain, "DefaultDataWarehouse").await;
+    let foreign = blueprint_id(
+        &dz,
+        &dz.available_domain("blueprint-configuration-delete-foreign")
+            .await,
+        "DefaultDataLake",
+    )
+    .await;
+    configure(&dz, &domain, &configured, "ManageAccess-Repeats").await;
+
+    // The rows differ along what the identifier addresses: a blueprint nothing has configured,
+    // an identifier nothing minted at all, a blueprint of ANOTHER domain, and a configured
+    // blueprint whose record the first attempt takes. The operation declares no not-found
+    // error and is modelled `@idempotent` (smithy_query
+    // operation="DeleteEnvironmentBlueprintConfiguration"), so every attempt of every row
+    // answers the same empty 204 and leaves the blueprint with no configuration.
+    for (case, identifier) in [
+        ("a blueprint nothing has configured", unconfigured.clone()),
+        ("an id nothing minted", "nosuchblueprint".to_string()),
+        ("a blueprint of another domain", foreign),
+        ("a configured blueprint, deleted twice", configured.clone()),
+    ] {
+        for attempt in 1..=2 {
+            let deleted = dz
+                .call("DELETE", &configuration_path(&domain, &identifier), None)
+                .await;
+            assert_eq!(
+                (deleted.status, deleted.raw.is_empty()),
+                (204, true),
+                "case {case:?} attempt {attempt}: expected an empty 204, got {} {:?}",
+                deleted.status,
+                deleted.body
+            );
+        }
+        let read = dz
+            .call("GET", &configuration_path(&domain, &identifier), None)
+            .await;
+        assert_eq!(
+            (
+                read.status,
+                read.error_code.as_str(),
+                read.s("message")
+            ),
+            (
+                404,
+                "ResourceNotFoundException",
+                "Environment blueprint configuration not found".to_string()
+            ),
+            "case {case:?}: expected no configuration to be reported afterwards, got {} {:?}",
+            read.status,
+            read.body
+        );
+    }
+
+    // A delete scoped to a domain this store serves no domain for is denied before anything
+    // about the blueprint is looked at, and takes nothing. The rows differ along the FORM of a
+    // domain identifier `DomainId`'s modelled pattern `^dzd[-_][a-zA-Z0-9_-]{1,36}$` admits, so
+    // nothing refuses them before the handler runs.
+    configure(&dz, &domain, &unconfigured, "ManageAccess-Denials").await;
+    for unserved in [
+        "dzd_nodeletedomain0".to_string(),
+        "dzd-nodeletedomain1".to_string(),
+        "dzd_d".to_string(),
+        format!("dzd_{}", "d".repeat(36)),
+    ] {
+        let answer = dz
+            .call(
+                "DELETE",
+                &configuration_path(&unserved, &unconfigured),
+                None,
+            )
+            .await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code.as_str(),
+                answer.s("message")
+            ),
+            (
+                403,
+                "AccessDeniedException",
+                "User is not permitted to perform operation: \
+                 DeleteEnvironmentBlueprintConfiguration"
+                    .to_string()
+            ),
+            "case {unserved:?}: expected the modelled denial, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+    let kept = dz
+        .call("GET", &configuration_path(&domain, &unconfigured), None)
+        .await;
+    assert_eq!(
+        (kept.status, kept.s("manageAccessRoleArn")),
+        (200, role("ManageAccess-Denials")),
+        "expected a denied delete to take nothing, got {} {:?}",
+        kept.status,
+        kept.body
     );
 }
