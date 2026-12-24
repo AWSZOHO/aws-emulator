@@ -14,6 +14,17 @@ Issue-Commit: 7d1769b81f6eced636def09b5d8e1c5fad158818
 
 # acm: 2 causes — ImportCertificate refuses a recorded-valid import, and ListCertificateDomainValidations publishes a DNS CNAME AWS withholds
 
+> _SPLIT. This report was filed as a two-cause bundle. Cause 2 — the DNS challenge
+> `ListCertificateDomainValidations` published in the REQUESTED validation configuration, the
+> replay key `acm|ListCertificateDomainValidations|2xx->2xx|$.DomainValidationSummaryList[*]` —
+> is FIXED and is what this report now covers: `acm-certificate-domain-validations-lifecycle`,
+> `acm-certificate-request-and-domain-validations` and `acm-request-dns-certificate-lifecycle`
+> replay clean. Cause 1 — the `ImportCertificate` refusal of this fixture's material, the replay
+> key `acm|ImportCertificate|2xx->4xx|status` — does NOT pass and is re-filed, with the blocker
+> and what would have to change outside the emulator, as
+> `issues/things-that-do-not-work/20261224T120000Z-acm-importcertificate-refuses-the-recorded-import-whose-pem-window-has-lapsed.md`,
+> so it is not recorded as working._
+
 > _Note: this issue was identified against the code base at commit `7d1769b81f6eced636def09b5d8e1c5fad158818`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

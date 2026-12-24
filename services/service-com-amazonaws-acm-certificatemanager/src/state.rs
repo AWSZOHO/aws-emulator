@@ -328,6 +328,19 @@ pub const OWED_TRANSITION_SPAN: Duration = Duration::from_secs(3);
 /// [`VALIDATION_WINDOW`], which the mail falls due long before.
 pub const VALIDATION_SETTLE_DELAY: Duration = OWED_TRANSITION_SPAN;
 
+/// How long after a certificate's domain validation is minted the configuration that
+/// validation stands under comes INTO EFFECT, so that the per-domain summary reports it as the
+/// `ActiveValidationConfiguration` carrying the evidence ACM published
+/// ([`DomainValidationRecord::active_at`]).
+///
+/// A CHOSEN span, not a documented one: ACM starts validating under a configuration itself,
+/// some way after the request that asked for it. It is [`OWED_TRANSITION_SPAN`], for the same
+/// reason that span exists — long enough that a caller reading the summaries straight after
+/// requesting the certificate, over the network rather than in process, still sees the state
+/// where no configuration is in effect yet. It is never slept on: the due instant is stored on
+/// the validation and read by whichever call next reports it.
+pub const VALIDATION_CONFIGURATION_EFFECTIVE_DELAY: Duration = OWED_TRANSITION_SPAN;
+
 /// How long after `RequestCertificate` the initial domain-validation EMAIL falls due,
 /// for a request ACM carries into domain validation.
 ///
@@ -1048,6 +1061,26 @@ pub struct DomainValidationRecord {
     pub resource_record: Option<ResourceRecord>,
     /// The URLs the CA fetches, for HTTP validation.
     pub http_redirect: Option<HttpRedirect>,
+    /// The instant the validation configuration this record stands under comes INTO EFFECT.
+    ///
+    /// ACM starts validating a name under the configuration a certificate was REQUESTED with a
+    /// span after the request rather than at it, so until this instant a per-domain summary
+    /// reports the requested configuration alone, and from it on also reports the ACTIVE one —
+    /// "the validation configuration currently in effect for this domain"
+    /// (`DomainValidationSummary$ActiveValidationConfiguration` doc), which is where the
+    /// evidence ACM has published for the name is read
+    /// ([`Self::configuration_in_effect`]). Stored and never slept on, exactly as the other
+    /// transitions the clock owes a requested certificate are.
+    pub active_at: SystemTime,
+}
+
+impl DomainValidationRecord {
+    /// Whether the configuration this validation stands under is the one IN EFFECT at `now`,
+    /// which is what decides whether a per-domain summary reports an
+    /// `ActiveValidationConfiguration` for the name at all ([`Self::active_at`]).
+    pub fn configuration_in_effect(&self, now: SystemTime) -> bool {
+        now >= self.active_at
+    }
 }
 
 /// How the validation of a requested certificate resolves.
@@ -4209,6 +4242,7 @@ pub fn domain_validation_record(
     domain_name: &str,
     validation_method: &str,
     validation_domain: Option<&str>,
+    now: SystemTime,
 ) -> DomainValidationRecord {
     let target = validation_target(domain_name);
     let mut record = DomainValidationRecord {
@@ -4237,6 +4271,9 @@ pub fn domain_validation_record(
         validation_emails: Vec::new(),
         resource_record: None,
         http_redirect: None,
+        // The configuration this validation stands under is the one ACM was ASKED for; it
+        // comes into effect a span after that request ([`DomainValidationRecord::active_at`]).
+        active_at: now + VALIDATION_CONFIGURATION_EFFECTIVE_DELAY,
     };
     // Whatever the method, the evidence proves control of the name ACM resolves it
     // under, so it is identified by that name ([`validation_challenge_identity`]) and
