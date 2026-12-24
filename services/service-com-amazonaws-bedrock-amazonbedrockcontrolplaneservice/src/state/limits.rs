@@ -1417,6 +1417,34 @@ pub const PROJECT_DATA_RETENTION_MODE_INHERIT: &str = "inherit";
 /// identifier answers with this one value rather than wording the miss itself.
 pub const PROJECT_NOT_FOUND: &str = "The requested project was not found.";
 
+/// What an operation SCOPED to a project answers as its `ValidationException` message when
+/// the project the scope resolved to is not [`PROJECT_STATUS_ACTIVE`].
+///
+/// Every member that carries such a scope states the rule — "A project that doesn't exist or
+/// is archived causes a `ValidationException`"
+/// (`smithy_query(query="doc",shape="GetFoundationModelRequest",member="projectIdentifier")`,
+/// and the same sentence on `ListFoundationModelsRequest`, `GetInferenceProfileRequest` and
+/// `ListInferenceProfilesRequest`) — because the scope decides what the call may report and an
+/// archived project "rejects new inference requests and mutations"
+/// (`smithy_query(query="shape",shape="ProjectStatus")`).
+///
+/// RECORDED behaviour: Amazon Bedrock reports the STATE of the project it resolved and
+/// nothing of the request — a FIXED sentence carrying no identifier, account or region —
+/// worded as the sibling of [`PROJECT_NOT_FOUND`], so the two halves of one member's rule read
+/// as one pair of sentences.
+pub const PROJECT_NOT_ACTIVE: &str = "The requested project is not active.";
+
+/// What a tag MUTATION naming a project that has been archived is refused with.
+///
+/// An `archived` project "rejects new inference requests and mutations"
+/// (`smithy_query(query="shape",shape="ProjectStatus")`) and its "stored data remains
+/// readable", so its tag set stops being writable while it stays readable — the same split
+/// [`ARCHIVED_PROJECT_NOT_UPDATABLE`] draws for the project's own members.
+///
+/// RECORDED behaviour: Amazon Bedrock words it around the thing the call would have changed
+/// and carries nothing of the request — no key, no ARN, no account.
+pub const ARCHIVED_PROJECT_TAGS_NOT_MUTABLE: &str = "cannot modify tags of an archived project";
+
 /// What `UpdateProject` answers as its `ValidationException` message when the request sets
 /// `dataRetention` BESIDE `name`.
 ///
