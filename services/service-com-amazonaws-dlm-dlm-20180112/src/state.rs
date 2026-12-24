@@ -106,15 +106,14 @@ mod configuration_members;
 
 pub use configuration_members::WrittenConfiguration;
 
-/// Which configuration members the resource type a policy TARGETS admits, which
-/// both write paths judge through
-/// [`WrittenConfiguration::target_resource_type_violation`] before the first
-/// write.
+/// Which configuration members the resource type a policy TARGETS admits, the
+/// FIRST dimension both write paths judge through
+/// [`WrittenConfiguration::violation`] before the first write.
 mod target_resource_type;
 
 /// Which configuration members the policy TYPE a request writes admits — the
-/// other half of the combination `Parameters` documents — which both write paths
-/// judge through [`WrittenConfiguration::policy_type_violation`] before the
+/// other half of the combination `Parameters` documents — the SECOND dimension
+/// both write paths judge through [`WrittenConfiguration::violation`] before the
 /// first write.
 mod policy_type;
 

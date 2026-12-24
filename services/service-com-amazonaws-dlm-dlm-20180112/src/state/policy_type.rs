@@ -290,9 +290,12 @@ impl WrittenConfiguration<'_> {
     /// refused naming that type and every member refused for it, and nothing
     /// else of the request.
     ///
-    /// Both write paths run it before the first write, so neither an accepted
-    /// create nor an accepted update can leave a policy carrying such a member.
-    pub fn policy_type_violation(&self) -> Option<InvalidRequestException> {
+    /// It is the SECOND dimension of the family
+    /// ([`WrittenConfiguration::violation`], which composes it with the other
+    /// one), which both write paths run before the first write, so neither an
+    /// accepted create nor an accepted update can leave a policy carrying such a
+    /// member.
+    pub(super) fn policy_type_violation(&self) -> Option<InvalidRequestException> {
         let managed = [self.managed_policy_type()];
         let refused = self.refused(&TYPE_RESTRICTED_MEMBERS, &managed);
         (!refused.is_empty()).then(|| parameters_invalid_for(DECIDING_MEMBER, &managed, &refused))

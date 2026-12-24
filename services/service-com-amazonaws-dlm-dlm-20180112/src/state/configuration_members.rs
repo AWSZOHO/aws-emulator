@@ -12,7 +12,10 @@
 //! ([`WrittenConfiguration::target_resource_type_violation`], in
 //! [`super::target_resource_type`]) and the type it manages
 //! ([`WrittenConfiguration::policy_type_violation`], in
-//! [`super::policy_type`]).
+//! [`super::policy_type`]). The two are composed, in the order they are asked
+//! in, by [`WrittenConfiguration::violation`] — the one entry point both write
+//! paths judge a configuration through, so the order is a property of these
+//! rules and not of a handler.
 //!
 //! The configuration itself, the predicate that says WHETHER a request states
 //! each member, the walk that collects the refused ones and the wording of the
@@ -144,6 +147,32 @@ impl RestrictedMember {
 }
 
 impl WrittenConfiguration<'_> {
+    /// Why Amazon Data Lifecycle Manager refuses the configuration this request
+    /// states for the policy it writes, or `None` when every member it states is
+    /// one that policy admits.
+    ///
+    /// The family's two dimensions are composed HERE, beside the tables they are
+    /// judged as: `Parameters` says "the set of valid parameters depends on the
+    /// combination of policy type and target resource type", so a configuration
+    /// is judged on what the policy TARGETS
+    /// ([`WrittenConfiguration::target_resource_type_violation`], in
+    /// [`super::target_resource_type`]) and then on the type it MANAGES
+    /// ([`WrittenConfiguration::policy_type_violation`], in
+    /// [`super::policy_type`]). The target is asked first, since it is the
+    /// narrower fact of the two, and the first dimension to refuse answers — so a
+    /// member both of them refuse is refused for the target, naming that fact and
+    /// the members refused for it alone.
+    ///
+    /// Both write paths judge their configuration through this one composition,
+    /// each stating only the facts about the policy it writes (a create reads
+    /// them off the request, an update off the policy it addresses) and lifting
+    /// the refusal into its own modeled error, so a create and an update cannot
+    /// come to refuse different dimensions of the same request.
+    pub fn violation(&self) -> Option<InvalidRequestException> {
+        self.target_resource_type_violation()
+            .or_else(|| self.policy_type_violation())
+    }
+
     /// The configuration the FACTS a dimension is judged on are read from: the
     /// replacement structure this request states, else the one the policy it
     /// writes already holds ([`Self::stored_details`]).
