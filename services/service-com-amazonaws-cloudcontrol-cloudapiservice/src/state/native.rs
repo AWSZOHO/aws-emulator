@@ -243,6 +243,10 @@ pub const DECLARED_PROPERTIES: &[(&str, &[&str])] = &[
         appconfig::HOSTED_VERSION_TYPE_NAME,
         appconfig::HOSTED_VERSION_DECLARED_PROPERTIES,
     ),
+    (
+        appconfig::DEPLOYMENT_STRATEGY_TYPE_NAME,
+        appconfig::DEPLOYMENT_STRATEGY_DECLARED_PROPERTIES,
+    ),
     (key_pairs::TYPE_NAME, key_pairs::DECLARED_PROPERTIES),
     (
         data_streams::STREAM_TYPE_NAME,
@@ -742,6 +746,9 @@ impl NativeResources {
             providers.push(Box::new(provider));
         }
         if let Some(provider) = appconfig::HostedVersionProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = appconfig::DeploymentStrategyProvider::for_engine(engine) {
             providers.push(Box::new(provider));
         }
         if let Some(provider) = key_pairs::KeyPairProvider::for_engine(engine) {

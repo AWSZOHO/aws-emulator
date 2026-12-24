@@ -278,9 +278,17 @@ impl From<&StoredResource> for ResolvedResource {
             type_name: stored.type_name.clone(),
             identifier: stored.identifier.clone(),
             identifier_property: stored.identifier_property.clone(),
-            properties: stamped_instants(stored),
+            properties: read_model(stored),
         }
     }
+}
+
+/// The resource model a read of `stored` reports: what was applied, with every property the
+/// type's handler MATERIALISES filled in — the instants the owning service stamps
+/// ([`stamped_instants`]) and the collections it holds for the resource whether or not
+/// anything put an entry in one ([`materialised_collections`]).
+fn read_model(stored: &StoredResource) -> Value {
+    materialised_collections(&stored.type_name, &stamped_instants(stored))
 }
 
 /// The resource types whose schema declares the INSTANTS the service that owns the resource
@@ -328,6 +336,47 @@ fn rendered_instant(at: SystemTime) -> Value {
             .fmt(::aws_smithy_types::date_time::Format::DateTime)
             .unwrap_or_default(),
     )
+}
+
+/// The resource types whose handler MATERIALISES a collection property of the type's schema,
+/// with each property it materialises — the properties a read of the resource reports whether
+/// or not the desired state that created it named one.
+///
+/// Catalog source: the resource model each type's read handler is RECORDED answering with. A
+/// collection the owning service HOLDS for a resource — the resources an agent space
+/// integrates, the domains it targets, the tags it carries — exists as the empty collection
+/// from the moment the resource does, so the read reports it empty rather than leaving it out:
+/// a caller cannot otherwise tell "this resource has no entries" from "this property is not
+/// part of the model", and a drift comparison against a desired state reports a difference on
+/// every collection the request left unset.
+///
+/// A type absent from here materialises none, so its model is exactly what was applied. A
+/// property a request DID name keeps the value it was given, whatever that value is.
+const MATERIALISED_COLLECTIONS: &[(&str, &[&str])] = &[(
+    "AWS::SecurityAgent::AgentSpace",
+    &["IntegratedResources", "Tags", "TargetDomainIds"],
+)];
+
+/// The resource model `properties` reports once the collections `type_name`'s handler
+/// materialises are filled in ([`MATERIALISED_COLLECTIONS`]): each of them as the empty list
+/// the type's schema declares it, wherever the model carries no value for it.
+fn materialised_collections(type_name: &str, properties: &Value) -> Value {
+    let Some((_, collections)) = MATERIALISED_COLLECTIONS
+        .iter()
+        .find(|(name, _)| *name == type_name)
+    else {
+        return properties.clone();
+    };
+    let mut properties = properties.clone();
+    let Some(model) = properties.as_object_mut() else {
+        return properties;
+    };
+    for collection in *collections {
+        model
+            .entry((*collection).to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+    }
+    properties
 }
 
 /// The work a resource operation request still owes the store.
@@ -2538,6 +2587,13 @@ const CREATE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     // An api's PROTOCOL is settled when API Gateway v2 makes it: `UpdateApi` carries no
     // member for it, so a patch that would change it asks for a different api.
     ("AWS::ApiGatewayV2::Api", &["ProtocolType"]),
+    // A deployment strategy's NAME and where it is REPLICATED are settled when AWS AppConfig
+    // makes it: `UpdateDeploymentStrategy` carries a member for neither, so a patch that would
+    // change one asks for a different strategy.
+    (
+        "AWS::AppConfig::DeploymentStrategy",
+        &["Name", "ReplicateTo"],
+    ),
     ("AWS::CloudFormation::Stack", &["StackName"]),
     ("AWS::CloudWatch::Alarm", &["AlarmName"]),
     ("AWS::DynamoDB::Table", &["TableName", "KeySchema"]),
@@ -2617,6 +2673,9 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     // `AWS::AppConfig::Deployment`: the number AWS AppConfig ALLOCATES for one rollout, which
     // `StartDeployment` answers and no caller supplies.
     ("AWS::AppConfig::Deployment", &["DeploymentNumber"]),
+    // `AWS::AppConfig::DeploymentStrategy`: the id AWS AppConfig mints for a rollout schedule,
+    // which `CreateDeploymentStrategy` answers and every `DeploymentStrategyId` takes back.
+    ("AWS::AppConfig::DeploymentStrategy", &["Id"]),
     ("AWS::AppConfig::Environment", &["EnvironmentId"]),
     ("AWS::AppConfig::HostedConfigurationVersion", &["VersionNumber"]),
     ("AWS::Scheduler::ScheduleGroup", &["Arn", "CreationDate", "LastModificationDate", "State"]),
