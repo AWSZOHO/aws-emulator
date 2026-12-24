@@ -148,23 +148,37 @@ pub fn unsupported_operating_system(operating_system: &str) -> String {
 }
 
 /// The lower bound the modelled page size of an effective-patch read carries
-/// (`DescribeEffectivePatchesForPatchBaselineRequest$MaxResults`, range 1..100).
+/// (`DescribeEffectivePatchesForPatchBaselineRequest$MaxResults`, range 1..100), and the only
+/// one this read enforces.
 pub const MIN_EFFECTIVE_PATCH_PAGE_SIZE: i32 = 1;
 
-/// The upper bound of the same member, and the page a request naming no `MaxResults` is
-/// served up to: "the maximum number of patches to return (per page)" bounds a page the
-/// caller asked to be bounded, so a caller asking for no bound is served the whole page
-/// the operation allows.
-pub const MAX_EFFECTIVE_PATCH_PAGE_SIZE: i32 = 100;
+/// The page a request naming no `MaxResults` is served: "the maximum number of patches to
+/// return (per page)" bounds a page the caller asked to be bounded, so a caller asking for no
+/// bound is served the page the operation serves by default — the upper bound of the member's
+/// modelled range, which is the largest page the model expresses.
+///
+/// It is NOT a ceiling on what a request may ask for: RECORDED BEHAVIOUR (corpus
+/// `simparity-wire-aws-v1`, fixture `ssm-effective-patches-baseline-id-and-page-size-ceilings`
+/// step `task#3`) shows this read SERVING a `MaxResults` of 101, as the sibling available-patch
+/// read whose member targets the same shape is recorded serving one
+/// ([`super::available_patches::DEFAULT_AVAILABLE_PATCH_PAGE_SIZE`]), so the band it holds the
+/// member to server-side is the floor alone ([`effective_patch_page_size`], and the member's
+/// `skip_validation` in
+/// `crate::ops::types::describe_effective_patches_for_patch_baseline_types`).
+pub const DEFAULT_EFFECTIVE_PATCH_PAGE_SIZE: i32 = 100;
 
 /// The page size an effective-patch read serves, or the refusal message for a `MaxResults`
-/// outside the modelled range — which the boundary walk already refuses, so this is a
-/// backstop rather than the first line of defence (see [`super::page_size`]).
+/// the read does not admit.
+///
+/// The ONE bound enforced here is the floor, stated through the crate's one statement of a
+/// floor-only page size ([`super::page_size_above_the_floor`], which the two sibling patch
+/// reads bound their own pages with): a page of zero patches, or of fewer than none, is no
+/// page at all, while a value ABOVE the modelled maximum is SERVED, at the size it asked for.
 pub fn effective_patch_page_size(max_results: Option<i32>) -> Result<usize, String> {
-    super::page_size(
+    super::page_size_above_the_floor(
         max_results,
         MIN_EFFECTIVE_PATCH_PAGE_SIZE,
-        MAX_EFFECTIVE_PATCH_PAGE_SIZE,
+        DEFAULT_EFFECTIVE_PATCH_PAGE_SIZE,
     )
 }
 
