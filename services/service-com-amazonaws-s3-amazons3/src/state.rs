@@ -3912,6 +3912,14 @@ pub const MAX_METADATA_NAMESPACE_TABLES: usize = 3 * MAX_BUCKETS_PER_ACCOUNT;
 /// cannot drift apart on it. The other algorithm `TableSseAlgorithm` publishes, `AES256`, is
 /// S3 managed encryption and takes no key.
 ///
+/// And the key it names has to be a KMS key: the member carries "the KMS key Amazon Resource
+/// Name (ARN)" of "a customer-managed KMS key" (the same documentation), so a value that is not
+/// one ([`is_kms_key_arn`], the crate's one reading of a key ARN — a bare key id, an alias and
+/// an ARN of another resource are each outside it) names no key a table could be encrypted
+/// with, which S3 answers by asking for the FORMAT to be checked
+/// ([`METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE`]). Judged for a key stated beside EITHER
+/// algorithm, since the value is wrong however the container asked for it to be used.
+///
 /// The document validates as a document and the algorithm is one the enum publishes, so what
 /// is refused is the REQUEST — the configuration asks for a state S3 cannot create it in —
 /// which this family answers with [`INVALID_REQUEST_CODE`] under that refusal's own fixed
@@ -3921,6 +3929,11 @@ pub fn metadata_table_encryption_refusal(
     encryption: Option<&crate::ops::types::MetadataTableEncryptionConfiguration>,
 ) -> Option<&'static str> {
     let encryption = encryption?;
+    if let Some(key) = encryption.kms_key_arn.as_deref() {
+        if !is_kms_key_arn(key) {
+            return Some(METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE);
+        }
+    }
     (encryption.sse_algorithm == METADATA_TABLE_SSE_KMS_ALGORITHM
         && encryption.kms_key_arn.is_none())
     .then_some(METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE)
@@ -4814,3 +4827,7 @@ pub use create_bucket_document::*;
 /// The schema a completion's parts list is judged against.
 mod completed_upload_document;
 pub use completed_upload_document::*;
+
+/// The schemas the remaining write documents of this service are judged against.
+mod write_document_schemas;
+pub use write_document_schemas::*;

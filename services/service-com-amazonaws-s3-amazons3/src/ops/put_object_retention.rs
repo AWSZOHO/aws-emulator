@@ -241,6 +241,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The DOCUMENT's own SHAPE is judged ahead of everything it says, from the bytes the
+        // request carried: a codec reads an element it does not know by IGNORING it, so a
+        // document that misspells, misnests or invents one — or that names a single member of
+        // the container twice, or whose root names another container of this API — parses to a
+        // retention MISSING what that element was meant to carry, and what S3 answers such a
+        // document is that it did not validate against the published schema rather than that
+        // the retention it parsed to is wrong ([`crate::state::retention_document_is_malformed`],
+        // the walk every document of this service is judged by). Before the address is
+        // resolved, the order the half-stated period below is refused in.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .is_some_and(crate::state::retention_document_is_malformed)
+        {
+            return Err(malformed_retention_document());
+        }
+
         // The retention this call asks for, read out of the `Retention` container it carries
         // ([`requested_retention`] carries the rule) — judged HERE, before the address is
         // resolved and before the bucket's own Object Lock configuration is consulted,
