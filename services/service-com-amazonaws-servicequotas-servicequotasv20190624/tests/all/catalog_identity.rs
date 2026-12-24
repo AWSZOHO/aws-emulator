@@ -1903,6 +1903,7 @@ const CITED_AWS_QUOTA_CODES: &[(&str, &str)] = &[
     ("wafv2", "L-041DD6D3"),
     ("wafv2", "L-08788A4E"),
     ("wafv2", "L-0A8A309C"),
+    ("wafv2", "L-0E0676C4"),
     ("wafv2", "L-11D00F38"),
     ("wafv2", "L-291AF103"),
     ("wafv2", "L-2B217866"),

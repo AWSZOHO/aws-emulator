@@ -56,7 +56,7 @@
 //! be sourced. The alternative, publishing no row, is worse: it makes a quota AWS publishes
 //! look nonexistent, which is the fault this file exists to avoid.
 
-use super::{quota, QuotaRow, LEVEL_ACCOUNT, LEVEL_ALL};
+use super::{quota, QuotaRow, LEVEL_ACCOUNT, LEVEL_ALL, LEVEL_PER_RESOURCE};
 use crate::ops::types::MetricInfo;
 
 // The row tables of the services whose catalogs run long enough to own a file: one module
