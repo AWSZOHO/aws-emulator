@@ -1205,6 +1205,19 @@ pub fn identity_arn(region: &str, identity: &str) -> String {
     ::emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("identity/{identity}"))
 }
 
+/// `arn:aws:ses:<region>:<account>:identity/<hex>/<sequence>` — the ARN of the email
+/// identity RESOURCE whose id is `resource_id`, which is how ANOTHER service's report of
+/// a resource of this one names it ([`minted_identity_resource_id`]).
+///
+/// The same ARN namespace, Region and account as [`identity_arn`] and the same
+/// `identity/` resource type; what differs is the resource part, which is the identity
+/// resource's own opaque id rather than the address or domain the identity was created
+/// for. Minted once with the record and read back off it, so every report of the
+/// resource names one value.
+pub fn identity_resource_arn(region: &str, resource_id: &str) -> String {
+    ::emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("identity/{resource_id}"))
+}
+
 /// `arn:aws:ses:<region>:<account>:configuration-set/<name>` — the ARN of a
 /// configuration set, which is how this service names the set a cross-service request
 /// of its own came FROM ([`event_publication`]).
