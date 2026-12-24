@@ -871,6 +871,24 @@ pub fn no_changeable_message_batch_failure(
     }
 }
 
+/// The `Code` and `Message` a batch entry fails with when the receipt handle it names is one
+/// this queue minted for a message it still holds whose LEASE has ended — a handle a later
+/// receive of the same message superseded, or one whose visibility window has run out.
+///
+/// A handle is what the entry supplied and the handle is what is no longer current, so the
+/// fault is reported as the handle class ([`RECEIPT_HANDLE_IS_INVALID_CODE`]) rather than as
+/// a parameter value, and the entry carries the rule alone ([`batch_entry_reason`]) — no
+/// batch hands the caller's own handle back. RECORDED: a `DeleteMessageBatch` entry naming a
+/// superseded handle fails alone with that code and that sentence, where the single-message
+/// call refuses the same handle as the parameter value it supplied
+/// ([`receipt_handle_expired_message`]).
+pub fn expired_receipt_handle_batch_failure() -> (&'static str, Option<String>) {
+    (
+        RECEIPT_HANDLE_IS_INVALID_CODE,
+        Some(batch_entry_reason(RECEIPT_HANDLE_EXPIRED_REASON)),
+    )
+}
+
 /// Which step a DOCUMENT attribute's unreadable value is answered in.
 ///
 /// RECORDED: a write naming BOTH redrive documents unreadably is refused for the PERMISSION

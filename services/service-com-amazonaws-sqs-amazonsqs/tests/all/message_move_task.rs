@@ -136,10 +136,14 @@ async fn a_started_task_delivers_the_dead_letter_queues_messages_to_the_destinat
             "case {case}: expected the bodies in the order the dead-letter queue held them, \
              got {delivered:?}"
         );
-        assert_eq!(
-            delivered.iter().map(|(id, _)| id.clone()).collect::<Vec<String>>(),
-            sent,
-            "case {case}: a moved message keeps the id it was sent with, got {delivered:?}"
+        // A task DELIVERS each message to the destination queue, so what arrives there is a
+        // new message of that queue under an identity of its own: a consumer deduplicating
+        // on `MessageId` takes the recovered copy rather than dropping it as already seen.
+        let moved_ids: Vec<String> = delivered.iter().map(|(id, _)| id.clone()).collect();
+        assert!(
+            moved_ids.iter().all(|id| !id.is_empty() && !sent.contains(id)),
+            "case {case}: a moved message is delivered under an id of its own, got \
+             {delivered:?} for the ids {sent:?}"
         );
 
         // A fixed rate is a rate: the n-th message cannot be delivered before the start
@@ -427,11 +431,19 @@ async fn a_delayed_or_in_flight_message_stays_in_the_dead_letter_queue() {
     assert_eq!(
         delivered
             .iter()
-            .map(|(id, body)| (id.clone(), body.clone()))
-            .collect::<Vec<(String, String)>>(),
-        vec![(movable[0].clone(), "movable".to_string())],
+            .map(|(_, body)| body.clone())
+            .collect::<Vec<String>>(),
+        vec!["movable".to_string()],
         "case the destination queue: expected only the message the dead-letter queue could \
          hand out, got {delivered:?}"
+    );
+    // And it arrives as a new message of the destination queue, under an id of its own.
+    assert!(
+        delivered
+            .iter()
+            .all(|(id, _)| !id.is_empty() && !movable.contains(id)),
+        "case the destination queue: a moved message is delivered under an id of its own, \
+         got {delivered:?} for the ids {movable:?}"
     );
 
     // (case, attribute, what the dead-letter queue must still report) — the in-flight and
@@ -458,61 +470,82 @@ async fn a_delayed_or_in_flight_message_stays_in_the_dead_letter_queue() {
 }
 
 /// "If this field is left blank, the messages will be redriven back to their respective
-/// original source queues": with several queues driving messages to one dead-letter
-/// queue, which queue a message came from is not determined, so the start call is refused
-/// until it names a destination.
+/// original source queues": with several queues driving messages to one dead-letter queue,
+/// each message is returned to the queue IT was dead-lettered from — the source the redrive
+/// recorded on it — so the start call is accepted and no destination has to be guessed.
 #[tokio::test]
-async fn with_several_dead_letter_source_queues_the_destination_must_be_named() {
+async fn a_shared_dead_letter_queue_returns_each_message_to_its_own_source() {
     let router = emulator();
-    let (dead_letter_url, dead_letter_arn, first_source_url) =
-        dead_letter_queue(&router, "two-sources").await;
-    let second_source_url = redrives_to(&router, "two-sources-other", &dead_letter_arn).await;
-    let bodies = vec!["ambiguous".to_string()];
-    send_all(&router, &dead_letter_url, &bodies).await;
+    let dead_letter_name = "shared-dlq";
+    let dead_letter_url = create_ok(&router, dead_letter_name, &json!({})).await;
+    let dead_letter_arn = expected_arn(dead_letter_name);
 
-    let (status, parsed) = call(
+    // Two source queues driving their messages to the one dead-letter queue, each holding
+    // one message of its own.
+    let mut sources: Vec<(String, String)> = Vec::new();
+    for index in 0..2 {
+        let name = format!("shared-source-{index}");
+        let url = redrives_to(&router, &name, &dead_letter_arn).await;
+        let body = format!("poison from {name}");
+        send_all(&router, &url, std::slice::from_ref(&body)).await;
+        sources.push((url, body));
+    }
+
+    // Spend each source's single delivery allowance, handing the message straight back so
+    // the next receive drives it to the dead-letter queue rather than waiting a timeout out.
+    let deadline = Instant::now() + DELIVERY_DEADLINE;
+    while count(&router, &dead_letter_url, "ApproximateNumberOfMessages").await < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "case the shared dead-letter queue: expected both messages to reach it within \
+             {DELIVERY_DEADLINE:?}"
+        );
+        for (url, _) in &sources {
+            ok(
+                &router,
+                "ReceiveMessage",
+                json!({
+                    "QueueUrl": url,
+                    "MaxNumberOfMessages": 10,
+                    "WaitTimeSeconds": 0,
+                    "VisibilityTimeout": 0,
+                }),
+            )
+            .await;
+        }
+    }
+
+    // No DestinationArn at all: the task is accepted over the shared dead-letter queue.
+    let started = ok(
         &router,
         "StartMessageMoveTask",
-        &json!({"SourceArn": dead_letter_arn}),
+        json!({"SourceArn": dead_letter_arn}),
     )
     .await;
-    assert_eq!(
-        (status, error_code(&parsed).as_str()),
-        (400, "UnsupportedOperation"),
-        "case no DestinationArn with two dead-letter source queues: expected HTTP 400 \
-         UnsupportedOperation, got {status} with {parsed}"
+    assert!(
+        started["TaskHandle"]
+            .as_str()
+            .is_some_and(|handle| !handle.is_empty()),
+        "case no DestinationArn with two dead-letter source queues: expected a TaskHandle, \
+         got {started}"
     );
+
+    // Each source queue gets its OWN message back, and nothing else.
+    for (url, body) in &sources {
+        let delivered = receive_until(&router, url, 1, Instant::now() + DELIVERY_DEADLINE).await;
+        assert_eq!(
+            delivered
+                .iter()
+                .map(|(_, delivered)| delivered.clone())
+                .collect::<Vec<String>>(),
+            vec![body.clone()],
+            "case {url}: expected the message this queue was dead-lettered from to come \
+             back, got {delivered:?}"
+        );
+    }
     assert_eq!(
         count(&router, &dead_letter_url, "ApproximateNumberOfMessages").await,
-        1,
-        "case a refused start: the dead-letter queue keeps its message"
-    );
-
-    // Naming either of them is accepted, and the messages go to the one named.
-    ok(
-        &router,
-        "StartMessageMoveTask",
-        json!({
-            "SourceArn": dead_letter_arn,
-            "DestinationArn": expected_arn("two-sources-other"),
-        }),
-    )
-    .await;
-    let delivered = receive_until(
-        &router,
-        &second_source_url,
-        1,
-        Instant::now() + DELIVERY_DEADLINE,
-    )
-    .await;
-    assert_eq!(
-        delivered.iter().map(|(_, body)| body.clone()).collect::<Vec<String>>(),
-        bodies,
-        "case the named destination: expected the moved message, got {delivered:?}"
-    );
-    assert_eq!(
-        count(&router, &first_source_url, "ApproximateNumberOfMessages").await,
         0,
-        "case the source queue that was not named: it receives nothing"
+        "case the drained dead-letter queue: expected it to hold nothing"
     );
 }

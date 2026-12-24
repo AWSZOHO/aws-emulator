@@ -100,6 +100,11 @@ use std::time::SystemTime;
 /// member reports.
 const TASK_HANDLE_PARAMETER: &str = "TaskHandle";
 
+/// What the audit record below calls the destination of a task that returns each message to
+/// the queue it was dead-lettered from: such a task names no single destination queue, so
+/// there is no queue name to log for it.
+const ORIGINAL_SOURCE_QUEUES: &str = "<the original source queue of each message>";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -231,7 +236,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let source_queue = task.source_queue_name.clone();
-        let destination_queue = task.destination_queue_name.clone();
+        let destination_queue = task
+            .destination_queue_name()
+            .unwrap_or(ORIGINAL_SOURCE_QUEUES)
+            .to_string();
 
         // "Cancelling a message movement task does not revert the messages that have
         // already been moved. It can only stop the messages that have not been moved

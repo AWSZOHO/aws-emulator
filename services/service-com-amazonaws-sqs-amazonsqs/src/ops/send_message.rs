@@ -523,12 +523,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &sqs::message_too_long_reason(maximum),
             )));
         }
-        let retained = size
-            .saturating_add(sqs::message_system_attribute_bytes(&message_system_attributes));
-
         let md5_of_body = sqs::md5_hex(input.message_body.as_bytes());
         let md5_of_message_system_attributes =
             sqs::md5_of_message_system_attributes(&message_system_attributes);
+        // The digests answer for what the REQUEST carried, so they are taken before the
+        // tracing context the request's own header carries is put on the message: a caller
+        // verifies its message against what it sent, and it sent no attribute for the trace.
+        // What the store RETAINS is counted after it, so every byte the message is enqueued
+        // with is inside the store's own budget.
+        sqs::adopt_request_trace_header(&mut message_system_attributes, ctx.parts());
+        let retained = size
+            .saturating_add(sqs::message_system_attribute_bytes(&message_system_attributes));
 
         // "If a message with a particular MessageDeduplicationId is sent successfully,
         // any messages sent with the same MessageDeduplicationId are accepted
