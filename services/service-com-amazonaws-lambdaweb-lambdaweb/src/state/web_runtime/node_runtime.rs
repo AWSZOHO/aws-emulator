@@ -3,11 +3,12 @@
 //! The JavaScript a web function's own code runs under: the HTTP server it registers, the
 //! one request it is handed, and the execution environment it reads itself as.
 //!
-//! [`RUNTIME_SOURCE`] is a FUNCTION expression the host calls with two arguments — the
-//! source of the shared module registry and the shared pure core modules
-//! ([`::service_common::node_guest_modules`]) — and it answers with the protocol object the
-//! host drives a request through ([`super::answer_in`]). It captures the host functions and
-//! the engine builtins it needs before any of the guest's code is compiled, so a guest that
+//! [`RUNTIME_SOURCE`] is a FUNCTION expression the host calls with four arguments — the
+//! source of the shared module registry, the core modules it mounts, the source of the shared
+//! WHATWG globals ([`::service_common::node_guest_modules`]) and the Node.js release the
+//! revision's runtime identifier names — and it answers with the protocol object the host
+//! drives a request through ([`super::answer_in`]). It captures the host functions and the
+//! engine builtins it needs before any of the guest's code is compiled, so a guest that
 //! rebinds `JSON`, `String` or the global object cannot change how its own response is
 //! rendered or reach the host functions again.
 //!
@@ -55,7 +56,7 @@ pub(super) const MODULE_ACCESSOR: &str = "globalThis.__lambdaWebRuntime.module";
 
 /// The runtime a web function's code runs inside. See this module's header.
 pub(super) const RUNTIME_SOURCE: &str = r##"
-(function (registrySource, coreSources) {
+(function (registrySource, coreSources, webGlobalsSource, nodeVersion) {
     var hostRespond = globalThis.__lambdaWebHostRespond;
     var hostLog = globalThis.__lambdaWebHostLog;
     var hostCodings = { encode: globalThis.__lambdaWebHostEncode,
@@ -110,6 +111,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         core[name] = held.exports;
         return core[name];
     }
+    /* The console is held on the global object BEFORE the core modules are compiled, because
+       a module of the standard library that reflects this runtime's console back to the code
+       reads it as it is loaded. Every line still goes to the host's collector, formatted the
+       way Node formats one. */
+    globalThis.console = { log: write, info: write, debug: write, warn: write,
+                           error: write, trace: write,
+                           dir: write, group: write, groupEnd: function () {} };
     Object.keys(coreSources).forEach(function (name) {
         if (!Object.prototype.hasOwnProperty.call(core, name)) {
             loadCore(name, coreSources[name]);
@@ -204,9 +212,17 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     }
 
     /* ---- the console: every line goes to the host's collector, formatted the way Node
-       formats one (the shared `util`) ---- */
+       formats one (the shared `util`, read as the line is written because the console is
+       held before the core modules are compiled). A line written while that module is itself
+       still being compiled is collected as the plain text of its arguments, so the collector
+       never loses a line to the order the modules load in ---- */
     function write() {
-        hostLog(util.format.apply(null, arguments));
+        var formatter = core.util;
+        if (formatter === undefined || typeof formatter.format !== "function") {
+            hostLog(Array.prototype.map.call(arguments, toText).join(" "));
+            return;
+        }
+        hostLog(formatter.format.apply(null, arguments));
     }
 
     /* ---- http: the server the code registers, and the one request it is handed ---- */
@@ -471,9 +487,6 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     globalThis.clearTimeout = clearTimer;
     globalThis.clearInterval = clearTimer;
     globalThis.clearImmediate = clearTimer;
-    globalThis.console = { log: write, info: write, debug: write, warn: write,
-                           error: write, trace: write,
-                           dir: write, group: write, groupEnd: function () {} };
     globalThis.URL = core.url.URL;
     globalThis.URLSearchParams = core.url.URLSearchParams;
     globalThis.process = processObject;
@@ -481,6 +494,29 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     globalThis.atob = core.buffer.atob;
     globalThis.btoa = core.buffer.btoa;
     globalThis.require = coreRequire;
+
+    /* ---- the execution environment the runtime identifier names: the release the code
+       reads itself as running on, held BEFORE the globals below are installed, because what
+       this process reports about itself to code written for a browser is read off it ---- */
+    (function (version) {
+        var release = toText(version);
+        if (release === '') { return; }
+        processObject.version = "v" + release;
+        processObject.versions = { node: release };
+    })(nodeVersion);
+
+    /* ---- the WHATWG globals the release the identifier names defines beside the language's
+       own: the structured clone, the error class a web API raises, the event pair and target,
+       the byte container and the fetch types, from the source this emulator keeps once for
+       every service that runs Node.js code. They are installed HERE — before the package's own
+       files are compiled — because that is where a managed runtime has them: a module body
+       that reads one reads it. The installer is handed this runtime's own `require`, so a
+       global and the core module behind it are one object, and it is taken off the global
+       object again as soon as it has run ---- */
+    (new Function(webGlobalsSource))();
+    var installWebGlobals = globalThis.__installWebGlobals;
+    delete globalThis.__installWebGlobals;
+    if (typeof installWebGlobals === "function") { installWebGlobals(coreRequire); }
 
     /* The server a request is handed to: the last one the code registered that is
        listening, because a web function fronts the server its code is serving with. */
@@ -552,13 +588,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             return registry === null ? null : registry.source(toText(path));
         },
         /* What a generated re-export reads its module back from. */
-        module: function (path) { return registry.load(toText(path), toText(path)); },
-        /* The release the runtime identifier names, which `process.version` reports. */
-        setNodeVersion: function (version) {
-            var release = toText(version);
-            processObject.version = "v" + release;
-            processObject.versions = { node: release };
-        }
+        module: function (path) { return registry.load(toText(path), toText(path)); }
     };
     return driver;
 })

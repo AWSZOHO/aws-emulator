@@ -27,7 +27,14 @@
 //! memory is reachable from the next. Inside it the guest reaches the language, the modules
 //! this module implements for it ([`node_runtime`]: `http`, `events`, `path`, `url`,
 //! `querystring`, `util`, `os`, `buffer`, a console, timers and a `process` carrying the
-//! revision's own environment variables) and the host functions those are built over — the
+//! revision's own environment variables), the GLOBAL surface the release its runtime
+//! identifier names defines beside the language's own
+//! ([`::service_common::node_guest_modules::web_globals`]: the structured clone, the error
+//! class a web API raises, the event pair and target, the byte container and the fetch
+//! types), the standard-library modules of that release whose whole capability this runtime
+//! has none of — supplied so the IMPORT loads and the CALL needing the capability is what is
+//! refused ([`::service_common::node_guest_modules::absent_capability`]) — and the host
+//! functions those are built over — the
 //! response sink, the log writer and the two text codings the byte container converts with
 //! ([`text_codings`]) — every one of them deleted from the global object before any of the
 //! guest's own code is compiled, so only this module's closures still hold them. None of
@@ -743,14 +750,34 @@ fn start_guest(
     // written, so this runtime cannot hand a guest a body without it.
     core.insert("buffer", guest_buffer::BUFFER_SOURCE);
     core.insert(guest_buffer::CODINGS_MODULE, guest_buffer::CODINGS_SOURCE);
+    // The standard-library modules the release names whose whole CAPABILITY this runtime has
+    // none of are mounted too: a managed runtime promises its standard library, so a server —
+    // or a bundle it ships — whose module body reaches for one of them LOADS, and what is
+    // refused is the CALL that needs the capability rather than the import
+    // ([`::service_common::node_guest_modules::absent_capability`]).
+    for (name, source) in ::service_common::node_guest_modules::absent_capability::ABSENT_CAPABILITY_MODULES
+    {
+        core.insert(name, source);
+    }
     let built = format!(
-        "({runtime})({registry}, {core})",
+        "({runtime})({registry}, {core}, {globals}, {version})",
         runtime = node_runtime::RUNTIME_SOURCE,
         registry = ::serde_json::to_string(
             ::service_common::node_guest_modules::MODULE_REGISTRY_SOURCE
         )
         .unwrap_or_else(|_| "\"\"".to_string()),
         core = ::serde_json::to_string(&core).unwrap_or_else(|_| "{}".to_string()),
+        // The WHATWG globals the release defines beside the language's own, from that same
+        // shared source: what a managed runtime's global object carries is the same for every
+        // service that runs Node.js code.
+        globals = ::serde_json::to_string(
+            ::service_common::node_guest_modules::web_globals::WEB_GLOBALS_SOURCE
+        )
+        .unwrap_or_else(|_| "\"\"".to_string()),
+        // The release the runtime identifier names, which is what the guest's
+        // `process.version` reports and what the runtime reads its own globals' execution
+        // environment off: the identifier is the only statement of a version there is.
+        version = ::serde_json::to_string(node_version).unwrap_or_else(|_| "\"\"".to_string()),
     );
     let runtime_object: Object<'_> = ctx
         .eval::<Object<'_>, _>(built)
@@ -770,11 +797,6 @@ fn start_guest(
 
     let files = ::serde_json::to_string(&package.files).unwrap_or_else(|_| "{}".to_string());
     let variables = ::serde_json::to_string(environment).unwrap_or_else(|_| "{}".to_string());
-    // The release the runtime identifier names, which is what the guest's `process.version`
-    // reports: the identifier is the only statement of a version there is.
-    if let Ok(set_version) = runtime_object.get::<_, Function<'_>>("setNodeVersion") {
-        let _ = set_version.call::<_, ()>((node_version.to_string(),));
-    }
     let start: Function<'_> = runtime_object.get("start").map_err(|error| {
         HandlerOutcome::Unavailable(format!("the web function runtime has no entry point: {error}"))
     })?;
