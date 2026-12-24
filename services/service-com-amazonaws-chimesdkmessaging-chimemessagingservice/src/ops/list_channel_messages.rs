@@ -286,12 +286,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             view.reverse();
         }
 
-        // A `NextToken` names the last message of the previous page, so this page
-        // resumes at the one after it in THIS ordered view and can never repeat or skip
-        // an entry — the one paging rule every listing of this service cuts its page by
-        // ([`crate::state::page_of`]).
+        // WHICH ordered view this listing's tokens are issued for: the channel and
+        // sub-channel the messages are read from, the caller whose audience narrows them
+        // ([`crate::state::ChannelRecord::visible_messages`]), the timestamp bounds that
+        // filter them and the order they are reported in. A token names a position in the
+        // view it was issued for, and the same message sits at another position in every
+        // other view of this listing — the other sort order above all — so a token
+        // presented to one of those is refused rather than resumed.
+        let not_before_bound = not_before.map(|bound| bound.to_string());
+        let not_after_bound = not_after.map(|bound| bound.to_string());
+        let identity = crate::state::view_identity(&[
+            Some(channel.arn.as_str()),
+            sub_channel_id.as_deref(),
+            Some(input.chime_bearer.as_str()),
+            Some(sort_order.as_str()),
+            not_before_bound.as_deref(),
+            not_after_bound.as_deref(),
+        ]);
+
+        // A `NextToken` names the last message of the previous page AND the view it was
+        // issued for, so this page resumes at the one after it in THAT ordered view and can
+        // never repeat or skip an entry — the one paging rule every listing of this service
+        // cuts its page by ([`crate::state::page_of`]).
         let page = crate::state::page_of(
             &view,
+            &identity,
             page_size,
             token_key,
             input.next_token.as_deref(),
