@@ -21,6 +21,11 @@
 //! served — so each refusal is about the document admitting no identity and about nothing else
 //! the rows differ in.
 //!
+//! The second suite below states the same rule as the INVARIANT it is over repeated asking: a
+//! refusal of this class is a decision about the documents in force, so asking again — under
+//! another session name, any number of times — is refused with the byte-identical sentence, with
+//! nothing accumulated after it and nothing minted by any of the attempts.
+//!
 //! IAM is mounted beside this service on the one shared engine, as the router mounts them: every
 //! role and every trust policy is written through IAM's own operations, so each decision reads
 //! what those calls stored.
@@ -59,6 +64,9 @@ const EVENTS: &str = "events.amazonaws.com";
 const API_GATEWAY: &str = "apigateway.amazonaws.com";
 const GLUE: &str = "glue.amazonaws.com";
 const KMS: &str = "kms.amazonaws.com";
+const LAMBDA: &str = "lambda.amazonaws.com";
+const SNS: &str = "sns.amazonaws.com";
+const SQS: &str = "sqs.amazonaws.com";
 
 /// One statement granting `actions` to the principal object `principal`.
 fn statement(principal: &str, actions: &[&str]) -> String {
@@ -309,6 +317,151 @@ async fn an_assume_of_a_service_principal_only_trust_states_its_sentence_alone()
         let (status, body) = call(
             &router,
             signing_key,
+            "AssumeRole",
+            &[
+                ("RoleArn", role_arn.clone()),
+                ("RoleSessionName", SESSION_NAME.to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the same document naming this caller must be served, got {status}: \
+             {body}"
+        );
+        assert!(
+            element(&body, "AccessKeyId").is_some_and(|key| !key.is_empty()),
+            "case {case:?}: the served assume must mint a credential, got {body}"
+        );
+    }
+}
+
+/// The session names the repeated attempts of the suite below ask for: the sentence names the
+/// principal, the action and the role and NOT the session, so the name a further attempt asks
+/// under cannot change the refusal it is answered with.
+const REPEATED_SESSION_NAMES: [&str; 4] = ["s1", "s2", "s3", "s4"];
+
+/// RULE: a refusal of this class is a decision about the documents in force and nothing about the
+/// asking, so every further `AssumeRole` against the same service-principal-only trust policy is
+/// answered with the byte-identical HTTP 403 `AccessDenied` sentence — the principal that signed,
+/// the action and the role ARN, and nothing after it — however many times it is asked and under
+/// whichever session name, and no attempt mints anything or leaves a trace in the next one's
+/// message.
+///
+/// The rows differ in WHICH services the document names and in HOW the `Service` element names
+/// them (one as a bare string, several in an array, several statements each with its own), with
+/// the services of the recorded class among them; the attempts within a row differ in the session
+/// name asked for.
+#[tokio::test]
+async fn a_refused_assume_states_the_same_sentence_however_often_it_is_asked() {
+    let (router, _engine) = emulator_with_iam();
+    let setup = "the identity the refused attempts sign with";
+
+    // The refusal names the ARN `GetCallerIdentity` reports for the signing credential, so the
+    // expected sentence takes it from that read rather than writing it down here.
+    let (status, identity) = call(&router, LONG_TERM_KEY, "GetCallerIdentity", &[]).await;
+    assert_eq!(
+        status, 200,
+        "case {setup:?}: GetCallerIdentity must answer, got {status}: {identity}"
+    );
+    let user_arn = member(setup, &identity, "Arn");
+
+    let rows = [
+        (
+            "one service principal written as a bare string",
+            vec![statement(&service_string(LAMBDA), &[ASSUME])],
+        ),
+        (
+            "several service principals in one array",
+            vec![statement(&service_array(&[SNS, SQS]), &[ASSUME])],
+        ),
+        (
+            "two statements, each naming its own service principal",
+            vec![
+                statement(&service_string(LAMBDA), &[ASSUME]),
+                statement(&service_string(SQS), &[ASSUME, TAG_SESSION]),
+            ],
+        ),
+    ];
+
+    for (index, (case, statements)) in rows.into_iter().enumerate() {
+        let role_name = format!("ServiceTrustSettled{index}");
+        let created = iam_fixture(
+            &router,
+            ACCOUNT_KEY,
+            case,
+            "CreateRole",
+            &[
+                ("RoleName", role_name.clone()),
+                ("AssumeRolePolicyDocument", document(&statements)),
+            ],
+        )
+        .await;
+        let role_arn = member(case, &created, "Arn");
+        let sentence = format!(
+            "User: {user_arn} is not authorized to perform: {ASSUME} on resource: {role_arn}"
+        );
+
+        let mut answered: Vec<String> = Vec::new();
+        for session_name in REPEATED_SESSION_NAMES {
+            let attempt = format!("{case} / attempt {session_name}");
+            let (status, body) = call(
+                &router,
+                LONG_TERM_KEY,
+                "AssumeRole",
+                &[
+                    ("RoleArn", role_arn.clone()),
+                    ("RoleSessionName", session_name.to_string()),
+                ],
+            )
+            .await;
+            assert_eq!(
+                status, 403,
+                "case {attempt:?}: a trust policy admitting only a service must refuse this \
+                 caller, got {status}: {body}"
+            );
+            assert_eq!(
+                element(&body, "Code").as_deref(),
+                Some("AccessDenied"),
+                "case {attempt:?}: expected the AccessDenied code, got {body}"
+            );
+            assert!(
+                element(&body, "AccessKeyId").is_none(),
+                "case {attempt:?}: a refused assume must mint nothing, got {body}"
+            );
+            let message = member(&attempt, &body, "Message");
+            assert_eq!(
+                message,
+                denial_sentence_alone(&sentence, &message),
+                "case {attempt:?}: expected the refusal to be the sentence {sentence:?} and \
+                 nothing after it, got {message:?}"
+            );
+            answered.push(message);
+        }
+        assert!(
+            answered.windows(2).all(|pair| pair[0] == pair[1]),
+            "case {case:?}: every attempt must be refused with the same message, got {answered:?}"
+        );
+
+        // The POSITIVE CONTROL: the same document with the caller's own principal written in
+        // beside the services it already names is served, so the refusals above are about the
+        // document admitting no identity and not about the role or the repetition.
+        let mut admitting = statements.clone();
+        admitting.push(statement(&aws_principal(&user_arn), &[ASSUME]));
+        iam_fixture(
+            &router,
+            ACCOUNT_KEY,
+            case,
+            "UpdateAssumeRolePolicy",
+            &[
+                ("RoleName", role_name),
+                ("PolicyDocument", document(&admitting)),
+            ],
+        )
+        .await;
+        let (status, body) = call(
+            &router,
+            LONG_TERM_KEY,
             "AssumeRole",
             &[
                 ("RoleArn", role_arn.clone()),
