@@ -1276,3 +1276,230 @@ async fn a_tagging_write_is_reported_by_every_later_read() {
          {pool_tags:?} and {provider_tags:?}"
     );
 }
+
+/// RULE: a tag removal addresses its resource by `resourceArn` exactly as a tag
+/// listing does — an ARN embedding an id longer than a resource id can be is refused
+/// as invalid input, an ARN of the modelled form that names no resource this account
+/// holds is the modelled not-found refusal, and an ARN that resolves is served and
+/// takes the keys it names off the one record the listing reports — so a removal and
+/// a listing of the SAME ARN never disagree about which resource it names, and a
+/// refused removal changes nothing.
+///
+/// The rows differ along what the rule generalises over: which KIND of resource the
+/// ARN names and which part of it fails to resolve — the length of an embedded id,
+/// the id itself, the Region, the account, the partition, the pool a provider is
+/// addressed under, and a resource that has finished deleting.
+#[tokio::test]
+async fn a_tag_removal_resolves_the_arn_as_the_tag_listing_does() {
+    let broker = Broker::new();
+    let held = json!({"alpha": "1", "beta": "2"});
+    let pool_id = broker.tagged_pool("mirror-pool", &held).await;
+    let provider_id = broker
+        .tagged_provider(&pool_id, "mirror-provider", &held)
+        .await;
+    let doomed_id = broker
+        .tagged_provider(&pool_id, "mirror-doomed", &held)
+        .await;
+    let other_pool = broker.tagged_pool("mirror-other-pool", &held).await;
+    broker.settle_now();
+
+    // One provider is deleted, so its ARN names no resource once the clock owes that
+    // deletion: a removal must report that without any call having moved it.
+    let doomed = provider_arn(&pool_id, &doomed_id);
+    let released = broker
+        .post(
+            "/DeleteCredentialProvider",
+            &json!({
+                "credentialProviderPoolIdentifier": pool_id,
+                "credentialProviderIdentifier": doomed_id,
+            }),
+        )
+        .await;
+    assert_eq!(
+        released.status, 202,
+        "the fixture provider's delete must be accepted, got {released:?}"
+    );
+    // Poll for the condition the clock owes rather than waiting a fixed time.
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        broker.settle_now();
+        let gone = broker.list_tags(&doomed).await;
+        if gone.status == 404 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the deleted provider must stop reporting tags, got {gone:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+
+    // Longest id the model admits, from `smithy_query(query="shape",
+    // shape="CredentialProviderPoolId")` (`^[a-z0-9]{1,64}$`).
+    const ID_MAX: usize = 64;
+
+    let account = ::engine::emulator_account_id();
+    // A 12-digit account id that is NOT this emulator's, whatever this emulator's is.
+    let other_account = match account {
+        "123456789012" => "210987654321",
+        _ => "123456789012",
+    };
+    let not_found = |arn: &str| format!("Resource not found: {arn}");
+    let at_bound = pool_arn(&"a".repeat(ID_MAX));
+    let absent_provider = provider_arn(&pool_id, "cpr0000000000000");
+    let foreign_pool_provider = provider_arn(&other_pool, &provider_id);
+    let other_region =
+        format!("arn:aws:credentialbroker:eu-west-1:{account}:credentialproviderpool/{pool_id}");
+    let foreign_account =
+        format!("arn:aws:credentialbroker:{REGION}:{other_account}:credentialproviderpool/{pool_id}");
+    let other_partition = format!(
+        "arn:aws-cn:credentialbroker:{REGION}:{account}:credentialproviderpool/{pool_id}\
+         /credentialprovider/{provider_id}"
+    );
+
+    let refusals: Vec<(&str, String, u16, &str, String)> = vec![
+        (
+            "a pool id one character past the bound",
+            pool_arn(&"a".repeat(ID_MAX + 1)),
+            400,
+            "ValidationException",
+            "Invalid credential provider pool ARN".to_string(),
+        ),
+        (
+            "a provider id one character past the bound",
+            provider_arn(&pool_id, &"b".repeat(ID_MAX + 1)),
+            400,
+            "ValidationException",
+            "Invalid credential provider ARN".to_string(),
+        ),
+        (
+            "a provider ARN whose POOL segment is past the bound",
+            provider_arn(&"a".repeat(ID_MAX + 1), &provider_id),
+            400,
+            "ValidationException",
+            "Invalid credential provider ARN".to_string(),
+        ),
+        (
+            "a pool id at the bound, which could exist and simply does not",
+            at_bound.clone(),
+            404,
+            "ResourceNotFoundException",
+            not_found(&at_bound),
+        ),
+        (
+            "a provider id the named pool does not hold",
+            absent_provider.clone(),
+            404,
+            "ResourceNotFoundException",
+            not_found(&absent_provider),
+        ),
+        (
+            "a provider of ANOTHER pool, addressed under this one",
+            foreign_pool_provider.clone(),
+            404,
+            "ResourceNotFoundException",
+            not_found(&foreign_pool_provider),
+        ),
+        (
+            "the pool's id under another Region",
+            other_region.clone(),
+            404,
+            "ResourceNotFoundException",
+            not_found(&other_region),
+        ),
+        (
+            "the pool's id under another account",
+            foreign_account.clone(),
+            404,
+            "ResourceNotFoundException",
+            not_found(&foreign_account),
+        ),
+        (
+            "the provider's id under another partition",
+            other_partition.clone(),
+            404,
+            "ResourceNotFoundException",
+            not_found(&other_partition),
+        ),
+        (
+            "a provider that has finished deleting",
+            doomed.clone(),
+            404,
+            "ResourceNotFoundException",
+            not_found(&doomed),
+        ),
+    ];
+
+    for (case, arn, status, code, message) in &refusals {
+        let listed = broker.list_tags(arn).await;
+        let removed = broker.untag(arn, &["alpha"]).await;
+        assert_eq!(
+            removed.status, *status,
+            "case {case:?}: expected HTTP {status} from the removal, got {removed:?}"
+        );
+        assert_eq!(
+            removed.error_code(),
+            *code,
+            "case {case:?}: expected the error code {code} from the removal, got {removed:?}"
+        );
+        assert_eq!(
+            removed.text("message"),
+            *message,
+            "case {case:?}: the refusal must be worded for the ARN the request carried, got \
+             {removed:?}"
+        );
+        assert_eq!(
+            (
+                removed.status,
+                removed.error_code(),
+                removed.text("message")
+            ),
+            (listed.status, listed.error_code(), listed.text("message")),
+            "case {case:?}: a removal and a listing of the same ARN must agree, got {removed:?} \
+             against {listed:?}"
+        );
+    }
+
+    // None of those refusals touched a resource that does exist.
+    for (resource, arn) in [
+        ("a credential provider pool", pool_arn(&pool_id)),
+        (
+            "a credential provider",
+            provider_arn(&pool_id, &provider_id),
+        ),
+    ] {
+        let listed = broker.list_tags(&arn).await;
+        assert_eq!(
+            listed.tags(),
+            held,
+            "case {resource:?}: a refused removal must leave the stored set alone, got {listed:?}"
+        );
+    }
+
+    // An ARN that DOES resolve is served, and the removal lands on the record the
+    // listing reads — so the refusals above are about the ARN and not about the store.
+    for (resource, arn) in [
+        ("a credential provider pool", pool_arn(&pool_id)),
+        (
+            "a credential provider",
+            provider_arn(&pool_id, &provider_id),
+        ),
+    ] {
+        let removed = broker.untag(&arn, &["alpha"]).await;
+        assert_eq!(
+            removed.status, 200,
+            "case {resource:?}: a removal on an ARN that resolves must be served, got {removed:?}"
+        );
+        assert_eq!(
+            removed.body,
+            json!({}),
+            "case {resource:?}: a served removal carries no members, got {removed:?}"
+        );
+        let listed = broker.list_tags(&arn).await;
+        assert_eq!(
+            listed.tags(),
+            json!({"beta": "2"}),
+            "case {resource:?}: only the key the removal named may be gone, got {listed:?}"
+        );
+    }
+}
