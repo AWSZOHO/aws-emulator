@@ -4224,6 +4224,13 @@ pub use bulk_operation_objects::*;
 mod import_objects;
 pub use import_objects::*;
 
+/// Applying the records ONE bulk put read into the table it addresses: what each record comes
+/// to — written, failed to validate, or skipped for a condition it states — and how the
+/// operation counts it. Re-exported below, so every caller still names them
+/// `crate::state::…`.
+mod bulk_put_records;
+pub use bulk_put_records::*;
+
 /// The CloudWatch Logs side of an import: the log group its task reports what it could not
 /// import to, created where that service holds log groups. Re-exported below, so every
 /// caller still names them `crate::state::…`.
