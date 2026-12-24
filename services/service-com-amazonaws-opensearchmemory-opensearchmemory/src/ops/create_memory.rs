@@ -307,12 +307,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|strategy| strategy.r#type.clone())
         else {
             return Err(CreateMemoryErrorModeled::ValidationException(
-                memories::undeclared_strategy(
-                    "name",
-                    &space.space_id,
-                    &input.name,
-                    memories::DECLARE_BEFORE_WRITING,
-                ),
+                // `CreateMemory` names the strategy by name alone — "the memory's type comes
+                // from that strategy" — so the refusal reports no type.
+                memories::undeclared_strategy("name", &input.name, None),
             )
             .into());
         };
@@ -360,6 +357,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     space.memory_expiry_days,
                     now_millis,
                 ),
+                // "Absent for a memory created directly with CreateMemory": this record is
+                // derived from no event.
+                source_event_ids: Vec::new(),
                 seq,
             },
         );

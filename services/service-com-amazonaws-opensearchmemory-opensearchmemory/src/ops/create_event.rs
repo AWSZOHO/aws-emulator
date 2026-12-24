@@ -326,6 +326,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
 
+        // "SearchMemories returns memories extracted from it only after a strategy's
+        // extraction trigger fires and the memories are indexed": the conversation this
+        // event carries accumulates for every strategy the space declares, and a pass whose
+        // trigger this event reaches writes its memories with the instant their indexing is
+        // owed. Nothing is extracted synchronously into the answer below.
+        space.accumulate_event(&event_id, input.infer, now);
+
         // The answer is read back OUT of the record just appended.
         let Some(event) = space.events.get(&event_id).map(|stored| stored.detail()) else {
             return Err(CreateEventErrorModeled::InternalServerException(

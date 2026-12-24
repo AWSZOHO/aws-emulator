@@ -28,6 +28,9 @@ use crate::ops::types::{
     Tag, UnifiedConversationalSource, ValidationException, ValidationExceptionField,
 };
 
+/// What a space's memory strategies extract from the conversation events it ingests.
+pub mod extraction;
+
 /// The memories a space holds, and what `CreateMemory` and `GetMemory` do with them.
 pub mod memories;
 
@@ -299,6 +302,10 @@ pub struct Space {
     pub events: BTreeMap<String, StoredEvent>,
     /// Memories by `memoryId`.
     pub memories: BTreeMap<String, memories::StoredMemory>,
+    /// What each strategy has accumulated towards its next extraction pass, by the
+    /// strategy, actor and session whose conversation it holds
+    /// ([`extraction::BatchKey`]).
+    pub extraction_batches: BTreeMap<extraction::BatchKey, extraction::ExtractionBatch>,
     /// Every distinct metadata key this space has ever used, which is what
     /// [`MAX_METADATA_KEYS_PER_SPACE`] bounds.
     pub metadata_keys: BTreeSet<String>,

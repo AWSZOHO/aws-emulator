@@ -709,18 +709,23 @@ async fn a_strategy_the_space_does_not_declare_is_refused() {
     // The rows differ along how the name misses the space's declarations: no strategy of
     // that name at all, a declared name of ANOTHER type, a name longer than the modelled
     // `StrategyName` length (1..255), and one of several names in the same selector. Each
-    // row carries the name the refusal must blame, or `None` where the name never reaches
-    // the handler because the modelled constraint refuses it first.
-    let rows: [(&str, Value, Option<&str>); 4] = [
+    // row carries the name the refusal must blame and the type the selector asked for it
+    // under, or `None` where the name never reaches the handler because the modelled
+    // constraint refuses it first.
+    /// One row: the case, the request, and the name plus the memory type the refusal must
+    /// blame — `None` where the name never reaches the handler because the modelled
+    /// constraint refuses it first.
+    type Row = (&'static str, Value, Option<(&'static str, &'static str)>);
+    let rows: [Row; 4] = [
         (
             "a name the space declares nowhere",
             json!({"memoryStrategies": [{"memoryType": "SEMANTIC", "memoryStrategyNames": ["no-such-strategy"]}]}),
-            Some("no-such-strategy"),
+            Some(("no-such-strategy", "SEMANTIC")),
         ),
         (
             "a declared name of another type",
             json!({"memoryStrategies": [{"memoryType": "SUMMARY", "memoryStrategyNames": ["user-facts"]}]}),
-            Some("user-facts"),
+            Some(("user-facts", "SUMMARY")),
         ),
         (
             "a name longer than the modelled 255 characters",
@@ -733,24 +738,20 @@ async fn a_strategy_the_space_does_not_declare_is_refused() {
                 "memoryType": "SEMANTIC",
                 "memoryStrategyNames": ["user-facts", "no-such-strategy"],
             }]}),
-            Some("no-such-strategy"),
+            Some(("no-such-strategy", "SEMANTIC")),
         ),
     ];
-    for (row, request, blamed_name) in rows {
+    for (row, request, blamed) in rows {
         let refused = seeded.list(request).await;
         refused.assert_error(row, CLIENT_FAULT_STATUS, "ValidationException");
-        let Some(name) = blamed_name else {
+        let Some((name, memory_type)) = blamed else {
             continue;
         };
-        // The one sentence this refusal class carries: the member the name was read from,
-        // the name quoted, the space, and what to do about it.
+        // The one sentence this refusal class carries: the submitted name, quoted, and the
+        // memory type the selector asked for it under — and nothing else of the request.
         assert_eq!(
             refused.message(),
-            format!(
-                "memoryStrategies '{name}' does not match any strategy declared on space \
-                 {}; declare the strategy before listing its memories",
-                seeded.space_id
-            ),
+            format!("No strategy named '{name}' of type {memory_type} exists in this space."),
             "case {row:?}: expected the undeclared-strategy sentence, got {}",
             refused.body
         );
@@ -778,8 +779,8 @@ async fn a_strategy_the_space_does_not_declare_is_refused() {
     );
 
     // The same sentence family answers the WRITE side, where the name is read from the
-    // `name` member and the remediation is the one the create path states: one builder, one
-    // template, the member and the remediation clause its only moving parts.
+    // `name` member and the request carries no memory type — "the memory's type comes from
+    // that strategy" — so the same template renders without the type clause.
     let refused_write = seeded
         .emulator
         .call(
@@ -795,11 +796,7 @@ async fn a_strategy_the_space_does_not_declare_is_refused() {
     refused_write.assert_error("the write side", CLIENT_FAULT_STATUS, "ValidationException");
     assert_eq!(
         refused_write.message(),
-        format!(
-            "name 'no-such-strategy' does not match any strategy declared on space {}; \
-             declare the strategy before submitting a pre-formed memory to it",
-            seeded.space_id
-        ),
+        "No strategy named 'no-such-strategy' exists in this space.",
         "case {:?}: expected the undeclared-strategy sentence, got {}",
         "the write side",
         refused_write.body

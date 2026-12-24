@@ -73,6 +73,10 @@ pub struct StoredMemory {
     /// When this memory expires, from the space's `memoryExpiryDays` as it stood when the
     /// memory was written. `None` for a space that keeps its memories forever.
     pub expires_at_millis: Option<i64>,
+    /// The events an extraction pass derived this memory from, "without duplicates".
+    /// Empty for a memory a caller wrote with `CreateMemory`, which is derived from no
+    /// event.
+    pub source_event_ids: Vec<String>,
     /// Where this memory falls in its space's creation order, which breaks the tie when
     /// two memories carry the same timestamp.
     pub seq: u64,
@@ -171,6 +175,9 @@ impl Space {
     /// a memory whose expiry has passed is purged, and a memory whose indexing is due
     /// becomes readable. Each was owed at this instant whether or not anybody called.
     pub fn settle_memories(&mut self, now: SystemTime) {
+        // An extraction pass whose idle trigger has come due was owed at this instant too,
+        // and what it writes is a memory of this space like any other, so it runs first.
+        self.settle_extractions(now);
         let now_millis = epoch_millis_of(now);
         // "Searches and lists leave out a memory past its expiry, and reading, updating,
         // or deleting it returns ResourceNotFoundException."
@@ -232,9 +239,10 @@ impl Space {
     /// projection a read of the memory answers, plus the relevance score the ranking gave
     /// it.
     ///
-    /// `sourceEventIds` is "Absent for a memory created directly with `CreateMemory`",
-    /// which is how every memory this store holds came into being, so no result claims an
-    /// event it was derived from.
+    /// `sourceEventIds` names "The IDs of the events the memory was derived from, without
+    /// duplicates", and is "Absent for a memory created directly with `CreateMemory`" —
+    /// which is the memory that was derived from no event, so the member is present exactly
+    /// when an extraction pass wrote the record.
     pub fn memory_search_summary(&self, memory: &StoredMemory, score: f64) -> MemorySearchSummary {
         MemorySearchSummary {
             memory_id: memory.memory_id.clone(),
@@ -246,7 +254,8 @@ impl Space {
             score: Some(score),
             system_metadata: Some(memory.system_metadata()),
             metadata: memory.metadata_map(),
-            source_event_ids: None,
+            source_event_ids: (!memory.source_event_ids.is_empty())
+                .then(|| memory.source_event_ids.clone()),
         }
     }
 
@@ -324,15 +333,10 @@ fn push_filter(out: &mut String, name: &str, ids: Option<&[String]>) {
 /// specific strategy names of that type. A space can hold several strategies of the same
 /// type. A selector without `memoryStrategyNames` searches every strategy of its type ... A
 /// name that is not a declared strategy of that type fails with `ValidationException`."
-///
-/// `remediation` is the clause the refusal ends in, which is what the caller must do on the
-/// operation it reached this through ([`DECLARE_BEFORE_LISTING`],
-/// [`DECLARE_BEFORE_SEARCHING`]).
 pub fn selected_strategies(
     space: &Space,
     field: &str,
     selectors: Option<&[StrategySelector]>,
-    remediation: &str,
 ) -> Result<Option<BTreeSet<String>>, ValidationException> {
     let Some(selectors) = selectors else {
         return Ok(None);
@@ -348,9 +352,8 @@ pub fn selected_strategies(
                     {
                         return Err(undeclared_strategy(
                             field,
-                            &space.space_id,
                             name,
-                            remediation,
+                            Some(&selector.memory_type),
                         ));
                     }
                     selected.insert(name.clone());
@@ -497,42 +500,36 @@ pub fn check_strategy_name(field: &str, name: &str) -> Result<(), ValidationExce
     ))
 }
 
-/// What the undeclared-strategy refusal tells the caller to do when the name was submitted
-/// to WRITE a memory to the strategy.
-pub const DECLARE_BEFORE_WRITING: &str =
-    "declare the strategy before submitting a pre-formed memory to it";
-
-/// The same clause when the name was submitted to LIST the strategy's memories.
-pub const DECLARE_BEFORE_LISTING: &str = "declare the strategy before listing its memories";
-
-/// The same clause when the name was submitted to SEARCH the strategy's memories.
-pub const DECLARE_BEFORE_SEARCHING: &str = "declare the strategy before searching its memories";
-
 /// The refusal a strategy name the space does not declare earns.
 ///
 /// One sentence wherever an operation names a strategy of a space, because the request is
 /// wrong in exactly one way however it was reached — the space declares no strategy of that
-/// name, whether it declares none at all or declares one of another type. It names the
-/// member the name was read from, quotes the name, names the space, and then tells the
-/// caller what to do about it: `<field> '<name>' does not match any strategy declared on
-/// space <spaceId>; <remediation>`. Everything outside the quoted name, the space id and
-/// the remediation clause is fixed text.
+/// name, whether it declares none at all or declares one of another type:
+/// `No strategy named '<name>' of type <memoryType> exists in this space.` The fixed text is
+/// `No strategy named '`, `' of type ` and ` exists in this space.`, and the variable parts
+/// are the submitted name, quoted, and the memory type the request asked for it under. The
+/// space is not named and no remediation clause follows: the caller already supplied the
+/// space, and the sentence reports only what was wrong.
+///
+/// A request that names a strategy WITHOUT a type — `CreateMemory`, where "the memory's type
+/// comes from that strategy" rather than from the request — has no type to report, so the
+/// `of type` clause is left out of the same sentence.
 ///
 /// The `memoryStrategies` doc states the answer — "A name that is not a declared strategy
 /// of that type fails with `ValidationException`" — and `CreateMemory`'s `name` doc states
-/// the requirement, "The space must already declare the strategy".
+/// the requirement, "The space must already declare the strategy". `field` names the member
+/// the name was read from, which the refusal reports in its field list rather than in the
+/// sentence.
 pub fn undeclared_strategy(
     field: &str,
-    space_id: &str,
     name: &str,
-    remediation: &str,
+    memory_type: Option<&str>,
 ) -> ValidationException {
+    let of_type = memory_type
+        .map_or_else(String::new, |memory_type| format!(" of type {memory_type}"));
     invalid_field(
         field,
-        format!(
-            "{field} '{name}' does not match any strategy declared on space \
-             {space_id}; {remediation}"
-        ),
+        format!("No strategy named '{name}'{of_type} exists in this space."),
         "fieldValidationFailed",
     )
 }
