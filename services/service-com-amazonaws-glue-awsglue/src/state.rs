@@ -324,6 +324,7 @@ mod materialized_views;
 mod ml_labels;
 mod ml_transforms;
 mod pagination;
+mod partition_column_statistics;
 mod partition_predicate;
 mod policy_documents;
 mod registered_connection_types;
@@ -409,6 +410,7 @@ pub use materialized_views::*;
 pub use ml_labels::*;
 pub use ml_transforms::*;
 pub use pagination::*;
+pub use partition_column_statistics::*;
 pub use partition_predicate::*;
 pub use policy_documents::*;
 pub use registered_connection_types::*;
@@ -567,6 +569,14 @@ pub const MAX_STORED_PARTITIONS: usize = 100_000;
 /// hold is bounded here. An entry for a further column is refused — per item, the way this
 /// write reports every entry it cannot store — rather than inserted.
 pub const MAX_COLUMN_STATISTICS_PER_TABLE: usize = 1_000;
+
+/// Ceiling on the COLUMNS of one PARTITION the store keeps statistics for, for the same
+/// reason as [`MAX_COLUMN_STATISTICS_PER_TABLE`]: a partition's statistics are their own set
+/// of records ([`PartitionEntry::column_statistics`]), written by a call any caller can make,
+/// so what one partition will hold is bounded here too. An entry for a further column is
+/// refused — per item, the way that write reports every entry it cannot store — rather than
+/// inserted.
+pub const MAX_COLUMN_STATISTICS_PER_PARTITION: usize = 1_000;
 
 /// Ceiling on the versions of ONE table the store keeps archived, for the same reason
 /// as [`MAX_DATABASES_PER_CATALOG`]: every update archives the definition it replaces,

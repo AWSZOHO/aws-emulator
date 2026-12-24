@@ -2893,6 +2893,17 @@ pub fn column_statistics_limit_exceeded(limit: usize) -> String {
     format!("the table already holds the maximum of {limit} column statistics")
 }
 
+/// The same for a write of ONE PARTITION's column statistics
+/// (`UpdateColumnStatisticsForPartition`) past the number of columns this store keeps
+/// statistics for per partition ([`super::MAX_COLUMN_STATISTICS_PER_PARTITION`]).
+///
+/// NOT recorded either, and worded like the table's above with the container it is about
+/// named: the statistics of a partition's columns are records OF that partition, so the
+/// ceiling that was reached is the partition's.
+pub fn partition_column_statistics_limit_exceeded(limit: usize) -> String {
+    format!("the partition already holds the maximum of {limit} column statistics")
+}
+
 /// A column statistics task settings read (`GetColumnStatisticsTaskSettings`) for a
 /// table no create has written settings for. RECORDED constant: the whole sentence is
 /// fixed — it names the MEMBERS the request addressed the entry by rather than the
