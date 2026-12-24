@@ -888,16 +888,146 @@ fn logged_payload(payload: &[Value]) -> Option<Value> {
 mod tests {
     use super::super::test_support::kinesis_run;
     use super::{
-        logged_payload, object_destination, resolve, Level, Logging, ENRICHMENT_INVOCATION_FAILED,
-        ENRICHMENT_INVOCATION_STARTED, ENRICHMENT_INVOCATION_SUCCEEDED, ENRICHMENT_STAGE_ENTERED,
-        ENRICHMENT_STAGE_FAILED, ENRICHMENT_STAGE_SUCCEEDED, EXECUTION_FAILED, EXECUTION_STARTED,
-        EXECUTION_SUCCEEDED, MAX_LOGGED_PAYLOAD_BYTES, PAYLOAD_FIELD, RECORDS_MEMBER,
+        invocation_failure, invocation_started, invocation_succeeded, logged_payload,
+        object_destination, resolve, stage_entered, stage_failed, stage_succeeded, Level, Logging,
+        Stage, ENRICHMENT_INVOCATION_FAILED, ENRICHMENT_INVOCATION_STARTED,
+        ENRICHMENT_INVOCATION_SUCCEEDED, ENRICHMENT_STAGE_ENTERED, ENRICHMENT_STAGE_FAILED,
+        ENRICHMENT_STAGE_SUCCEEDED, EXECUTION_FAILED, EXECUTION_STARTED, EXECUTION_SUCCEEDED,
+        MAX_LOGGED_PAYLOAD_BYTES, MESSAGE_TYPE_FIELD, PAYLOAD_FIELD, RECORDS_MEMBER,
         TARGET_INVOCATION_FAILED, TARGET_INVOCATION_STARTED, TARGET_INVOCATION_SUCCEEDED,
         TARGET_STAGE_ENTERED, TARGET_STAGE_FAILED, TARGET_STAGE_SUCCEEDED,
     };
     use crate::ops::types::{
         CloudwatchLogsLogDestination, PipeLogConfiguration, S3LogDestination,
     };
+
+    /// RULE: the `messageType` a record carries is the name of the STEP that wrote it — the
+    /// stage the record is about and what became of that stage, or of the call inside it — so
+    /// one step is never reported under another step's name, and a stage the execution hands
+    /// no batch to is reported under no name of its own.
+    ///
+    /// The rows are every step the dispatch answers for: for each of the three stages, the
+    /// entry, the success and the failure of the stage and the start, the answer and the
+    /// refusal of the call inside it. The SOURCE rows are the poll, which the execution's own
+    /// records report ([`EXECUTION_STARTED`], [`EXECUTION_FAILED`]) rather than a stage record
+    /// of its own.
+    #[test]
+    fn a_record_is_named_for_the_step_that_wrote_it() {
+        // (case, the name the dispatch answers with, the step's own name)
+        let rows: [(&str, Option<&'static str>, Option<&'static str>); 18] = [
+            (
+                "the enrichment stage was entered",
+                stage_entered(Stage::Enrichment),
+                Some(ENRICHMENT_STAGE_ENTERED),
+            ),
+            (
+                "the enrichment stage took what it was handed",
+                stage_succeeded(Stage::Enrichment),
+                Some(ENRICHMENT_STAGE_SUCCEEDED),
+            ),
+            (
+                "the enrichment stage failed",
+                stage_failed(Stage::Enrichment),
+                Some(ENRICHMENT_STAGE_FAILED),
+            ),
+            (
+                "the enrichment call was made",
+                invocation_started(Stage::Enrichment),
+                Some(ENRICHMENT_INVOCATION_STARTED),
+            ),
+            (
+                "the enrichment call was answered",
+                invocation_succeeded(Stage::Enrichment),
+                Some(ENRICHMENT_INVOCATION_SUCCEEDED),
+            ),
+            (
+                "the enrichment call was refused",
+                invocation_failure(Stage::Enrichment).map(|(kind, _)| kind),
+                Some(ENRICHMENT_INVOCATION_FAILED),
+            ),
+            (
+                "the target stage was entered",
+                stage_entered(Stage::Target),
+                Some(TARGET_STAGE_ENTERED),
+            ),
+            (
+                "the target stage took what it was handed",
+                stage_succeeded(Stage::Target),
+                Some(TARGET_STAGE_SUCCEEDED),
+            ),
+            (
+                "the target stage failed",
+                stage_failed(Stage::Target),
+                Some(TARGET_STAGE_FAILED),
+            ),
+            (
+                "the target call was made",
+                invocation_started(Stage::Target),
+                Some(TARGET_INVOCATION_STARTED),
+            ),
+            (
+                "the target call was answered",
+                invocation_succeeded(Stage::Target),
+                Some(TARGET_INVOCATION_SUCCEEDED),
+            ),
+            (
+                "the target call was refused",
+                invocation_failure(Stage::Target).map(|(kind, _)| kind),
+                Some(TARGET_INVOCATION_FAILED),
+            ),
+            (
+                "the source poll is no stage entry",
+                stage_entered(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll is no stage success",
+                stage_succeeded(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll is no stage failure",
+                stage_failed(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll makes no call",
+                invocation_started(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll answers no call",
+                invocation_succeeded(Stage::Source),
+                None,
+            ),
+            (
+                "the source poll has no refusal of its own",
+                invocation_failure(Stage::Source).map(|(kind, _)| kind),
+                None,
+            ),
+        ];
+        let mut seen = ::std::collections::BTreeSet::new();
+        for (case, written, step) in rows {
+            assert_eq!(
+                written, step,
+                "case {case:?}: expected the {MESSAGE_TYPE_FIELD} {step:?}, got {written:?}"
+            );
+            // ... and no two steps answer with ONE name, so a reader selecting a step reads
+            // that step and never another one reported under its name.
+            if let Some(name) = written {
+                assert!(
+                    seen.insert(name),
+                    "case {case:?}: {name:?} already names another step"
+                );
+            }
+        }
+        // The execution's own records are the ones that report a poll, which is why no SOURCE
+        // row above names one.
+        assert!(
+            !seen.contains(EXECUTION_STARTED) && !seen.contains(EXECUTION_FAILED),
+            "no stage writes the execution's own records, got {seen:?}"
+        );
+    }
 
     /// RULE: the resource the execution-log write is authorized on is the ARN of the STREAM
     /// the records go into, inside the group the destination resolves to, whichever published
