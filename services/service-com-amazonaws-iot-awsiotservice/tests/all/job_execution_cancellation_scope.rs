@@ -602,10 +602,7 @@ async fn a_cancelled_execution_is_reported_by_every_reader_of_the_shared_store()
             );
         }
 
-        // Reader 4: the job's own counters, one per `JobExecutionStatus`. They report the
-        // ACCOUNTED rollout (`crate::job_rollout_accounting`, the suite for that rule), so
-        // the accounting is brought forward rather than waited for.
-        crate::job_rollout_accounting::account_the_job_rollout(&emulator.engine, &job_id);
+        // Reader 4: the job's own counters, one per `JobExecutionStatus`.
         let job = emulator.describe_job(&job_id).await;
         let counters = [
             ("numberOfCanceledThings", case.canceled),

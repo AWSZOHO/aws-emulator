@@ -137,12 +137,9 @@ impl Answer {
 }
 
 /// The four services, over ONE shared engine exactly as `router/src/lib.rs` mounts
-/// them. The engine is kept so a case can bring a span the clock owes forward on a stored
-/// record (`crate::iot_shadow_reserved_topic_push::account_the_job_rollout`) rather than
-/// waiting for the clock to pass it.
+/// them, so what one service writes is what the next one reads.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -155,7 +152,7 @@ impl Emulator {
         router.register_service(Iot::new(Arc::clone(&engine)));
         router.register_service(IotJobsData::new(Arc::clone(&engine)));
         router.register_service(IotData::new(Arc::clone(&engine)));
-        Self { router, engine }
+        Self { router }
     }
 
     /// Dispatch one request signed for `signing_name`.
@@ -757,9 +754,7 @@ async fn a_jobs_progress_is_counted_from_the_executions_its_devices_report() {
             created.status, created.body
         );
 
-        // The job's counters report the rollout its ACCOUNTING has reached, so the
-        // accounting is brought forward rather than waited for.
-        crate::iot_shadow_reserved_topic_push::account_the_job_rollout(&emulator.engine, job_id);
+        // The job's counters report the executions its targets hold, as of the read.
         let queued = emulator.describe_job(job_id).await;
         assert_eq!(
             (
@@ -779,7 +774,6 @@ async fn a_jobs_progress_is_counted_from_the_executions_its_devices_report() {
             reported.status, reported.body
         );
 
-        crate::iot_shadow_reserved_topic_push::account_the_job_rollout(&emulator.engine, job_id);
         let after = emulator.describe_job(job_id).await;
         assert_eq!(
             after.text("/job/status"),
