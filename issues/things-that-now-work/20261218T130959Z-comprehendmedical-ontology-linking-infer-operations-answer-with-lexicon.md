@@ -77,3 +77,55 @@ Source: the handlers are implemented over an in-process rule/lexicon engine — 
    `aws comprehendmedical infer-icd10cm --text '<recorded note>'` -> HTTP 200, but the 'chest pain' entity comes back without any SYSTEM_ORGAN_SITE attribute, with the QUALITY span clipped to 'radiating', with a different entity Id, and with ICD10CMConcepts other than R07.9/M79.602/R07.89/M79.632/M79.603.
 4. `aws comprehendmedical infer-rx-norm --text '<recorded note>'` -> HTTP 200 with 'metformin' detected but a different RxNormConcepts list and a different ModelVersion than the recording.
 5. `aws comprehendmedical infer-snomedct --text '<recorded note>'` -> HTTP 200 with different SNOMEDCTConcepts codes/descriptions at nearly every rank, empty attribute concept lists, two fewer entities, and a different SNOMEDCTDetails.VersionDate.
+
+## Resolution
+
+What the rule behind this report asks for is served; what it asks for beyond a rule is recorded
+here as declined, so a later reader does not read this file as "the three fixtures match".
+
+Fixed — a modifier modifies the mention it is written WITH, and an attribute's own span is the
+whole segment of text that modifier is written as. The pass read only ONE of the three ways a
+record writes that (a single token standing beside the mention), so the site a condition's own
+name states was reported by no attribute at all and a quality stated over a phrase was clipped
+to the word heading it. The one modifier rule now lives in `modifier_spans`
+(`src/ops/infer_icd10_cm.rs`, the shared clinical-text pass) and replaces the copy each of the
+two passes whose model names these attribute types carried, so `InferICD10CM` and
+`InferSNOMEDCT` read a note the same way:
+
+* a modifier written inside the mention's own written form is reported as its attribute,
+  overlapping it — the relationship both modelled relationship-type enums carry `OVERLAP` for;
+* a `QUALITY` modifier spans the phrase it governs — the function words joined to it and the
+  run of modifier words they introduce;
+* the laterality and the site written inside that phrase are themselves attributes of the same
+  mention.
+
+`span_ids` now numbers a span by the stretch of text it covers rather than by the character it
+begins at, so an attribute lying inside its entity keeps an `Id` of its own. Pinned by
+`tests/all/synchronous_inference_shape.rs`'s
+`a_site_the_mention_itself_names_is_reported_as_its_system_organ_site` (four body sites from
+four body systems, the site written as the noun and as the adjective, mentions of two and of
+three words) and `a_quality_modifier_is_reported_over_the_phrase_it_governs` (three
+prepositions, three sites, and both polarities), each driven against both operations.
+
+Declined, with the reason each cannot be derived:
+
+* The MEMBERSHIP and the ORDER of a candidate list past the concepts this crate's ontology data
+  links, and a list shorter than the five a recording carries (causes 1-3) — the content of the
+  NLM RxNorm and SNOMED CT US Edition releases and of the ICD-10-CM limb-pain blocks. Writing
+  the recorded clinical-drug or qualifier concepts of the one ingredient and the one qualifier a
+  recording names would be a table entry fitted to that recorded input.
+* The entities a recording carries that this service's clinical vocabularies do not name, and
+  the `Id` sequence that follows from them (causes 1-3) — the recall of AWS's trained entity
+  model. `Entity$Id` is modelled as "a monotonically increasing id unique within this response
+  rather than a global unique identifier", which numbering the spans this pass placed satisfies;
+  the wider numbering a recording carries is evidence of a detection pass this response does not
+  carry, and the replay withholds the recorded values, so which written form is missing cannot
+  be read off anything but that recording.
+* The extent a site span is given when the text writes laterality in front of it (cause 1) — the
+  trained model's segmentation. `DIRECTION` and `SYSTEM_ORGAN_SITE` are two modelled attribute
+  types, so this pass reports the site by the noun that names the structure and the laterality
+  as the `DIRECTION` it is.
+* `$.ModelVersion` of `InferRxNorm` and `$.SNOMEDCTDetails.VersionDate` (causes 2-3) — AWS's
+  internal model release and ontology revision strings, which the replay withholds and no model
+  doc determines. The modelled form is reported (`n.n.n`, a date, `Edition` "US", `Language`
+  "en"), and the constant the other passes report MATCHES the recording there.
