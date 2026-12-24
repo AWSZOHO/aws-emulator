@@ -241,6 +241,19 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
         "AWS::Scheduler::ScheduleGroup",
         &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
     ),
+    // An AWS IoT thing, which its provider answers for in full: that service publishes
+    // `CreateThing`, `DescribeThing`, `UpdateThing` (which changes the attributes a thing
+    // carries), `DeleteThing` and `ListThings`.
+    ("AWS::IoT::Thing", EVERY_HANDLER),
+    // An AWS IoT job template: created, read, listed and removed. Everything a template
+    // deploys and the configuration it is deployed under are settled when that service makes
+    // it — `CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and
+    // `DeleteJobTemplate` are the whole family, with no call that changes one in place — so
+    // its provider declares NO update handler.
+    (
+        "AWS::IoT::JobTemplate",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
     // A CloudWatch Logs LOG GROUP, which its provider answers for in full: that service
     // publishes `CreateLogGroup`, `DescribeLogGroups` (which both reads one and enumerates
     // them), `DeleteLogGroup`, and the calls that change a group in place — its retention
@@ -337,6 +350,10 @@ const DECLARED_REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::Kinesis::StreamConsumer",
         &["ConsumerName", "StreamARN"],
     ),
+    // `AWS::IoT::JobTemplate`: a template IS the id it answers to and what its job document
+    // does — AWS IoT's own `CreateJobTemplate` declares `jobTemplateId` and `description`
+    // required, and neither is something that service picks for a template.
+    ("AWS::IoT::JobTemplate", &["Description", "JobTemplateId"]),
     // `AWS::Logs::LogStream`: a log stream is a stream INSIDE one log group, so the group it
     // belongs to is required; the stream's own name follows the generated-name rule.
     ("AWS::Logs::LogStream", &["LogGroupName"]),

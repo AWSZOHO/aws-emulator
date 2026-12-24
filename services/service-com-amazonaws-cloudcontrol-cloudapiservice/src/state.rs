@@ -2605,6 +2605,30 @@ const CREATE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         &["KeyName", "KeyType", "KeyFormat", "PublicKeyMaterial"],
     ),
     ("AWS::EC2::VPC", &["CidrBlock", "Ipv4IpamPoolId"]),
+    // A thing's NAME is its identity: "You can't change a thing's name after you create it"
+    // (`iot:CreateThing$thingName`), so a patch that would change it asks for a different
+    // thing.
+    ("AWS::IoT::Thing", &["ThingName"]),
+    // Everything a job template deploys and the configuration it deploys it under are settled
+    // when AWS IoT makes the template: that service publishes no call that changes one, so a
+    // patch that would change any of them asks for a different template.
+    (
+        "AWS::IoT::JobTemplate",
+        &[
+            "JobTemplateId",
+            "JobArn",
+            "Description",
+            "Document",
+            "DocumentSource",
+            "TimeoutConfig",
+            "JobExecutionsRolloutConfig",
+            "AbortConfig",
+            "PresignedUrlConfig",
+            "JobExecutionsRetryConfig",
+            "MaintenanceWindows",
+            "DestinationPackageVersions",
+        ],
+    ),
     ("AWS::Kinesis::Stream", &["Name"]),
     ("AWS::Logs::LogGroup", &["LogGroupName"]),
     ("AWS::S3::Bucket", &["BucketName", "ObjectLockEnabled"]),
@@ -2684,6 +2708,12 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     ("AWS::DynamoDB::Table", &["Arn", "StreamArn"]),
     ("AWS::EC2::KeyPair", &["KeyPairId", "KeyFingerprint"]),
     ("AWS::IAM::ManagedPolicy", &["PolicyArn", "PolicyId", "AttachmentCount", "CreateDate", "DefaultVersionId", "IsAttachable", "PermissionsBoundaryUsageCount", "UpdateDate"]),
+    // A thing's own ARN and the id AWS IoT minted for it, neither of which a caller supplies
+    // ([`native::things`]).
+    ("AWS::IoT::Thing", &["Arn", "Id"]),
+    // A job template's own ARN, which AWS IoT builds from the Region and the id
+    // ([`native::job_templates`]).
+    ("AWS::IoT::JobTemplate", &["Arn"]),
     ("AWS::Lambda::Function", &["Arn", "SnapStartResponse"]),
     ("AWS::Logs::LogGroup", &["Arn", "LogGroupArn"]),
     ("AWS::S3::Bucket", &["Arn", "DomainName", "DualStackDomainName", "RegionalDomainName", "WebsiteURL"]),
