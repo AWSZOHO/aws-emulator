@@ -386,8 +386,9 @@ async fn one_envelope(router: &MultiServiceRouter, case: &str, url: &str) -> Val
 /// `DestinationReferences`) is the one the CodeCommit User Guide documents for approval
 /// rule template content.
 ///
-/// `pub(crate)` for the reason [`assert_date`] below is: the sibling suite drives the same
-/// create.
+/// `pub(crate)` for the reason [`assert_date`] below is: the sibling suite drove the same create
+/// before it was retired
+/// ([`crate::codecommit_approval_rule_template_change_on_a_started_emulator`]).
 pub(crate) fn document(approvals: u32, references: &[&str]) -> String {
     let mut body = json!({
         "Version": "2018-11-08",
@@ -436,9 +437,10 @@ fn weekday_and_time(epoch_seconds: i64) -> (&'static str, String) {
 /// answer reported for it.
 ///
 /// `pub(crate)` because the sibling suite
-/// [`crate::codecommit_approval_rule_template_change_on_a_started_emulator`] reads the same two
-/// members off the same envelopes on the binary a client starts: a second copy of this layout
-/// could drift from this one.
+/// [`crate::codecommit_approval_rule_template_change_on_a_started_emulator`] read the same two
+/// members off the same envelopes on the binary a client starts, until that second driving was
+/// retired to keep this target inside its link budget: a second copy of this layout could drift
+/// from this one.
 pub(crate) fn assert_date(case: &str, envelope: &Value, member: &str, epoch_seconds: i64) {
     let text = envelope["detail"][member]
         .as_str()

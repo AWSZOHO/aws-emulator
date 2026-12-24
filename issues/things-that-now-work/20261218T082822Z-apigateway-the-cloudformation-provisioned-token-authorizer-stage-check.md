@@ -34,6 +34,34 @@ Expected (real AWS, after the CFN stack and the redeploy):
   - GET <stage-url>/echo with the allowed token -> 200, body {"message": "authorized"}
 Actual: none of the five — the check is killed at 60 s; the stage-invoke helper only returns once it sees 200, 401 or 403, so the emulator served none of those in that window.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and the check passes on replay.
+
+The stall was never in the invoke leg: the api's records, the authorizer's invocation and each of
+the five answers are served. `TestInvokeMethod` answers `200` with the integration-response body
+with and without the identity-source header, and the deployed stage answers
+`401 {"message":"Unauthorized"}` for a request carrying nothing at the declared identity source,
+`403 {"Message":"User is not authorized to access this resource with an explicit deny in an
+identity-based policy"}` for a returned document that denies the invoked method, and `200` with the
+integration body for one that allows it. What outlived the budget was the scenario's TEARDOWN —
+`DeleteStack` stopping on the first conflict the owning service reported — which was fixed for the
+sibling report of this same trace,
+`issues/things-that-now-work/20261219T083309Z-apigateway-the-cloudformation-provisioned-token-authorizer-stage-scenario.md`,
+by re-asking the owning service about a record something else still holds.
+
+This change adds the coverage that half of the rule was missing: the deployed stage's answer over
+the FORM the document a `TOKEN` authorizer returns can take, and over the ways a request fails to
+present an identity at all. `services/service-com-amazonaws-apigateway-backplanecontrolservice/tests/all/stage_authorizer_answers_every_returned_policy_form.rs`
+drives one `CUSTOM`-authorized method with caching disabled through nine rows — an allow of the
+invoked method's own ARN, of the stage's wildcard and of every resource; a deny in each of those
+forms and one standing beside an allow of the same method; the declared header left out and the
+declared header present but empty — and through `TestInvokeMethod` presenting a value the authorizer
+denies, which the simulation answers `200` because it does not apply the gate. The sibling suite
+`stage_authorizer_gates_a_method_attached_after_the_deployment.rs` covers the other dimension (when
+the gated method was attached, and its verb, path and stage); its wiring is shared with the new
+suite rather than copied.
+
 ## Steps to Reproduce
 1. CreateStack with a template containing: an IAM role trusting lambda.amazonaws.com with AWSLambdaBasicExecutionRole; a python3.12 Lambda whose handler returns an IAM policy with Effect=Allow when event['authorizationToken'] equals the expected token and Deny otherwise; AWS::ApiGateway::RestApi; AWS::ApiGateway::Resource PathPart=echo; AWS::ApiGateway::Authorizer Type=TOKEN IdentitySource=method.request.header.Authorization AuthorizerUri=arn:aws:apigateway:<region>:lambda:path/2015-03-31/functions/<fnArn>/invocations AuthorizerResultTtlInSeconds=0; AWS::Lambda::Permission for apigateway.amazonaws.com scoped to <apiId>/authorizers/<authorizerId>; a placeholder root GET MOCK method; AWS::ApiGateway::Deployment; AWS::ApiGateway::Stage StageName=sim2real. Capabilities=CAPABILITY_IAM. Wait for CREATE_COMPLETE and read the RestApiId/ResourceId/AuthorizerId/StageName outputs.
 2. PutMethod restApiId=<api> resourceId=<echo> httpMethod=GET authorizationType=CUSTOM authorizerId=<authorizerId>.

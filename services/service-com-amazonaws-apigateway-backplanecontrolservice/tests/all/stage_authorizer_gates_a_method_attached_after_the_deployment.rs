@@ -62,9 +62,11 @@ use crate::test_invoke_method_lambda_permission::{
     accepted, emulator, lambda, member, package, wait_until_active, REGION,
 };
 
-/// The identity source every row's authorizer declares, and the request header it names.
-const IDENTITY_SOURCE: &str = "method.request.header.Authorization";
-const IDENTITY_HEADER: &str = "Authorization";
+/// The identity source every row's authorizer declares, and the request header it names. Shared
+/// with the sibling suite that declares the same source
+/// ([`crate::stage_authorizer_answers_every_returned_policy_form`]) rather than written twice.
+pub(crate) const IDENTITY_SOURCE: &str = "method.request.header.Authorization";
+pub(crate) const IDENTITY_HEADER: &str = "Authorization";
 
 /// The role a created function names: a role of ANOTHER account, which this emulator's IAM is
 /// not the one to answer about, so Lambda's own create serves it rather than a record this suite
@@ -77,11 +79,11 @@ const HANDLER: &str = "lambda_function.lambda_handler";
 /// The envelope a call presenting nothing at the identity source is refused with. Entirely fixed
 /// text — no part of it is taken from the request or from stored state — and the lower-case
 /// member name is part of it.
-const UNAUTHORIZED: (u16, &str) = (401, r#"{"message":"Unauthorized"}"#);
+pub(crate) const UNAUTHORIZED: (u16, &str) = (401, r#"{"message":"Unauthorized"}"#);
 
 /// The envelope a call the returned policy explicitly DENIES is refused with: fixed text too,
 /// under the capitalised member name that refusal carries.
-const EXPLICIT_DENY: (u16, &str) = (
+pub(crate) const EXPLICIT_DENY: (u16, &str) = (
     403,
     concat!(
         r#"{"Message":"User is not authorized to access this resource with an explicit deny "#,
@@ -91,7 +93,7 @@ const EXPLICIT_DENY: (u16, &str) = (
 
 /// How long ONE call of this suite is given to come back with an answer at all. Generous: what is
 /// pinned is that an answer arrives, never the speed of the host.
-const ANSWERED_WITHIN: Duration = Duration::from_secs(60);
+pub(crate) const ANSWERED_WITHIN: Duration = Duration::from_secs(60);
 
 /// The placeholder method the api carries so it can be deployed before the gated method exists:
 /// an unauthenticated `GET` on the root resource behind a `MOCK` integration.
@@ -99,7 +101,7 @@ const PLACEHOLDER_BODY: &str = r#"{"placeholder":true}"#;
 
 /// The request template a `MOCK` integration needs to produce a result at all: it names the
 /// status the integration responses below are selected by.
-const MOCK_REQUEST_TEMPLATE: &str = r#"{"statusCode": 200}"#;
+pub(crate) const MOCK_REQUEST_TEMPLATE: &str = r#"{"statusCode": 200}"#;
 
 /// The authorizer handler a row deploys: it allows exactly the token that row accepts, on the
 /// very method the call addressed, and explicitly denies every other token. So each leg a client
@@ -196,14 +198,14 @@ fn presented(token: &str) -> Value {
 
 /// The compact JSON of an answer, so a body is compared by its CONTENT rather than by the
 /// whitespace one renderer happened to use. A body that is not JSON is its own text.
-fn compact(body: &str) -> String {
+pub(crate) fn compact(body: &str) -> String {
     serde_json::from_str::<Value>(body).map_or_else(|_| body.to_string(), |value| value.to_string())
 }
 
 /// One request to the api's own invoke endpoint, carrying the row's token at the identity source
 /// or nothing there at all — and no credential, as a client of a custom-authorized method sends
 /// none. `None` for `token` is the request that presents NO identity source.
-async fn stage_call(
+pub(crate) async fn stage_call(
     router: &MultiServiceRouter,
     api: &str,
     stage: &str,
@@ -230,43 +232,55 @@ async fn stage_call(
     )
 }
 
-/// Create the row's authorizer function and answer its ARN, once Lambda reports it `Active`.
-async fn authorizer_function(router: &MultiServiceRouter, row: &Row) -> String {
+/// Create the authorizer function `function` from `source` and answer its ARN, once Lambda
+/// reports it `Active`. Shared with the sibling suite that deploys an authorizer handler of its
+/// own ([`crate::stage_authorizer_answers_every_returned_policy_form`]) rather than written
+/// twice, so it is named the function and the source rather than assuming this suite's rows.
+pub(crate) async fn authorizer_function(
+    router: &MultiServiceRouter,
+    case: &str,
+    function: &str,
+    source: &str,
+) -> String {
     let (status, created) = lambda(
         router,
         "POST",
         "/2015-03-31/functions",
         Some(json!({
-            "FunctionName": row.function,
+            "FunctionName": function,
             "Role": ROLE,
             "Runtime": "python3.12",
             "Handler": HANDLER,
             "Timeout": 10,
             "Code": {
-                "ZipFile": base64::engine::general_purpose::STANDARD
-                    .encode(package(&authorizer_source(row.accepted_token))),
+                "ZipFile": base64::engine::general_purpose::STANDARD.encode(package(source)),
             },
         })),
     )
     .await;
     assert_eq!(
-        status,
-        201,
-        "case {:?}: expected HTTP 201 from CreateFunction({}), got {status} with {created}",
-        row.case,
-        row.function
+        status, 201,
+        "case {case:?}: expected HTTP 201 from CreateFunction({function}), got {status} with \
+         {created}"
     );
-    wait_until_active(router, row.function).await;
+    wait_until_active(router, function).await;
     member("CreateFunction", &created, "FunctionArn")
 }
 
-/// Grant `apigateway.amazonaws.com` the invocation of the row's function, scoped to the
-/// authorizer itself — the `aws:SourceArn` API Gateway invokes an authorizer's function under.
-async fn grant_authorizer_invocation(router: &MultiServiceRouter, row: &Row, source_arn: &str) {
+/// Grant `apigateway.amazonaws.com` the invocation of `function`, scoped to `source_arn` — the
+/// `aws:SourceArn` API Gateway invokes an authorizer's function under. Shared with the sibling
+/// suite that grants the same invocation
+/// ([`crate::stage_authorizer_answers_every_returned_policy_form`]) rather than written twice.
+pub(crate) async fn grant_authorizer_invocation(
+    router: &MultiServiceRouter,
+    case: &str,
+    function: &str,
+    source_arn: &str,
+) {
     let (status, granted) = lambda(
         router,
         "POST",
-        &format!("/2015-03-31/functions/{}/policy", row.function),
+        &format!("/2015-03-31/functions/{function}/policy"),
         Some(json!({
             "StatementId": "apigateway-invoke-authorizer",
             "Action": "lambda:InvokeFunction",
@@ -277,13 +291,14 @@ async fn grant_authorizer_invocation(router: &MultiServiceRouter, row: &Row, sou
     .await;
     assert_eq!(
         status, 201,
-        "case {:?}: expected HTTP 201 from AddPermission, got {status} with {granted}",
-        row.case
+        "case {case:?}: expected HTTP 201 from AddPermission, got {status} with {granted}"
     );
 }
 
-/// Give the method at `method_path` a `MOCK` integration answering `body` at `200`.
-async fn mock_integration(
+/// Give the method at `method_path` a `MOCK` integration answering `body` at `200`. Shared with
+/// the sibling suite that wires the same integration
+/// ([`crate::stage_authorizer_answers_every_returned_policy_form`]) rather than written twice.
+pub(crate) async fn mock_integration(
     router: &MultiServiceRouter,
     case: &str,
     method_path: &str,
@@ -326,7 +341,13 @@ async fn mock_integration(
 /// stage redeployed. Answers the api id and the id of the resource the gated method sits on.
 async fn deployed_with_a_late_method(router: &MultiServiceRouter, row: &Row) -> (String, String) {
     let case = row.case;
-    let function_arn = authorizer_function(router, row).await;
+    let function_arn = authorizer_function(
+        router,
+        case,
+        row.function,
+        &authorizer_source(row.accepted_token),
+    )
+    .await;
 
     let api = accepted(
         router,
@@ -377,7 +398,8 @@ async fn deployed_with_a_late_method(router: &MultiServiceRouter, row: &Row) -> 
     let authorizer = member("CreateAuthorizer", &authorizer, "id");
     grant_authorizer_invocation(
         router,
-        row,
+        case,
+        row.function,
         &format!(
             "arn:aws:execute-api:{REGION}:{account}:{api}/authorizers/{authorizer}",
             account = engine::emulator_account_id()
