@@ -1634,6 +1634,11 @@ impl Job {
     /// only after both stages are due is answered where the job stands NOW, which is where it
     /// stood at that instant whether or not anybody called.
     ///
+    /// What a job's `lifecycleStatus`/`lifecycleStatusMessage` describe is the LAST transition
+    /// the job underwent, so a move the clock owed writes that account only where nothing has
+    /// moved the job out of the status the move was owed from: an update applied to the job's
+    /// tasks in the meantime is the later transition, and the account of it stands.
+    ///
     /// `queue_schedules_jobs` is [`Queue::schedules_jobs`] for the queue holding this job:
     /// the reconciliation places the job against the fleets its queue schedules onto, and
     /// a job no fleet can ever pick up is the one that settles to
@@ -1642,10 +1647,16 @@ impl Job {
         let now = Instant::now();
         if let Some(due) = self.create_complete_due_at {
             if now >= due {
-                self.lifecycle_status = JOB_LIFECYCLE_CREATE_COMPLETE.to_string();
-                self.lifecycle_status_message = JOB_CREATED_MESSAGE.to_string();
+                // The account of the creation is written only where the job still stands in
+                // the status the create left it in: a job whose tasks an update has moved
+                // since has undergone a LATER transition, and what a job describes is the
+                // last one it underwent, not the one that was owed first.
+                if self.lifecycle_status == JOB_LIFECYCLE_CREATE_IN_PROGRESS {
+                    self.lifecycle_status = JOB_LIFECYCLE_CREATE_COMPLETE.to_string();
+                    self.lifecycle_status_message = JOB_CREATED_MESSAGE.to_string();
+                }
                 // Creation has converged on the status the request asked the job to start
-                // in, so that is what the job's tasks now carry.
+                // in, so that is what the job's tasks still waiting for it now carry.
                 self.task_run_status = self.target_task_run_status.clone();
                 let target = self.target_task_run_status.clone();
                 for task in self.tasks_mut() {
@@ -1653,6 +1664,11 @@ impl Job {
                         task.run_status = target.clone();
                     }
                 }
+                // A task an update has already moved keeps what that update left it in, so
+                // what the job reports is what its tasks aggregate to rather than the status
+                // the create asked for. A job that holds no task has nothing to aggregate and
+                // keeps that status (`Job::settle_run_status_from_tasks`).
+                self.settle_run_status_from_tasks();
                 self.create_complete_due_at = None;
             }
         }
@@ -1748,12 +1764,10 @@ impl Job {
     /// Nothing is owed by the clock for such an update: there is no task to work it through,
     /// so the job reports it as succeeded from the moment it is applied — which is what a
     /// recorded read of a job a BATCH update moved reports, right after the call. A job whose
-    /// creation has not converged yet is left where it is: the move that creation still owes
-    /// is what decides where the job lands.
+    /// creation has not converged yet reports it all the same: the update has been applied to
+    /// the job, and what a job describes is the last transition it underwent (see
+    /// [`Job::settle`]).
     pub fn record_update_applied(&mut self, message: Option<String>) {
-        if self.create_complete_due_at.is_some() {
-            return;
-        }
         self.lifecycle_status = JOB_LIFECYCLE_UPDATE_SUCCEEDED.to_string();
         if let Some(message) = message {
             self.lifecycle_status_message = message;
@@ -1776,11 +1790,12 @@ impl Job {
     /// ([`Task::updatable_to`]). Nothing can fail to update: a move this store makes to a
     /// task it holds always lands.
     ///
-    /// A job that holds no task has no task update to report, and one whose creation has not
-    /// converged yet is left where it is — the move that creation still owes is what decides
-    /// where the job lands, exactly as for [`Job::record_update_applied`].
+    /// A job that holds no task has no task update to report; a job whose creation has not
+    /// converged yet reports this update all the same, because the update HAS been applied to
+    /// its tasks and what a job describes is the last transition it underwent (the move its
+    /// creation still owes no longer rewrites that account — see [`Job::settle`]).
     pub fn record_tasks_updated(&mut self, target: &str, by: &str, at: SystemTime) {
-        if self.create_complete_due_at.is_some() || self.tasks().next().is_none() {
+        if self.tasks().next().is_none() {
             return;
         }
         let updated = self
