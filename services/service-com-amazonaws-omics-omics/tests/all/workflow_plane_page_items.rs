@@ -78,9 +78,16 @@ async fn assert_empty_array(router: &MultiServiceRouter, row: &Listing) {
 /// a listing of ANOTHER plane whose recorded body carries `[]` for a page that produced
 /// nothing is named here, beside the recording that says so, so the derivation below states
 /// what the model says about the plane without claiming the plane is the only criterion
-/// there can be. Empty today: every member the codec carries as an empty array is a
-/// workflow-plane binding.
-const EMPTY_ARRAY_PAGES_OF_ANOTHER_PLANE: &[&str] = &[];
+/// there can be.
+///
+/// The two listings of a multipart read-set upload are such listings: both are served under
+/// the STORAGE plane's host prefix, and the recorded bodies carry their item member as `[]`
+/// for a store whose only upload was aborted or completed, and for a part source nothing was
+/// uploaded to. `tests/all/upload_page_empty_arrays.rs` drives both over the wire.
+const EMPTY_ARRAY_PAGES_OF_ANOTHER_PLANE: &[&str] = &[
+    "com.amazonaws.omics#ListMultipartReadSetUploadsResponse$uploads",
+    "com.amazonaws.omics#ListReadSetUploadPartsResponse$parts",
+];
 
 /// RULE, on the model: every `@paginated` item binding of the workflow plane is carried as an
 /// empty array — so a listing this model later adds to that plane is caught here rather than
