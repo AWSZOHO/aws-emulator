@@ -79,6 +79,7 @@
 //! template is admitted, and its resources are recorded as declared.
 
 use super::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE;
+use super::provisioner::appflow_connectors::APPFLOW_CONNECTOR;
 use super::provisioner::agent_registry_resources::{
     AGENT_REGISTRY_REGISTRY, AGENT_REGISTRY_REGISTRY_RECORD,
 };
@@ -408,10 +409,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::AppConfig::Extension",
     "AWS::AppConfig::ExtensionAssociation",
     "AWS::AppConfig::HostedConfigurationVersion",
-    // Amazon AppFlow. The CONNECTOR PROFILE is the instance of a connector a flow reads from
-    // or writes to, and the FLOW is the transfer itself; both are created in the owning service
-    // (`super::provisioner`): `CreateConnectorProfile` POST /create-connector-profile and
-    // `CreateFlow` POST /create-flow.
+    // Amazon AppFlow. The CONNECTOR is a custom connector this account registered, the CONNECTOR
+    // PROFILE is the instance of a connector a flow reads from or writes to, and the FLOW is the
+    // transfer itself; each is created in the owning service (`super::provisioner`):
+    // `RegisterConnector` POST /register-connector, `CreateConnectorProfile` POST
+    // /create-connector-profile and `CreateFlow` POST /create-flow.
+    APPFLOW_CONNECTOR,         // RegisterConnector
     APPFLOW_CONNECTOR_PROFILE, // CreateConnectorProfile
     APPFLOW_FLOW,              // CreateFlow
     // Amazon AppIntegrations. The APPLICATION is the third-party application a Connect agent

@@ -2598,6 +2598,14 @@ pub(super) enum Provisioner {
     /// the type, and the one value the type publishes — the ARN that service minted for the
     /// flow — is read off its own answer ([`appflow_flows`]).
     AppFlowFlow,
+    /// `AWS::AppFlow::Connector`: the custom connector Amazon AppFlow's own `RegisterConnector`
+    /// registers under the label the template states, `UpdateConnectorRegistration` re-points at
+    /// another Lambda and `UnregisterConnector` takes away. That label IS the handle every call
+    /// of that service on a registration takes, so it is the physical id the naming rules compute
+    /// for the type from the property it states the label in, and the one value the type
+    /// publishes — the ARN that service minted for the registration — is read off its own answer
+    /// ([`appflow_connectors`]).
+    AppFlowConnector,
     /// `AWS::BackupGateway::Hypervisor`: the on-premises hypervisor Backup Gateway's own
     /// `ImportHypervisorConfiguration` connects to, `UpdateHypervisor` reconfigures and
     /// `DeleteHypervisor` removes. That service MINTS the `HypervisorArn` — the import takes no
@@ -3067,6 +3075,14 @@ use appflow_connector_profiles::*;
 /// type's own NAME and the attribute it publishes live here, beside the arms that provision it.
 pub(in crate::state) mod appflow_flows;
 use appflow_flows::*;
+/// The Amazon AppFlow CONNECTOR REGISTRY arms: the custom connector an `AWS::AppFlow::Connector`
+/// declares, registered in the service that owns it so a client's own `DescribeConnector`
+/// resolves the label the stack publishes and a connector profile can be made an instance of it.
+/// Visible to the rest of this service's state because the type's own NAME, the property it
+/// states its label in and the attribute it publishes live here, beside the arms that provision
+/// it.
+pub(in crate::state) mod appflow_connectors;
+use appflow_connectors::*;
 /// The Amazon AppIntegrations DATA INTEGRATION arms: the integration an
 /// `AWS::AppIntegrations::DataIntegration` declares, created in the service that owns it so a
 /// client's own `GetDataIntegration` and `ListDataIntegrations` resolve the identity the stack

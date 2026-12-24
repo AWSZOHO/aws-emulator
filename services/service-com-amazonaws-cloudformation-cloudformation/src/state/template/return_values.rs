@@ -84,6 +84,11 @@ pub(super) use crate::state::provisioner::appflow_connector_profiles;
 // that provision it ([`crate::state::provisioner::appflow_flows`]), for the same reason.
 pub(super) use crate::state::provisioner::appflow_flows;
 
+// The Amazon AppFlow registered CONNECTOR: its own NAME, the property it states its label in
+// and the attribute it publishes live beside the arms that provision it
+// ([`crate::state::provisioner::appflow_connectors`]), for the same reason.
+pub(super) use crate::state::provisioner::appflow_connectors;
+
 // The Amazon AppIntegrations data integration: its own NAME and the attributes it publishes
 // live beside the arms that provision it
 // ([`crate::state::provisioner::appintegrations_data_integrations`]), for the same reason.

@@ -520,6 +520,7 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         REDSHIFT_SERVERLESS_SNAPSHOT => Some(Provisioner::RedshiftServerlessSnapshot),
         APPFLOW_CONNECTOR_PROFILE => Some(Provisioner::AppFlowConnectorProfile),
         APPFLOW_FLOW => Some(Provisioner::AppFlowFlow),
+        APPFLOW_CONNECTOR => Some(Provisioner::AppFlowConnector),
         APPINTEGRATIONS_DATA_INTEGRATION => Some(Provisioner::AppIntegrationsDataIntegration),
         // Each of the other two AppIntegrations resources names which of them it is, so the one
         // set of arms serves both types; the catalogue still lists every provisioned type here.

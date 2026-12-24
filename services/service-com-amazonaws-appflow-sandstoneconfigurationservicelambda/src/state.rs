@@ -1006,6 +1006,21 @@ impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
             .find(|registration| registration.client_token.as_deref() == Some(client_token))
     }
 
+    /// The connector profile of this account that is an INSTANCE of the registered connector
+    /// `connector_label` names, if any: the first one whose record names it.
+    ///
+    /// What `UnregisterConnector`'s `forceDelete` is about — "indicates whether Amazon AppFlow
+    /// should unregister the connector, even if it is currently in use in one or more connector
+    /// profiles" — so the unforced unregister of a connector a profile is still an instance of
+    /// is refused with the profile it would have broken. Read the way the profile's own in-use
+    /// question is ([`Self::flow_using_connector_profile`]).
+    pub fn connector_profile_using_connector(&self, connector_label: &str) -> Option<&str> {
+        self.connector_profiles
+            .values()
+            .find(|profile| profile.connector_label.as_deref() == Some(connector_label))
+            .map(|profile| profile.connector_profile_name.as_str())
+    }
+
     /// The flow of this account that USES the connector profile `connector_profile_name`
     /// names, if any: the first one whose definition names it as its source or as one of its
     /// destinations.
@@ -1394,10 +1409,18 @@ pub fn decode_cursor(kind: &str, token: &str) -> Option<String> {
 /// The listing a `DescribeConnectors` cursor belongs to.
 pub const CONNECTOR_CURSOR: &str = "connectors";
 
+/// The listing a `ListConnectors` cursor belongs to: its own, since that operation pages
+/// over the REGISTRATIONS of an account — keyed by `connectorLabel` — where
+/// `DescribeConnectors` pages over connector TYPES, so a token of one resumes at no position
+/// in the other.
+pub const REGISTERED_CONNECTOR_CURSOR: &str = "registered-connectors";
+
 /// The page `DescribeConnectors` serves a caller that names no `maxResults`
 /// (`smithy_query(query="doc", shape="DescribeConnectorsRequest", member="maxResults")`:
 /// "The maximum number of items that should be returned in the result set. The default
-/// is 20.").
+/// is 20."), which is also the page `ListConnectors` serves one
+/// (`smithy_query(query="doc", shape="ListConnectorsRequest", member="maxResults")`: "the
+/// default for `maxResults` is 20 (for all paginated API operations)").
 pub const DEFAULT_CONNECTOR_PAGE_SIZE: usize = 20;
 
 /// The `connectorType` of a connector a caller registered themselves, rather than one

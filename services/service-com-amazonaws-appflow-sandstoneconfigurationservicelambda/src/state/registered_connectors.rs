@@ -58,6 +58,13 @@ pub struct ConnectorRegistration {
     /// `UnregisterConnector` with the registration it identifies — the same reading a connector
     /// profile's token gets ([`super::ConnectorProfileRecord::client_token`]).
     pub client_token: Option<String>,
+    /// The `@idempotencyToken` of the LAST `UpdateConnectorRegistration` that re-pointed this
+    /// registration, when it carried one. Held beside the registration that token applied, so a
+    /// retry of that same update is answered without re-applying it. Separate from
+    /// [`ConnectorRegistration::client_token`], which belongs to the register: the two
+    /// operations are different calls and their tokens are their own — the reading a connector
+    /// profile's two tokens get ([`super::ConnectorProfileRecord::last_update_client_token`]).
+    pub last_update_client_token: Option<String>,
 }
 
 /// The registration one `RegisterConnector` carries, as one comparable value: every member
@@ -153,3 +160,24 @@ pub const REGISTRATION_NAMES_NO_LAMBDA: &str =
 /// `DescribeConnector` or `UnregisterConnector` could address.
 pub const REGISTRATION_NAMES_NO_LABEL: &str =
     "connectorLabel must be specified to register a connector";
+
+/// The message of the `ConflictException` an UNFORCED `UnregisterConnector` is refused with
+/// while a connector profile of this account is still an instance of the connector, naming
+/// the profile that uses it.
+///
+/// "Indicates whether Amazon AppFlow should unregister the connector, even if it is currently
+/// in use in one or more connector profiles" (`smithy_query(query="doc",
+/// shape="UnregisterConnectorRequest", member="forceDelete")`), so an unforced unregister of a
+/// connector in use is the conflict — worded like the one an unforced `DeleteConnectorProfile`
+/// of a profile a flow still names is refused with
+/// ([`super::connector_profile_is_in_use`]).
+pub fn registered_connector_is_in_use(
+    connector_label: &str,
+    connector_profile_name: &str,
+) -> String {
+    super::conflict(&format!(
+        "Connector with label {connector_label} is in use by the connector profile \
+         {connector_profile_name}, please set forceDelete to true or delete the connector \
+         profile first."
+    ))
+}

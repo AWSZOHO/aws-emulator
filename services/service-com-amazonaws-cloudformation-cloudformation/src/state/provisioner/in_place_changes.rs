@@ -1365,6 +1365,17 @@ impl Provisioner {
             Self::AppFlowFlow => Box::pin(update_appflow_flow(ctx, region, resource, declared))
                 .await
                 .map(Some),
+            // `UpdateConnectorRegistration` re-points the connector the stack registered, by the
+            // label Amazon AppFlow holds it under, taking a new description and the whole
+            // `connectorProvisioningConfig` — so a changed declaration of one of those is applied
+            // to that registration rather than replacing it, and the ARN the type publishes stays
+            // the one the register answered. (The type publishes no `Tags` property, so it has no
+            // arm in [`Self::retag`].) BOXED for the reason the arm above is.
+            Self::AppFlowConnector => {
+                Box::pin(update_appflow_connector(ctx, region, resource, declared))
+                    .await
+                    .map(Some)
+            }
             // `UpdateDataIntegration` renames and re-describes the data integration the stack
             // created, by the `Identifier` Amazon AppIntegrations knows it by — so a changed
             // name or description is applied to that integration rather than replacing it.

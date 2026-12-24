@@ -1767,6 +1767,11 @@ impl Provisioner {
             Self::AppFlowFlow => {
                 Box::pin(delete_appflow_flow(ctx, region, physical_resource_id)).await
             }
+            // The unregister addresses the connector by the LABEL it was registered under, which
+            // is this resource's physical id. BOXED for the reason the arms above are.
+            Self::AppFlowConnector => {
+                Box::pin(delete_appflow_connector(ctx, region, physical_resource_id)).await
+            }
             // The delete addresses the hypervisor by the ARN Backup Gateway minted for it,
             // which is this resource's physical id.
             Self::BackupGatewayHypervisor => {

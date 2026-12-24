@@ -1223,6 +1223,15 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `TagResource`, which is where a changed set is applied — and neither is its
         // `FlowStatus`, which `StartFlow` and `StopFlow` move on a flow that exists.)
         crate::state::provisioner::appflow_flows::APPFLOW_FLOW => &["KMSArn"],
+        // An Amazon AppFlow registered CONNECTOR keeps how it is provisioned:
+        // `connectorProvisioningType` is a member of `RegisterConnector` and of no member of
+        // `UpdateConnectorRegistration` (which takes a new description and the whole
+        // `connectorProvisioningConfig`), so a declaration restating it asks for a different
+        // registration. (Its LABEL is create-only through [`name_is_create_only`]: no call of
+        // that service re-labels a registration, and the label is what identifies one.)
+        crate::state::provisioner::appflow_connectors::APPFLOW_CONNECTOR => {
+            &["ConnectorProvisioningType"]
+        }
         // An Amazon AppIntegrations DATA INTEGRATION keeps everything it was created with but
         // its name and its description: `KmsKey`, `SourceURI`, `ScheduleConfig`,
         // `FileConfiguration` and `ObjectConfiguration` are members of

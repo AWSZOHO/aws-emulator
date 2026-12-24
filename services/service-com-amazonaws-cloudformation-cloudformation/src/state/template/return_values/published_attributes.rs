@@ -965,6 +965,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // the ARN that service minted for it, the catalogue living beside the arms that read it
         // off that service's own answer.
         appflow_flows::APPFLOW_FLOW => appflow_flows::FLOW_ATTRIBUTE_NAMES,
+        // The same service's registered CONNECTOR publishes the one value its own "Return values"
+        // section names: the ARN that service minted for the registration, the catalogue living
+        // beside the arms that read it off that service's own answer.
+        appflow_connectors::APPFLOW_CONNECTOR => appflow_connectors::CONNECTOR_ATTRIBUTE_NAMES,
         // An Amazon AppIntegrations data integration publishes the ARN that service built
         // around the id it minted and that id itself, the catalogue living beside the arms
         // that read both off that service's own answer.

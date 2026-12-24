@@ -3679,10 +3679,12 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_WORKGROUP,
     crate::state::provisioner::redshift_serverless::REDSHIFT_SERVERLESS_SNAPSHOT,
     // The Amazon AppFlow connector profile, publishing the ARN that service mints for it and
-    // the handle it holds the profile's credentials under, and the FLOW, publishing the ARN that
-    // service mints for it.
+    // the handle it holds the profile's credentials under, the FLOW, publishing the ARN that
+    // service mints for it, and the registered CONNECTOR, publishing the ARN it mints for the
+    // registration.
     crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE,
     crate::state::provisioner::appflow_flows::APPFLOW_FLOW,
+    crate::state::provisioner::appflow_connectors::APPFLOW_CONNECTOR,
     // The Amazon AppIntegrations data integration, publishing the ARN that service builds
     // around the id it mints for the integration and that id itself, and the APPLICATION,
     // publishing the ARN it builds around the id it mints for the application and that id. (The

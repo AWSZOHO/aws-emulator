@@ -333,6 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
             connector_provisioning_config: input.connector_provisioning_config,
             client_token: input.client_token,
+            last_update_client_token: None,
         };
         store
             .registered_connectors

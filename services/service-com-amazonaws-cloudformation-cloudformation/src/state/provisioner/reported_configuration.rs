@@ -1674,6 +1674,11 @@ impl Provisioner {
             Self::AppFlowFlow => {
                 Box::pin(describe_appflow_flow(ctx, region, physical_resource_id)).await
             }
+            // The same service's own read of the registration, by the label the stack published
+            // for it. Boxed for the reason the arms above are.
+            Self::AppFlowConnector => {
+                Box::pin(describe_appflow_connector(ctx, region, physical_resource_id)).await
+            }
             // Amazon AppIntegrations' own read of the data integration, by the ARN it built
             // around the id it minted — this resource's physical id.
             Self::AppIntegrationsDataIntegration => {
