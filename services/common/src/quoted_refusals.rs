@@ -537,7 +537,15 @@ fn restoring_elided_values_and_declared_collections_rendering_up_to<
 ///
 /// One body for every mode that restores both, so the ceiling a mode states cannot come with a
 /// second spelling of the restoring itself.
-fn restored_values_and_collections(
+///
+/// `pub` for the same reason [`restored_keeping_withheld`] is: a service whose refusal ALSO
+/// groups a constraint broken by a collection's elements at the collection member cannot be
+/// served by a mode of this wrapper — the grouping needs the operation's input schema and the
+/// lists the request carried, neither of which reaches
+/// [`Service::override_refusal`] — so it wraps its own operations and
+/// applies the two restoring rules through THIS step rather than through a second spelling of
+/// them.
+pub fn restored_values_and_collections(
     refusing: Vec<(Violation, crate::validation::SubmittedEcho)>,
 ) -> Vec<Violation> {
     refusing
