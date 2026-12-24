@@ -51,7 +51,12 @@ pub(crate) fn missing_tag_member_refusal(position: usize, member: &str) -> Strin
 
 /// How it states a member that entry DOES carry with a value of another JSON type: the type the
 /// definition declares against the type it found, at the MEMBER's own pointer.
-fn tag_member_type_refusal(position: usize, member: &str, found: &str) -> String {
+///
+/// Published for the same reason as [`missing_tag_member_refusal`]: another suite drives a model
+/// into this state by another route (`patch_absent_source_move`, where an operation reading an
+/// absent pointer leaves the member holding a null), and no two of them may spell the validator's
+/// wording differently.
+pub(crate) fn tag_member_type_refusal(position: usize, member: &str, found: &str) -> String {
     format!(
         "Model validation failed (#/{TAGS}/{position}/{member}: expected type: String, found: \
          {found})"

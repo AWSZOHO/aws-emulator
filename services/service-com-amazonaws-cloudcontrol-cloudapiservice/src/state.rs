@@ -39,6 +39,7 @@ mod reported_instants;
 /// ([`request_hooks`]).
 pub mod request_hooks;
 mod request_listing;
+mod role_authorization;
 /// The resources ANOTHER API of this emulator created, read back out of the service that owns
 /// them ([`stack_provisioned`]).
 pub mod stack_provisioned;
@@ -60,6 +61,9 @@ pub use reported_instants::reported_instant;
 pub use request_listing::{
     decode_request_page_token, request_page_token, RequestFilter, RequestPosition,
     INVALID_NEXT_TOKEN,
+};
+pub use role_authorization::{
+    failed_authorization, names_a_role, reads_as_a_single_line, ROLE_ARN_PATTERN,
 };
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1989,9 +1993,12 @@ pub fn apply_patch(properties: &mut Value, patch: &::json_patch::Patch) -> Resul
     }
     for operation in &patch.0 {
         // What this step actually does to the model: the operation as the document spells it,
-        // or — for a `move` whose source the model does not carry — the one thing such a move
-        // can do ([`absent_source_move`]).
-        let step = absent_source_move(properties, operation)
+        // or — for a `move` or a `copy` whose source the model does not carry
+        // ([`absent_source_read`]), and for a `remove` of a member an object the model does
+        // carry does not hold ([`absent_member_removal`]) — the one thing such an operation can
+        // do.
+        let step = absent_source_read(properties, operation)
+            .or_else(|| absent_member_removal(properties, operation))
             .unwrap_or_else(|| ::json_patch::Patch(vec![operation.clone()]));
         ::json_patch::patch(properties, &step).map_err(|error| {
             let (named, path) = operation_description(operation);
@@ -2034,38 +2041,70 @@ pub fn apply_patch(properties: &mut Value, patch: &::json_patch::Patch) -> Resul
     Ok(())
 }
 
-/// The step a `move` whose SOURCE the model does not carry actually performs, or `None` for
-/// every other operation and for a move whose source is there.
+/// The step a `move` or a `copy` whose SOURCE the model does not carry actually performs, or
+/// `None` for every other operation and for one whose source is there.
 ///
-/// RFC 6902 states a `move` as the removal of the value at `from` followed by an `add` of that
-/// value at `path`. Where the model carries nothing at `from` there is nothing to remove and no
-/// value to write, so what the operation leaves behind is the member it names WITHOUT a value:
-/// the member is dropped where the model carried one and nothing is put there where it did not.
-/// The document is not refused for it — what the member then holds (or does not) is judged by
-/// the resource's own validation, which is where a refusal about a VALUE belongs, and the
-/// document's later operations apply exactly as they were written.
+/// Both operations READ the value at `from` and write it at `path` — RFC 6902 states a `move`
+/// as the removal of that value followed by an `add` of it, and a `copy` as the `add` alone. A
+/// `from` the model does not carry resolves to NO VALUE, so what the `add` writes at `path` is a
+/// null, and the member the operation names is left holding one whether or not the model carried
+/// a value there before. The document is not refused for it: what the member then holds is judged
+/// by the resource's own validation, which is where a refusal about a VALUE belongs, and the
+/// document's later operations apply exactly as they were written. A resource type whose schema
+/// types that member therefore refuses the model for the null, naming the member, rather than
+/// for the operation.
 ///
-/// A `copy` is not the same: it READS a value to duplicate, so a source the model does not
-/// carry is a pointer that resolved to nothing and the document is refused for it.
-fn absent_source_move(
+/// What is NOT read this way is the pointer an operation WRITES through: a `path` the model
+/// cannot take is the reader's own verdict about the document and is refused as one
+/// ([`PatchRefusal::NoSuchPath`]), which is what `replace`, `test` and an `add` under an absent
+/// parent are refused by.
+fn absent_source_read(
     properties: &Value,
     operation: &::json_patch::PatchOperation,
 ) -> Option<::json_patch::Patch> {
-    let ::json_patch::PatchOperation::Move(moved) = operation else {
-        return None;
+    let (from, path) = match operation {
+        ::json_patch::PatchOperation::Move(moved) => (&moved.from, &moved.path),
+        ::json_patch::PatchOperation::Copy(copied) => (&copied.from, &copied.path),
+        _ => return None,
     };
-    if properties.pointer(moved.from.as_str()).is_some() {
+    if properties.pointer(from.as_str()).is_some() {
         return None;
     }
-    let steps = match properties.pointer(moved.path.as_str()) {
-        Some(_) => vec![::json_patch::PatchOperation::Remove(
-            ::json_patch::RemoveOperation {
-                path: moved.path.clone(),
-            },
-        )],
-        None => Vec::new(),
+    Some(::json_patch::Patch(vec![
+        ::json_patch::PatchOperation::Add(::json_patch::AddOperation {
+            path: path.clone(),
+            value: Value::Null,
+        }),
+    ]))
+}
+
+/// The step a `remove` of a member an OBJECT the model carries does not hold performs —
+/// nothing — or `None` for every other operation and for a removal the model can carry out.
+///
+/// A `remove` names the member to take out of the object that holds it, and an object that
+/// does not hold it is already in the state the operation asks for: the member is gone, so the
+/// document is not refused and the model is left as it was. What a `remove` IS refused for is a
+/// pointer whose containing object the model does not carry at all — the parent resolved to
+/// nothing, so there is no object the operation could be about — and an index past the end of a
+/// list, which names a position rather than a member.
+///
+/// RECORDED behaviour: a document removing a property no read of the resource reports is
+/// answered as an accepted resource operation request, where one REPLACING it is refused for
+/// the pointer: the two operations differ in exactly this, because a replacement needs the
+/// value it replaces and a removal needs only the absence it leaves.
+fn absent_member_removal(
+    properties: &Value,
+    operation: &::json_patch::PatchOperation,
+) -> Option<::json_patch::Patch> {
+    let ::json_patch::PatchOperation::Remove(removed) = operation else {
+        return None;
     };
-    Some(::json_patch::Patch(steps))
+    let member = removed.path.tokens().last()?.decoded().into_owned();
+    let (parent, _) = removed.path.as_str().rsplit_once('/')?;
+    if properties.pointer(parent)?.as_object()?.contains_key(&member) {
+        return None;
+    }
+    Some(::json_patch::Patch(Vec::new()))
 }
 
 /// Whether `properties` nests no deeper than [`MAX_PROPERTIES_DEPTH`].

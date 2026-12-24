@@ -782,10 +782,11 @@ async fn an_update_applies_the_patch_and_refuses_one_that_cannot_be() {
                 .to_string(),
         ),
         (
-            "a remove of a path the model does not carry",
-            "[{\"op\":\"remove\",\"path\":\"/Missing\"}]",
+            "a remove whose containing object the model does not carry",
+            "[{\"op\":\"remove\",\"path\":\"/Missing/Deeper\"}]",
             "ValidationException",
-            "[REMOVE Operation] noSuchPath in source, path provided : //Missing".to_string(),
+            "[REMOVE Operation] noSuchPath in source, path provided : //Missing/Deeper"
+                .to_string(),
         ),
         (
             "a test operation that does not hold",
