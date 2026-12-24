@@ -30,16 +30,11 @@
 use serde_json::{json, Value};
 
 use super::emulator::{code, message, progress, text, Emulator, STATUS_SUCCESS};
+use super::tag_entry_members::missing_tag_member_refusal;
 
 /// The type whose model carries a tag list of `{ Key, Value }` objects, in the CloudWatch Logs
 /// service's own store.
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
-
-/// How the resource's own validation refuses a tag entry carrying no string for `member` — the
-/// refusal the document below is judged by, not the patch reader's.
-fn tag_member_refusal(member: &str) -> String {
-    format!("'{member}' in tag must be a non-null string.")
-}
 
 /// The tags a group carries before each case patches it.
 fn tags() -> Value {
@@ -66,8 +61,8 @@ async fn a_move_from_an_absent_path_leaves_the_target_without_a_value() {
         .await;
     let before = emulator.properties(LOG_GROUP, &identifier).await;
 
-    // (case, the patch, the member the resource's own validation names)
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // (case, the patch, the refusal the resource's own validation states)
+    let rows: Vec<(&str, Value, String)> = vec![
         (
             "moving from a member of a tag the entry does not carry",
             json!([
@@ -75,21 +70,21 @@ async fn a_move_from_an_absent_path_leaves_the_target_without_a_value() {
                 { "op": "add", "path": "/Tags/1/Value", "value": "moved" },
                 { "op": "replace", "path": "/RetentionInDays", "value": 3 },
             ]),
-            "Key",
+            missing_tag_member_refusal(1, "Key"),
         ),
         (
             "moving from a top-level property the model does not carry",
             json!([{ "op": "move", "from": "/NoSuchProperty", "path": "/Tags/0/Value" }]),
-            "Value",
+            missing_tag_member_refusal(0, "Value"),
         ),
         (
             "moving from an index past the end of the list",
             json!([{ "op": "move", "from": "/Tags/9", "path": "/Tags/0/Key" }]),
-            "Key",
+            missing_tag_member_refusal(0, "Key"),
         ),
     ];
 
-    for (case, patch, member) in rows {
+    for (case, patch, expected) in rows {
         let (status, body) = emulator.update(LOG_GROUP, &identifier, &patch, None).await;
         assert_eq!(
             status, 400,
@@ -100,7 +95,6 @@ async fn a_move_from_an_absent_path_leaves_the_target_without_a_value() {
             "case {case:?}: expected ValidationException, got {:?}",
             code(&body)
         );
-        let expected = tag_member_refusal(member);
         assert_eq!(
             message(&body),
             expected,
@@ -189,7 +183,7 @@ async fn such_a_move_applies_where_the_model_it_leaves_is_one_the_type_admits() 
     );
     assert_eq!(
         message(&body),
-        tag_member_refusal("Value"),
+        missing_tag_member_refusal(0, "Value"),
         "case \"a move whose source the model carries\": expected the resource's own validation, \
          got {:?}",
         message(&body)

@@ -496,10 +496,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // makes that handler's own read call with the reference it carried: a reference the
         // OWNING service's read will not take is answered with the verdict that handler fails
         // with, rather than reported as a resource that cannot be found
-        // ([`crate::state::unreadable_identifier`], the one reading of it for every operation
-        // that resolves a reference through that read).
+        // ([`crate::state::unreadable_update_identifier`], the reading for the handler that
+        // carries out an UPDATE — which makes the read's calls and may name the resource on a
+        // member of its own).
         if let Some(refusal) =
-            crate::state::unreadable_identifier(&native, &input.type_name, &input.identifier)
+            crate::state::unreadable_update_identifier(&native, &input.type_name, &input.identifier)
         {
             let message = Some(crate::state::unreadable_identifier_refusal(
                 &input.type_name,

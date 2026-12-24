@@ -2437,6 +2437,21 @@ pub fn unreadable_identifier(
     native.provider(type_name)?.unreadable_reference(identifier)
 }
 
+/// The same question for the operation that PATCHES a resource, which resolves the reference
+/// through the type's UPDATE handler: that handler makes the owning service's calls the read
+/// makes and may name the resource on a member of its own
+/// ([`native::NativeResourceProvider::unreadable_update_reference`]), so a reference it cannot
+/// carry is refused in the words of the member that carried it.
+pub fn unreadable_update_identifier(
+    native: &NativeResources,
+    type_name: &str,
+    identifier: &str,
+) -> Option<native::UnreadableReference> {
+    native
+        .provider(type_name)?
+        .unreadable_update_reference(identifier)
+}
+
 /// The `Message` a resource-level operation refuses such a reference with: the handler
 /// envelope ([`handler_failure_message`]) around the owning service's own answer to the
 /// refused call, under the `HandlerErrorCode` that handler failed with.

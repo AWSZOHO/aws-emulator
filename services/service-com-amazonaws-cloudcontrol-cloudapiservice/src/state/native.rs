@@ -486,6 +486,23 @@ pub trait NativeResourceProvider: Send + Sync {
         None
     }
 
+    /// Why the OWNING service would refuse the call this type's UPDATE handler carries
+    /// `identifier` in, or `None` where that call is one it would take.
+    ///
+    /// Asked by the operation that PATCHES a resource, for the same reason the read's own
+    /// question is asked before anything is resolved — and asked separately because an update
+    /// is not a read: the two handlers make different calls of the owning service, so a
+    /// reference one of them submits at a member whose shape the other never uses is refused by
+    /// that service in the words of the member that actually carried it.
+    ///
+    /// Defaults to the READ handler's own answer ([`Self::unreadable_reference`]), which is the
+    /// truth for every type whose update resolves the resource through the same call its read
+    /// makes; a provider whose update names the resource on another member states that member's
+    /// own refusal here.
+    fn unreadable_update_reference(&self, identifier: &str) -> Option<UnreadableReference> {
+        self.unreadable_reference(identifier)
+    }
+
     /// The owning service's own answer to the read handler's call, for a reference whose
     /// resource that call never got as far as looking for: the type's read resolves a resource
     /// the reference names FIRST — the parent a compound identifier's leading segment names —

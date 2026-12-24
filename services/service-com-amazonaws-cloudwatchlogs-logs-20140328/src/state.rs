@@ -373,6 +373,10 @@ pub mod parameter_pairs;
 /// entries of a set that each name a separate thing, and the keys a removal acts on.
 pub mod member_collections;
 
+/// Why this service would refuse a value naming a log group by its NAME OR ITS ARN, at the
+/// member a read names the groups it reports on by ([`log_group_identifiers`]).
+pub mod log_group_identifiers;
+
 /// Whether the CALLER's own identity-based IAM policies allow the action an operation whose
 /// model declares `AccessDeniedException` asks to perform.
 pub mod identity_authorization;

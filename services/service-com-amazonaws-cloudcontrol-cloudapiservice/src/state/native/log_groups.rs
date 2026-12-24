@@ -91,6 +91,16 @@ const READ_PREFIX_MEMBER: &str = "logGroupNamePrefix";
 /// happen at all ([`super::RolePermissions`]).
 const DESCRIBE_CALL: &str = "logs:DescribeLogGroups";
 
+/// The owning service's own operation the UPDATE handler reads the group through, as that
+/// service's API names it — the call whose members a reference the update carries is held to.
+const UPDATE_READ_CALL: &str = "DescribeLogGroups";
+
+/// The member of that call the UPDATE handler names the group on: "use this array
+/// [`logGroupIdentifiers`] to filter the list of log groups returned", whose elements are "the
+/// names and ARNs of the log groups" — so a reference that is an ARN is submitted there rather
+/// than at the name filter the read builds ([`READ_PREFIX_MEMBER`]).
+const UPDATE_IDENTIFIER_MEMBER: &str = "logGroupIdentifiers";
+
 /// The CloudWatch Logs client this type's handler reaches the owning service through, named as
 /// that client's rendering of an exception names the service.
 ///
@@ -271,6 +281,37 @@ impl NativeResourceProvider for LogGroupProvider {
         }
         logs::log_group_name_member_refusal(READ_PREFIX_MEMBER, identifier)
             .map(UnreadableReference::Invalid)
+    }
+
+    /// The UPDATE handler names the group it is to patch by the reference it was handed, at
+    /// the member of `logs:DescribeLogGroups` that takes "the names and ARNs of the log groups"
+    /// ([`UPDATE_IDENTIFIER_MEMBER`]) — so a reference that is an ARN travels on THAT member
+    /// rather than on the name filter the read builds, and a value outside that member's
+    /// element shape is refused by the owning service on it, in that service's own words
+    /// ([`logs::log_group_identifiers::log_group_identifier_member_refusal`]), before any group
+    /// is looked for. A group's own `Arn` is such a value: it ends in the wildcard that scopes
+    /// the group's events, which the member's character class excludes.
+    ///
+    /// Everything else is the READ handler's own answer, because the update makes the read's
+    /// calls too: an ARN that member DOES admit still yields no `resourceArn` for the tag read
+    /// ([`Self::unreadable_reference`]), and a reference that is no ARN at all is the name
+    /// filter's to refuse.
+    fn unreadable_update_reference(&self, identifier: &str) -> Option<UnreadableReference> {
+        if logs::is_arn(identifier) {
+            if let Some(refusal) =
+                logs::log_group_identifiers::log_group_identifier_member_refusal(
+                    UPDATE_READ_CALL,
+                    UPDATE_IDENTIFIER_MEMBER,
+                    identifier,
+                )
+            {
+                return Some(UnreadableReference::Invalid(relayed_refusal_message(
+                    &refusal,
+                    RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+                )));
+            }
+        }
+        self.unreadable_reference(identifier)
     }
 
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
