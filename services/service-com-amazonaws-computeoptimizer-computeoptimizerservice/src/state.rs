@@ -4493,11 +4493,29 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         records_for_account_in(&self.preferences, resource_type, account_id)
     }
 
-    /// The look-back period in force for a resource of `resource_type` owned by
-    /// `account_id`: the value the most specific record that sets it carries, or
-    /// [`DEFAULT_LOOK_BACK_PERIOD`] when none does.
-    pub fn effective_look_back_period(&self, resource_type: &str, account_id: &str) -> String {
-        effective_look_back_period_in(&self.preferences, resource_type, account_id)
+    /// The look-back period in force for one resource — the resource `resource_arn` names, of
+    /// `resource_type`, owned by `account_id`: the value the most specific record that applies
+    /// to that resource carries, or [`DEFAULT_LOOK_BACK_PERIOD`] when none does.
+    ///
+    /// Read off the ONE resolution [`effective_preferences_for`], exactly as
+    /// [`reports_savings_after_discounts`] reads the savings-estimation preference off it, so
+    /// which stored record supplies the look-back period for one resource is decided in a single
+    /// place and a recommendation reader cannot report a different period from the one a read of
+    /// that resource's preferences reports. That matters for this field in particular: a record
+    /// scoped to one resource can carry `lookBackPeriod`
+    /// ([`PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES`]), so a walk that left the resource level
+    /// out would answer the same question differently.
+    ///
+    /// [`effective_preferences_for`]: Self::effective_preferences_for
+    /// [`reports_savings_after_discounts`]: Self::reports_savings_after_discounts
+    pub fn effective_look_back_period(
+        &self,
+        resource_arn: &str,
+        resource_type: &str,
+        account_id: &str,
+    ) -> String {
+        self.effective_preferences_for(resource_arn, resource_type, account_id)
+            .look_back_period
     }
 
     /// Whether the savings members net of Savings Plans and Reserved Instances discounts are
