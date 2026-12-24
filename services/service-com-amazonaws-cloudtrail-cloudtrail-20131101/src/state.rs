@@ -3966,6 +3966,18 @@ pub fn arn_not_valid_message(named: &str) -> String {
     format!("The ARN {named} is invalid.")
 }
 
+/// How CloudTrail states a `ResourceArn` that is not written as a CloudTrail resource ARN at
+/// all: "The format of the resource ARN <value> is not valid."
+///
+/// Fixed text around the one slot the request fills, and the ONE statement of that sentence:
+/// both the resolution that reads an ARN against the registry
+/// ([`ComAmazonawsCloudtrailCloudtrail20131101State::resolve_policy_resource`]) and the
+/// reading that judges an ARN's FORM alone ([`unreadable_policy_resource_arn`]) word it from
+/// here.
+pub fn resource_arn_format_not_valid_message(value: &str) -> String {
+    format!("The format of the resource ARN {value} is not valid.")
+}
+
 /// The refusal text for `ResourcePolicyNotFoundException`: a resource that exists
 /// and carries no resource-based policy.
 ///
@@ -4024,9 +4036,7 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
             // The recorded refusal names the value and nothing else: "The format of
             // the resource ARN <value> is not valid." — built from the request, so a
             // caller sees which value it was.
-            PolicyResourceRejection::ArnNotValid(format!(
-                "The format of the resource ARN {value} is not valid."
-            ))
+            PolicyResourceRejection::ArnNotValid(resource_arn_format_not_valid_message(value))
         })?;
         if !parsed.kind.takes_resource_policy() {
             // The refusal names the resource type the ARN carried, in the sentence
@@ -4082,16 +4092,11 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
             // channel — the recorded answer to a policy call naming a channel ARN whose
             // id is outside that form is `ResourceARNNotValidException` "The ARN <value>
             // is invalid.", where an ARN carrying a well-formed id that names no channel
-            // is reported absent. The form is this service's one reading of it
-            // ([`channels::is_minted_channel_id`]), and it is read only once the registry
-            // has answered, so an ARN naming a channel that EXISTS is served whatever its
-            // id looks like.
-            if parsed.kind == ResourceKind::Channel
-                && !channels::is_minted_channel_id(&parsed.id)
-            {
-                return Err(PolicyResourceRejection::ArnNotValid(arn_not_valid_message(
-                    value,
-                )));
+            // is reported absent. That reading is this state's one statement of it
+            // ([`Self::unreadable_policy_resource_arn`]), which is also what the refusal
+            // stated AHEAD of this resolution reads, so one ARN cannot be refused two ways.
+            if let Some(message) = self.unreadable_policy_resource_arn(value) {
+                return Err(PolicyResourceRejection::ArnNotValid(message));
             }
             return Err(PolicyResourceRejection::ResourceNotFound(
                 parsed.kind.not_found_message(value),
@@ -4103,6 +4108,39 @@ impl ComAmazonawsCloudtrailCloudtrail20131101State {
             kind: parsed.kind,
             ready,
         })
+    }
+
+    /// How a resource-policy operation refuses a `ResourceArn` it cannot READ, or `None` for
+    /// one it can — the half of [`Self::resolve_policy_resource`] that changes nothing and
+    /// that is decided before any resource the ARN might name is reached.
+    ///
+    /// What an ARN is written in is judged before anything it might name, which is why this
+    /// is also read AHEAD of the request boundary's own constraint refusals
+    /// (`crate::service`): the recorded answer to a `PutResourcePolicy` naming an unreadable
+    /// channel ARN together with a `ResourcePolicy` past the modelled maximum is this ARN
+    /// refusal and not the clause about the document.
+    ///
+    /// Two classes, each in the sentence its own refusal carries:
+    ///
+    /// * a value that is not a CloudTrail resource ARN at all ([`parse_resource_arn`]);
+    /// * a CHANNEL ARN naming no channel whose id this service could never have minted
+    ///   ([`channels::is_minted_channel_id`]) — a channel's id is not opaque, so such an ARN
+    ///   is refused on its form, while an ARN carrying a well-formed id that names no
+    ///   channel is reported absent by the resolution above.
+    ///
+    /// A well-formed ARN of any other kind names a resource that is either there or absent,
+    /// which is the resolution's answer and not this one's, so it is `None` here.
+    pub fn unreadable_policy_resource_arn(&self, value: &str) -> Option<String> {
+        let Some(parsed) = parse_resource_arn(value) else {
+            return Some(resource_arn_format_not_valid_message(value));
+        };
+        if parsed.kind != ResourceKind::Channel || channels::is_minted_channel_id(&parsed.id) {
+            return None;
+        }
+        (!self
+            .channels
+            .contains_key(&(parsed.id.clone(), parsed.region.clone())))
+        .then(|| arn_not_valid_message(value))
     }
 }
 

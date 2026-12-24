@@ -13,8 +13,17 @@
 //!
 //! The sibling suite `range_refusal_wording.rs` holds the same value-free rule for the
 //! `@range` and `@length` classes. What this suite
-//! adds beside it is the `@pattern` class, the expression rendering (anchors included, as
-//! the model writes it) and the multi-violation envelope.
+//! adds beside it is the `@pattern` class, the expression rendering and the
+//! multi-violation envelope.
+//!
+//! THE EXPRESSION a clause states is the one this service PUBLISHES for the member's shape,
+//! which is the model's own text — anchors included — except for the expressions this API
+//! publishes without the whole-value `^`…`$` pair the model wrote around them
+//! (`src/service.rs::PUBLISHED_UNANCHORED`). One API can publish both forms and this one
+//! does: the recorded answer to a resource ARN outside the `ResourceArn` expression states it
+//! with that pair, while the recorded answer to a `DeregisterOrganizationDelegatedAdmin`
+//! whose `DelegatedAdminAccountId` is outside the `AccountId` expression states `\d+` for a
+//! model text of `^\d+$`. Each row below names which form its shape takes.
 //!
 //! Every case goes over the wire through the shared [`super::emulator`] harness, so what
 //! is asserted is what a client sees: the HTTP status, the error code and the message.
@@ -46,13 +55,15 @@ fn pattern_clause(path: &str, pattern: &str) -> String {
 async fn a_pattern_violation_states_the_member_and_the_expression_without_the_value() {
     let emulator = Emulator::new();
 
-    // (case, operation, request, member path, the model's expression for that member)
+    // (case, operation, request, member path, the expression the clause states)
     //
     // Sources: `ListImportFailuresRequest$ImportId` and `StopImportRequest$ImportId`
     // target `UUID`; `GetResourcePolicyRequest$ResourceArn` targets `ResourceArn`;
     // `DescribeQueryRequest$QueryAlias` targets `QueryAlias` and
     // `$EventDataStoreOwnerAccountId` targets `AccountId`; `Destination$Location`
-    // (reached through `CreateChannelRequest$Destinations`) targets `Location`.
+    // (reached through `CreateChannelRequest$Destinations`) targets `Location`. Each
+    // expression is the model's own text as the service publishes it (the module docs):
+    // as declared, bar the one shape recorded stating it without the pair.
     let rows: [(&str, &str, Value, &str, &str); 6] = [
         (
             "an import id in upper-case hex",
@@ -69,6 +80,9 @@ async fn a_pattern_violation_states_the_member_and_the_expression_without_the_va
             r"^[a-f0-9\-]+$",
         ),
         (
+            // One of the two expressions the recorded answers show stated as the model
+            // writes it (the other is `ErrorCode`, pinned in
+            // `tests/all/published_constraint_renderings.rs`).
             "an ARN holding a character the expression excludes",
             "GetResourcePolicy",
             json!({"ResourceArn": "not an arn"}),
@@ -83,11 +97,15 @@ async fn a_pattern_violation_states_the_member_and_the_expression_without_the_va
             r"^[a-zA-Z][a-zA-Z0-9._\-]*$",
         ),
         (
+            // The RECORDED rendering of the one expression this API publishes WITHOUT the
+            // pair: this member targets the very `AccountId` shape the recorded
+            // `DeregisterOrganizationDelegatedAdmin` refusal states, so the clause quotes
+            // `\d+` for a model text of `^\d+$`.
             "an account id that is not all digits",
             "DescribeQuery",
             json!({"EventDataStoreOwnerAccountId": "abcdefghijkl"}),
             "eventDataStoreOwnerAccountId",
-            r"^\d+$",
+            r"\d+",
         ),
         (
             "a member nested inside a list",

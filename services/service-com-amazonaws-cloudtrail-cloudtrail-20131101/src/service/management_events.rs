@@ -557,6 +557,11 @@ macro_rules! audited_in_modelled_envelope {
                         // pre-handling seam reads a request with travels as values from here
                         // (`super::PreHandling`), so that seam is one body for the service.
                         super::PreHandling::of::<crate::ops::$module::$operation<Eng>>(),
+                        // This service's store, for the one pre-handler refusal that is about
+                        // the account's own resources rather than about the request alone.
+                        // `None` for an engine carrying no store, where that refusal states
+                        // nothing and the handler answers the request.
+                        crate::state::service_state(&**$engine),
                     )
                 },
             );
