@@ -207,6 +207,21 @@ pub fn projected_resource_tags(stored: Option<Vec<Tag>>) -> Option<Vec<Tag>> {
     Some(stored.unwrap_or_default())
 }
 
+/// The tag collection a DELETE reports for the resource it removed: a list with
+/// no entries, whatever the resource was tagged with.
+///
+/// A delete releases the resource's tags along with the resource — nothing can
+/// read them back, and `ListTagsForResource` for that ARN locates no resource at
+/// all — so the response reports the identity and the status of what was removed
+/// and an EMPTY tag collection, not the set it held. RECORDED behaviour: the
+/// delete response for a TAGGED resource of this service carries no tag entry,
+/// where the same resource's describe response carries every one of them; the
+/// member itself is still reported as a list, as it is for a resource deleted
+/// with no tags at all ([`projected_resource_tags`]).
+pub fn released_resource_tags() -> Option<Vec<Tag>> {
+    Some(Vec::new())
+}
+
 /// The upper bound of `PaginationMaxResults` (`range 1..100`), and therefore the
 /// page size a request that omits `MaxResults` gets.
 pub const MAX_PAGE_SIZE: i32 = 100;
