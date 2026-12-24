@@ -4134,6 +4134,11 @@ pub fn materialise_container_mode(container: &mut ContainerDefinition) {
 /// reduced to the resource portion after its final `/`. A value that is not an ARN is
 /// already a name and is returned unchanged.
 ///
+/// This reduction says nothing about WHETHER the ARN form is one of the kind the member
+/// addresses: the shapes whose own pattern leaves the resource-type segment open are held to
+/// their kind's ARN grammar before anything is looked up, by the reading stated beside this
+/// one ([`arn_or_name`]).
+///
 /// KNOWN ASYMMETRY, recorded here rather than fixed in one operation: this reduction does
 /// NOT check the ARN's partition, Region or account, so an ARN naming another Region or
 /// account still resolves the locally stored resource of the same name, and an ARN this
@@ -4150,6 +4155,11 @@ pub fn name_from_arn_or_name(value: &str) -> &str {
         None => value,
     }
 }
+
+/// The ARN GRAMMAR a value a name-or-ARN member carries in ARN FORM has to satisfy, beside the
+/// reduction above that takes the NAME out of it.
+pub mod arn_or_name;
+pub use arn_or_name::*;
 
 /// The fixed text SageMaker refuses a value it cannot build an ARN from with; the value the
 /// request carried follows it ([`unconstructable_arn_refusal`]).
