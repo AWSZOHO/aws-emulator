@@ -163,14 +163,12 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         ViolationKind::EnumValue(_) if is_cache_type(violation) => {
             Some(INVALID_CACHE_TYPE_MESSAGE.to_string())
         }
-        // The compute a START overrides for one run, outside its enum: CodeBuild names the kind
-        // of value it could not read and nothing of the request. Keyed to the OVERRIDE member,
-        // because the compute a project is stored with is judged at the front door and keeps
-        // the shared envelope naming the member, quoting the value and listing the set
-        // ([`COMPUTE_TYPE_OVERRIDE_PATH`]).
-        ViolationKind::EnumValue(_)
-            if path == COMPUTE_TYPE_OVERRIDE_PATH && is_compute_type(violation) =>
-        {
+        // The COMPUTE a build runs on, outside its enum: CodeBuild names the kind of value it
+        // could not read and nothing of the request. Keyed to the enumerated type, so the
+        // compute is refused alike wherever one is asked for — the environment a project is
+        // created or updated with, the override one start carries for one run, and the machines
+        // a fleet is built from.
+        ViolationKind::EnumValue(_) if is_compute_type(violation) => {
             Some(INVALID_COMPUTE_TYPE_MESSAGE.to_string())
         }
         // The TYPE an environment variable is given, outside its enum: CodeBuild names the
@@ -1293,8 +1291,10 @@ const INVALID_CACHE_TYPE_MESSAGE: &str = "Invalid cache: unknown cache type";
 /// `true` when `violation` is a value outside the model's `ComputeType` value set — the compute
 /// a build runs on.
 ///
-/// Keyed to the enumerated type for the reason [`is_sort_order`] is, and asked only of the
-/// member that OVERRIDES the compute for one run ([`COMPUTE_TYPE_OVERRIDE_PATH`]).
+/// Keyed to the enumerated type for the reason [`is_sort_order`] is, so every member the model
+/// types with it is refused alike: the compute a project's environment is created or updated
+/// with, the override a build or a batch build carries for one run, and the compute a fleet of
+/// reserved machines is built from.
 fn is_compute_type(violation: &Violation) -> bool {
     is_value_of(violation, crate::ops::types::COMPUTE_TYPE_VALUES)
 }
@@ -1303,21 +1303,11 @@ fn is_compute_type(violation: &Violation) -> bool {
 /// define, carried by the modelled `InvalidInputException`.
 ///
 /// The sentence is FIXED: it names the kind of value that could not be read and quotes neither
-/// the rejected value, the member path nor the set the type admits, so it is the same on both
-/// operations that override the compute and for every value outside the type. Recorded
+/// the rejected value, the member path nor the set the type admits, so it is the same wherever
+/// a request asks for a compute — the environment a project is created or updated with and the
+/// override a start carries for one run — and for every value outside the type. Recorded
 /// behaviour — the model states no message for the error.
 const INVALID_COMPUTE_TYPE_MESSAGE: &str = "Invalid compute type provided";
-
-/// The validation path of the input member that overrides, for ONE run, the compute a build
-/// runs on.
-///
-/// Both operations that start a run name it this way (`StartBuild` and `StartBuildBatch`, each
-/// targeting `ComputeType`), so the sentence above covers both. The compute a PROJECT is stored
-/// with (`environment.computeType`, the same type under another member) is judged at the front
-/// door and keeps the shared constraint envelope — the member named, the value quoted as the
-/// request wrote it and the set the model declares listed — which is recorded behaviour of that
-/// member, so the two are told apart by the member the value arrived on.
-const COMPUTE_TYPE_OVERRIDE_PATH: &str = "computeTypeOverride";
 
 /// `true` when `violation` is a value outside the model's `EnvironmentVariableType` value set
 /// — the TYPE an environment variable of a build environment is given.
@@ -3305,7 +3295,7 @@ mod tests {
     /// refused at the front door with the envelope.
     #[test]
     fn an_enumerated_refusal_is_keyed_to_the_type_and_to_the_input() {
-        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 19] = [
+        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 21] = [
             (
                 "a batch-build listing filtering on a state no build reaches",
                 enum_violation(
@@ -3461,7 +3451,7 @@ mod tests {
             (
                 "the compute a build overrides the project's with",
                 enum_violation(
-                    COMPUTE_TYPE_OVERRIDE_PATH,
+                    "computeTypeOverride",
                     "BUILD_GENERAL1_TINY",
                     crate::ops::types::COMPUTE_TYPE_VALUES,
                 ),
@@ -3471,7 +3461,7 @@ mod tests {
             (
                 "the same compute overridden for a batch build",
                 enum_violation(
-                    COMPUTE_TYPE_OVERRIDE_PATH,
+                    "computeTypeOverride",
                     "build_general1_small",
                     crate::ops::types::COMPUTE_TYPE_VALUES,
                 ),
@@ -3479,14 +3469,34 @@ mod tests {
                 Some(INVALID_COMPUTE_TYPE_MESSAGE),
             ),
             (
-                "the compute a PROJECT is stored with, the same value set",
+                "the compute a PROJECT is created with, the same value set",
                 enum_violation(
                     "environment.computeType",
                     "BUILD_GENERAL1_TINY",
                     crate::ops::types::COMPUTE_TYPE_VALUES,
                 ),
                 Some("CreateProject"),
-                None,
+                Some(INVALID_COMPUTE_TYPE_MESSAGE),
+            ),
+            (
+                "the compute an UPDATE gives the project's environment",
+                enum_violation(
+                    "environment.computeType",
+                    "",
+                    crate::ops::types::COMPUTE_TYPE_VALUES,
+                ),
+                Some("UpdateProject"),
+                Some(INVALID_COMPUTE_TYPE_MESSAGE),
+            ),
+            (
+                "the compute a FLEET of reserved machines is built from",
+                enum_violation(
+                    "computeType",
+                    "BUILD_GENERAL1_TINY",
+                    crate::ops::types::COMPUTE_TYPE_VALUES,
+                ),
+                Some("CreateFleet"),
+                Some(INVALID_COMPUTE_TYPE_MESSAGE),
             ),
         ];
 
