@@ -3819,6 +3819,11 @@ mod image_state_notifications;
 /// `crate::state::InstanceStateNotification` like any other primitive of this module.
 mod instance_state_notifications;
 mod local_gateways_and_filter_patterns;
+/// What the DNS names an interface VPC endpoint answers on RESOLVE TO inside its VPC: the
+/// addresses of the endpoint network interfaces that answer them. Everything it declares is
+/// re-exported below, so a reader reaches it as `crate::state::vpc_endpoint_name_addresses`
+/// like any other primitive of this module.
+mod vpc_endpoint_name_resolution;
 pub mod outpost_lags;
 mod service_link_virtual_interfaces;
 /// Every tag this store holds, as `DescribeTags` reports one — read off the same list of
@@ -3952,6 +3957,7 @@ pub use network_interfaces_and_transit_gateways::INVALID_ROUTE_TABLE_ID_NOT_FOUN
 pub use prefix_lists_and_dedicated_hosts::*;
 pub use host_reservations::*;
 pub use vpc_endpoints_and_transit_gateway_attachments::*;
+pub use vpc_endpoint_name_resolution::*;
 pub use ipam::*;
 pub use ipam_deletion::*;
 pub use ipam_resource_discovery_deletion::*;

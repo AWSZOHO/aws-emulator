@@ -1207,8 +1207,7 @@ pub const PUBLIC_DNS_ZONE: &str = ::service_common::data_plane_addressing::LOOPB
 /// nothing on the machine a client runs on, a resolver answering the single label the loopback
 /// zone reserves and not labels prepended to it. WHICH address the name belongs to is reported
 /// where this API already reports it — the resource's own public address and the association
-/// carrying it. The same reading the DNS entries of a VPC endpoint take
-/// ([`announced_endpoint_host`], `crate::ops::create_vpc_endpoint::dns_entries`).
+/// carrying it.
 pub fn public_hostname(hands_out: bool, announced_host: &str) -> String {
     if hands_out {
         announced_host.to_string()

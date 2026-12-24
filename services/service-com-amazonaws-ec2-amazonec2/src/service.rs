@@ -255,9 +255,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// ([`crate::state::record_endpoint_packet_filters_of`]): such a program is performed when
     /// the clock brings the machine up, so it has no request of its own to reach the engine
     /// through and the handle is held on this service's store instead.
+    /// Mounting this service also records it as what answers the DNS names of its VPC ENDPOINTS
+    /// inside the account's VPCs ([`crate::state::register_as_the_vpc_endpoint_names`]): the
+    /// component that carries a query asked inside a VPC belongs to another crate, so it reads
+    /// which names an endpoint answers on and which interface addresses they stand for out of
+    /// that register rather than holding a copy of them.
     pub fn new(engine: Arc<Eng>) -> Self {
         crate::state::register_as_a_due_metric_publisher(&*engine);
         crate::state::record_endpoint_packet_filters_of(&*engine);
+        crate::state::register_as_the_vpc_endpoint_names(&*engine);
         Self {
             entry: unsigned_request::UnsignedRequestDefinition::new(
                 shared_wire_form::SharedWireFormDefinition::new(crate::ServiceDefinition::new(

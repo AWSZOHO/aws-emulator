@@ -28,10 +28,10 @@ pub const API_VERSION: &str = "2016-11-15";
 /// `smithy_server_runtime::UNSERVED_URL_BASE` (a host RFC 6761 reserves so that nothing
 /// resolves it).
 ///
-/// The suffix of every name a response publishes for a client to RESOLVE AND DIAL: a VPC
-/// endpoint's own `DnsEntry` and a Region's announced endpoint. The DNS names an endpoint
-/// SERVICE publishes (`ServiceDetail$BaseEndpointDnsNames`, `$PrivateDnsName`) are that
-/// service's published identity rather than one endpoint's address, so they do not sit here.
+/// The suffix of every name a response publishes for a client to RESOLVE AND DIAL: a Region's
+/// announced endpoint, and the base endpoint DNS name the catalogue reports a consumer. The names
+/// an interface VPC ENDPOINT publishes (`VpcEndpoint$DnsEntries`) name that endpoint under the
+/// domain its service's endpoint names sit in, so they do not sit here.
 pub fn announced_zone() -> &'static str {
     let base = smithy_server_runtime::UNSERVED_URL_BASE;
     base.split_once("://")
