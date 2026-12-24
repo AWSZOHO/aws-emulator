@@ -2847,6 +2847,14 @@ use crate::ops::types::{AttachmentEnaSrdSpecification, NetworkInterfaceAttachmen
 pub mod image_usage_reports;
 pub use image_usage_reports::*;
 
+/// This service's Networking Flexible Cost Allocation POLICY slice: what one is stored as, the
+/// documented words and bounds its policy document takes, the quota a create asks about, the
+/// bytes a stored policy is charged, the comparison a replayed `ClientToken` is judged on, and
+/// the one writer that mints one. A SUBMODULE for the same reason [`image_usage_reports`] is
+/// one, and `pub use` keeps every name reachable as `crate::state::<name>`.
+pub mod networking_flex_cost_allocation_policies;
+pub use networking_flex_cost_allocation_policies::*;
+
 /// Declarative-policies account status reports: what one is stored as, the id space and the
 /// two refusals that id can draw, the bytes a stored report is charged, and the completion
 /// the clock owes one. A SUBMODULE for the same reason [`image_usage_reports`] is one, and
