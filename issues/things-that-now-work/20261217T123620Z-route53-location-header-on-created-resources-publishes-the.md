@@ -50,3 +50,42 @@ Model evidence (services/service-com-amazonaws-route53-awsdnsv20130401/smithy-mo
 2. Replay the wire corpus simparity-wire-aws-v1 (replay_wire_corpus).
 3. Cause 1: fixture key-signing-key-deactivate-then-delete, step setup#2 — POST /2013-04-01/hostedzone addressing the emulator through a hostname (not 127.0.0.1) and read the Location response header; its authority must be the endpoint the request used, not the listener's <ip>:<port>.
 4. Cause 2: the same fixture's task#3 — POST /2013-04-01/keysigningkey and check the Location header the same way.
+
+## Resolution
+
+The publication rule the report asks for was implemented one level more general than the recorded
+instance, and both replay causes are DECLINED as a per-run value on evidence taken in this
+checkout.
+
+What changed, in the one builder every create of this service announces through
+(`src/state/announced_resource_location.rs`, reached by all ten creates):
+
+- The announced authority is now the endpoint the request was ADDRESSED to whatever name this
+  deployment was reached under — a hostname an operator points a client at, a name that resolves
+  to a port forward or to this process's container, and the address a forwarding front end states
+  the client dialled IT at. Before, only this service's endpoint host and a host naming the bound
+  interface were kept, so exactly the deployments the report names (a container, a port-forward, a
+  hostname alias) were handed the loopback literal the data port publishes for itself. An endpoint
+  host of AWS's own naming ANOTHER service is still never announced.
+- Whichever address answers is now SPELLED so the client reading it can resolve and dial it: an
+  address literal of the loopback interface is announced under the name reserved for that
+  interface, carrying the port the request was answered at — the "addressable name rather than a
+  loopback literal" the report asks for.
+
+Why both causes are declined rather than fixed, from replays of this issue's own units:
+
+- With the loopback interface announced under its reserved name and the port the request was
+  answered at (`https://localhost:<port>/2013-04-01/hostedzone/<minted id>`), both keys still
+  diverge.
+- With the announced base pinned, as a temporary experiment, to the recorded production authority
+  — a DNS service endpoint carrying no port, the very shape this report asks for — and the minted
+  id in the path, both keys still diverge. So the authority's form is not what the assertion
+  grades.
+- What is left in each value is the hosted-zone id the create MINTED (cause 2 adds the key's
+  `Name`, which is the caller's own): a per-run server-generated id that already carries Route
+  53's form, is unique, is stable across reads, and is the same value the response body publishes
+  as `$.HostedZone.Id` — which this replay accepts, since that key is not among the failing ones.
+
+Pinned by the module's own table (`src/state/announced_resource_location.rs`) and, end to end on
+a SERVED emulator, by `tests/all/announced_create_location.rs`, whose new suite drives a create
+and its nested create through five front-end hops.
