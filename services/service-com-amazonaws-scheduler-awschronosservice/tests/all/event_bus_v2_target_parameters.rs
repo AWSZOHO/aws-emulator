@@ -33,7 +33,16 @@ use crate::schedule_invocation::{
     at_expression_body, emulator, given_execution_role_for, schedule_read, scheduler,
     seconds_from_now, REGION,
 };
-use crate::wire_harness::{account_id, error_code, error_message};
+use crate::wire_harness::{
+    account_id, clause, envelope, error_code, error_message, pattern_requirement,
+};
+
+/// The expression this service PUBLISHES for `Source`: the modelled `@pattern` of the shape
+/// `EventBridgeParameters$Source` and `EventBridgePutEventsV2Parameters$Source` both target
+/// (`smithy_query(query="shape", shape="com.amazonaws.scheduler#Source")`) — without the
+/// whole-value anchors the model writes it with, which is how this service quotes a pattern.
+const PUBLISHED_SOURCE_PATTERN: &str =
+    r"(?=[/\.\-_A-Za-z0-9]+)((?!aws\.).*)|(\$(\.[\w_-]+(\[(\d+|\*)\])*)*)";
 
 /// How far ahead of the clock the schedules below state their one occurrence: far enough
 /// that no clock tick reaches it while the table is written.
@@ -270,14 +279,6 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
 /// excludes, and the near misses of that namespace, which it does NOT exclude.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() {
-    // The expression this service PUBLISHES for the member: the modelled `@pattern` of
-    // `Source` — the shape `EventBridgeParameters$Source` and
-    // `EventBridgePutEventsV2Parameters$Source` both target
-    // (`smithy_query(query="shape", shape="com.amazonaws.scheduler#Source")`) — without
-    // the whole-value anchors the model writes it with, which is how this service quotes a
-    // pattern.
-    const PUBLISHED_SOURCE_PATTERN: &str =
-        r"(?=[/\.\-_A-Za-z0-9]+)((?!aws\.).*)|(\$(\.[\w_-]+(\[(\d+|\*)\])*)*)";
     /// The source the standing schedule below is written with, and the one a refused update
     /// must leave it carrying.
     const STANDING_SOURCE: &str = "orders.standing";
@@ -423,5 +424,144 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
             (200, Some(STANDING_SOURCE)),
             "case {row:?}: expected the stored source unchanged, got {status} {read}"
         );
+    }
+}
+
+/// The published bounds of `Source` (`smithy_query(query="shape",
+/// shape="com.amazonaws.scheduler#Source")` -> `@length` min 1, max 256), which both
+/// `PutEvents` blocks declare their `Source` with.
+const SOURCE_MIN: usize = 1;
+const SOURCE_MAX: usize = 256;
+
+/// A `Source` of exactly `length` characters that the member's expression admits: it opens
+/// inside the character class the look-ahead names, carries no reserved namespace, and is
+/// padded to the length a row asks for. The empty string is the one value the length rows
+/// build that the expression also refuses, since it opens on no character at all.
+fn source_of(length: usize) -> String {
+    const NAMESPACE: &str = "com.example.sorting-hub.";
+    let mut source: String = NAMESPACE.chars().take(length).collect();
+    while source.len() < length {
+        source.push('r');
+    }
+    source
+}
+
+/// What a write stating `source` at `path` is answered with: nothing where the member's
+/// published bounds admit a value of that length, and otherwise the counted envelope over
+/// the clause for the bound it broke — followed by the expression clause where the value
+/// breaks that requirement too, in the order this service collects them for this position
+/// (the bound first).
+fn expected_source_refusal(source: &str, path: &str) -> Option<String> {
+    let length = source.chars().count();
+    if (SOURCE_MIN..=SOURCE_MAX).contains(&length) {
+        return None;
+    }
+    let bound = if length < SOURCE_MIN {
+        format!("Member must have length greater than or equal to {SOURCE_MIN}")
+    } else {
+        format!("Member must have length less than or equal to {SOURCE_MAX}")
+    };
+    let mut clauses = vec![clause(source, path, &bound)];
+    // The empty value opens on no character of the class the expression's look-ahead names
+    // and is no reference path either, so it breaks the member's expression as well.
+    if source.is_empty() {
+        clauses.push(clause(
+            source,
+            path,
+            &pattern_requirement(PUBLISHED_SOURCE_PATTERN),
+        ));
+    }
+    Some(envelope(&clauses))
+}
+
+/// RULE: a `Source` is admitted exactly where the bounds that member publishes admit it,
+/// whichever `PutEvents` block carries it — a value inside them is persisted and reported
+/// back verbatim, and one outside them is refused when the schedule is written, with the
+/// counted clause naming that member's own path, so the refused schedule name stays unknown
+/// to the service.
+///
+/// The rows differ along what the rule generalises over: the block carrying the member — the
+/// v2 one on a bus of that API, and the one modelled before it — and the length of the value,
+/// driven at each published bound, inside them, and one character past each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_is_held_to_its_published_length_bounds_in_either_parameter_block() {
+    let case = "a source held to the bounds its member declares";
+    let emulator = emulator();
+    let role = given_execution_role_for(&emulator, case, "bus-v2-source-length-role", &[]).await;
+    let input = json!({ "probe": "source-length" }).to_string();
+
+    // (the block carrying the source, a short name for it, the ARN of the bus it stands on)
+    let carriers: [(&str, &str, String); 2] = [
+        (
+            "the v2 PutEvents block",
+            V2_MEMBER,
+            bus_v2_arn("source-length-bus"),
+        ),
+        (
+            "the PutEvents block modelled before it",
+            V1_MEMBER,
+            bus_arn("source-length-bus"),
+        ),
+    ];
+    // (case, the length of the Source the write states)
+    let lengths: [(&str, usize); 5] = [
+        ("one character short of the lower bound", SOURCE_MIN - 1),
+        ("at the lower bound", SOURCE_MIN),
+        ("inside the bounds", 32),
+        ("at the upper bound", SOURCE_MAX),
+        ("one character past the upper bound", SOURCE_MAX + 1),
+    ];
+
+    for (carrier, parameters, arn) in &carriers {
+        for (index, (row, length)) in lengths.iter().enumerate() {
+            let case = format!("{carrier}, {row}");
+            let name = format!(
+                "source-length-{}-{index}",
+                if *parameters == V2_MEMBER { "v2" } else { "v1" }
+            );
+            let source = source_of(*length);
+            let block = json!({ "Source": source, "DetailType": "Parcel Sorted" });
+            let target = bus_target(arn, &role, &input, parameters, &block);
+            let (status, answered) = scheduler(
+                &emulator,
+                "POST",
+                &format!("/schedules/{name}"),
+                Some(schedule_body(target, FAR_OFF)),
+            )
+            .await;
+
+            let Some(expected) = expected_source_refusal(&source, source_path(parameters)) else {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected a source of {length} characters accepted, got \
+                     {status} {answered}"
+                );
+                let (status, read) = schedule_read(&emulator, "default", &name).await;
+                assert_eq!(
+                    (status, &read["Target"][*parameters]),
+                    (200, &block),
+                    "case {case:?}: expected the block reported as written, got {status} {read}"
+                );
+                continue;
+            };
+
+            assert_eq!(
+                (status, error_code(&answered).as_str(), error_message(&answered)),
+                (400, "ValidationException", expected.clone()),
+                "case {case:?}: expected the write refused with {expected:?}, got {status} \
+                 {answered}"
+            );
+            // The refused name is then unknown to the service.
+            let (status, read) = schedule_read(&emulator, "default", &name).await;
+            assert_eq!(
+                (status, error_code(&read).as_str(), error_message(&read)),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    format!("Schedule {name} does not exist.")
+                ),
+                "case {case:?}: expected the refused name unknown, got {status} {read}"
+            );
+        }
     }
 }
