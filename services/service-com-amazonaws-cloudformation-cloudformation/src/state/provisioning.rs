@@ -456,7 +456,10 @@ mod lambda_event_invoke_config;
 /// properties a mapping cannot take a new value for live here, beside the arm that
 /// provisions it ([`lambda_event_source_mapping`]).
 pub(super) mod lambda_event_source_mapping;
-mod lambda_function;
+/// `AWS::Lambda::Function`: the function a stack declares, created in AWS Lambda itself.
+/// Visible to the rest of this service's state because the names of the composite
+/// `SnapStartResponse` return value's members live here ([`lambda_function`]).
+pub(in crate::state) mod lambda_function;
 /// `AWS::Lambda::LayerVersion`: the layer version a stack declares, published in AWS Lambda
 /// itself. Visible for the reason [`lambda_event_source_mapping`] is
 /// ([`lambda_layer_version`]).
@@ -1913,12 +1916,13 @@ pub async fn advance_stabilisations_in(
             let Some(stack) = store.resolve_mut(region, &stack_id) else {
                 continue;
             };
-            stack.schedule_resource_events(&deleted.transitions);
-            stack.record_materialised_resources(deleted.resources);
             // A resource whose owning service accepted the delete and still holds it holds
             // this rollback open, exactly as the resource that failed to come up held the
-            // operation this rollback follows.
+            // operation this rollback follows — written down BEFORE the events, so the
+            // removal's own terminal event is held back until that service answers.
             stack.record_stabilisations(&deleted.removing, SystemTime::now());
+            stack.schedule_resource_events(&deleted.transitions);
+            stack.record_materialised_resources(deleted.resources);
             if let Some(failure) = deleted.failure {
                 // Reported once this teardown has asked about every resource it still can
                 // ([`super::StoredStack::hold_teardown_failure`]).
@@ -2271,11 +2275,13 @@ async fn settle_expired_waits(
         let Some(stack) = store.resolve_mut(region, &stack_id) else {
             continue;
         };
-        stack.schedule_resource_events(&deleted.transitions);
-        stack.record_materialised_resources(deleted.resources);
         // A resource whose owning service accepted the delete and still holds it holds this
         // rollback open: it is not reported complete while a resource it removed is there.
+        // Written down BEFORE the events, so the removal's own terminal event is held back
+        // until that service answers.
         stack.record_stabilisations(&deleted.removing, SystemTime::now());
+        stack.schedule_resource_events(&deleted.transitions);
+        stack.record_materialised_resources(deleted.resources);
         if let Some(failure) = deleted.failure {
             // Reported once this teardown has asked about every resource it still can
             // ([`super::StoredStack::hold_teardown_failure`]).

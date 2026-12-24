@@ -791,8 +791,9 @@ impl Owner {
                 ))
                 .await
             }
-            // A function's `Arn` is the one its create answered with, so a resource this
-            // owner created has every attribute it publishes already, and neither a layer
+            // A function's `Arn` and the two members of its `SnapStartResponse` are the ones
+            // its create answered with, so a resource this owner created has every attribute
+            // it publishes already, and neither a layer
             // version nor a policy statement publishes one at all.
             // A mapping publishes the id its own create answered, which the resource already
             // carries as its physical id, so there is nothing left to read for it either; and

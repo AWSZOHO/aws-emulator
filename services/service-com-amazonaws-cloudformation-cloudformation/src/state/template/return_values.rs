@@ -3913,6 +3913,43 @@ pub(crate) const ECS_SERVICE: &str = "AWS::ECS::Service";
 pub(super) const LAMBDA_VERSION: &str = "AWS::Lambda::Version";
 pub(super) const LAMBDA_ALIAS: &str = "AWS::Lambda::Alias";
 
+/// The composite `SnapStartResponse` return value an `AWS::Lambda::Function` publishes and
+/// the two members a template reads off it, named by the module that fills them from AWS
+/// Lambda's own answer for the function, so each is spelled once in this crate
+/// ([`crate::state::provisioning::lambda_function`]).
+pub(super) use crate::state::provisioning::lambda_function::{
+    SNAP_START_APPLY_ON as LAMBDA_SNAP_START_APPLY_ON,
+    SNAP_START_ATTRIBUTE as LAMBDA_SNAP_START_ATTRIBUTE,
+    SNAP_START_OPTIMIZATION_STATUS as LAMBDA_SNAP_START_OPTIMIZATION_STATUS,
+};
+
+/// The property a function's declaration states its SnapStart setting under, and the
+/// `ApplyOn` a declaration that states none asks for: "When set to `PublishedVersions`,
+/// Lambda creates a snapshot of the execution environment when you publish a function
+/// version" (`SnapStartApplyOn`, whose only other value is `None`), so a function that asks
+/// for no snapshot reports `None`.
+const SNAP_START_PROPERTY: &str = "SnapStart";
+const SNAP_START_APPLY_ON_NONE: &str = "None";
+
+/// What `SnapStartResponse.OptimizationStatus` reads for the FUNCTION itself: the member
+/// "indicates whether SnapStart is activated for the specified function version" when a
+/// qualified Amazon Resource Name is provided, and this resource is the UNQUALIFIED function,
+/// so no snapshot of it is in force (`SnapStartOptimizationStatus`: `On | Off`).
+pub(super) const SNAP_START_NOT_OPTIMIZED: &str = "Off";
+
+/// The `ApplyOn` a function's declaration asks for, as the value the stack publishes until
+/// AWS Lambda has answered for the function itself: what the declaration states, read as this
+/// service reads any scalar property ([`crate::state::scalar_text`]), and the documented
+/// default for a declaration that states none.
+pub(super) fn declared_snap_start_apply_on(properties: &Value) -> String {
+    properties
+        .get(SNAP_START_PROPERTY)
+        .and_then(|setting| setting.get(LAMBDA_SNAP_START_APPLY_ON))
+        .and_then(crate::state::scalar_text)
+        .filter(|applied| !applied.is_empty())
+        .unwrap_or_else(|| SNAP_START_APPLY_ON_NONE.to_string())
+}
+
 /// The ARN of the function a version's or an alias's declaration names, from its
 /// `FunctionName` property: "the name or ARN of the Lambda function".
 ///

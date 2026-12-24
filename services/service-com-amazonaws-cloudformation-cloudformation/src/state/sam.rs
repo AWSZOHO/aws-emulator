@@ -392,6 +392,28 @@ const CREATED_BY_TAG: (&str, &str) = ("lambda:createdBy", "SAM");
 /// expansion spells every ARN it writes: the transform runs in one partition and names it.
 const BASIC_EXECUTION_POLICY: &str = "iam::aws:policy/service-role/AWSLambdaBasicExecutionRole";
 
+/// The managed policy the execution role carries BESIDE the basic one for a function the
+/// declaration asks for X-RAY TRACING on: a traced function emits its segments to AWS X-Ray
+/// itself, so the role it executes as has to be allowed to write them — "AWS SAM … adds the
+/// permissions the function needs to its execution role" — and this is the published
+/// write-only access policy for that service.
+///
+/// Spelled with the partition rather than `${AWS::Partition}`, for the reason
+/// [`BASIC_EXECUTION_POLICY`] is. It carries no `service-role/` path: the policy is a
+/// general-purpose AWS managed one rather than a service role's.
+const XRAY_WRITE_POLICY: &str = "iam::aws:policy/AWSXrayWriteOnlyAccess";
+
+/// The property a function's declaration states its tracing mode under ("Tracing: … the
+/// function's X-Ray tracing mode"), and the modes that TRACE.
+///
+/// Source: the `Mode` the property becomes, whose values are AWS Lambda's own
+/// (`smithy_query(query="shape", shape="TracingMode")`: `Active | PassThrough`) — the
+/// function's segments reach AWS X-Ray under either, so either is a function whose role needs
+/// to be able to write them. A declaration stating anything else asks for no tracing, and its
+/// role carries no such policy.
+const TRACING_PROPERTY: &str = "Tracing";
+const TRACING_MODES: &[&str] = &["Active", "PassThrough"];
+
 /// What an ARN begins with, which is what tells an ARN from a NAME in the one `Policies`
 /// entry that can be either ([`managed_policy_arn`]).
 const ARN_PREFIX: &str = "arn:";
@@ -1444,6 +1466,11 @@ fn execution_role(logical_id: &str, properties: &Value) -> Value {
     // so a target the declaration names is a target this role is granted the write of.
     inline.extend(async_targets::target_grants(logical_id, properties));
     let mut managed = vec![json!(arn(BASIC_EXECUTION_POLICY))];
+    // ...and the policy a TRACED function's role needs beside it, attached before the ones the
+    // declaration names, exactly as the published expansion of such a function orders them.
+    if traces_with_xray(properties) {
+        managed.push(json!(arn(XRAY_WRITE_POLICY)));
+    }
     managed.extend(declared_managed);
     for policy in event_source_policies(properties) {
         // A policy is either attached or it is not, so two events needing the same one
@@ -1476,6 +1503,20 @@ fn execution_role(logical_id: &str, properties: &Value) -> Value {
         tag_list(properties.get("Tags"), Some(CREATED_BY_TAG)),
     );
     resource("AWS::IAM::Role", role)
+}
+
+/// Whether a function's declaration asks for its invocations to be TRACED, which is what
+/// decides whether the role the transform generates carries [`XRAY_WRITE_POLICY`].
+///
+/// The mode is read as the TEXT it resolved to ([`crate::state::scalar_text`], this service's
+/// one reading of a scalar property), so a declaration that writes it as a quoted scalar is
+/// read the same way as one that writes it plainly; a value no tracing mode names — a mode
+/// that turns tracing off, or one stated through something unresolved — asks for no tracing.
+fn traces_with_xray(properties: &Value) -> bool {
+    properties
+        .get(TRACING_PROPERTY)
+        .and_then(crate::state::scalar_text)
+        .is_some_and(|mode| TRACING_MODES.contains(&mode.as_str()))
 }
 
 /// The managed policies the function's own EVENT SOURCES need on the role it executes as,
