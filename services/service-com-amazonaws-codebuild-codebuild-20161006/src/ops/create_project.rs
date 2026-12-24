@@ -392,6 +392,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // That configuration may also say how the build statuses of a batch are REPORTED to
+        // the source provider, which belongs only to a source configured to report them — the
+        // rule `crate::state::batch_report_mode_violation` states, which `UpdateProject`
+        // applies to the configuration one of its requests would leave behind and
+        // `StartBuildBatch` to the one a batch of it would run with. Needs no state either.
+        if let Some(message) = crate::state::batch_report_mode_violation(
+            input
+                .build_batch_config
+                .as_ref()
+                .and_then(|config| config.batch_report_mode.as_deref()),
+            &input.source,
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A project's output artifacts are encrypted under the key it is created with, so a
+        // value that names no key is refused wherever a key reference is accepted — here,
+        // `UpdateProject`, the two starts' `encryptionKeyOverride` and a report group's export
+        // destination — rather than persisted as a reference nothing could encrypt under
+        // (`crate::state::encryption_key_violation`). Needs no state either.
+        if let Some(message) = input
+            .encryption_key
+            .as_deref()
+            .and_then(crate::state::encryption_key_violation)
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A project RUNS AS the service role it is created with, so the role has to be
         // one CodeBuild can assume: `serviceRole` is "The ARN of the IAM role that
         // enables CodeBuild to interact with dependent Amazon Web Services services on

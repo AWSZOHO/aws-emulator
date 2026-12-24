@@ -22,6 +22,14 @@
 //! whose source is an object in a bucket, one that has no input source code at all and one
 //! whose source another service manages have none, so CodeBuild refuses a badge for them
 //! wherever the flag is set rather than advertising a badge nothing could serve.
+//!
+//! A batch build's `batchReportMode` is the same kind of setting: it "specifies how build
+//! status reports are sent to the source provider for the batch build", and the model
+//! documents it as used only where "your project is configured to report build statuses to the
+//! source provider" — so it exists only where the source REPORTS those statuses
+//! ([`batch_report_mode_violation`]). A configuration naming one for a source that reports
+//! nothing asks for reports that would be sent nowhere, so CodeBuild refuses it wherever the
+//! member is set rather than storing a mode nothing acts on.
 
 use crate::ops::types::ProjectSource;
 
@@ -86,6 +94,44 @@ pub fn badge_source_violation(badge_enabled: bool, source: &ProjectSource) -> Op
         // than written here. Recorded behaviour — the model states no message for the error.
         format!("Build badges are not supported for {source_type} source")
     })
+}
+
+/// What CodeBuild states as the reason a batch build configuration may not say how its build
+/// statuses are reported, carried by the modelled `InvalidInputException`.
+///
+/// Wholly fixed text — recorded behaviour, as the model states no message for the error. It
+/// names the setting at fault and the project setting that is missing, as the console labels
+/// the source member that carries it, and quotes nothing of the request, so every such refusal
+/// reads the same and a client can key on it.
+pub const BATCH_REPORT_MODE_NEEDS_STATUS_REPORTING_MESSAGE: &str =
+    "Cannot override batch report mode when 'Report build statuses to source provider when \
+     your builds start and finish' is not selected";
+
+/// Why a batch build configuration may not state `batch_report_mode` for a project whose
+/// source is `source`, as the message the modelled `InvalidInputException` carries — or `None`
+/// when it may.
+///
+/// One rule: the mode says how the statuses of a batch's builds are REPORTED to the source
+/// provider, so it belongs only to a source configured to report them
+/// (`ProjectSource$reportBuildStatus` — "set to true to report the status of a build's start and
+/// finish to your source provider"), which a source that does not set it does not do. A
+/// configuration naming no mode is held to nothing: the member is optional, and a value of
+/// nothing but whitespace names no mode either (the reading
+/// [`secondary_sources_violation`] gives an identifier).
+///
+/// The configuration is the one in force once the request has been applied, so `CreateProject`
+/// asks about the project it would store, `UpdateProject` about the merge of the request onto
+/// the stored project — whichever of the two members that request changed — and
+/// `StartBuildBatch` about the configuration and the source the batch it would start runs
+/// with.
+#[must_use]
+pub fn batch_report_mode_violation(
+    batch_report_mode: Option<&str>,
+    source: &ProjectSource,
+) -> Option<&'static str> {
+    let states_a_mode = batch_report_mode.is_some_and(|mode| !mode.trim().is_empty());
+    let reports_statuses = source.report_build_status.unwrap_or(false);
+    (states_a_mode && !reports_statuses).then_some(BATCH_REPORT_MODE_NEEDS_STATUS_REPORTING_MESSAGE)
 }
 
 #[cfg(test)]
@@ -217,6 +263,56 @@ mod tests {
                 "case {source_type:?}: a project asking for no badge is refused none, got \
                  {unasked:?}"
             );
+        }
+    }
+
+    /// RULE: a batch build configuration may state how its build statuses are reported only
+    /// where the project's source is configured to report them, and a configuration naming no
+    /// mode is refused for no source at all.
+    ///
+    /// The rows differ along what the rule generalises over: each `BatchReportModeType` value
+    /// (`smithy_query(query="shape",shape="BatchReportModeType")`: REPORT_INDIVIDUAL_BUILDS |
+    /// REPORT_AGGREGATED_BATCH), a mode of nothing but whitespace, no mode at all, and each
+    /// setting of the source member the rule reads — reporting, not reporting, and unset.
+    #[test]
+    fn a_batch_report_mode_needs_a_source_that_reports_build_statuses() {
+        // The model's own values, plus the forms a value takes around the boundary.
+        let modes: Vec<(Option<&str>, bool)> = crate::ops::types::BATCH_REPORT_MODE_TYPE_VALUES
+            .iter()
+            .map(|mode| (Some(*mode), true))
+            .chain([(Some("   "), false), (Some(""), false), (None, false)])
+            .collect();
+        assert!(
+            modes.iter().filter(|(_, states)| *states).count() >= 2,
+            "the model's batch report modes must cover more than one value, got {modes:?}"
+        );
+        // (how the source answers the reporting question, whether it reports statuses)
+        let sources: [(Option<bool>, bool); 3] =
+            [(Some(true), true), (Some(false), false), (None, false)];
+        for (mode, states_a_mode) in modes {
+            for (report_build_status, reports) in sources {
+                let source = ProjectSource {
+                    report_build_status,
+                    ..source("GITHUB", Some("primary"))
+                };
+                let stated = batch_report_mode_violation(mode, &source);
+                let refused = states_a_mode && !reports;
+                assert_eq!(
+                    stated.is_some(),
+                    refused,
+                    "case mode {mode:?} / reportBuildStatus {report_build_status:?}: expected \
+                     the configuration to {} refused, got {stated:?}",
+                    if refused { "be" } else { "not be" }
+                );
+                if refused {
+                    assert_eq!(
+                        stated,
+                        Some(BATCH_REPORT_MODE_NEEDS_STATUS_REPORTING_MESSAGE),
+                        "case mode {mode:?} / reportBuildStatus {report_build_status:?}: \
+                         expected CodeBuild's one sentence, got {stated:?}"
+                    );
+                }
+            }
         }
     }
 }

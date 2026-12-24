@@ -585,6 +585,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same discipline for the resulting BATCH REPORT MODE: the mode says how the build
+        // statuses of a batch are reported to the source provider, so it belongs only to a
+        // source configured to report them (`crate::state::batch_report_mode_violation`) —
+        // whichever of the two members this request changed — and an update that would leave
+        // the project with a mode nothing acts on is refused.
+        if let Some(message) = project.source.as_ref().and_then(|source| {
+            crate::state::batch_report_mode_violation(
+                project
+                    .build_batch_config
+                    .as_ref()
+                    .and_then(|config| config.batch_report_mode.as_deref()),
+                source,
+            )
+        }) {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The same discipline for the resulting ENCRYPTION KEY: the project's output artifacts
+        // are encrypted under the key it carries, so a value that names no key
+        // (`crate::state::encryption_key_violation`) is refused and the project keeps the key
+        // it had. The stored key is already the resource it names
+        // (`crate::state::resolved_encryption_key`), so only a key this request handed over can
+        // be at fault here.
+        if let Some(message) = project
+            .encryption_key
+            .as_deref()
+            .and_then(crate::state::encryption_key_violation)
+        {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // `lastModified` reports when the project was last changed, so a successful
         // update has to move it. The service clock is millisecond-resolution, so two
         // updates landing inside one millisecond would otherwise report the same

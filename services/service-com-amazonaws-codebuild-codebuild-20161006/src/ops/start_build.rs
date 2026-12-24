@@ -426,6 +426,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A build's output artifacts are encrypted under the key it runs with, so an override
+        // that names no key (`crate::state::encryption_key_violation`, the rule `CreateProject`
+        // applies to the key a project stores) is refused before any state of this project is
+        // touched: neither a build id nor a build number is spent on a build AWS never created.
+        if let Some(message) = input
+            .encryption_key_override
+            .as_deref()
+            .and_then(crate::state::encryption_key_violation)
+        {
+            return Err(StartBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A build UPLOADS its output artifacts to the destinations it is started with, so
         // an artifacts override has to describe a destination a build could upload to:
         // artifacts bound for a bucket must name one (the rule in
