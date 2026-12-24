@@ -206,7 +206,20 @@ pub mod segment_membership;
 
 pub use segment_membership::{
     membership_segment_definition_not_found, profile_member_value, profile_membership,
-    QUERY_RESULT_ABSENT, QUERY_RESULT_PRESENT,
+    segment_group_membership, QUERY_RESULT_ABSENT, QUERY_RESULT_PRESENT,
+};
+
+/// The segment estimates a domain holds: the count each `CreateSegmentEstimate` query made
+/// over the domain's profiles, the answer the clock owes it, and the sentences the operations
+/// addressing one word their refusals with.
+pub mod segment_estimates;
+
+pub use segment_estimates::{
+    estimate_criteria_ambiguous, estimate_criteria_required, estimate_not_computed,
+    new_estimate_id, segment_estimate_not_found, segment_query_criteria, EstimateOutcome,
+    ReportedSegmentEstimate, SegmentEstimateRun, StoredSegmentEstimate, ESTIMATE_FAILED,
+    ESTIMATE_RUNNING, ESTIMATE_SUCCEEDED, MAX_SEGMENT_ESTIMATES_PER_DOMAIN,
+    SEGMENT_ESTIMATE_SPAN,
 };
 
 /// The value one customer profile has for one calculated attribute: the aggregate its
@@ -834,6 +847,11 @@ pub struct Domain {
     /// under that definition. A `BTreeMap`, so a walk of them takes one stable order, and
     /// bounded by [`MAX_SEGMENT_SNAPSHOTS_PER_DOMAIN`].
     pub segment_snapshots: BTreeMap<String, StoredSegmentSnapshot>,
+    /// The domain's segment estimates, keyed by the `EstimateId` `CreateSegmentEstimate`
+    /// minted — the id is the query's identity (`@httpLabel` on the read of one), so the
+    /// (domain, id) pair identifies exactly one query. A `BTreeMap`, so a walk of them takes
+    /// one stable order, and bounded by [`MAX_SEGMENT_ESTIMATES_PER_DOMAIN`].
+    pub segment_estimates: BTreeMap<String, StoredSegmentEstimate>,
     /// The domain's intent definitions, keyed by `IntentDomain` — the intent domain is the
     /// definition's identity within the Customer Profiles domain (`@httpLabel` on every
     /// intent-definition operation), so the (domain, intent domain) pair identifies exactly
@@ -1409,6 +1427,7 @@ impl Domain {
             // and a caller's own creates are added beside them.
             segment_definitions: BTreeMap::new(),
             segment_snapshots: BTreeMap::new(),
+            segment_estimates: BTreeMap::new(),
             intent_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
             event_triggers: BTreeMap::new(),
