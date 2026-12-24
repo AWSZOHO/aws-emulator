@@ -16368,6 +16368,7 @@ dependencies = [
  "http",
  "mailparse",
  "md-5 0.10.6",
+ "percent-encoding",
  "pkcs1",
  "pkcs8 0.10.2",
  "rand 0.9.5",

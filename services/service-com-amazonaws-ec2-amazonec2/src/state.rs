@@ -2147,6 +2147,11 @@ pub use recycle_bin_rules::{
 mod store_image_bucket_region;
 pub use store_image_bucket_region::*;
 
+// WHAT a document this service delivers into a caller's bucket is checksummed with, which is
+// what every later read of that object is told it is protected by.
+mod delivered_object_checksum;
+pub use delivered_object_checksum::*;
+
 /// The account's KEY PAIRS: the record one is stored as, the bounds a create holds a
 /// request to, the quota and name refusals EC2 answers about one, and the one writer that
 /// stores one. Re-exported, so a handler reaches them as `crate::state::<item>` like every

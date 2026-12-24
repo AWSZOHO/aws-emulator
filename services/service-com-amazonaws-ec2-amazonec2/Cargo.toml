@@ -92,6 +92,10 @@ shell-words = "1.1"
 # come from the maintained generator every other service of this workspace draws random bytes
 # from rather than from a sequence written here.
 rand = "0.9"
+# The percent-escaping of an object key written into a URL PATH: the address
+# `GetFlowLogsIntegrationTemplate` answers with is the REST address of the object it delivered,
+# and a key carrying a character a URL path reserves stands there as its escape.
+percent-encoding = "2"
 # The `application/x-www-form-urlencoded` parameter list an ec2Query request's body is,
 # read by the authorization gate to learn the resources the request addresses.
 form_urlencoded = "1"
