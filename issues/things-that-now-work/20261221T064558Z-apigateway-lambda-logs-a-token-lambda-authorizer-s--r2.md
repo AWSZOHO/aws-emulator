@@ -33,6 +33,58 @@ Traces: apigateway__lambda__logs.apigw-lambda-authorizer-deny-blocks-backend-inv
 Expected (AWS): the deny-triggering request to the deployed stage answers 403 with `x-amzn-ErrorType: AccessDeniedException` and a body containing the fixed text `User is not authorized to access this resource with an explicit deny`; the backend function's `/aws/lambda/<backend-name>` log group never records an invocation for it; the stage access log holds a record parsing as the configured JSON format with status `403`, path `/<stage>/secure` and a non-empty requestId; the allowing token then answers 200 with the backend's body and its log record appears.
 Actual (emulator): `Error: Check timed out after 60.0s` — the check is killed with no HTTP status, no error code, no body and no log evidence for either the deny leg or the allow control, so the authorizer decision is never observable.
 
+## Resolution
+
+Cause 1 of 1 — FIXED as far as the emulator owns it, and now pinned at the one level nothing had
+pinned: the NARROWED log reads a watching client makes.
+
+The rule: a request to a deployed method whose `authorizationType` is `CUSTOM` is decided, BEFORE
+its integration is dispatched, by the policy the Lambda function of its `Authorizer` returned for
+the value the request presented at the authorizer's `identitySource`, evaluated against the ARN of
+the method addressed — an explicit `Deny` is refused `403` with API Gateway's explicit-deny
+sentence and `AccessDeniedException` in `x-amzn-ErrorType`, a document that allows the method
+nowhere `403` with the no-matching-allow sentence, and a request carrying nothing at the identity
+source `401` `Unauthorized` — and the method's integration is never performed for a refused
+request, so the backing function's own log group holds one run per ADMITTED request and does not
+exist at all while nothing has been admitted, while the AUTHORIZER's own function leaves one run
+per PRESENTED value for an authorizer whose `authorizerResultTtlInSeconds` is `0`. Whichever way
+the request was answered, the stage writes exactly ONE access-log record for it into the
+destination its `accessLogSettings` name, carrying the id the answer reported, that answer's
+status and the stage-qualified path.
+
+The gate is `src/service/invoke.rs` (`authorization_refusal` ->
+`invoke/custom_authorizer.rs::{obtained,decided}`), the refusal's wire form is
+`invoke/gateway_refusal.rs`, the admitted path `invoke/lambda_proxy.rs`, the stage's own record
+`invoke/stage_logs.rs` over `services/common/src/api_gateway_access_logs.rs`, and each function's
+run reaches CloudWatch Logs through the Lambda crate's `state/execution/log_delivery.rs`. The root
+cause the earlier reports of this replay key named — no authorizer evaluation on the `execute-api`
+path, so a gated request never settled — is gone: the whole scenario (two archived Python
+functions, the api, the `TOKEN` authorizer with caching disabled, the deployment, the stage's
+access-log settings, six served invokes and every log read) completes in 2.2 s in process.
+
+Added for this report:
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/tests/all/stage_authorizer_evidence_through_a_filtered_log_read.rs`
+— the neighbouring suites read each group WHOLE, while a client proving "the refused request never
+reached the backend" asks CloudWatch Logs for the events MATCHING the line it is looking for, and
+believes an absence only because that same query is what finds an admitted run. Six beats over one
+wiring span what the rule generalises over (an explicit deny before anything has ever run, nothing
+at the identity source, a policy allowing another method, the admitted call that brings the
+backend's group into being, the same deny once that group holds another request's line, and a
+second admitted call reached with the endpoint carried in the path), and each beat asserts the
+answer, the stage's record found BY THE ID the answer reported, the backend's own line found by the
+marker that request carried, the authorizer's own run count, and a negative-control term no handler
+prints — so a selection that answered events it was not asked for, or none whatever ran, fails the
+suite. Every read is also made narrowed by a `startTime` opened before the request, which is how a
+watching client bounds its window.
+
+What still fails on replay is the check's own wall clock: `Error: Check timed out after 60.0s`,
+whose failure site the replay key records as the check's fixed-window absence watch
+(`_stays_absent`, at `time.sleep(interval_s)`) — a span the check sleeps out whatever this emulator
+answers, reached only after the refusal ahead of it has been served (an assertion that failed would
+be reported as one, not as a timeout). The earlier reports carrying this same replay key are
+`20261107T153156Z`, `20261113T100050Z`, `20261117T115022Z`, `20261124T223818Z`, `20261130T024358Z`,
+`20261130T221842Z`, `20261205T191423Z` and `20261208T053524Z`.
+
 ## Steps to Reproduce
 1. Create a Lambda authorizer function returning a policy with Effect=Deny unless the token is the allowing value, and a backend Lambda that prints a unique marker on each invocation.
 2. CreateRestApi + CreateResource(pathPart=secure) + CreateAuthorizer(type=TOKEN, identitySource=method.request.header.Authorization, authorizerResultTtlInSeconds=0); PutMethod(httpMethod=GET, authorizationType=CUSTOM, authorizerId=<id>); PutIntegration(type=AWS_PROXY to the backend); lambda AddPermission for apigateway.amazonaws.com on both functions; set the account cloudwatchRoleArn; CreateDeployment(stageName=test) and UpdateStage with accessLogSettings naming a log group and a format containing $context.requestId, $context.status and $context.path.
