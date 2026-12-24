@@ -238,6 +238,17 @@ fn clause(violation: &Violation) -> String {
         }
     }
     let member = published_path(&violation.path);
+    // The entry-count CEILING of a collection this service polices itself is published under
+    // the name the service documents that collection by, and stated as a sentence of its own
+    // ([`CEILINGS_PUBLISHED_AS`]).
+    if let ViolationKind::MaxLength(max) = &violation.kind {
+        if let Some(published) = ceiling_published_as(&violation.path) {
+            return stated(
+                published,
+                &format!("Must have length less than or equal to {max}"),
+            );
+        }
+    }
     // The members whose length rule the service states bare — see [`BARE_RULE_PATHS`],
     // keyed on the WIRE member the request carried rather than on the path the service
     // publishes it under.
@@ -319,6 +330,33 @@ fn published_path(path: &str) -> &str {
         .iter()
         .find(|(member, _)| *member == path)
         .map_or(path, |(_, published)| *published)
+}
+
+/// The collection members whose entry-count CEILING the service publishes under the name of
+/// the LIST they carry rather than under the wire member name, and that name.
+///
+/// How much one request may carry is a limit the service polices in its own code before it
+/// does the work the request asks for, so it states that ceiling about the value it polices
+/// — the list of repository names a reader takes — rather than about the position the request
+/// spelled it at, and states it as a sentence of its own, with no leading `Member`. The
+/// sibling private ECR service answers the same ceiling the same way
+/// (`services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/src/service.rs`,
+/// `SIZE_CEILINGS_ECR_POLICES_ITSELF`); neither service's private helper is reachable from
+/// the other.
+///
+/// Only the MAXIMUM is such a ceiling: a `@length` minimum says nothing about how much a call
+/// may carry — a list that names nothing asks for nothing — so an empty list keeps the walk's
+/// own clause at the member the request spells, which is where every other modelled bound of
+/// a member is stated ([`clause`]).
+const CEILINGS_PUBLISHED_AS: &[(&str, &str)] = &[("repositoryNames", "RepositoryNameList")];
+
+/// The name the service publishes `path`'s entry-count ceiling at, or `None` when that
+/// member's ceiling is stated at the member itself ([`CEILINGS_PUBLISHED_AS`]).
+fn ceiling_published_as(path: &str) -> Option<&'static str> {
+    CEILINGS_PUBLISHED_AS
+        .iter()
+        .find(|(member, _)| *member == path)
+        .map(|(_, published)| *published)
 }
 
 /// The PARAMETER a violation's path names, as the service's own validation names it: the

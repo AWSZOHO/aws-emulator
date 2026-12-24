@@ -1195,6 +1195,7 @@ const IMAGE_IDS_MIN: usize = 1;
 const TAGS_MAX: usize = 200;
 const MARKETPLACE_PRODUCTS_MIN: usize = 1;
 const REPOSITORY_NAMES_MAX: usize = 100;
+const REPOSITORY_NAMES_MIN: usize = 1;
 
 /// The requirement a clause states for how many entries a collection may carry: a MEMBER rule,
 /// the way every other modelled bound of a member is stated.
@@ -1204,9 +1205,11 @@ fn entry_count_rule(bound: &str, limit: usize) -> String {
 
 /// RULE: the bound on how many entries a collection may carry is a requirement of the MEMBER
 /// the request carried the collection at, so the clause names that member by the WIRE name the
-/// request used and states the requirement as a member rule — never the name of the LIST SHAPE
-/// the member targets, and never the bare `Must have length …` sentence this service reserves
-/// for the one parameter it publishes that way.
+/// request used and states the requirement as a member rule — except for the collections whose
+/// entry-count CEILING this service polices in its own code, which it publishes under the name
+/// of the list they carry and states as a bare `Must have length …` sentence (`src/service.rs`,
+/// `CEILINGS_PUBLISHED_AS`; [`the_repository_name_lists_ceiling_is_stated_at_the_published_list_name`]
+/// drives that one over its own class).
 ///
 /// The rows span what the rule generalises over: which member carried the list, which of the
 /// two bounds the request broke, which operation took it, and whether the member is a list of
@@ -1272,15 +1275,13 @@ async fn a_collections_entry_count_is_stated_at_the_member_that_carried_it() {
             entry_count_rule("greater", MARKETPLACE_PRODUCTS_MIN),
         ),
         (
-            "a list of names past its ceiling on a reader",
+            // Its FLOOR is no such ceiling — a list that names nothing asks for nothing — so
+            // the empty list keeps this member's own clause.
+            "a list of names under its floor",
             "DescribeRepositories",
-            json!({
-                "repositoryNames": (0..REPOSITORY_NAMES_MAX + 1)
-                    .map(|at| json!(format!("probe-{at}")))
-                    .collect::<Vec<Value>>(),
-            }),
+            json!({"repositoryNames": []}),
             "repositoryNames",
-            entry_count_rule("less", REPOSITORY_NAMES_MAX),
+            entry_count_rule("greater", REPOSITORY_NAMES_MIN),
         ),
     ];
 
@@ -1292,4 +1293,81 @@ async fn a_collections_entry_count_is_stated_at_the_member_that_carried_it() {
             "case {case:?}: expected {expected:?}, got {actual:?}"
         );
     }
+}
+
+/// The name this service publishes the repository-name list's ceiling at: the list shape
+/// `DescribeRepositories$repositoryNames` targets (`smithy_query(query="operation",
+/// operation="DescribeRepositories,DescribePremiumRepositories")` — `RepositoryNameList`,
+/// `@length(1..100)`, on both readers that take the member).
+const PUBLISHED_NAME_LIST: &str = "RepositoryNameList";
+
+/// `count` well-formed, distinct repository names.
+fn repository_names(count: usize) -> Vec<Value> {
+    (0..count).map(|at| json!(format!("probe-{at}"))).collect()
+}
+
+/// RULE: the entry-count CEILING of the repository-name list is stated at the name the
+/// service publishes that list under, as a sentence of its own — `Must have length less than
+/// or equal to <max>`, with no leading `Member`, neither the names nor their count echoed
+/// back — wherever the member is carried; a list AT the ceiling is inside it and is read.
+///
+/// The rows differ along what the rule generalises over: by how much the list passes the
+/// ceiling, which operation carried it, and the boundary itself.
+#[tokio::test]
+async fn the_repository_name_lists_ceiling_is_stated_at_the_published_list_name() {
+    let ceiling = clause(
+        PUBLISHED_NAME_LIST,
+        &format!("Must have length less than or equal to {REPOSITORY_NAMES_MAX}"),
+    );
+
+    // (case, operation, the request)
+    let past_the_ceiling: Vec<(&str, &str, Value)> = vec![
+        (
+            "one name past the ceiling",
+            "DescribeRepositories",
+            json!({"repositoryNames": repository_names(REPOSITORY_NAMES_MAX + 1)}),
+        ),
+        (
+            "far past the ceiling",
+            "DescribeRepositories",
+            json!({"repositoryNames": repository_names(REPOSITORY_NAMES_MAX * 3)}),
+        ),
+        (
+            "the same member on the premium reader",
+            "DescribePremiumRepositories",
+            json!({"repositoryNames": repository_names(REPOSITORY_NAMES_MAX + 1)}),
+        ),
+    ];
+    for (case, operation, request) in past_the_ceiling {
+        let actual = refusal_message(operation, request, case).await;
+        assert_eq!(
+            actual, ceiling,
+            "case {case:?}: expected {ceiling:?}, got {actual:?}"
+        );
+    }
+
+    // The boundary: a list of exactly the ceiling is inside the bound, so it is READ — the
+    // names are resolved and the first one no repository answers to is reported, which is a
+    // refusal about the repository and not about the list's length.
+    let router = service();
+    let (status, parsed) = call(
+        &router,
+        "DescribeRepositories",
+        json!({"repositoryNames": repository_names(REPOSITORY_NAMES_MAX)}),
+    )
+    .await;
+    let message = parsed["message"].as_str().unwrap_or_default().to_string();
+    assert!(
+        !message.contains("length less than or equal to"),
+        "case \"a list of exactly the ceiling\": the list is inside the bound, so it must not \
+         be refused for its length, got {status} with {parsed}"
+    );
+    assert!(
+        parsed["__type"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("RepositoryNotFoundException"),
+        "case \"a list of exactly the ceiling\": the names must be resolved, got {status} with \
+         {parsed}"
+    );
 }

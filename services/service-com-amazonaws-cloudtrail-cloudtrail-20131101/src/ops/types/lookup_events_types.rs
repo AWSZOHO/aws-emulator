@@ -32,15 +32,15 @@ pub struct LookupEventsInput {
     pub next_token: Option<String>,
 }
 
-// `skip_validation` names `AttributeValue`, whose modelled `@length` CloudTrail does not
-// enforce on this path: the member documents the bound and a weighing for it ("the maximum
-// length for the AttributeValue is 2000 characters. The following characters ('_', ' ', ',',
-// '\n') count as two characters towards the 2000 character limit",
-// `smithy_query(query="shape", shape="LookupAttribute")`), and the RECORDED answer to a
-// lookup carrying a longer value is HTTP 200 with an empty `Events` list — the value is a
-// filter that selects no event rather than a refusal. Keeping the trait here would refuse
-// with the boundary's `ValidationException` a request the service answers.
-// `crate::ops::lookup_events` states what IS refused about an attribute.
+// `skip_validation` names `AttributeValue`, whose modelled `@length` is not the accounting
+// CloudTrail holds the value to: the member documents the bound AND a weighing for it ("the
+// maximum length for the AttributeValue is 2000 characters. The following characters ('_',
+// ' ', ',', '\n') count as two characters towards the 2000 character limit",
+// `smithy_query(query="shape", shape="LookupAttribute")`), so a value inside the modelled
+// bound in plain characters can still be past the limit once weighed — a rule a `@length`
+// trait cannot state. `crate::ops::lookup_events` holds the value to that limit under the
+// weighing, and to the floor, and refuses it with the sentences this service words that
+// error class with rather than with the boundary's `ValidationException`.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudtrail#LookupAttribute",
     skip_validation = ["AttributeValue"]

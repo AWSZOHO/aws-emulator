@@ -22,9 +22,10 @@
 //! * `ListPublicKeys` names the bound the window actually crossed: the END TIME when the
 //!   request stated one, the CURRENT TIME when it did not, since "if not specified, the
 //!   current time is used";
-//! * a lookup attribute's value is not refused for its LENGTH at all — neither the published
-//!   2000-character bound nor the weighing the member documents for it is enforced on that
-//!   path, so an over-long value is a filter nothing satisfies;
+//! * a lookup attribute's value is held to the published 2000-character bound under the
+//!   weighing the member documents for it, so a value whose MEASURE is at that bound or
+//!   under it is a filter like any other (what a value PAST it is refused with is
+//!   `tests/all/lookup_attribute_value_measure.rs`);
 //! * a pagination token sealed for another request is refused in CloudTrail's documented
 //!   sentence for that class;
 //! * a value outside its modelled `@length` is refused with the value slot left EMPTY,
@@ -380,31 +381,22 @@ async fn a_window_refusal_names_the_bound_the_start_passed() {
 /// AttributeValue is 2000 characters").
 const ATTRIBUTE_VALUE_LIMIT: usize = 2_000;
 
-/// RULE: a lookup is not refused for the LENGTH of an attribute's value — the published
-/// 2000-character limit, and the weighing the member documents for it ('_', ' ', ',' and
-/// '\n' each counting two towards it), are not enforced on this path, as the recorded answer
-/// to a lookup carrying a longer value shows: HTTP 200 whose `Events` list is present and
-/// empty, the value being a filter nothing satisfies rather than a refusal.
+/// RULE: a lookup whose attribute value measures AT the published limit or under it is
+/// served — the limit refuses what is past it, so the bound itself is a filter like any
+/// other, answering HTTP 200 whose `Events` list is present and empty when nothing satisfies
+/// it. What the refusal of a value PAST that measure states is asserted in
+/// `tests/all/lookup_attribute_value_measure.rs`.
 ///
-/// The rows span how a value passes that published measure: plain characters alone, each
-/// weighed character on its own, a value inside the raw bound the weighing would carry past,
-/// and a single weighed character past an otherwise exact value — together with the values AT
-/// and inside the bound, which are served for the same reason.
+/// The rows span how a value reaches that measure: plain characters alone, each of the
+/// characters the member documents as weighing two on its own, and a value of plain
+/// characters ending in a weighed one.
 #[tokio::test]
-async fn a_lookup_attribute_value_is_not_refused_for_its_length() {
+async fn a_lookup_attribute_value_at_the_published_measure_is_served() {
     let emulator = Emulator::new();
     let plain = 'q';
 
     // (case, the value the attribute carries)
     let mut served: Vec<(String, String)> = vec![
-        (
-            "one plain character past the published limit".to_string(),
-            plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT + 1),
-        ),
-        (
-            "far past the published limit in plain characters".to_string(),
-            plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT * 2),
-        ),
         (
             "the published limit in plain characters".to_string(),
             plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT),
@@ -415,24 +407,20 @@ async fn a_lookup_attribute_value_is_not_refused_for_its_length() {
         ),
     ];
     for weighed in ['_', ' ', ',', '\n'] {
-        // Half the published bound plus one of a character the member documents as weighing
-        // two: inside the raw bound, past the weighed measure.
+        // Half the published bound in a character the member documents as weighing two:
+        // exactly the weighed measure.
         served.push((
-            format!("{} weighed {weighed:?} characters", ATTRIBUTE_VALUE_LIMIT / 2 + 1),
-            weighed.to_string().repeat(ATTRIBUTE_VALUE_LIMIT / 2 + 1),
+            format!("{} weighed {weighed:?} characters", ATTRIBUTE_VALUE_LIMIT / 2),
+            weighed.to_string().repeat(ATTRIBUTE_VALUE_LIMIT / 2),
         ));
-        // Exactly the raw bound, one character of which weighs two.
+        // Two short of the raw bound, one character of which weighs two: the measure is the
+        // bound exactly.
         served.push((
-            format!("the raw bound ending in {weighed:?}"),
+            format!("the weighed bound ending in {weighed:?}"),
             format!(
                 "{}{weighed}",
-                plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT - 1)
+                plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT - 2)
             ),
-        ));
-        // Past the raw bound AND carrying a weighed character.
-        served.push((
-            format!("past the raw bound, carrying a {weighed:?}"),
-            format!("{}{weighed}", plain.to_string().repeat(ATTRIBUTE_VALUE_LIMIT)),
         ));
     }
 
