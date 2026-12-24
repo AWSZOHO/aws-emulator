@@ -779,6 +779,19 @@ pub enum FirewallChange {
 pub const FIREWALL_DOMAIN_LIST_STATUS_MESSAGE_IMPORTING: &str =
     "Importing domains from provided file.";
 
+/// The `StatusMessage` a domain list reports once an import into it has gone
+/// through.
+///
+/// A step's sentence states what that step DID, and an import is a step of its
+/// own: a list whose domains were last written by an import reports the
+/// import's sentence rather than the one a write through `UpdateFirewallDomains`
+/// leaves ([`FIREWALL_DOMAIN_LIST_STATUS_MESSAGE_CHANGED`]), so a caller
+/// polling the list can tell a finished import from an ordinary update. Like
+/// every other step's sentence it is fixed text with no part of the request in
+/// it.
+pub const FIREWALL_DOMAIN_LIST_STATUS_MESSAGE_IMPORTED: &str =
+    "Successfully imported the domain from provided file.";
+
 /// The `StatusMessage` the lifecycle step `status` leaves on a domain list that
 /// last underwent `change`, or `None` for a step DNS Firewall states nothing
 /// for.
