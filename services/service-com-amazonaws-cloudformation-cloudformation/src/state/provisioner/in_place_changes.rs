@@ -2445,6 +2445,23 @@ impl Provisioner {
             Self::BudgetsBudget | Self::BudgetsAction => {
                 retag_budgets_resource(ctx, region, resource, declared, propagated).await
             }
+            // A parameter's, a document's, a maintenance window's and an OpsItem's tags are AWS
+            // Systems Manager's own `AddTagsToResource`/`RemoveTagsFromResource`, addressed by
+            // the `(ResourceType, ResourceId)` pair that names each: every create of those
+            // types takes a tag list that applies to the resource THAT CALL makes, while
+            // `PutParameter` refuses tags beside `Overwrite` outright and the other three
+            // updates publish no tag member at all — so this is where the set each of them is
+            // to end up carrying is reconciled ([`ssm_tag_plane`]), a key the revision no
+            // longer declares taken off the live resource rather than left on it.
+            Self::SsmParameter
+            | Self::SsmDocument
+            | Self::SsmMaintenanceWindow
+            | Self::SsmOpsItem => {
+                Box::pin(ssm_tag_plane::retag_ssm_resource(
+                    ctx, region, self, resource, declared, propagated,
+                ))
+                .await
+            }
             _ => Ok(()),
         }
     }

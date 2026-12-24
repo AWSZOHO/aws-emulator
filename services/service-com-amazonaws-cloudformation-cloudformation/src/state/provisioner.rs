@@ -3269,6 +3269,10 @@ pub(in crate::state) mod ssm_maintenance_windows;
 /// The AWS Systems Manager OpsCenter arm: the OpsItem an `AWS::SSM::OpsItem` declares. Visible
 /// to the rest of this service's state for the same reason — the type's own NAME lives here.
 pub(in crate::state) mod ssm_ops_items;
+/// The AWS Systems Manager TAG PLANE: the one reconciliation every type whose tags that
+/// service holds shares, since all three of its tagging calls address a resource by the same
+/// `(ResourceType, ResourceId)` pair.
+mod ssm_tag_plane;
 /// The AWS Systems Manager RESOURCE POLICY arm, beside the type's own name and the attributes
 /// it publishes, which the return-value catalogue keys its entry for the type by.
 pub(in crate::state) mod ssm_resource_policies;
