@@ -45,3 +45,44 @@ Actual (emulator): the check is killed at its 60s budget during bring-up; no des
 6. Poll FilterLogEvents/DescribeLogStreams on <wired-group> for at least one broker log event, and ListObjectsV2 on <bucket> under <prefix> for at least one object; record the latency to the first wired-group event.
 7. Poll the unwired group for max(3x that latency, 180s) and confirm it stays empty.
 8. Observe that against the emulator steps 4-6 are never reached: the cluster never presents a reachable ACTIVE data plane and the check is killed at its budget with no verdict.
+
+## Resolution
+
+Every leg this check grades is served by the emulator and MEASURED, not assumed, each over the
+whole table of inputs its rule generalises over:
+
+* the cluster is accepted with `LoggingInfo.BrokerLogs`, reports `ACTIVE` one clock-owed span
+  after the create — the ONLY emulator-owed wait in the whole chain — and echoes that
+  `BrokerLogs` verbatim, Firehose `Enabled: false` included
+  (`core/router/tests/all/msk_broker_logs_reach_the_declared_destinations.rs`,
+  `services/service-com-amazonaws-kafka-kafka/tests/all/bring_up_spans_settle_on_the_next_read.rs`);
+* `GetBootstrapBrokers` publishes one plaintext `host:port` per broker node, each of them a
+  socket the core really bound, and each accepts a REAL TCP connection from a client holding
+  nothing of this emulator's own naming and answers a hand-framed `ApiVersions` with
+  `error_code` 0 advertising api keys 0/3/19/32
+  (`tests/all/published_bootstrap_pair_is_dialled_verbatim.rs`,
+  `tests/all/broker_answers_the_access_method_port.rs`, and the plaintext leg of the router suite
+  above), including from a Lambda function attached to the cluster's own VPC, which is the one
+  vantage point an MSK broker is reachable from
+  (`core/router/tests/all/msk_bootstrap_reached_from_an_in_vpc_function.rs`);
+* the lines the brokers write reach EXACTLY the destinations `BrokerLogs` enables and names — the
+  wired log group with one stream per broker, a non-empty gzip log file under
+  `<prefix>/AWSLogs/<account>/KafkaBrokerLogs/<region>/…` — while a group `LoggingInfo` does not
+  name, a group nothing created, and a destination that is enabled without naming where to write
+  each receive nothing.
+
+What this fix ADDS is the one leg of that rule nothing pinned: the destinations in force are the
+cluster's CURRENT `BrokerLogs`, not the ones it was created with. `UpdateMonitoring` carries a
+`LoggingInfo` of its own, and a cluster re-pointed at another log group and another key prefix
+now has it proven that everything its brokers write afterwards goes there, that the group and the
+prefix it no longer names receive nothing further, and that a group no `LoggingInfo` ever named
+still receives nothing
+(`a_re_pointed_logging_info_moves_the_delivery_and_leaves_the_old_destination_alone` in the router
+suite above).
+
+What is NOT this checkout's and remains: the recorded check is still killed on the suite's 60 s
+ceiling inside its own `_await_data_plane` loop, which drives the harness's shared in-VPC executor
+against the published address, as it was for every earlier fix of this same check
+(20261119T132710Z, 20261210T034411Z, 20261218T045734Z). The check's own absence leg asks for a
+window of `max(3x the wired group's first-event latency, 180s)` — see its Evidence above — which no
+emulator-owed span decides and which cannot fit a 60 s per-check ceiling at any speed.
