@@ -193,6 +193,11 @@ service-com-amazonaws-servicecatalog-aws242servicecatalogservice = { workspace =
 # STANDARD project is that service's resource, so the suite holds an existing repository through
 # its own API and reads the created one back through `GetRepository`.
 service-com-amazonaws-codecommit-codecommit-20150413 = { workspace = true }
+# The SageMaker FeatureStore Runtime, mounted beside SageMaker on one engine by the feature-store
+# suites: the records of a group this control plane defines are served by that data plane, which
+# carries no feature-group definition of its own, so the hand-off is only observable with both
+# halves on the same router and the same engine.
+service-com-amazonaws-sagemakerfeaturestoreruntime-amazonsagemakerfeaturestoreruntime = { workspace = true }
 
 [lints]
 workspace = true
