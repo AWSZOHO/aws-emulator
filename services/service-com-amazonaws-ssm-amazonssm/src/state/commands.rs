@@ -1850,6 +1850,13 @@ pub fn parameter_mismatch<'a>(
 /// a supplied value as [`super::automation::actions::selectors`] reads them against a
 /// produced one. `String` and `StringList` are text as it stands, and a type this service
 /// does not know restricts nothing — a document is never unusable because of one.
+///
+/// A parameter of a LIST type is supplied as a `ParameterValueList` whose entries are the
+/// list's own ELEMENTS ([`super::documents::LIST_PARAMETER_TYPES`], the reading a declared
+/// default of such a parameter is read back with — `super::automation::default_values`), so
+/// ONE value of a `MapList` is one of its maps; the whole list written into a single value is
+/// that list too. Either way every element has to be a mapping, which is what makes the type a
+/// list OF MAPS rather than a list of anything.
 fn value_is_of_type(declared_type: &str, value: &str) -> bool {
     use super::automation::runbook::{
         OUTPUT_TYPE_BOOLEAN, OUTPUT_TYPE_INTEGER, OUTPUT_TYPE_MAP_LIST, OUTPUT_TYPE_STRING_MAP,
@@ -1860,9 +1867,9 @@ fn value_is_of_type(declared_type: &str, value: &str) -> bool {
         OUTPUT_TYPE_INTEGER => value.trim().parse::<i64>().is_ok(),
         OUTPUT_TYPE_BOOLEAN => matches!(value.trim(), "true" | "false" | "True" | "False"),
         OUTPUT_TYPE_STRING_MAP => json().is_ok_and(|held| held.is_object()),
-        OUTPUT_TYPE_MAP_LIST => json().is_ok_and(|held| {
-            held.as_array()
-                .is_some_and(|items| items.iter().all(::serde_json::Value::is_object))
+        OUTPUT_TYPE_MAP_LIST => json().is_ok_and(|held| match held.as_array() {
+            Some(items) => items.iter().all(::serde_json::Value::is_object),
+            None => held.is_object(),
         }),
         _ => true,
     }

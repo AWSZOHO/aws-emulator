@@ -3701,6 +3701,12 @@ pub use published_distributions::*;
 /// Everything it declares is re-exported below.
 mod published_canonical_ubuntu;
 pub use published_canonical_ubuntu::*;
+/// The Debian images the Debian project publishes and the public Systems Manager parameter
+/// each one's id is published under — the POPULATION of the `/aws/service/debian/release/`
+/// hierarchy, in a file of its own rather than as more rows of `images_and_zone_facts`.
+/// Everything it declares is re-exported below.
+mod published_debian;
+pub use published_debian::*;
 /// The image-metadata hierarchies AWS publishes in Parameter Store beside an image's id —
 /// the recommended ECS-optimized and Bottlerocket builds — and the ONE projection Parameter
 /// Store reads the whole published catalog through. Everything it declares is re-exported

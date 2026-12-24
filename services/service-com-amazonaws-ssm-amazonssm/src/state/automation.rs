@@ -553,32 +553,6 @@ pub fn duplicate_step_execution_filter_key<'a>(
         .map(|key| format!("Cannot specify duplicate filter keys for {key}"))
 }
 
-/// Why `value` is not a value the step-execution filter key `key` may carry, or `None`
-/// when it is one.
-///
-/// A filter value has to be a legal value of what it filters: a timestamp for the two
-/// instant keys and a number for the parent-iteration key, which filters
-/// `ParentStepDetails$Iteration`. A name, an id, an action and a STATUS constrain nothing
-/// here: a value no step carries selects no step rather than refusing the read
-/// ([`matched_not_validated_filter_key`]).
-pub fn step_execution_filter_value_rejection(key: &str, value: &str) -> Option<String> {
-    if matched_not_validated_filter_key(key) {
-        return None;
-    }
-    let takes = |what: String| Some(invalid_filter_value_message(key, value, &what));
-    match key {
-        STEP_FILTER_KEY_START_TIME_BEFORE | STEP_FILTER_KEY_START_TIME_AFTER
-            if super::commands::parse_filter_instant(value).is_none() =>
-        {
-            Some(unreadable_instant_filter_message(key, value))
-        }
-        STEP_FILTER_KEY_PARENT_STEP_ITERATION if value.parse::<u32>().is_err() => {
-            takes("a step iteration number".to_string())
-        }
-        _ => None,
-    }
-}
-
 /// The instant member an automation report's filter key narrows by, or `None` for a key that
 /// narrows by something else.
 ///
@@ -969,17 +943,24 @@ impl StepExecutionRecord {
     /// that runs other steps ran this one inside of ([`ParentStep`]), which is what an
     /// `aws:loop` materialises its body under; a step the runbook declares at top level
     /// carries no such details, so no parent filter selects it.
+    ///
+    /// An instant BOUND is read as the bound it states: a value that is no timestamp states no
+    /// bound at all, so such a filter narrows nothing rather than being refused or read as a
+    /// bound nothing meets. Every other key names a VALUE of the member it narrows by and the
+    /// step is selected by holding it, so a value no step holds — a status, a name, an action,
+    /// an id, or an iteration no parent step reached — selects no step
+    /// (`crate::ops::describe_automation_step_executions` states that reading).
     fn matches_filter_value(&self, key: &str, value: &str) -> bool {
         let started_at_satisfies = |ordering: ::std::cmp::Ordering| {
-            match (
-                self.started_at,
-                super::commands::parse_filter_instant(value),
-            ) {
-                (Some(started), Some(bound)) => started.cmp(&bound) == ordering,
+            let Some(bound) = super::commands::parse_filter_instant(value) else {
+                return true;
+            };
+            match self.started_at {
+                Some(started) => started.cmp(&bound) == ordering,
                 // "If the step is in Pending status, this field isn't populated"
                 // (`StepExecution$ExecutionStartTime`): a step that has not started is
                 // neither before nor after an instant.
-                _ => false,
+                None => false,
             }
         };
         match key {

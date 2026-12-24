@@ -2916,6 +2916,10 @@ pub fn published_image_specs() -> Vec<ImageSpec> {
     // that cannot hardcode an Ubuntu AMI id resolves one through
     // ([`super::published_ubuntu_server_specs`]).
     specs.extend(super::published_ubuntu_server_specs());
+    // The Debian cloud builds the Debian project publishes, each under the parameter of its
+    // own `/aws/service/debian/release/` hierarchy — the hierarchy a client that cannot
+    // hardcode a Debian AMI id resolves one through ([`super::published_debian_specs`]).
+    specs.extend(super::published_debian_specs());
     specs.extend(pcs_sample_image_specs());
     // The images a service publishes a METADATA hierarchy about rather than a bare alias.
     specs.extend(super::published_image_metadata_specs());
