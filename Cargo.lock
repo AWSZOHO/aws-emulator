@@ -9704,6 +9704,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "random_word"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d9299243acac3cb4f35c9f78d5ad29c87e70cd916a70f293d8526e54049c340"
+dependencies = [
+ "ahash",
+ "brotli",
+ "rand 0.10.5",
+ "unicase",
+]
+
+[[package]]
 name = "rangemap"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -25242,6 +25254,7 @@ dependencies = [
  "hound",
  "http",
  "lofty",
+ "random_word",
  "serde_json",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
