@@ -90,20 +90,24 @@ pub const DEFAULT_PROJECT_RETENTION_STORAGE_NOT_SUPPORTED: &str =
 pub const ARCHIVED_PROJECT_RETENTION_STORAGE_NOT_WRITABLE: &str =
     "cannot update an archived project";
 
-/// What a project-scoped retention storage READ answers while the project holds no
-/// configuration for the provider asked about.
+/// What a retention storage READ answers while the scope it resolved holds no configuration
+/// for the provider asked about.
 ///
-/// `GetProjectDataRetentionStorage` documents the three cases as one answer — "Returns
-/// ResourceNotFoundException when the project does not exist, is not owned by the calling
-/// account, or has no configuration"
-/// (`smithy_query(query="doc",shape="GetProjectDataRetentionStorage")`) — so a project
-/// holding no record for the provider is reported absent the way the project itself is
-/// ([`project_not_found_message`]), which is the one sentence this service answers for a
-/// project-addressed read that resolved to nothing.
-#[must_use]
-pub fn data_retention_storage_not_found_message() -> String {
-    project_not_found_message()
-}
+/// `GetProjectDataRetentionStorage` gives the three cases one STATUS and one error class —
+/// "Returns ResourceNotFoundException when the project does not exist, is not owned by the
+/// calling account, or has no configuration"
+/// (`smithy_query(query="doc",shape="GetProjectDataRetentionStorage")`) — but the resource
+/// reported absent is not the same one in all three: a scope that does not resolve is the
+/// scope reported absent ([`project_not_found_message`] for a project), while a scope that
+/// DOES resolve and holds no record for the provider asked about reports the missing
+/// resource it was asked for, which is the configuration. The corpus records Amazon Bedrock
+/// answering this sentence for the latter — a project read before any write, one read after
+/// its record was deleted again, and an archived one that was never configured all give it —
+/// so it is the recorded sentence rather than a paraphrase of the operation's prose. Wholly
+/// FIXED text naming the two things the record is keyed by as prose: it carries no part of
+/// the request, so a scope and a provider cannot be read off it.
+pub const RETENTION_STORAGE_CONFIGURATION_NOT_FOUND: &str =
+    "No retention storage configuration exists for this scope and provider.";
 
 /// Which half of the destination/configuration rule a write BREAKS, or `None` for a request
 /// that satisfies it.

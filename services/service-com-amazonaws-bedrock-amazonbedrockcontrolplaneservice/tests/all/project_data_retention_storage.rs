@@ -28,7 +28,9 @@
 //! * an ARN of another account, Region or partition names a project no request to this
 //!   endpoint can address, and an identifier naming no project of this endpoint is reported
 //!   absent — `ResourceNotFoundException`, since "a missing or unowned project returns
-//!   ResourceNotFoundException";
+//!   ResourceNotFoundException"; a READ of a project that DOES resolve and holds no record
+//!   for the provider asked about reports that configuration absent instead, under the same
+//!   error class and status;
 //! * an ARCHIVED project is refused `ValidationException`, and its stored record stays
 //!   READABLE ("You can read the archived project's stored configuration until Amazon Bedrock
 //!   purges the project").
@@ -108,6 +110,13 @@ const ARCHIVED_PROJECT_SENTENCE: &str = "cannot update an archived project";
 /// The sentence an identifier naming no project of this account is refused with — the project
 /// family's own, carrying no identifier, account or region.
 const PROJECT_NOT_FOUND_SENTENCE: &str = "The requested project was not found.";
+
+/// The sentence a read of a project that RESOLVES and holds no record for the provider asked
+/// about is refused with — the configuration reported absent rather than the project. Spelled
+/// out here rather than read off the handler, so a re-wording of it fails this suite instead
+/// of following it; it carries no part of the request.
+const CONFIGURATION_NOT_FOUND_SENTENCE: &str =
+    "No retention storage configuration exists for this scope and provider.";
 
 /// The sentence an ARN this endpoint does not serve is refused with.
 const ARN_INVALID_SENTENCE: &str = "The provided ARN is invalid.";
@@ -654,10 +663,16 @@ async fn an_archived_project_stops_being_written_and_stays_readable() {
 }
 
 /// RULE: a read reports a record only where there is one — the project the identifier names
-/// holding a record for the provider asked about — and reports the project family's own
-/// absence sentence otherwise.
+/// holding a record for the provider asked about — and the resource it reports absent
+/// otherwise is the one the request could not be served from: the PROJECT, for an identifier
+/// naming none of this account's, and the CONFIGURATION, for a project that resolves and
+/// holds no record for the provider asked about.
+///
+/// The rows span both halves: a project that holds a record for the OTHER provider, one that
+/// holds none at all (by each spelling of its identifier), an archived one — which still
+/// resolves — and the two spellings an identifier naming no project of this account comes in.
 #[tokio::test]
-async fn a_read_of_a_pair_that_holds_no_record_reports_it_absent() {
+async fn a_read_of_a_pair_that_holds_no_record_reports_what_is_absent() {
     let emu = emulator();
     let (project_id, _) = given_project(&emu, "retention-storage-absent").await;
 
@@ -674,22 +689,53 @@ async fn a_read_of_a_pair_that_holds_no_record_reports_it_absent() {
         written.status, written.body
     );
 
-    // (case, the identifier, the provider) — a provider this project stored nothing for, a
-    // project that stored nothing at all, and an identifier naming no project.
+    let (unconfigured_id, unconfigured_arn) =
+        given_project(&emu, "retention-storage-unconfigured").await;
+    let (archived_id, archived_arn) = given_project(&emu, "retention-storage-archived").await;
+    given_archived(&emu, &archived_arn);
+
+    // (case, the identifier, the provider, the sentence the read is refused with) — a project
+    // that resolves reports the configuration absent, and an identifier naming no project of
+    // this account reports the project absent.
     let rows = [
-        ("a provider with no record", project_id.clone(), MODEL_PROVIDERS[1]),
         (
-            "a project with no record",
-            given_project(&emu, "retention-storage-unconfigured").await.0,
-            MODEL_PROVIDERS[0],
+            "a provider this project holds no record for",
+            project_id.clone(),
+            MODEL_PROVIDERS[1],
+            CONFIGURATION_NOT_FOUND_SENTENCE,
         ),
         (
-            "a project this account does not hold",
+            "a project that holds no record, by its id",
+            unconfigured_id,
+            MODEL_PROVIDERS[0],
+            CONFIGURATION_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "a project that holds no record, by its ARN",
+            unconfigured_arn,
+            MODEL_PROVIDERS[1],
+            CONFIGURATION_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "an archived project that holds no record",
+            archived_id,
+            MODEL_PROVIDERS[0],
+            CONFIGURATION_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "an id this account never minted",
             "proj_abcdefghijklmnopqrst".to_string(),
             MODEL_PROVIDERS[0],
+            PROJECT_NOT_FOUND_SENTENCE,
+        ),
+        (
+            "an ARN of this account naming no project",
+            format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:project/proj_abcdefghijklmnopqrst"),
+            MODEL_PROVIDERS[1],
+            PROJECT_NOT_FOUND_SENTENCE,
         ),
     ];
-    for (case, identifier, model_provider) in rows {
+    for (case, identifier, model_provider, sentence) in rows {
         let reply = get_storage(&emu, &identifier, model_provider).await;
         assert_eq!(
             (reply.status, reply.error.as_deref()),
@@ -702,8 +748,8 @@ async fn a_read_of_a_pair_that_holds_no_record_reports_it_absent() {
         let message = reply.get("message");
         assert_eq!(
             message.as_str(),
-            Some(PROJECT_NOT_FOUND_SENTENCE),
-            "case {case}: expected {PROJECT_NOT_FOUND_SENTENCE:?}, got {message:?}"
+            Some(sentence),
+            "case {case}: expected {sentence:?}, got {message:?}"
         );
     }
 }
