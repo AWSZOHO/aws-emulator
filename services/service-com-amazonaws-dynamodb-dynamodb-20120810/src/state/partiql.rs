@@ -2038,9 +2038,13 @@ pub fn parse_statement(
             DuplicateCollectionForm::Bare,
         )?;
         // The canonical text is what the markers bind, so one number has one spelling
-        // however the request wrote it. Nothing here can fail: the rules above have
-        // already refused every value outside the stored domain.
+        // however the request wrote it. A text that denotes no number this store can hold is
+        // refused here, stated the way this surface states a clause about a value a statement
+        // carries: as the sentence it is ([`unenveloped`]), naming the text it could not
+        // convert only where the request carried one
+        // ([`naming_only_a_text_the_request_carried`]).
         canonicalize_attribute_value_as(value, DuplicateCollectionForm::Bare)
+            .map_err(naming_only_a_text_the_request_carried)
             .map_err(unenveloped)?;
     }
     let lexemes = tokenize(statement)?;
