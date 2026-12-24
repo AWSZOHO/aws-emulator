@@ -1434,11 +1434,16 @@ fn drop_oldest_beyond_the_ceiling(stream: &mut MediaStream, mut just_stored: usi
 
 /// `t` as milliseconds since the Unix epoch (negative before it), the unit Kinesis
 /// Video Streams reports its `AWS_KINESISVIDEO_*_TIMESTAMP` MKV tags in.
+///
+/// One ingest records one fragment on BOTH read planes of a stream
+/// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]), and both
+/// report that fragment's instants in this unit, so the reading is stated ONCE — by the
+/// sibling read plane's [`archive::epoch_millis`], which is also the inverse of the
+/// [`archive::from_epoch_millis`] this crate's ingest builds those instants with — rather
+/// than by a second conversion here that could drift from it.
+#[must_use]
 pub fn epoch_millis(t: SystemTime) -> i64 {
-    match t.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
-        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
-    }
+    archive::epoch_millis(t)
 }
 
 /// The ONE sentence this service answers a `None` from [`service_state`] with, for either
