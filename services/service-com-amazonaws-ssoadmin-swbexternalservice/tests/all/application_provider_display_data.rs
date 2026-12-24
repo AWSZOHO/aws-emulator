@@ -414,6 +414,12 @@ async fn a_refused_describe_reports_no_provider() {
 
 /// Reporting a provider is a READ: two describes report the identical structure, and the
 /// catalog a later caller enumerates is unchanged.
+///
+/// Compared [`at_icon_addresses`], as every other comparison of two reads in this crate is:
+/// an entry's `IconUrl` is signed per read for a window that starts at that read, so the
+/// query it carries is one read's own and the ADDRESS is what the catalog decides. Comparing
+/// the signed window instead would make the outcome depend on whether the two reads fall in
+/// the same second, which is how fast the host runs rather than what the catalog holds.
 #[tokio::test]
 async fn reporting_a_provider_changes_nothing() {
     let router = router();
@@ -425,13 +431,15 @@ async fn reporting_a_provider_changes_nothing() {
     let (status, second) = describe(&router, &arn).await;
     assert_eq!(status, 200, "expected 200, got {status} {second}");
     assert_eq!(
-        first, second,
+        at_icon_addresses(&first),
+        at_icon_addresses(&second),
         "two describes of one provider must report the identical record, got {first} then \
          {second}"
     );
     let after = list_all(&router).await;
     assert_eq!(
-        before, after,
+        at_icon_addresses(&json!(before)),
+        at_icon_addresses(&json!(after)),
         "a read must not change what a later caller sees"
     );
 }
