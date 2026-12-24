@@ -169,6 +169,11 @@ pub use analysis_log_exports::*;
 mod intermediate_tables;
 pub use intermediate_tables::*;
 
+/// The populated VERSIONS of those tables: the analysis each `PopulateIntermediateTable`
+/// call starts, and the columns and rows its run left behind.
+mod intermediate_table_versions;
+pub use intermediate_table_versions::*;
+
 /// The ANALYSIS RULE an intermediate table holds: the custom policy its owner approves
 /// analyses by, addressed under the table and its analysis rule type.
 mod intermediate_table_analysis_rules;
@@ -1097,6 +1102,15 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// create under one name a conflict rather than a second resource. The display name
     /// identifies a table within its membership, so two of one membership cannot share one.
     pub intermediate_table_by_name: HashMap<(String, String), String>,
+    /// The populated versions of those tables by `IntermediateTableVersionSummary.versionId`.
+    /// "Each call creates a new version" (`PopulateIntermediateTable`), and the version holds
+    /// the data that population produced beside the summary a listing reports. See
+    /// [`IntermediateTableVersionRecord`].
+    pub intermediate_table_versions: HashMap<String, IntermediateTableVersionRecord>,
+    /// Version ids in creation order — the order a listing pages in, and the order the
+    /// populations the clock owes are written back in, so a table populated twice reports its
+    /// latest population.
+    pub intermediate_table_version_order: Vec<String>,
     /// Intermediate table analysis rules by `(intermediate table id, analysis rule type)`.
     ///
     /// The modelled `IntermediateTableAnalysisRule` is stored as-is, like the

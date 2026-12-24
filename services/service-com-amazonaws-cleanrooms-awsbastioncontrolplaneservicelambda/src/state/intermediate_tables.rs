@@ -315,6 +315,9 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         // Tags are keyed by the resource's ARN, so they go with the resource rather than staying
         // reachable through an ARN nothing is stored at.
         self.tags.remove(&table.arn);
+        // A version is a version OF this table, so the populated data goes with it rather than
+        // staying behind ([`Self::remove_intermediate_table_versions_of`]).
+        self.remove_intermediate_table_versions_of(id);
         // An analysis rule is addressed under the table it belongs to, so it goes with the table
         // rather than staying reachable through an identifier nothing is stored at.
         self.remove_intermediate_table_analysis_rules_of(id);
