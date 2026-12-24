@@ -3342,11 +3342,21 @@ pub async fn reconcile(
         // carries until then having been carried forward from the resource it replaces — and
         // never of a type whose own rule already deletes first: there the delete is made before
         // anything is created, so it is addressed to the resource the stack still has.
+        //
+        // And only where the replacement is NOT THE SAME RESOURCE as the one it supersedes
+        // ([`is_same_resource`]): what puts one in this position is an identifier whose own
+        // SCOPE moved — a child resource re-pointed at another parent, whose name space the
+        // identifier is unique in — which is what leaves the owning service holding a resource
+        // under it in both. Where the scope stands still as well, the two records name one
+        // resource of that service: nothing of the stack's is released, and the create is made
+        // beside the resource that exists like every other replacement's, for that service to
+        // answer — by making the resource, or by refusing an identity it already holds.
         let released = !deletes_first_by_type
             && superseded.as_ref().is_some_and(|replaced| {
                 replaced.materialised
                     && !super::template::identity_is_service_assigned(&resource.resource_type)
                     && replacement_cleanup::replacement_keeps_the_identifier(replaced, &resource)
+                    && !is_same_resource(replaced, &resource)
             });
         let deletes_first = deletes_first_by_type || released;
         let reporting = Reporting::of(replacing, deletes_first, stack.express);
@@ -3414,6 +3424,12 @@ pub async fn reconcile(
         // Every other replacement is CREATE-before-delete, and the resource it replaced is
         // taken down in the update's cleanup phase instead, after the replacement is in force
         // ([`Policies::Replaced`]).
+        //
+        // That is also the replacement whose refusal leaves the resource the stack HAS exactly
+        // as it was — nothing was taken down ahead of the create — so the record in force is
+        // kept here for the refusal below to leave on the stack
+        // ([`Materialised::blocked_replacements`] is what the rollback then reads).
+        let in_force_record = superseded.clone().filter(|_| !deletes_first);
         let delete_first = superseded.filter(|_| deletes_first);
         if let Some(mut replaced) = delete_first {
             // The attribute that governs the old physical resource is the one the template being
@@ -3904,7 +3920,15 @@ pub async fn reconcile(
                 // stays on the record; what the refusal takes away is one the create's own
                 // answer would have had to establish ([`forget_unassigned_identity`]).
                 forget_unassigned_identity(&mut resource, reporting, &refusal);
-                outcome.resources.push(resource);
+                // ...and where the refusal was a REPLACEMENT's, the record this deployment
+                // leaves for the logical resource is the one IN FORCE: the resource the stack
+                // has was never asked about, so what it holds is still the physical resource it
+                // was created as, with the configuration that resource really carries. Leaving
+                // the replacement's own record instead would report the stack as holding a
+                // physical resource nothing created, and the rollback would then ask the owning
+                // service to create it all over again rather than finding the configuration in
+                // force already stated ([`Materialised::blocked_replacements`]).
+                outcome.resources.push(in_force_record.unwrap_or(resource));
                 continue;
             }
         }
@@ -4317,27 +4341,27 @@ fn names_the_same_instance(resource_type: &str, left: &str, right: &str) -> bool
 }
 
 /// Whether the record `existing` is the resource `declared` ASKS FOR: the same identity
-/// ([`is_same_resource`]) and, for a type whose identifier its OWNING SERVICE assigns, a
-/// declaration that still asks for the resource that identifier names.
-///
-/// Such an identifier is one no deployment recomputes, so the record carries the one in force
-/// forward ([`super::StoredStack::deploy_template`]) — and an identifier that carries no trace
-/// of the properties the resource was created with stands still while the declaration asks for
-/// something the resource cannot become. An Amazon ECS task-definition revision is exactly
-/// that: it is immutable, every property of the type carries "Update requires: `Replacement`"
-/// ([`super::template::replacement_properties`]), and its ARN is its family and a number. A
-/// declaration that restates one of those properties therefore asks for a DIFFERENT resource,
-/// which this deployment CREATES — the same reading the rename pass makes of a replacement
+/// ([`is_same_resource`]), and a declaration that still asks for the resource that identity
+/// names — one stating every property the resource cannot take a new value for alike
 /// ([`super::stack::declares_the_same_replacing_properties`], read here rather than asked
-/// again, so the two cannot disagree about what a replacement is).
+/// again, so the deployment and the rename pass cannot disagree about what a replacement is).
 ///
-/// For every other type the question is already settled before this: a replacement moves the
-/// name such a resource is created under, and with it the identifier
-/// ([`super::replacing_update::rename_replacements`]), so the identity test above answers it.
+/// The identity alone does not settle it, because an identifier can stand still while the
+/// declaration asks for something the resource cannot become. An Amazon ECS task-definition
+/// revision is one such resource: it is immutable, every property of the type carries "Update
+/// requires: `Replacement`" ([`super::template::replacement_properties`]), and its ARN is its
+/// family and a number — nothing of the properties it was created with. So is any resource
+/// whose name its own DECLARATION states: CloudFormation generates the name of a resource it
+/// may have to replace and gives the replacement a fresh one
+/// ([`super::replacing_update::rename_replacements`], which moves the identifier with it),
+/// while a template that states the name leaves the identifier where it is however the rest of
+/// the declaration changes. Either way the declaration asks for a resource the one that exists
+/// cannot become, which this deployment CREATES — and the create is what the service that owns
+/// the type then answers, whether by making the resource or by refusing the identity as one it
+/// already holds.
 fn is_the_declared_resource(existing: &StoredResource, declared: &StoredResource) -> bool {
     is_same_resource(existing, declared)
-        && (!super::template::identity_is_service_assigned(&declared.resource_type)
-            || super::stack::declares_the_same_replacing_properties(existing, declared))
+        && super::stack::declares_the_same_replacing_properties(existing, declared)
 }
 
 /// Whether a record of the set a deployment reconciles against is a resource the stack has

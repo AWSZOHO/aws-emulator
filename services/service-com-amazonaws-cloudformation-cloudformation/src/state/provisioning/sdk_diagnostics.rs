@@ -3557,15 +3557,18 @@ pub(in crate::state) fn invalid_request_exception(label: &str, refusal: Refusal)
 ///
 /// A type CloudFormation provisions ITSELF has no provider answer to quote, and its failure is
 /// therefore reported in CloudFormation's own words with no envelope around them
-/// ([`own_failure_reason`]).
+/// ([`own_failure_reason`]) — and so is a refusal a type's provider MAPS NONE of, which is that
+/// service's own exception raised through the provider rather than the provider's answer
+/// ([`Owner::reports_a_refusal_through_a_provider`]).
 ///
 /// One refusal is wrapped a second time inside the envelope: the denial of a handler's TAGGING
 /// call, which the plugin states its own guidance about around the answer it was handed
 /// ([`tagging_denial`]).
 pub(in crate::state) fn handler_failure_reason(owner: Option<Owner>, refusal: &Refusal, identifier: &str) -> String {
-    // A type CloudFormation provisions itself: no provider answered for the resource, so there
-    // is nothing to quote and the refusal stands as it reads.
-    if owner.is_some_and(|owner| !owner.reported_by_a_resource_provider()) {
+    // A type CloudFormation provisions itself, and a refusal the type's provider maps none of:
+    // no provider answered for the resource, so there is nothing to quote and the refusal stands
+    // as it reads.
+    if owner.is_some_and(|owner| !owner.reports_a_refusal_through_a_provider(&refusal.code)) {
         return own_failure_reason(refusal);
     }
     let message = stated_message(refusal);
