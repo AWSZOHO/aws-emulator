@@ -127,6 +127,17 @@ pub use parent_image::*;
 mod ssm_parameters;
 pub use ssm_parameters::*;
 
+/// Which account a distribution's launch template configuration applies to, whether the Amazon
+/// EC2 launch template it names exists, and how a configuration naming one that does not is
+/// refused.
+mod launch_template_configurations;
+pub use launch_template_configurations::*;
+
+/// The watermark names an image recipe attaches to its output AMI, and how a recipe naming one
+/// of them twice is refused.
+mod ami_watermarks;
+pub use ami_watermarks::*;
+
 /// Which stored resource still references the resource a delete names. The module adds
 /// methods to this service's state rather than items of its own, so there is nothing to
 /// re-export from it.

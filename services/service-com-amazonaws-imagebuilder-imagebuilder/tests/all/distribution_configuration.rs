@@ -314,7 +314,15 @@ fn rows() -> Vec<Row> {
                              lic-00000000000000000000000000000001"
                         )],
                         "launchTemplateConfigurations": [
-                            {"launchTemplateId": "lt-00000000000000001", "setDefaultVersion": true},
+                            // Both configurations name the account they apply to: this row is
+                            // about the members a stored configuration reports, and the account
+                            // the service resolves for a request that names none has its own
+                            // suite (`tests/all/launch_template_configurations.rs`).
+                            {
+                                "launchTemplateId": "lt-00000000000000001",
+                                "accountId": ACCOUNT,
+                                "setDefaultVersion": true,
+                            },
                             {
                                 "launchTemplateId": "lt-00000000000000002",
                                 "accountId": "111111111111",
