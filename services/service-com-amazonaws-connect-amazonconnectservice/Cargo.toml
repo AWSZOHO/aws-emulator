@@ -51,6 +51,12 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # in-process callback (`state::integration_target`). Only the generated client is needed —
 # the emulator supplies the transport.
 aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# `aws-sdk-kms`: a storage configuration encrypted under a customer managed key needs the
+# instance's own principal authorized on that key, and that authorization is a KMS grant this
+# service takes and retires over the emulator's in-process callback
+# (`state::storage_encryption`). Only the generated client is needed — the emulator supplies
+# the transport.
+aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

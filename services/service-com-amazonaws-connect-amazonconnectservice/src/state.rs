@@ -100,6 +100,16 @@ pub use integration_target::{
     GET_FUNCTION_CONFIGURATION_ACTION, INTEGRATION_FUNCTION_ACTIONS, INVOKE_FUNCTION_ACTION,
 };
 
+/// The AWS KMS grant an instance's encrypted storage configuration holds on the customer
+/// managed key its data is written under, and the hop into KMS that takes and retires it. Its
+/// own file because it is one concern of its own, and it is re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod storage_encryption;
+pub use storage_encryption::{
+    encryption_key_id, retire_storage_key_grant, take_storage_key_grant, GrantRefusal,
+    StorageKeyGrant, GRANT_OPERATIONS, KMS_ENCRYPTION_TYPE,
+};
+
 /// The AWS Lambda functions an instance is allowed to use: the record
 /// `AssociateLambdaFunction` writes and the page `ListLambdaFunctions` reports off it. Its
 /// own file because it is one concern of its own, and it is re-exported so a handler reaches
@@ -206,6 +216,7 @@ pub use refusals::{
     invalid_parameter_value, invalid_request, limit_exceeded,
     invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
     length_at_most_rule,
+    kms_key_not_found,
     mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
@@ -1821,6 +1832,13 @@ pub struct StorageConfigRecord {
     /// The `ClientToken` the association carried, when it carried one — what makes a
     /// retry of that same association report it rather than make a second one.
     pub client_token: Option<String>,
+    /// The AWS KMS grant this configuration holds on the customer managed key its data is
+    /// written under ([`storage_encryption`]), and `None` for a configuration that names no
+    /// such key — or one associated where no KMS answered about it.
+    ///
+    /// It is the authorization the instance's own principal was given on that key, so it is
+    /// retired when the configuration that was granted it is removed or re-keyed.
+    pub key_grant: Option<StorageKeyGrant>,
 }
 
 impl StorageConfigRecord {
@@ -1839,15 +1857,26 @@ impl StorageConfigRecord {
         same_storage_config(config, &self.config)
     }
 
-    /// Replace the configuration this record holds with `config`.
+    /// Replace the configuration this record holds with `config`, and the KMS grant it holds
+    /// with `key_grant`, handing back the grant it held until now.
     ///
     /// An update changes WHERE a resource type's data is stored, never which
     /// association stores it: the association keeps its own identifier and resource
     /// type, and the stored configuration carries that identifier whatever
     /// `AssociationId` the request's own configuration held.
-    pub fn apply(&mut self, mut config: InstanceStorageConfig) {
+    ///
+    /// The grant travels with the configuration because it is the authorization THAT
+    /// configuration's key was granted on: an update that re-keys the configuration — or that
+    /// drops its encryption — leaves the old authorization covering nothing, so the caller
+    /// retires the grant this hands back ([`storage_encryption`]).
+    pub fn apply(
+        &mut self,
+        mut config: InstanceStorageConfig,
+        key_grant: Option<StorageKeyGrant>,
+    ) -> Option<StorageKeyGrant> {
         config.association_id = Some(self.association_id.clone());
         self.config = config;
+        ::std::mem::replace(&mut self.key_grant, key_grant)
     }
 }
 
@@ -2443,14 +2472,45 @@ pub fn contact_arn(region: &str, instance_id: &str, contact_id: &str) -> String 
     )
 }
 
+/// The base name of the service-linked role Amazon Connect creates for an instance. The
+/// role is filed under the reserved path IAM gives a service's own role
+/// (`role/aws-service-role/<service principal>/`), and each instance gets its OWN role,
+/// so the published base name carries a per-instance suffix after a `_`
+/// ([`service_linked_role_suffix`]).
+const SERVICE_LINKED_ROLE_BASE: &str = "AWSServiceRoleForAmazonConnect";
+
+/// The per-instance suffix of an instance's service-linked role name: the word characters
+/// of `instance_id`, in order.
+///
+/// A service-linked role name is one WORD — the published form is the base name, a `_`,
+/// and a run of word characters (letters, digits and `_`) — while an instance identifier
+/// is minted in the hyphen-separated UUID family
+/// ([`ComAmazonawsConnectAmazonconnectserviceState::mint_resource_id`]). Dropping the
+/// separators keeps the suffix derived from the instance it names, and therefore unique
+/// per instance and stable across reads, while leaving it a single word the way a role
+/// name's suffix is. A caller reads the ARN from `DescribeInstance` and writes it into a
+/// KMS key policy or a `kms:CreateGrant` condition, so the value has to be the form a
+/// principal takes there, not a lookalike.
+fn service_linked_role_suffix(instance_id: &str) -> String {
+    instance_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect()
+}
+
 /// The service-linked role Connect reports for an instance, as an IAM ARN (IAM is
 /// global, so the region segment is empty).
+///
+/// `arn:aws:iam::<account>:role/aws-service-role/connect.amazonaws.com/AWSServiceRoleForAmazonConnect_<suffix>`
+/// — the principal Amazon Connect itself presents for this instance, and therefore the
+/// grantee an encrypted storage configuration's KMS grant is created for.
 pub fn instance_service_role(instance_id: &str) -> String {
+    let suffix = service_linked_role_suffix(instance_id);
     ::engine::emulator_arn(
         "iam",
         "",
         &format!(
-            "role/aws-service-role/connect.amazonaws.com/AWSServiceRoleForAmazonConnect_{instance_id}"
+            "role/aws-service-role/{CONNECT_SERVICE_PRINCIPAL}/{SERVICE_LINKED_ROLE_BASE}_{suffix}"
         ),
     )
 }

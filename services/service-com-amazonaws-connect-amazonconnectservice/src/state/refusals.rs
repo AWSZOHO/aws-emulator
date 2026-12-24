@@ -645,6 +645,26 @@ pub fn duplicate_contact_flow_name(name: &str) -> DuplicateResourceException {
     }
 }
 
+/// Connect's refusal for the AWS KMS key a storage configuration's data is written under, when
+/// this service could not take the instance's grant on it: `KMS key not found : <key>`.
+///
+/// Fixed text (`KMS key not found : `) plus one variable part — the key the configuration
+/// named, as the key service reports it (its key ARN), and as the REQUEST spelled it where the
+/// key service resolved it to no key at all. It is the sentence for EVERY way the key refuses
+/// that grant: a key the account and Region do not hold, one the authorities in force do not
+/// reach for this caller, and one whose key state admits no use are all keys this instance
+/// cannot be authorized on, and the service does not report which to the caller.
+///
+/// A sentence of its own, distinct from the three above: the resource it names is neither one
+/// of this service's own nor a referenced one that is merely missing — it is the key the
+/// configuration cannot be written under. Both operations that write a storage configuration
+/// word their modelled 404 here, so the service has exactly one spelling of it.
+pub fn kms_key_not_found(key: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("KMS key not found : {key}")),
+    }
+}
+
 /// Connect's refusal for a `PromptId` the addressed instance does not hold: `Prompt not
 /// found: <PromptId>`.
 ///
