@@ -68,8 +68,9 @@ pub use resource_eligibility::{
 };
 
 pub use plan_catalog::{
-    invalid_plan_name, invalid_plan_tier, resolve as resolve_plan, Plan, CLOUDFRONT_PLAN_CODE,
-    PLAN_CATALOG, ROUTE_53_PLAN_CODE, ROUTE_53_PLAN_FAMILY,
+    invalid_plan_name, invalid_plan_tier, is_cloudfront_plan_family, names_plan_family,
+    resolve as resolve_plan, Plan, CLOUDFRONT_PLAN_CODE, PLAN_CATALOG, ROUTE_53_PLAN_CODE,
+    ROUTE_53_PLAN_FAMILY,
 };
 
 pub use requested_resources::{
