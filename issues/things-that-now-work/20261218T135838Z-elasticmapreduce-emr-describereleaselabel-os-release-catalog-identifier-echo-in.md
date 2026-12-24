@@ -65,6 +65,37 @@ Replay of wire corpus simparity-wire-aws-v1 against the booted emulator (summary
 3. emr-list-notebook-executions-id-control-character#task#2 ListNotebookExecutions, 400->400, divergence_key `service=elasticmapreduce|ListNotebookExecutions|status=400->400|keys=$.__type,$.message`: `$.__type: value_mismatch (expected 'ValidationException', got 'InvalidRequestException')`, `$.message: value_mismatch (expected "editorId 'e-KKKKKKKKKKKK\x01KKKKKKKKKKKK' is not valid.", got "1 validation error detected: Value 'e-KKKKKKKKKKKK\x01KKKKKKKKKKKK' at 'editorId' failed to satisfy constraint: Member must satisfy regular expression pattern: [\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*")`. The editor id is the request's value; the requirement is the sentence form and the `ValidationException` type.
 4. emr-security-configuration-name-length-bound#task#1 CreateSecurityConfiguration, expected 400 got 200, divergence_key `service=elasticmapreduce|CreateSecurityConfiguration|status=400->200|keys=$.Message,$.__type,status`, affected_count 2 (also emr-security-configuration-name-length-edge#task#2): `status: expected 400, got 200`, `$.__type: missing (expected 'InvalidRequestException', got None)`, `$.Message: missing (expected "1 validation error detected: Value '<name>' at 'name' failed to satisfy constraint: Member must have length less than or equal to 256", got None)`.
 
+## Resolution
+
+Causes 2, 3 and 4 no longer reproduce in this checkout, and each is pinned by a suite of the EMR
+crate: the persistent-application-UI refusal quotes the id the request sent, under the prefix that
+value itself carries (`tests/all/persistent_app_ui_id_class.rs`); the editor-id refusal is Amazon
+EMR's own member-named sentence under the validation identity
+(`tests/all/notebook_editor_id_shape.rs`, `tests/all/notebook_listing_filter_values.rs`); and the
+security-configuration plane refuses a `Name` past the width it accepts, on the create as on the
+read and the delete (`tests/all/security_configuration_name_width.rs`,
+`src/service/narrower_lengths.rs`). Replaying the five recorded fixtures this report names reports
+those three causes' keys as fixed.
+
+Cause 1 is catalog data, and this change adds the releases of it the report's evidence names:
+Amazon Linux 2 published `2.0.20250623.0` and `2.0.20250428.0` in the stretch between its 2025-07
+and 2025-04 releases and `2.0.20240124.0` between its 2024-01-31 and 2024-01-09 ones, none of which
+the generation's table in
+`services/service-com-amazonaws-emr-elasticmapreduce/src/state/release_catalog.rs` held, so every
+slot below each of them named a release built earlier than the one the service reports there. The
+new suite `tests/all/amazon_linux_published_release_slots.rs` pins the rule those entries serve: a
+release its generation published is offered once, in the slot the number of later-built offered
+releases gives it.
+
+What is NOT resolved, so a later reading of this record is not misled: the replayed step still
+diverges. Its first divergence moved from `$.AvailableOSReleases[15]` to `[16]`, and the slots that
+remain are recorded Amazon Linux release labels this emulator holds no published label for — the
+rest of the 2025 Q1/Q2 stretch and a few of the 2024 autumn one. They are not derivable: the model
+does not enumerate the catalog, so each one is a release-note label that has to be read from a
+published source rather than guessed, and a guessed label would advertise an Amazon Linux release
+that does not exist. This is a catalog-data gap, not a defect in the handler, the ordering or the
+serializer, which all derive the answer from that table.
+
 ## Steps to Reproduce
 Boot the emulator and replay these steps from wire trace set simparity-wire-aws-v1 (service token `elasticmapreduce`). All four must pass before this issue is closed:
 1. elasticmapreduce-release-label-and-instance-type-catalog#task#2 -- DescribeReleaseLabel for the fixture's release label; assert `AvailableOSReleases` matches the recorded catalog in membership and order (newest Amazon Linux releases first, no stale tail).
