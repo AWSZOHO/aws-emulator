@@ -1412,7 +1412,14 @@ fn entry_of(path: &str) -> Option<(&str, &str)> {
 /// several documents of one service. Two shapes declaring one name with DIFFERENT value
 /// bounds would need the whole path walked instead, and `element_constraint_set` already
 /// answers `None` where two of the handed-over shapes disagree.
-fn declaring_member(member: &str) -> &str {
+///
+/// `pub` because the same step is taken wherever a nested collection's set is looked up: a
+/// service that states a grouped clause at a LIST member nested inside a structure
+/// (`service-com-amazonaws-ses-simpleemailservice`) reads the declaring shape's member by
+/// this same last step, and a second spelling per crate is how one reading comes to differ
+/// between two of them.
+#[must_use]
+pub fn declaring_member(member: &str) -> &str {
     member.rsplit_once('.').map_or(member, |(_, leaf)| leaf)
 }
 
@@ -1420,7 +1427,14 @@ fn declaring_member(member: &str) -> &str {
 /// framework's own words for the class ([`requirement`]), with a `@pattern` rendered as the
 /// service renders one and an enumerated type's value set LISTED as it lists one — so a
 /// requirement nested into a map clause reads exactly like one a reported member gets.
-fn stated_requirement(
+///
+/// `pub` for the reason [`declaring_member`] is: a service that nests the set in a clause of
+/// its OWN ([`crate::validation_message::element_set_requirement`], over the constraints
+/// [`crate::validation_message::element_constraint_set`] reads off the model) states each
+/// requirement of that set with the same two renderings, and a sentence re-derived per crate
+/// is how one constraint comes to be worded two ways.
+#[must_use]
+pub fn stated_requirement(
     kind: ViolationKind,
     pattern: PatternRendering,
     values: ValueSetOrder,
