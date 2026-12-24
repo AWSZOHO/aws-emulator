@@ -184,8 +184,8 @@ pub fn unsupported_in_region(
 /// this registry ([`gallery_pull::parse_gallery_reference`]).
 ///
 /// It is NOT the authority this service publishes: a client that dialled a host AWS serves
-/// would leave the emulated environment, so every URI this registry hands out leads with the
-/// address THIS EMULATOR is served at
+/// would leave the emulated environment, so every URI this registry hands out carries the same
+/// universal prefix over a domain of THIS EMULATOR'S own instead
 /// ([`registry_address::published_gallery_authority`]) — while a reference composed on AWS's own
 /// spelling is still read as naming this gallery.
 pub const GALLERY_HOST: &str = "public.ecr.aws";
@@ -1409,8 +1409,9 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         ::engine::emulator_arn(ARN_NAMESPACE, "", &format!("registry/{}", self.registry_id))
     }
 
-    /// The URI of the registry, on the address this emulator is served at (composed by
-    /// [`published_gallery_authority`]): `Registry$registryUri` documents it as "a
+    /// The URI of the registry, on the authority this gallery is published at (composed by
+    /// [`published_gallery_authority`] — the universal prefix over the address this emulator
+    /// answers the gallery's registry API at): `Registry$registryUri` documents it as "a
     /// universal prefix and the registry alias", so it is that authority scoped by this
     /// registry's own alias — which is the `repositoryUri` form without the trailing
     /// repository segment.
