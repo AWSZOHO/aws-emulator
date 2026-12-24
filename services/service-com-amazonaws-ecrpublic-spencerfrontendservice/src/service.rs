@@ -51,6 +51,13 @@ use std::sync::Arc;
 /// (`crate::state::gallery_socket`), which answers the same plane.
 mod registry_v2;
 
+/// `service/list_entry_count_clauses.rs`: WHICH parameter a refusal of a list member's
+/// entry count names, driven through this service's own front door — the member the request
+/// spelled, over every length-constrained list member of this model and both of the bounds
+/// one declares.
+#[cfg(test)]
+mod list_entry_count_clauses;
+
 /// The `com-amazonaws-ecrpublic-spencerfrontendservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
