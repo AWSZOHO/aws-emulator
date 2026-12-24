@@ -706,4 +706,10 @@ fn a_deployed_pipeline_runs_on_the_emulator_a_client_starts() {
     // bundle, are served over this binary's own in-process callback.
     crate::elastic_beanstalk_source_bundle_stack_on_a_started_emulator::
         a_source_bundle_deploy_settles_on_the_started_emulator(&emulator);
+
+    // The sixth leg, on this same started emulator: the reason-scoped EventBridge routing of a
+    // BROWSER FORM upload — a `POST` carrying no `Authorization` header at all, which only the
+    // started binary's own front door attributes to a service.
+    crate::s3_form_post_reason_rules_on_a_started_emulator::
+        a_form_post_reaches_only_the_rule_scoped_to_its_reason(&emulator);
 }

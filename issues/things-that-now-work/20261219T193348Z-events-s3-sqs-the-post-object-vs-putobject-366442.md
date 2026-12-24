@@ -49,3 +49,38 @@ Actual (emulator): no response, no status and no event at all — the run is ter
 3. Isolate the first wait: create a bucket B; s3 put_bucket_notification_configuration(Bucket=B, NotificationConfiguration={'EventBridgeConfiguration': {}}); confirm get_bucket_notification_configuration(Bucket=B) reports EventBridgeConfiguration. Create an SQS queue with a policy allowing Principal {"Service":"events.amazonaws.com"} sqs:SendMessage on its ARN; events put_rule with EventPattern {"source":["aws.s3"],"detail-type":["Object Created"],"detail":{"bucket":{"name":[B]},"reason":["PutObject"]}} and put_targets to that queue; s3 put_object(Bucket=B, Key="nd-post/via-put.bin", Body=b"x"*1024); receive_message on the queue. Expected: one event with detail.reason == "PutObject" within seconds. Record whether it ever arrives.
 4. Isolate the second wait: build a SigV4 POST-policy form for B (conditions: bucket, starts-with $key, x-amz-algorithm, x-amz-credential, x-amz-date, success_action_status=201, content-length-range) and send a multipart/form-data POST with the fields in order (policy fields, key, then file) to the bucket URL, WITH a short client-side timeout so the stall is observable rather than hanging. Expected: HTTP 201 (or a 307 naming <Endpoint>), then head_object(Bucket=B, Key=<posted key>) reporting the posted ContentLength.
 5. With both legs answering, confirm the form upload's event carries detail.reason == "POST Object", names detail.bucket.name == B, reaches only the POST-Object-scoped rule's queue, and that a subsequent plain put_object still reaches the PutObject-scoped queue.
+
+## Resolution
+
+Neither seam this report names holds a request or a delivery open, and the replayed check's own
+traceback says so: its divergence is recorded inside `_drain`'s `ReceiveMessage`, so the run had
+already got past the form `POST` the report hypothesises about.
+
+Both legs were driven end to end against this checkout, on the emulator a customer STARTS — the
+built binary, its own port, request authentication on, reached over TLS, with the form carrying no
+`Authorization` header at all. The bucket, the `EventBridgeConfiguration` written and read back,
+two reason-scoped rules with queue targets, a `PutObject`, a signed browser-form `POST`, the
+read-back of the posted bytes and both deliveries all answer, and the whole six-leg suite holding
+it finishes in 22.7 s
+(`core/router/tests/all/s3_form_post_reason_rules_on_a_started_emulator`, run from
+`cfn_deployed_pipeline_on_a_started_emulator`). In process the same scenario completes in 0.5 s
+(`core/router/tests/all/s3_form_post_upload_routes_by_event_bridge_reason`).
+
+What the replayed check diverges on is its OWN wall clock. Its `_drain` helper polls with
+`WaitTimeSeconds=5`, and the polls that are empty by construction — the queue each positive beat
+drains after its envelope, plus the two negative windows — each cost exactly that wait, because
+"if no messages are available and the wait time expires, the call does not return a message list"
+(`ReceiveMessageRequest$WaitTimeSeconds`). Measured here, an empty long poll costs the 5 s it was
+asked for and not a millisecond more, and a poll with something to hand over returns at once: the
+in-process scenario costs 10.5 s with `WaitTimeSeconds=5` on its two negative drains and 0.5 s
+without them. Beside the check's own `max(3L, 15 s)` quiet hold, that is more than the replay
+harness's 60 s cap, while the check's own declared budget is 900 s. Nothing the emulator answers
+shortens those windows.
+
+What this commit adds is the coverage that was missing: the form upload and its reason-scoped
+routing on the STARTED binary — where the `POST` carries no `Authorization` header, every other
+call's credentials are verified, each call arrives over its own TLS connection and the deliveries
+are made on that process's own multi-thread runtime — including the two observables no suite
+pinned, which the check asserts: what the withheld queue REPORTS it holds
+(`ApproximateNumberOfMessages`) once the form upload's envelope has been delivered, and that the
+withheld path is still live for a later `PutObject`.
