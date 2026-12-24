@@ -150,7 +150,8 @@ pub(crate) async fn create_directory_bucket(
     let configuration = format!(
         "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
          <Location><Type>AvailabilityZone</Type><Name>{zone}</Name></Location>\
-         <Bucket><Type>Directory</Type></Bucket></CreateBucketConfiguration>"
+         <Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy>\
+         <Type>Directory</Type></Bucket></CreateBucketConfiguration>"
     );
     let (status, answered) = store
         .s3(REGION, "PUT", &format!("/{bucket}"), configuration.as_bytes())

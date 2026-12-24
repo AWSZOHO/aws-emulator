@@ -659,6 +659,42 @@ pub fn directory_bucket_only_refusal<E>(
         .map(crate::scaffolded::Scaffolded::not_implemented_query_parameter)
 }
 
+/// The sentence S3 refuses a request that asks for a RENAME and states no source with: fixed
+/// text naming the header the source is missing from.
+///
+/// Recorded behaviour, and nothing of the request is interpolated into it — the header it names
+/// is the one such a request can be missing.
+pub const MISSING_RENAME_SOURCE_MESSAGE: &str =
+    "The request is missing the x-amz-rename-source header.";
+
+/// The refusal a request that asks for a RENAME through the `?renameObject` parameter and
+/// carries no `x-amz-rename-source` at all earns, or `None` for a request that does not ask for
+/// one or that states its source.
+///
+/// The parameter is how a rename is ADDRESSED (`RenameObject`'s `http {uri:
+/// "/{Bucket}/{Key+}?renameObject"}`) and the source is the one member such a request cannot
+/// leave out (`RenameSource` is `@required`), so a request that names the parameter and no
+/// source asks for a rename it did not say what to rename — 400 `InvalidRequest` naming the
+/// header it is missing ([`MISSING_RENAME_SOURCE_MESSAGE`]). Without that member the request
+/// matches the shape of an ordinary write, so it is the WRITE path that has to answer it: a
+/// rename with nothing to rename must not land as a put of the bytes it carried.
+///
+/// Both are read off the request itself, because the parameter is a discriminator no member of
+/// the matched operation carries.
+pub fn missing_rename_source_refusal<E>(
+    headers: &::http::HeaderMap,
+    query: &str,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let asks_for_a_rename = crate::service::query_carries(query, RENAME_OBJECT_PARAMETER);
+    (asks_for_a_rename && !headers.contains_key(RENAME_SOURCE_HEADER)).then(|| {
+        crate::scaffolded::Scaffolded::unmodeled(
+            state::INVALID_REQUEST_CODE,
+            state::INVALID_REQUEST_STATUS,
+            MISSING_RENAME_SOURCE_MESSAGE,
+        )
+    })
+}
+
 /// The server-side encryption settings a Zonal endpoint write into the directory bucket
 /// `bucket` is governed by — the settings the write's own `x-amz-server-side-encryption` has
 /// to match ([`session_encryption_refusal`]) and the ones it is STORED under when it names no
