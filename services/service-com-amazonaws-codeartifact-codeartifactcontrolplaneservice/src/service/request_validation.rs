@@ -11,21 +11,22 @@
 //! can drift per crate. Five things about a message are this service's own, each a property
 //! of the whole builder rather than of one operation or one member:
 //!
-//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, that member's
-//!    `@length` clause opens its clauses and the EXPRESSION follows it, whichever bound the
-//!    value broke: a value past its ceiling is reported as too long and then as the wrong
-//!    shape, exactly as a value under its floor is reported as too short and then as the
-//!    wrong shape — a bound is a measure of the value the expression is then read over
-//!    ([`::service_common::validation_message::in_length_bounds_first_order`]). The MEMBERS
+//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, WHICH bound decides
+//!    where the EXPRESSION sits among that member's clauses: a value past its CEILING is
+//!    reported as too long and then as the wrong shape — the ceiling is a measure of the value
+//!    the expression is then read over — while a value under its FLOOR is reported as the
+//!    wrong shape first and as too short behind it, there being too little value for the
+//!    expression to be read as a measure of
+//!    ([`::service_common::validation_message::in_length_ceiling_first_order`]). The MEMBERS
 //!    stay where the validating walk found them.
 //! 2. MEMBER NAME. A clause names the offending input as this service PUBLISHES it, which
 //!    for the package-name input is not the name the model gives that member
 //!    ([`PUBLISHED_MEMBER_NAMES`]).
 //! 3. COMPLETENESS. A requirement THIS SERVICE enforces on a member's value — one the model
 //!    cannot express, so the validating walk never reported it — is stated as a clause of the
-//!    same counted envelope, ahead of that member's modelled clauses: the requirement the
-//!    service judges the value against itself opens that member's clauses, and the modelled
-//!    ones follow behind it in rule 1's order.
+//!    same counted envelope, BEHIND that member's modelled clauses: the requirements the model
+//!    declares open the member's clauses in rule 1's order, and the one the service judges the
+//!    value against itself closes them.
 //! 4. VALUE. A clause quotes the value the caller SUBMITTED, whole. The framework's walk
 //!    stores a byte-bounded prefix of it followed by a count marker, which is wire text no
 //!    AWS service emits, so a refusal worded from those violations alone echoes a value the
@@ -57,13 +58,12 @@
 //!    states the framework's per-position clause, which is what a refusal naming no element
 //!    earns anyway.
 //!
-//! 7. EXPRESSION. A clause ADVERTISES the expression this service publishes for the member's
-//!    value, which where the local model ABBREVIATES a character class is not the text that
-//!    model declares: the whitespace class is written out as the two Unicode classes it stands
-//!    for ([`published_expression`]). The CHECK is the model's expression as
-//!    written, here as everywhere — only the advertised text is this service's — and every
-//!    other expression is quoted as the shared renderer quotes one (the model's own without
-//!    the whole-value anchors).
+//! 7. EXPRESSION. A clause quotes the model's own expression without the whole-value anchors,
+//!    as the shared renderer quotes one — with one class of input excepted: at a member whose
+//!    value names a PACKAGE COORDINATE ([`PACKAGE_COORDINATE_MEMBERS`]) an abbreviated
+//!    whitespace class is advertised written out as the two Unicode classes it stands for
+//!    ([`published_expression`]). The CHECK is the model's expression as written, here as
+//!    everywhere — only the advertised text is this service's.
 //!
 //! 8. ELEMENT SET. The set a clause grouped at a LIST member nests is the element shape's
 //!    whole declared set, every `@pattern` among them advertised as rule 7 advertises one
@@ -94,12 +94,57 @@ const PUBLISHED_MEMBER_NAMES: &[(&str, &str)] = &[("package", "packageName")];
 /// ([`crate::state::package_group_pattern_requirement`]).
 const PACKAGE_GROUP_MEMBER: &str = "packageGroup";
 
+/// The inputs of this model whose value names a PACKAGE COORDINATE: a package's namespace or
+/// name, one of its versions, or the revision of one — the inputs rule 7 advertises an
+/// abbreviated whitespace class written out at.
+///
+/// The model's own member names, so the rule holds at EVERY operation that takes one of them
+/// (the coordinate is an input of a dozen of them) rather than at the ones a recording happens
+/// to cover, and a member this service publishes under another name
+/// ([`PUBLISHED_MEMBER_NAMES`]) is matched under both. Source:
+/// `smithy_query(query="shape",
+/// shape="PackageNamespace,PackageName,PackageVersion,PackageVersionRevision,PackageVersionList,PackageVersionRevisionMap")`
+/// — the four coordinate shapes, the list of versions and the map of revisions keyed by
+/// version; every other patterned input of this model (`Arn`, `PaginationToken`,
+/// `PolicyRevision`, `PolicyDocument`, `DomainName`, `RepositoryName`, `AccountId`,
+/// `AssetName`, `Description`) is advertised as the model writes it.
+const PACKAGE_COORDINATE_MEMBERS: &[&str] = &[
+    "namespace",
+    "package",
+    "packagePrefix",
+    "packageVersion",
+    "packageVersionRevision",
+    "versions",
+    PACKAGE_VERSION_REVISIONS_MEMBER,
+];
+
+/// The map member of this model whose VALUES are judged by an expression: a package version's
+/// revisions keyed by version, both halves of which name a package coordinate.
+const PACKAGE_VERSION_REVISIONS_MEMBER: &str = "versionRevisions";
+
+/// Whether the input the validating walk reported at `path` names a package coordinate
+/// ([`PACKAGE_COORDINATE_MEMBERS`]).
+///
+/// Read off the FIRST step of the path, because a constraint one of a collection's elements or
+/// entries broke is reported below the collection member (`versions.1.member`,
+/// `versionRevisions.<key>`) and the value it names is the collection's own.
+fn names_a_package_coordinate(path: &str) -> bool {
+    let member = path.split('.').next().unwrap_or(path);
+    PACKAGE_COORDINATE_MEMBERS
+        .iter()
+        .any(|coordinate| *coordinate == member || published_member_path(coordinate) == member)
+}
+
 /// The expression a requirement nested at a MAP member advertises for that map's VALUES — the
 /// same rule every other advertised expression of this service follows
 /// ([`published_expression`]), reached under its own name because the shared walk asks the
 /// service for it by that seam.
+///
+/// That seam is handed the expression ALONE, and the one map of this model whose values an
+/// expression judges is the version-revision map
+/// ([`PACKAGE_VERSION_REVISIONS_MEMBER`]), so that is the member the rule is read at.
 pub(super) fn published_map_value_expression(expression: &str) -> String {
-    published_expression(expression)
+    published_expression(PACKAGE_VERSION_REVISIONS_MEMBER, expression)
 }
 
 /// `violation` with its `@pattern` requirement quoted as this service PUBLISHES the expression
@@ -112,7 +157,7 @@ fn publishing_the_expression(violation: Violation) -> Violation {
     let ViolationKind::Pattern(declared) = &violation.kind else {
         return violation;
     };
-    let published = published_expression(declared);
+    let published = published_expression(&violation.path, declared);
     Violation {
         kind: ViolationKind::Pattern(published),
         ..violation
@@ -184,7 +229,7 @@ fn stated_element_set(input_schemas: &[&'static Schema], collection: &str) -> Op
             // The CHECK is the model's expression as written; only the advertised text is this
             // service's.
             ViolationKind::Pattern(expression) => ::service_common::validation_message::requirement(
-                ViolationKind::Pattern(published_expression(&expression)),
+                ViolationKind::Pattern(published_expression(collection, &expression)),
             ),
             other => ::service_common::validation_message::requirement(other),
         })
@@ -194,13 +239,14 @@ fn stated_element_set(input_schemas: &[&'static Schema], collection: &str) -> Op
     ))
 }
 
-/// The expression this service ADVERTISES for the model's `declared`: the model's own without
-/// the whole-value anchors, with each ABBREVIATED whitespace class written out as the two
-/// Unicode classes this service publishes it as.
+/// The expression this service ADVERTISES at the member `path` for the model's `declared`: the
+/// model's own without the whole-value anchors, and at a PACKAGE COORDINATE
+/// ([`names_a_package_coordinate`]) with each ABBREVIATED whitespace class written out as the
+/// two Unicode classes such a member publishes it as.
 ///
-/// RULE 7 as a substitution rather than as a table of members, because two recorded refusals
-/// of this service show the same substitution over two different shapes and two different
-/// abbreviations:
+/// RULE 7. The two recorded refusals that write the class out name a package coordinate, and
+/// they do it over two different shapes and two different abbreviations, so the substitution is
+/// one rule over the coordinate's expressions rather than a table of them:
 ///
 /// * a package version's REVISION is advertised `[^\p{C}\p{IsWhitespace}]+` where the local
 ///   model declares `^\S+$` (`smithy_query(query="shape", shape="PackageVersionRevision")`) —
@@ -211,15 +257,20 @@ fn stated_element_set(input_schemas: &[&'static Schema], collection: &str) -> Op
 ///   two characters a coordinate may not carry.
 ///
 /// It is the same class either way, and the form this model itself writes it in where it writes
-/// it out (`PackageGroupPattern`, `^[^\p{C}\p{IsWhitespace}]+$`); the abbreviation is what the
-/// LOCAL model substitutes, so writing it back out is one rule over every expression and every
-/// position a clause advertises one at — a member the walk reported, a map's values and a
-/// list's elements alike.
+/// it out (`PackageGroupPattern`, `^[^\p{C}\p{IsWhitespace}]+$`), so it holds at every position
+/// a clause advertises a coordinate's expression at — a member the walk reported, a map's values
+/// and a list's elements alike. Every OTHER member is advertised as the model writes it, which
+/// for the three shapes that share the coordinate revision's `^\S+$` (`Arn`, `PaginationToken`,
+/// `PolicyRevision`) is `\S+`: the abbreviation decides nothing, the member does.
 ///
 /// The CHECK is always the model's expression as written — only the advertised text is this
 /// service's — so nothing about which requests are refused depends on this.
-fn published_expression(declared: &str) -> String {
-    ::service_common::validation::unanchored(declared)
+fn published_expression(path: &str, declared: &str) -> String {
+    let unanchored = ::service_common::validation::unanchored(declared);
+    if !names_a_package_coordinate(path) {
+        return unanchored;
+    }
+    unanchored
         .replace(r"\S", &format!("[^{WHITESPACE_CLASSES}]"))
         .replace(r"\s", WHITESPACE_CLASSES)
 }
@@ -236,8 +287,8 @@ const WHITESPACE_CLASSES: &str = r"\p{C}\p{IsWhitespace}";
 /// owns the envelope, the clause, the `@pattern` quoting of every expression this service
 /// publishes none of its own for (the model's WITHOUT the anchors it wraps it in to demand a
 /// whole-value match) and the error code the message travels with. This service's own
-/// requirements are then stated into that same envelope, each ahead of its member's first
-/// modelled clause.
+/// requirements are then stated into that same envelope, each behind its member's modelled
+/// clauses.
 pub(super) fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
     stated_refusal_over_collections(violations, &HashMap::new(), &[], &HashMap::new())
 }
@@ -261,7 +312,7 @@ pub(super) fn stated_refusal_over_collections(
     lists: &HashMap<String, String>,
 ) -> Option<Refused> {
     let stated: Vec<Violation> =
-        ::service_common::validation_message::in_length_bounds_first_order(violations)
+        ::service_common::validation_message::in_length_ceiling_first_order(violations)
             .into_iter()
             .map(published)
             .map(publishing_the_expression)
@@ -301,7 +352,7 @@ pub(super) fn stated_refusal_over_collections(
             grouped_clause,
         );
     // The clause each violation earns on its own, which is what a member's own requirement is
-    // stated ahead of — a clause grouped at a map member is about the whole map and is
+    // stated behind — a clause grouped at a map member is about the whole map and is
     // therefore not one of them.
     let per_violation = ::service_common::validation_message::stated_clauses(
         &refusal,
@@ -309,24 +360,33 @@ pub(super) fn stated_refusal_over_collections(
         |_| false,
     );
     let mut extended = false;
-    let mut opened: Vec<&str> = Vec::new();
-    for (violation, clause) in stated.iter().zip(per_violation.iter()) {
+    let mut stated_for: Vec<&str> = Vec::new();
+    for violation in &stated {
         if grouped.contains_key(&violation.path) {
             continue;
         }
-        // A member's own requirement is stated once, ahead of the first clause about it:
-        // two modelled clauses of one member are one member's requirements, not two.
-        if opened.contains(&violation.path.as_str()) {
+        // A member's own requirement is stated once among that member's clauses: two modelled
+        // clauses of one member are one member's requirements, not two.
+        if stated_for.contains(&violation.path.as_str()) {
             continue;
         }
-        opened.push(&violation.path);
+        stated_for.push(&violation.path);
         let Some(own) = own_requirement_clause(violation) else {
             continue;
         };
-        let Some(at) = clauses.iter().position(|stated| stated == clause) else {
+        // RULE 3: the modelled clauses about that member open its clauses — they judge the
+        // value by what the MODEL declares — and the requirement this service judges it
+        // against itself follows behind the last of them.
+        let Some(last) = stated
+            .iter()
+            .zip(per_violation.iter())
+            .filter(|(stated, _)| stated.path == violation.path)
+            .filter_map(|(_, clause)| clauses.iter().position(|stated| stated == clause))
+            .max()
+        else {
             continue;
         };
-        clauses.insert(at, own);
+        clauses.insert(last + 1, own);
         extended = true;
     }
     if extended {
@@ -367,25 +427,31 @@ mod tests {
         }
     }
 
+    /// RULE 1: which `@length` bound a value broke decides where the expression sits among
+    /// that member's clauses — the CEILING opens them and the expression follows it, while
+    /// the expression opens them and the FLOOR follows it — whichever order the walk
+    /// reported the two violations in.
     #[test]
-    fn a_members_length_bound_is_stated_before_its_pattern() {
-        // Whichever order the walk reported the two violations in, the BOUND opens the
-        // member's clauses and the expression follows it — the ceiling and the floor alike.
-        let rows: &[(&str, ViolationKind, &str, &str)] = &[
+    fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() {
+        /// Whether the bound is stated BEFORE the expression.
+        const BEFORE: bool = true;
+        let rows: &[(&str, ViolationKind, &str, bool, &str)] = &[
             (
                 "domain",
                 ViolationKind::MaxLength(50),
                 "Member must have length less than or equal to 50",
+                BEFORE,
                 "the ceiling, reported before the expression",
             ),
             (
                 "domain",
                 ViolationKind::MinLength(2),
                 "Member must have length greater than or equal to 2",
-                "the floor, reported before the expression",
+                !BEFORE,
+                "the floor, reported behind the expression",
             ),
         ];
-        for (member, bound, requirement, case) in rows {
+        for (member, bound, requirement, bound_first, case) in rows {
             for walked in [false, true] {
                 let pattern = violation(
                     member,
@@ -407,8 +473,11 @@ mod tests {
                 let bound_clause = format!(
                     "Value 'D' at '{member}' failed to satisfy constraint: {requirement}"
                 );
-                let expected =
-                    format!("2 validation errors detected: {bound_clause}; {pattern_clause}");
+                let expected = if *bound_first {
+                    format!("2 validation errors detected: {bound_clause}; {pattern_clause}")
+                } else {
+                    format!("2 validation errors detected: {pattern_clause}; {bound_clause}")
+                };
                 assert_eq!(
                     refused.message, expected,
                     "case {case:?} (walked pattern first: {walked}): expected \
@@ -440,8 +509,10 @@ mod tests {
         );
     }
 
+    /// RULE 3: a requirement this service enforces itself rides the same counted envelope,
+    /// behind the member's modelled clauses.
     #[test]
-    fn a_requirement_this_service_enforces_is_stated_ahead_of_the_modelled_clause() {
+    fn a_requirement_this_service_enforces_closes_the_modelled_clauses() {
         let refused = stated_refusal(&[violation(
             PACKAGE_GROUP_MEMBER,
             ViolationKind::MinLength(2),
@@ -451,11 +522,33 @@ mod tests {
         assert_eq!(
             refused.message,
             "2 validation errors detected: Value '/' at 'packageGroup' failed to satisfy \
-             constraint: Pattern must specify a package format or * to match all package \
-             formats.; Value '/' at 'packageGroup' failed to satisfy constraint: Member must \
-             have length greater than or equal to 2",
-            "the service's own requirement is stated first, got {:?}",
+             constraint: Member must have length greater than or equal to 2; Value '/' at \
+             'packageGroup' failed to satisfy constraint: Pattern must specify a package \
+             format or * to match all package formats.",
+            "the service's own requirement is stated behind the floor, got {:?}",
             refused.message
+        );
+
+        // A value past the declared ceiling breaks a requirement of this service's own as
+        // well, and the modelled clause opens the envelope either way.
+        let over_long = format!("/generic/{}*", "p".repeat(520));
+        let past_the_ceiling = stated_refusal(&[violation(
+            PACKAGE_GROUP_MEMBER,
+            ViolationKind::MaxLength(520),
+            &over_long,
+        )])
+        .expect("one violation is stated");
+        let expected = format!(
+            "2 validation errors detected: Value '{over_long}' at 'packageGroup' failed to \
+             satisfy constraint: Member must have length less than or equal to 520; Value \
+             '{over_long}' at 'packageGroup' failed to satisfy constraint: Pattern length must \
+             be less than 520 characters."
+        );
+        assert_eq!(
+            past_the_ceiling.message, expected,
+            "the ceiling opens the clauses and the service's own requirement follows it: \
+             expected {expected:?}, got {:?}",
+            past_the_ceiling.message
         );
 
         // A value that satisfies every requirement of this service's own leaves the modelled
@@ -475,12 +568,12 @@ mod tests {
         );
     }
 
-    /// RULE 7: a clause advertises the expression this service publishes for that class of
-    /// value — the model's own with the whole-value anchors dropped and each abbreviated
-    /// whitespace class written out — whichever member carries it. The rows span the
-    /// abbreviations a clause can meet: the complement class `\S`, the same class inside a
-    /// negated class beside literal characters, a class the model already writes out, and an
-    /// expression naming none of them.
+    /// RULE 7: a clause quotes the model's expression without its whole-value anchors, and
+    /// writes an abbreviated whitespace class out as the two Unicode classes it stands for at
+    /// a member naming a PACKAGE COORDINATE and nowhere else. The rows span the abbreviations
+    /// a clause can meet (the complement class `\S`, the same class inside a negated class
+    /// beside literal characters, a class the model already writes out, an expression naming
+    /// none of them) at a coordinate and at a member that is not one.
     #[test]
     fn a_clause_advertises_the_expression_this_service_publishes() {
         let rows: &[(&str, &str, &str)] = &[
@@ -490,11 +583,23 @@ mod tests {
                 r"Member must satisfy regular expression pattern: [^\p{C}\p{IsWhitespace}]+",
             ),
             (
-                // The rule is the EXPRESSION's, not the member's: the same model expression at
-                // another member advertises the same written-out class.
+                // The same model expression at a member that names no coordinate is
+                // advertised as the model writes it.
                 "resourceArn",
                 r"^\S+$",
-                r"Member must satisfy regular expression pattern: [^\p{C}\p{IsWhitespace}]+",
+                r"Member must satisfy regular expression pattern: \S+",
+            ),
+            (
+                // A pagination token and a policy revision share that expression and that
+                // reading.
+                "nextToken",
+                r"^\S+$",
+                r"Member must satisfy regular expression pattern: \S+",
+            ),
+            (
+                "policyRevision",
+                r"^\S+$",
+                r"Member must satisfy regular expression pattern: \S+",
             ),
             (
                 // The package coordinate: the abbreviation sits inside a negated class, beside
@@ -502,6 +607,13 @@ mod tests {
                 "namespace",
                 r"^[^#/\s]+$",
                 r"Member must satisfy regular expression pattern: [^#/\p{C}\p{IsWhitespace}]+",
+            ),
+            (
+                // The same abbreviation at a member that is not a coordinate: the policy
+                // document, which admits whitespace.
+                "policyDocument",
+                r"^[\P{C}\s]+$",
+                r"Member must satisfy regular expression pattern: [\P{C}\s]+",
             ),
             (
                 // Already written out by the model (`PackageGroupPattern`): advertised as
@@ -574,9 +686,10 @@ mod tests {
             "3 validation errors detected: Value '{2.1.0=r}' at 'versionRevisions' failed to \
              satisfy constraint: Map value must satisfy constraint: [Member must have length \
              less than or equal to 50]; \
-             Value '/' at 'packageGroup' failed to satisfy constraint: Pattern must specify a \
-             package format or * to match all package formats.; Value '/' at 'packageGroup' \
-             failed to satisfy constraint: Member must have length greater than or equal to 2",
+             Value '/' at 'packageGroup' failed to satisfy constraint: Member must have length \
+             greater than or equal to 2; Value '/' at 'packageGroup' failed to satisfy \
+             constraint: Pattern must specify a package format or * to match all package \
+             formats.",
             "the grouped clause joins the counted envelope, got {:?}",
             refused.message
         );

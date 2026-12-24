@@ -47,8 +47,9 @@ const CONFLICT: (u16, &str) = (409, "ConflictException");
 const INVALID: (u16, &str) = (400, "ValidationException");
 
 // The `@pattern` of each member exercised by the validation table, as a refusal must
-// state it: the model's expression with the anchors removed and each abbreviated
-// whitespace class written out as the two Unicode classes this service publishes it as.
+// state it: the model's expression with the anchors removed. (An abbreviated whitespace
+// class is written out only at a member naming a package coordinate, which none of these
+// is; `tests/all/advertised_expression_rules.rs` pins that half.)
 // Source: `smithy_query(query="operation",
 // operation="CreateDomain,CreateRepository,DescribeDomain")` — `DomainName`
 // `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$`, `RepositoryName`
@@ -57,7 +58,7 @@ const INVALID: (u16, &str) = (400, "ValidationException");
 const DOMAIN_NAME_PATTERN: &str = r"[a-z][a-z0-9\-]{0,48}[a-z0-9]";
 const REPOSITORY_NAME_PATTERN: &str = r"[A-Za-z0-9][A-Za-z0-9._\-]{1,99}";
 const ACCOUNT_ID_PATTERN: &str = "[0-9]{12}";
-const ARN_PATTERN: &str = r"[^\p{C}\p{IsWhitespace}]+";
+const ARN_PATTERN: &str = r"\S+";
 const DESCRIPTION_PATTERN: &str = r"\P{C}*";
 
 /// One row of a refusal table: a request, and the answer the rule requires.
