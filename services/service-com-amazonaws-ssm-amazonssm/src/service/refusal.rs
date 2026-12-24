@@ -551,14 +551,30 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   expression and the length alike — so the window plane's execution and task reads
 ///   withhold the value the task READ above, the window listing and the schedule read
 ///   withhold too.
+/// * The EDIT of a window and the REGISTER of its target, the two window writes the list
+///   above was missing, each recorded in corpus `simparity-wire-aws-v1` over the window id it
+///   addresses its subject through: an `UpdateMaintenanceWindow` whose `WindowId` is past the
+///   length a window id carries and outside the expression the service publishes for it
+///   (`ssm-update-maintenance-window-id-and-name-length-edges` step `task#2` and
+///   `ssm-update-maintenance-window-id-and-name-pattern-edges` step `task#2`, both clauses
+///   stated `Value at 'windowId' …`, and the `Name` it renames the window to stated the same
+///   way) and a `RegisterTargetWithMaintenanceWindow` whose `WindowId` is outside that
+///   expression (`ssm-window-target-id-and-name-pattern-edge` steps `task#2` and `task#4`,
+///   and `ssm-window-target-resource-type-enum-edge` steps `task#2` and `task#3`) — so the
+///   window plane's WRITES withhold the value its reads withhold too.
+/// * The READ of one automation execution, the sibling of the stop above — fixture
+///   `ssm-automation-get-execution-id-above-fixed-length` step `task#1`, where a
+///   `GetAutomationExecution` whose `AutomationExecutionId` is past the length that id carries
+///   and outside the expression the service publishes for it is stated
+///   `Value at 'automationExecutionId' …` for both — so the automation plane's execution READ
+///   withholds the value its stop, start and reports withhold too.
 ///
 /// So the decision belongs to the OPERATION rather than to one member, one list position
 /// or one constraint class — and every OTHER operation quotes the value the framework
 /// recorded: the same `Contains` is withheld by the managed-node describe and quoted back
-/// by `GetInventory` (fixture `ssm-w22n-traj-inventory-filter-mistakes`), the keys
+/// by `GetInventory` (fixture `ssm-w22n-traj-inventory-filter-mistakes`), and the keys
 /// `ListCloudConnectors`, `ListCommandInvocations` and `DescribeOpsItems` refuse are quoted
-/// too, and so is the `ResourceType` the REGISTER of a window's target refuses, beside the
-/// read of windows for a target that withholds it.
+/// too.
 const VALUELESS_OPERATIONS: &[&str] = &[
     "StartAutomationExecution",
     "StopAutomationExecution",
@@ -606,6 +622,9 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "GetMaintenanceWindowTask",
     "DescribeMaintenanceWindowExecutions",
     "DescribeMaintenanceWindowTasks",
+    "UpdateMaintenanceWindow",
+    "RegisterTargetWithMaintenanceWindow",
+    "GetAutomationExecution",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of
