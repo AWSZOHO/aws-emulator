@@ -13891,6 +13891,7 @@ name = "service-com-amazonaws-cloudfront-cloudfront2020-05-31"
 version = "0.1.0"
 dependencies = [
  "automod",
+ "aws-credential-types",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -13905,6 +13906,7 @@ dependencies = [
  "aws-sdk-kinesis",
  "aws-sdk-lambda",
  "aws-sdk-s3",
+ "aws-sigv4",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
