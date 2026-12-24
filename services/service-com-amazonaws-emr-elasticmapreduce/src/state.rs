@@ -1925,6 +1925,19 @@ pub const CLUSTER_PHASE_SPAN: Duration =
 /// which is the phase the runner exists to make observable.
 pub const STEP_RUN_SPAN: Duration = Duration::from_secs(2);
 
+/// The MOST a step occupies one of those slots for, however long the work it submitted stated
+/// its own execution took ([`StepRecord::run_span`]).
+///
+/// CHOSEN, not documented, and for the same reason the bring-up span is
+/// ([`CLUSTER_BRING_UP_SPAN`]): this emulator does not spend the time the real service spends,
+/// because it does not run the work the time was spent on — a command line that states a wait
+/// is performed in no time at all, since the session that performs it has no clock of its own
+/// to spend. So the wait a step's work states is honoured as the span the step is `RUNNING`
+/// for up to this ceiling, long enough that a client polling `DescribeStep` watches the step
+/// run and can still cancel it, and short enough that the cluster's queue — and the
+/// self-shutdown waiting behind it — settles inside the window such a client polls in.
+pub const MAX_STEP_RUN_SPAN: Duration = Duration::from_secs(10);
+
 /// `FailureDetails$Reason` — and `StepStateChangeReason$Message` — of a step whose
 /// lifecycle this service ran and whose application it did not.
 ///
@@ -3228,6 +3241,12 @@ pub struct ClusterRecord {
     /// [`run_due_bootstrap_actions`]). A cluster whose actions have not all run and succeeded
     /// does not report itself ready, and one whose action failed goes down for it.
     pub bootstrap_runs: Vec<BootstrapActionRun>,
+    /// The placement group configurations this cluster's launch carried, each with the
+    /// strategy its role is really placed under ([`effective_placement_group_configs`]) — so
+    /// an entry that named no strategy holds the one the service applied to it, and one that
+    /// asked for `NONE` is kept as the request's opt-out from placement rather than dropped.
+    /// Which of them really creates an Amazon EC2 placement group is read off this list
+    /// ([`created_placement_groups`]), and that is what a described cluster reports.
     pub placement_groups: Vec<PlacementGroupConfig>,
     pub kerberos_attributes: Option<KerberosAttributes>,
     pub monitoring_configuration: Option<MonitoringConfiguration>,
@@ -3601,8 +3620,8 @@ impl ClusterRecord {
     /// `StepConcurrencyLevel` — and never of when somebody looked: a step's start is the
     /// first instant at which one of the cluster's concurrency slots was free and the step
     /// had been submitted, and its end is its own run span later
-    /// ([`StepRecord::run_span`]: the time the work it submitted stated it took, and never
-    /// less than [`STEP_RUN_SPAN`]). Both instants are
+    /// ([`StepRecord::run_span`]: the time the work it submitted stated it took, never less
+    /// than [`STEP_RUN_SPAN`] and never more than [`MAX_STEP_RUN_SPAN`]). Both instants are
     /// stored once they are reached ([`StepRecord::start_date_time`],
     /// [`StepRecord::end_date_time`]), so a later read re-derives the same timeline.
     ///
@@ -3869,7 +3888,10 @@ impl ClusterRecord {
             // Not launched on an Outpost.
             outpost_arn: None,
             step_concurrency_level: Some(self.step_concurrency_level),
-            placement_groups: Some(self.placement_groups.clone()),
+            // The placement groups this cluster really HOLDS: every configured role carrying
+            // the strategy it is placed under, and nothing for a role whose configuration
+            // asked for no placement group at all ([`created_placement_groups`]).
+            placement_groups: Some(created_placement_groups(&self.placement_groups)),
             os_release_label: self.os_release_label.clone(),
             ebs_root_volume_iops: self.ebs_root_volume_iops,
             ebs_root_volume_throughput: self.ebs_root_volume_throughput,
