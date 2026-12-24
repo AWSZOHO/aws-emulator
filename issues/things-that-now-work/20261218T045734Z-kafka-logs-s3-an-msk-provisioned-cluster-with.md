@@ -37,3 +37,39 @@ Actual: [mismatch] kafka__logs__s3.msk-broker-logs-reach-cloudwatch-logs-and-s3-
 3. Poll DescribeClusterV2 for State ACTIVE, then GetBootstrapBrokers for BootstrapBrokerString, then connect to 9092 from inside the VPC.
 4. Observe the cluster never becomes observable/served and the per-check budget is exhausted in bring-up.
 5. Re-replay: kafka__logs__s3.msk-broker-logs-reach-cloudwatch-logs-and-s3-while-an-unwired-log-group-stays-empty
+
+## Resolution
+
+What this issue's chain still did not serve was the step 3 the report names: the PORT. An Apache
+Kafka port is a property of the ACCESS METHOD — Amazon MSK answers one per method (9092 in the
+clear, 9094 over TLS, 9096 for SASL/SCRAM, 9098 for SASL/IAM, and the public and multi-VPC siblings
+of each scheme) — and a client inside the cluster's VPC reaches a broker at `b-<id>.<cluster>…` on
+that port, which is the pair every client configuration, security-group rule and hard-coded broker
+address carries. This emulator answered its brokers only at the ephemeral port the core assigned the
+method's socket, so such a client was answered the way a host with nothing listening is, and the
+cluster had no data plane observable to it. Each broker node is now recorded under its OWN name at
+its access method's documented port as well — the per-broker name carries the cluster's own DNS
+suffix, so it names one node of one cluster — while the published pair keeps the port the core
+assigned, because a published pair is dialled as given by a client outside this process:
+`services/service-com-amazonaws-kafka-kafka/src/state/broker_plane.rs`
+(`AccessPath::port`, `node_authorities`), pinned over the table of access methods and broker counts
+by `tests/all/broker_answers_the_access_method_port.rs`.
+
+The rest of the chain this check grades is served, measured rather than assumed, by the suites named
+in the earlier fixes of this family: the cluster reaches `ACTIVE` one clock-owed span after the
+create and echoes its `LoggingInfo.BrokerLogs` verbatim, `GetBootstrapBrokers` publishes its
+plaintext pairs, each published pair accepts a connection and answers a hand-framed `ApiVersions`
+with `error_code` 0 advertising api keys 0/3/19/32, and the lines the brokers write reach exactly
+the destinations `BrokerLogs` enables and names — the wired log group, a non-empty gzip log file
+under `<prefix>/AWSLogs/<account>/KafkaBrokerLogs/<region>/…`, and nothing in the group
+`LoggingInfo` never names (`core/router/tests/all/msk_broker_logs_reach_the_declared_destinations.rs`,
+8.6 s; `core/router/tests/all/msk_bootstrap_reached_from_an_in_vpc_function.rs`, 6.5 s, which drives
+the same addresses from a python Lambda attached to the cluster's own VPC).
+
+What is NOT this checkout's and remains: the recorded check is still killed on the suite's 60 s
+ceiling inside its own `_await_data_plane` loop, which invokes the harness's shared in-VPC executor
+function, as it was for the earlier fixes of the same check
+(20261119T132710Z-kafka-logs-s3-the-msk-provisioned-cluster-broker.md,
+20261210T034411Z-kafka-logs-s3-msk-broker-log-delivery-reaches-966779.md). No emulator-owed wait in
+the chain above outlasts a client-sized budget: the only one is the single clock-owed span of the
+create.
