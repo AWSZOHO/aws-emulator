@@ -1,18 +1,18 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: kafka.scram-associate-invalid-arn-rejected kafka.channel-update-unicode-fields-round-trip kafka.msk-transactional-abort-invisible-to-read-committed-visible-to-read-uncommitted
+Issue-Trace-Ids: kafka.scram-associate-invalid-arn-rejected
 Issue-Shape-Id: com.amazonaws.kafka#Kafka
 Issue-Key: kafka.scram-associate-invalid-arn-rejected|run#5|AssertionError|assert malformed == ("BadRequestException", "The provided secret ARN is invalid."), (
-Issue-Key: kafka.channel-update-unicode-fields-round-trip|_wait_cluster_operation_ok#24|Timeout|return
-Issue-Key: kafka.msk-transactional-abort-invisible-to-read-committed-visible-to-read-uncommitted|_invoke#2|Timeout|return out
 Issue-Finder-Service: com.amazonaws.kafka#Kafka
 Issue-Trace-Services: com.amazonaws.kafka#Kafka
 Issue-Commit: 5a249cd596ae97f530480c31c6b347b395a0ea18
 
-# MSK: BatchAssociateScramSecret misclassifies a malformed secret ARN as NotFoundException, and the channel-update and transactional-isolation contracts reach no verdict inside the per-check budget (3 causes)
+# MSK: BatchAssociateScramSecret misclassifies a malformed secret ARN as NotFoundException (cause 1 of the original 3-cause report; causes 2 and 3 re-filed open)
 
 > _Note: this issue was identified against the code base at commit `5a249cd596ae97f530480c31c6b347b395a0ea18`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+> _Resolution note: CAUSE 1 below is CLOSED — `BatchAssociateScramSecret` now reads every `SecretArnList` entry as a Secrets Manager secret reference from the request alone, ahead of the cluster lookup, so a malformed entry is HTTP 400 `BadRequestException` "The provided secret ARN is invalid." whatever cluster the batch addresses, and `kafka.scram-associate-invalid-arn-rejected` replays green. CAUSES 2 and 3 are NOT closed and are NOT recorded as working: they are re-filed open, with their replay keys, as `issues/things-that-do-not-work/20261210T220840Z-kafka-msk-channel-update-lifecycle-and-in-vpc-transactional-isolation-reach-no-verdict.md`. Their text is kept below for the record only._
 
 ## Operation
 BatchAssociateScramSecret
@@ -27,14 +27,14 @@ Why: a client that distinguishes a bad request from a missing resource takes the
 Fix: the BatchAssociateScramSecret handler's input validation in the kafka service crate — validate every SecretArnList element as a Secrets Manager ARN and raise BadRequestException("The provided secret ARN is invalid.") before the cluster lookup; leave the cluster-missing path answering NotFoundException.
 Traces: kafka.scram-associate-invalid-arn-rejected.
 
-Cause 2 of 3: the channel representation round trip reaches no verdict — express-cluster/channel bring-up and the UpdateChannel cluster operation never settle inside a client-sized budget.
+Cause 2 of 3 (SPLIT OUT — still open, re-filed as 20261210T220840Z-kafka-msk-channel-update-lifecycle-and-in-vpc-transactional-isolation-reach-no-verdict.md): the channel representation round trip reaches no verdict — express-cluster/channel bring-up and the UpdateChannel cluster operation never settle inside a client-sized budget.
 AWS: Smithy CreateChannel/DescribeChannel/UpdateChannel: DescribeChannel returns required Status (ChannelStatus enum) and the stored ChannelName, S3DestinationConfiguration.Storage.OutputPrefix and Tags; UpdateChannel (PUT /v1/clusters/{ClusterArn}/channels/{ChannelArn}) returns ClusterOperationArn and the channel returns to ACTIVE with the updated S3DestinationConfiguration.DataFreshnessInSeconds. Recorded behavior: on real MSK the whole sequence — express cluster ACTIVE, topic ACTIVE, channel CREATING->ACTIVE, UpdateChannel's cluster operation reaching a terminal successful state, channel ACTIVE again — completes well inside the check's budget, and the unicode ChannelName, OutputPrefix and tag value read back byte-identical before and after the unrelated update.
 Emulator: the check is killed by its 60.0s budget ("Check timed out after 60.0s") before any assertion runs, so no DescribeChannel comparison is ever made. One of the polled lifecycles (express cluster ACTIVE, channel ACTIVE, or the UpdateChannel cluster operation reaching a terminal state) never advances out of its transient state, and the poll loop spins until the budget is gone.
 Why: every client that waits for a channel to become usable — a waiter, a CDK/CloudFormation deployment, an operator script — hangs indefinitely instead of proceeding; the unicode representation contract (name, S3 prefix and tag preserved across an unrelated update) is untestable and unproven against the emulator.
 Fix: the channel lifecycle in the kafka service's state/transition machinery and the UpdateChannel handler — advance channel status to ACTIVE and drive the emitted cluster operation to a terminal successful state so the documented statuses are observable promptly. Related open issue 20261114T065925Z-kafka-msk-asynchronous-lifecycles-never-settle-channel-configuration-delete.md describes non-settling channel lifecycles but does not carry this check's replay key; it is listed here rather than relied on.
 Traces: kafka.channel-update-unicode-fields-round-trip.
 
-Cause 3 of 3: the native transactional isolation contract reaches no verdict — the in-VPC SASL/IAM transactional run never completes inside the per-check budget.
+Cause 3 of 3 (SPLIT OUT — still open, re-filed as 20261210T220840Z-kafka-msk-channel-update-lifecycle-and-in-vpc-transactional-isolation-reach-no-verdict.md): the native transactional isolation contract reaches no verdict — the in-VPC SASL/IAM transactional run never completes inside the per-check budget.
 AWS: recorded behavior only (Kafka wire protocol, not the MSK Smithy control-plane model). On real MSK Serverless the only listener is SASL/IAM over TLS on 9098; records written inside a transaction that is ABORTED are never returned to a consumer configured with isolation.level=read_committed, while a read_uncommitted consumer does see them, and the in-VPC producer/consumer run finishes inside the check's budget.
 Emulator: the check is killed by its 60.0s budget ("Check timed out after 60.0s"); the in-VPC transactional produce/abort/consume run never gets far enough for any isolation assertion to execute, so read_committed vs read_uncommitted visibility is never exercised.
 Why: a client relying on exactly-once/transactional semantics cannot validate them at all; worse, an application whose correctness depends on aborted records staying invisible to read_committed consumers gets no signal that the emulator does not honour it, and any wait on the brokers hangs.
