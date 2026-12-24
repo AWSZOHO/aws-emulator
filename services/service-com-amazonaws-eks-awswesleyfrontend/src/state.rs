@@ -4822,6 +4822,9 @@ mod addon_marketplace_listing;
 // The Kubernetes namespace an add-on is installed into: the RFC 1123 DNS label form
 // that member takes, and the sentence a value outside it earns.
 mod addon_namespace;
+// WHEN the Kubernetes resources an add-on installs are on its cluster, which is what
+// everything the cluster serves because that add-on is installed is decided by.
+mod addon_software;
 // The managed-capability facts that are not written per request: the cluster
 // statuses a capability is managed in, its identifier, its ARN, the version of
 // the software Amazon EKS runs for its type, and the per-type ceiling.
@@ -4938,6 +4941,7 @@ use control_plane_component_config::*;
 use control_plane_scaling_tiers::control_plane_scaling_tiers;
 pub use addon_catalog::*;
 pub use addon_namespace::*;
+pub use addon_software::*;
 pub use access_entry_modes::*;
 pub use access_entry_principal_form::*;
 pub use access_entry_usernames::*;
