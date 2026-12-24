@@ -198,7 +198,7 @@ pub use phone_number_syntax::{
 mod refusals;
 pub use refusals::{
     addressed_instance_not_found, analytics_name_already_exists, analytics_name_already_taken,
-    at_least_rule, at_most_rule, constraint_violation,
+    at_least_rule, at_most_rule, constraint_violation, constraint_violation_clause,
     contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
     duplicate_routing_profile_name, duplicate_username,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
@@ -209,9 +209,10 @@ pub use refusals::{
     mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
-    not_null_rule, page_size_below_minimum, prompt_not_found,
+    not_null_rule, page_size_below_minimum, prompt_not_found, quoted_constraint_violation_clause,
     referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
-    specified_resource_not_found, storage_config_not_found, storage_type_not_supported,
+    specified_resource_not_found, stated_constraint_violations, storage_config_not_found,
+    storage_type_not_supported,
     value_above_maximum_length,
     value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
@@ -246,7 +247,7 @@ pub use metric_requests::{
     duplicate_filter_key, filter_requires_queue, filter_resource_refusal,
     filters_refusal, grouping_not_supported, grouping_requires_queue,
     groupings_refusal, groupings_v2_refusal, historical_grouping_refusal, invalid_filter_list,
-    max_results_above_upper_limit,
+    max_results_above_upper_limit, metric_page_size_refusal,
     metric_not_valid_for_sorting, primary_queue_filter_refusal, primary_queue_grouping_refusal,
     queue_and_routing_profile_exclusive, queue_filter_refusal,
     queue_or_routing_profile_required, queue_required, resource_over_maximum,
@@ -254,7 +255,7 @@ pub use metric_requests::{
     too_many_groupings_v2,
     MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, FILTER_RESOURCE_MAXIMUM,
     GROUPINGS_MAXIMUM,
-    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, PRIMARY_GROUPING,
+    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, MAX_RESULTS_MEMBER_PATH, PRIMARY_GROUPING,
     QUEUE_PRIMARY_FILTER_KINDS, QUEUE_PRIMARY_GROUPING, SECONDARY_QUEUE_GROUPINGS,
     QUEUE_AND_ROUTING_PROFILE_EXCLUSIVE_MESSAGE, QUEUE_OR_ROUTING_PROFILE_REQUIRED_MESSAGE,
     QUEUE_REQUIRED_MESSAGE, QUEUE_RESOURCE_KIND, ROUTING_PROFILE_RESOURCE_KIND,
@@ -287,11 +288,12 @@ pub use historical_metrics::{
 /// reaches it through `crate::state` like everything else here.
 mod current_metrics;
 pub use current_metrics::{
-    current_metric_request_digest, current_metrics_refusal, sort_criteria_refusal,
-    CurrentMetricReportPage, CurrentMetricReportRequest, CURRENT_METRICS_PARAMETER,
-    CURRENT_METRICS_PER_REQUEST_MAXIMUM, CURRENT_METRIC_IDS_PER_REQUEST_MAXIMUM,
-    DEFAULT_SORT_BY_METRIC, GET_CURRENT_METRIC_DATA_DEFAULT_PAGE_SIZE, SORT_CRITERIA_PARAMETER,
-    SORT_ORDER_ASCENDING, UNSORTABLE_CURRENT_METRICS,
+    current_metric_request_digest, current_metrics_refusal, sort_criteria_bound_refusal,
+    sort_criteria_refusal, CurrentMetricReportPage, CurrentMetricReportRequest,
+    CURRENT_METRICS_PARAMETER, CURRENT_METRICS_PER_REQUEST_MAXIMUM,
+    CURRENT_METRIC_IDS_PER_REQUEST_MAXIMUM, CURRENT_METRIC_SORT_CRITERIA_MAXIMUM,
+    DEFAULT_SORT_BY_METRIC, GET_CURRENT_METRIC_DATA_DEFAULT_PAGE_SIZE, SORT_CRITERIA_MEMBER_PATH,
+    SORT_CRITERIA_PARAMETER, SORT_ORDER_ASCENDING, UNSORTABLE_CURRENT_METRICS,
 };
 
 /// The test-case executions an instance holds, the filters a listing of them applies and the
@@ -299,8 +301,10 @@ pub use current_metrics::{
 /// re-exported so a handler reaches it through `crate::state` like everything else here.
 mod test_case_executions;
 pub use test_case_executions::{
-    is_test_case_execution_status, test_case_id_past_its_bound, TestCaseExecutionFilters,
-    TestCaseExecutionRecord,
+    client_token_clauses, is_test_case_execution_status, start_test_case_execution_clauses,
+    test_case_id_past_its_bound, TestCaseExecutionFilters, TestCaseExecutionRecord,
+    CLIENT_TOKEN_APPLIED_MAX_LENGTH, CLIENT_TOKEN_APPLIED_MIN_LENGTH, CLIENT_TOKEN_APPLIED_PATTERN,
+    CLIENT_TOKEN_PARAMETER,
     LIST_TEST_CASE_EXECUTIONS_DEFAULT_PAGE_SIZE, TEST_CASE_EXECUTION_STATUS_VALUES,
     TEST_CASE_ID_APPLIED_MAX_LENGTH, TEST_CASE_ID_PARAMETER,
 };

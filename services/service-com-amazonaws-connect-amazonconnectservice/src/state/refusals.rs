@@ -714,7 +714,42 @@ pub fn duplicate_routing_profile_name(name: &str) -> DuplicateResourceException 
 /// [`crate::scaffolded::Scaffolded::validation`], the channel for a refusal this model declares
 /// no shape for, rather than building a modelled error with it.
 pub fn constraint_violation(member: &str, rule: &str) -> String {
-    format!("1 validation error detected: Value at '{member}' failed to satisfy constraint: {rule}")
+    let clause = constraint_violation_clause(member, rule);
+    stated_constraint_violations(::std::slice::from_ref(&clause))
+}
+
+/// ONE clause of that envelope, with no value half: `Value at '<member>' failed to satisfy
+/// constraint: <rule>`.
+///
+/// The half of [`constraint_violation`] a refusal stating SEVERAL clauses assembles itself: one
+/// request is refused once, however many requirements of however many members it broke, so the
+/// clauses go in one envelope ([`stated_constraint_violations`]) rather than in one refusal each.
+pub fn constraint_violation_clause(member: &str, rule: &str) -> String {
+    format!("Value at '{member}' failed to satisfy constraint: {rule}")
+}
+
+/// The same clause QUOTING the value the request carried: `Value '<value>' at '<member>' failed
+/// to satisfy constraint: <rule>`.
+///
+/// For the one plane whose recorded refusals state the value — the v1 metric endpoints' order,
+/// whose own validation PRINTS the criteria it refused
+/// (`crate::state::current_metrics::sort_criteria_bound_refusal`) — while every refusal this
+/// service states through [`constraint_violation_clause`] names the member and the requirement
+/// alone. `value` is the rendering of what the request sent, so nothing but that rendering is
+/// decided here.
+pub fn quoted_constraint_violation_clause(member: &str, value: &str, rule: &str) -> String {
+    format!("Value '{value}' at '{member}' failed to satisfy constraint: {rule}")
+}
+
+/// The envelope over `clauses`: `<n> validation error(s) detected: ` followed by the clauses,
+/// separated as the framework separates two of them.
+///
+/// The count word, its inflection and the separator are the framework's own, read back out of its
+/// rendering (`service_common::validation_message::envelope_over`) rather than spelled here, so a
+/// refusal stating two clauses reads exactly as one stating a single clause does. An empty clause
+/// list is no refusal at all and states nothing; every caller asks whether it has a clause first.
+pub fn stated_constraint_violations(clauses: &[String]) -> String {
+    ::service_common::validation_message::envelope_over(clauses).unwrap_or_default()
 }
 
 /// The [`constraint_violation`] rule clause for a value that is not a member of the set its
