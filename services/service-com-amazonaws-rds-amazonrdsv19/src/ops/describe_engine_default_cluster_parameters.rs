@@ -1309,7 +1309,62 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
 /// Each `description` is the engine's own settings-catalog text for the parameter, which is
 /// what the API reports byte for byte — the unit prefix of a time- or size-valued setting
 /// included, as the engine writes it.
+///
+/// A few entries are published by ONE of the engines that share this table rather than by
+/// both, because one of them adds the setting to the server it runs
+/// (`super::describe_engine_default_parameters::parameter_published_only_by`), and a few
+/// arrived in a PostgreSQL release later than the earliest line this table is published for
+/// (`super::describe_engine_default_parameters::CATALOG_PUBLISHED_FROM`), so the lists of the
+/// earlier lines do not carry them.
 pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
+    // ---- The ANSI SQL compatibility switches ------------------------------
+    //
+    // The server Amazon Aurora PostgreSQL runs carries three switches that move the engine's
+    // behaviour towards the ANSI SQL standard, each of them a property of the whole cluster
+    // rather than of one instance's session. They are the engine's own booleans over `0,1`,
+    // changed without a restart, and the published list states NO value for any of them — so
+    // none reports a `ParameterValue` (`crate::state::engine_default_parameter_to_wire`),
+    // which is how the published list writes "the engine pins no value for this".
+    //
+    // Community PostgreSQL has no setting of these names, so only the families of the Aurora
+    // build publish them
+    // ([`super::describe_engine_default_parameters::PARAMETERS_OF_ONE_ENGINE`]), and only from
+    // the release line that build added them in
+    // ([`super::describe_engine_default_parameters::CATALOG_PUBLISHED_FROM`]).
+    parameter(
+        "ansi_constraint_trigger_ordering",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "",
+        true,
+        "",
+        // The engine's OWN catalog text for the switch, which the API reports byte for byte.
+        "Change the firing order of constraint triggers to be compatible with the ANSI SQL \
+         standard.",
+    ),
+    parameter(
+        "ansi_force_foreign_key_checks",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "",
+        true,
+        "",
+        "Ensure referential actions such as cascaded delete or cascaded update will always \
+         occur regardless of the various trigger contexts that exist for the action.",
+    ),
+    parameter(
+        "ansi_qualified_update_set_target",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "",
+        true,
+        "",
+        "Allow the target of a SET clause in an UPDATE statement to be qualified with the \
+         table or alias name.",
+    ),
     parameter(
         "autovacuum_analyze_scale_factor",
         crate::state::APPLY_TYPE_DYNAMIC,
@@ -1392,6 +1447,31 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         "Vacuum cost amount available before napping, for autovacuum.",
     ),
     parameter(
+        // The insert-based vacuum pair the engine added at its 13 release, which decides when
+        // the shared tables are vacuumed for INSERTS alone rather than for updates and
+        // deletes; the lists of the earlier release lines carry neither entry
+        // ([`super::describe_engine_default_parameters::CATALOG_PUBLISHED_FROM`]), and the
+        // published record of each names no engine version of its own.
+        "autovacuum_vacuum_insert_scale_factor",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "float",
+        "0-100",
+        "0.2",
+        true,
+        "",
+        "Number of tuple inserts prior to vacuum as a fraction of reltuples.",
+    ),
+    parameter(
+        "autovacuum_vacuum_insert_threshold",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "integer",
+        "-1-2147483647",
+        "1000",
+        true,
+        "",
+        "Minimum number of tuple inserts prior to vacuum, or -1 to disable insert vacuums.",
+    ),
+    parameter(
         "autovacuum_vacuum_scale_factor",
         crate::state::APPLY_TYPE_DYNAMIC,
         "float",
@@ -1430,6 +1510,19 @@ pub(crate) const POSTGRES_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSp
         true,
         "",
         "(ms) Sets the minimum execution time above which autovacuum actions will be logged.",
+    ),
+    parameter(
+        // How many workers the engine may run to APPLY the changes a subscriber replays out of
+        // the cluster's write-ahead log: a count the server fixes at startup, so it belongs
+        // beside the other cluster-wide ceilings on the processes that move that log.
+        "max_logical_replication_workers",
+        crate::state::APPLY_TYPE_STATIC,
+        "integer",
+        "0-262143",
+        "4",
+        true,
+        "",
+        "Maximum number of logical replication worker processes.",
     ),
     parameter(
         "max_replication_slots",
