@@ -545,21 +545,26 @@ impl<Op, Eng> Gated<Op, Eng> {
 /// the collections the request carried are not knowable there ([`worded_refusal_quoting`] is
 /// the same wording over the ones that are).
 fn worded_refusal(violations: &[Violation]) -> Option<Refused> {
-    worded_refusal_quoting(violations, &HashMap::new(), None)
+    worded_refusal_quoting(violations, &HashMap::new(), &HashMap::new(), None)
 }
 
 /// [`worded_refusal`], with the value each COLLECTION member of the request held
-/// (`lists`, keyed by the member path the walk reports that collection at).
+/// (`lists`, keyed by the member path the walk reports that collection at) and the value
+/// each MEMBER of it held (`carried`, keyed by the same paths).
 ///
 /// Reached from [`Gated`], which answers the same refusal one layer earlier for the request
 /// whose value the validating walk withheld — so both state one refusal in one voice. The
 /// lists are what a clause stated at a collection quotes: no violation carries the value
 /// that MEMBER held, only the elements that offended, so the list comes from the one read of
 /// the request that collected the violations and is handed to the formatter here rather than
-/// through the `override_refusal` seam, which is called with the violations alone.
+/// through the `override_refusal` seam, which is called with the violations alone. `carried`
+/// is the same for a clause stated on a member ITSELF, which quotes the value the request
+/// carried rather than the one the framework's walk chose to store
+/// (`validation::envelope`).
 fn worded_refusal_quoting(
     violations: &[Violation],
     lists: &HashMap<String, String>,
+    carried: &HashMap<String, String>,
     operation: Option<&str>,
 ) -> Option<Refused> {
     Some(Refused {
@@ -568,7 +573,7 @@ fn worded_refusal_quoting(
             .iter()
             .find_map(|violation| refused_arn(operation, violation))
             .or_else(|| violations.iter().find_map(refused_policy_entry_quota))
-            .or_else(|| validation::envelope(violations, lists, operation))?,
+            .or_else(|| validation::envelope(violations, lists, carried, operation))?,
     })
 }
 
@@ -595,8 +600,12 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
 }
 
 /// The modelled input violations a reading of the request restores, with the value each
-/// COLLECTION member held ([`refusing_violations_of`]).
-type RefusingViolations = (Vec<Violation>, HashMap<String, String>);
+/// COLLECTION member held and the value each MEMBER held ([`refusing_violations_of`]).
+type RefusingViolations = (
+    Vec<Violation>,
+    HashMap<String, String>,
+    HashMap<String, String>,
+);
 
 /// What the gated serve path needs of the OPERATION it stands in front of: its identity, its
 /// input schema, and the two readings of the request that are generic over the operation's
@@ -617,7 +626,7 @@ struct OperationReadings {
     /// through its input shape ([`submitted_leaves_of`]).
     leaves: fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> Leaves,
     /// The modelled input violations a reading of the request restores, with the value each
-    /// collection member held ([`refusing_violations_of`]).
+    /// collection member held and the value each member held ([`refusing_violations_of`]).
     refusing: fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> RefusingViolations,
 }
 
@@ -654,13 +663,25 @@ fn submitted_leaves_of<Op: Operation>(
 }
 
 /// The modelled input violations `Op`'s own constraints produce for this request, with the
-/// value each COLLECTION member held — the shared walk, named here so [`serve`] reaches it
-/// through a function pointer rather than being compiled per operation.
+/// value each COLLECTION member held and the value each MEMBER held — the shared walks, named
+/// here so [`serve`] reaches them through a function pointer rather than being compiled per
+/// operation.
+///
+/// The values the members held are read only for a request that IS refused, and only through
+/// the shared walk that spells a member path the way the constraint walk does, so a clause
+/// quoting one quotes the value the request carried at exactly the member the clause names.
 fn refusing_violations_of<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> RefusingViolations {
-    ::service_common::validation::refusing_violations_with_lists::<Op>(protocol, req)
+    let (violations, lists) =
+        ::service_common::validation::refusing_violations_with_lists::<Op>(protocol, req);
+    let carried = if violations.is_empty() {
+        HashMap::new()
+    } else {
+        ::service_common::validation::submitted_request_rendered_lists::<Op>(protocol, req)
+    };
+    (violations, lists, carried)
 }
 
 /// One modelled operation's request, served behind the two decisions AWS takes in front of a
@@ -766,9 +787,11 @@ fn serve<'r, Eng: Send + Sync + 'static>(
         // refusal it declines is left to the walk behind the delegate exactly as before,
         // and the violations are the framework's own, so nothing is refused here that it
         // would accept.
-        let (refused, lists) = (readings.refusing)(svc.definition().protocol(), req);
+        let (refused, lists, carried) = (readings.refusing)(svc.definition().protocol(), req);
         if !refused.is_empty() {
-            if let Some(stated) = worded_refusal_quoting(&refused, &lists, Some(readings.name)) {
+            if let Some(stated) =
+                worded_refusal_quoting(&refused, &lists, &carried, Some(readings.name))
+            {
                 return svc
                     .definition()
                     .refusal_response(ProtocolError::Invalid(refused), Some(stated), req);
