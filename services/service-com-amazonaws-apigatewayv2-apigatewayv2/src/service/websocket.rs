@@ -1146,7 +1146,8 @@ async fn refused_by_the_decision(
         |status: u16, message: &str| gateway_refusal(status, message, &connection_id, &request_id);
     let mut decided_by_the_authorizer = None;
     if let Some((authorizer, identity)) = offered.authorizer {
-        match connect_authorizer::decided(callback, &connection, &authorizer, &identity).await {
+        match connect_authorizer::decided(callback, role, &connection, &authorizer, &identity).await
+        {
             Ok(decided) => {
                 connection.authorizer_context = decided.context.clone();
                 connection.authorizer_principal = decided.principal_id.clone();

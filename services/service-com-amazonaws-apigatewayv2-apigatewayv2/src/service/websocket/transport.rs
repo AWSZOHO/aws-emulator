@@ -1297,8 +1297,14 @@ async fn admission(plane: &WebSocketPlane, call: &ConnectionRequest<'_>) -> Deci
     let mut connection = offered.connection;
     let mut decided_by_the_authorizer = None;
     if let Some((authorizer, identity)) = offered.authorizer {
-        match super::connect_authorizer::decided(callback, &connection, &authorizer, &identity)
-            .await
+        match super::connect_authorizer::decided(
+            callback,
+            &served_by.role,
+            &connection,
+            &authorizer,
+            &identity,
+        )
+        .await
         {
             Ok(decided) => {
                 connection.authorizer_context = decided.context.clone();
