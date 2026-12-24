@@ -2705,6 +2705,14 @@ async fn serving<Eng: Send + Sync + 'static>(
                     );
                     recorded.answered_badly(reason);
                 }
+                // And the GATEWAY RESPONSE TYPE API Gateway authored the answer through, where
+                // the answer is the gateway's OWN rather than the backend's: a fault of the
+                // call's performance is answered through a gateway response of the api like
+                // every other refusal, so the stage's record names it
+                // ([`stage_logs::Recorded::answered_through`]).
+                if let Some(response_type) = performed.authored_through {
+                    recorded.answered_through(response_type);
+                }
                 let answer = performed.answer;
                 let mapped = match integration_response::mapped(
                     integration.method.as_ref(),
