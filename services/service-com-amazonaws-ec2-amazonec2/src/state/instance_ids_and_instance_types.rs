@@ -372,20 +372,7 @@ pub fn instance_id_reads_as_one(id: &str) -> bool {
 /// `tests/all/refusal_order_resource_facts_before_rules.rs` pins it over a table of widths
 /// beside the values that stay malformed.
 pub fn instance_id_is_abbreviated(id: &str) -> bool {
-    let Some(digits) = id
-        .strip_prefix(INSTANCE_ID_PREFIX)
-        .and_then(|rest| rest.strip_prefix('-'))
-    else {
-        return false;
-    };
-    !digits.is_empty()
-        && digits
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        && !matches!(
-            digits.len(),
-            SHORT_RESOURCE_ID_DIGITS | LONG_RESOURCE_ID_DIGITS
-        )
+    value_is_abbreviated(INSTANCE_ID_PREFIX, id)
 }
 
 /// The identifier a LONG-form EC2 resource id carries, or `None` for a value in any other
