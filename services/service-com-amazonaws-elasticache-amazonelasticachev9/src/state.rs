@@ -279,12 +279,17 @@ pub const DEFAULT_ENGINE: &str = "redis";
 /// catalogue, a replication group's at-rest encryption default).
 pub const ENGINE_VALKEY: &str = "valkey";
 
+/// The Memcached engine, named wherever behaviour differs by engine — the wire its clients
+/// speak ([`cache_data_plane::memcached_wire`]), the parameter family its clusters run under,
+/// and the features (snapshotting, replication) it does not have.
+pub const ENGINE_MEMCACHED: &str = "memcached";
+
 /// The cache engines a cluster may run.
 ///
 /// From the model's own `CreateCacheCluster` documentation: "All nodes in the
 /// cluster run the same protocol-compliant cache engine software, either
 /// Memcached, Valkey or Redis OSS."
-pub const ENGINES: [&str; 3] = ["memcached", DEFAULT_ENGINE, ENGINE_VALKEY];
+pub const ENGINES: [&str; 3] = [ENGINE_MEMCACHED, DEFAULT_ENGINE, ENGINE_VALKEY];
 
 /// The `MaxRecords` of every paginated describe in this service, as each of
 /// those members documents it: "Default: 100. Constraints: minimum 20; maximum

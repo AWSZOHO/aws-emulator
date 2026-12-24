@@ -195,11 +195,6 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             &new.cache_cluster_id,
             &new.region,
             &new.announced_base,
-            &dns_label,
-            cache_clusters::publishes_in_vpc_names(
-                &new.engine,
-                new.cache_subnet_group_name.as_deref(),
-            ),
         );
         // The engine this cluster runs, read before the record takes ownership of
         // it: which of the members below the service resolves depends on it.
@@ -227,6 +222,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             dns_label,
             endpoint_address,
             endpoint_port: new.port,
+            // The node list a client has not read yet is at its first version; every change to
+            // which nodes the cluster holds raises it ([`CacheClusterRecord::config_version`]).
+            config_version: 1,
             // The port the ENGINE accepts connections on, which the socket's own port never
             // replaces: see [`CacheClusterRecord::engine_port`].
             engine_port: new.port,
