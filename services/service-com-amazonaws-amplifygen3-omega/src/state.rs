@@ -18,7 +18,9 @@
 //!
 //! The Git provider accounts this account is connected to are a second root, beside the
 //! apps: they are addressed by the provider and the owner rather than by an app, and the
-//! operations that read a connected repository answer from [`git_connections`].
+//! operations that read a connected repository answer from [`git_connections`]. The
+//! network connectors are a third, addressed by their own names, and live in
+//! [`network_connectors`].
 
 pub mod access_control;
 pub mod access_log_delivery;
@@ -26,6 +28,7 @@ pub mod branches;
 pub mod environment_updates;
 pub mod git_connections;
 pub mod identity_provider;
+pub mod network_connectors;
 pub mod source_uploads;
 
 use std::collections::BTreeMap;
@@ -69,6 +72,12 @@ pub use identity_provider::{
     StoredOidcConfig, DEFAULT_ACCESS_CONTROL_GRANT_TYPE, DEFAULT_ACCESS_CONTROL_TOKEN_TYPE,
     DEFAULT_REFRESH_TOKEN_STRATEGY, IDENTITY_PROVIDER_ACTIVATION_SPAN,
     IDENTITY_PROVIDER_STATUS_ACTIVE, IDENTITY_PROVIDER_STATUS_UPDATING,
+};
+pub use network_connectors::{
+    network_connector_arn, network_connector_exists_message,
+    network_connector_not_found_message, too_many_network_connectors_message, NetworkConnector,
+    MAX_NETWORK_CONNECTORS, NETWORK_CONNECTOR_SETTLE_SPAN, NETWORK_CONNECTOR_STATUS_ACTIVE,
+    NETWORK_CONNECTOR_STATUS_CREATING,
 };
 pub use environment_updates::{
     enables_access_log_delivery, enables_database_log_delivery, enables_waf_log_delivery,
@@ -252,6 +261,12 @@ pub struct ComAmazonawsAmplifygen3OmegaState {
     /// Empty until a connection is made, which is what makes a read of a repository answer
     /// the modelled `GitConnectionDisconnectedException`.
     pub git_connections: BTreeMap<(String, String), GitConnection>,
+    /// Every network connector this account holds, keyed by the name it is addressed by
+    /// — the VPC access an app's environments reach their own resources through
+    /// ([`network_connectors`]). A third root beside the apps and the Git connections,
+    /// because a connector is addressed by its own name rather than through an app, and a
+    /// `BTreeMap` for the same reason as [`Self::apps`].
+    pub network_connectors: BTreeMap<String, NetworkConnector>,
     /// The secret this store's continuation tokens are authenticated under, drawn from
     /// the system's randomness when the store is created.
     page_tokens: PageTokenKey,
@@ -288,18 +303,31 @@ impl ComAmazonawsAmplifygen3OmegaState {
         self.page_tokens
     }
 
+    /// The network connector `network_connector_name` addresses, or `None` when this
+    /// account holds none under that name.
+    pub fn network_connector(&self, network_connector_name: &str) -> Option<&NetworkConnector> {
+        self.network_connectors.get(network_connector_name)
+    }
+
     /// The tags carried by the resource `resource_arn` addresses, or `None` when this
     /// store holds no resource under that ARN.
     ///
     /// The tagging surface addresses a resource by the ARN it was MINTED with
     /// (`ListTagsForResource`, `TagResource` and `UntagResource` all bind
     /// `resourceArn`), so the lookup matches the ARN each stored resource reports —
-    /// [`App::app_arn`] and [`Environment::environment_arn`], the two resource classes
-    /// this service stores tags on — rather than taking a name apart from the ARN's
-    /// text. An ARN of another service, another region or another account therefore
+    /// [`App::app_arn`], [`Environment::environment_arn`] and
+    /// [`NetworkConnector::network_connector_arn`], the resource classes this service
+    /// stores tags on — rather than taking a name apart from the ARN's text. An ARN of another service, another region or another account therefore
     /// resolves to nothing, exactly as one naming a resource that was never created or
     /// has been deleted does.
     pub fn resource_tags(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
+        if let Some(connector) = self
+            .network_connectors
+            .values()
+            .find(|connector| connector.network_connector_arn == resource_arn)
+        {
+            return Some(&connector.tags);
+        }
         self.apps.values().find_map(|app| {
             if app.app_arn == resource_arn {
                 return Some(&app.tags);
