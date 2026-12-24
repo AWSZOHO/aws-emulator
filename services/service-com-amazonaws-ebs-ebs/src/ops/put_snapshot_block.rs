@@ -453,8 +453,10 @@ static PROGRESS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 /// detected: Value '<v>' at '<member>' failed to satisfy constraint: <requirement>` — so
 /// a member the service judges is worded exactly as one the boundary judges; only the
 /// envelope it travels in differs. Every member is judged on the value the request
-/// carried, so an absent `Progress` (optional) contributes nothing, and a request breaking
-/// more than one constraint is reported in the ONE envelope the boundary would have used.
+/// carried, in the order the input shape declares them, so an absent `Progress` (optional)
+/// contributes nothing, and a request breaking more than one constraint is reported as the
+/// boundary would have reported it: one clause per rejected value, in that same member
+/// order, because the walk reports violations in the order they were accumulated.
 ///
 /// The report goes out through the service's one fit
 /// ([`crate::state::constraint_report::fitted`]): it is carried in a MODELLED `Message`,
@@ -462,11 +464,14 @@ static PROGRESS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 /// no bound holds their values by the time a clause quotes one.
 fn header_constraint_refusal(input: &PutSnapshotBlockInput) -> Option<String> {
     let mut validator = ValidatingSerializer::new();
+    // Written in the order `PutSnapshotBlockRequest` declares these members —
+    // `Progress`, then `Checksum`, then `ChecksumAlgorithm` — since the walk hands the
+    // violations back in the order it accumulated them.
     // Infallible: the validator accumulates violations instead of failing.
-    let _ = validator.write_string(&crate::state::checksum::CHECKSUM_SCHEMA, &input.checksum);
     if let Some(progress) = input.progress {
         let _ = validator.write_integer(&PROGRESS_SCHEMA, progress);
     }
+    let _ = validator.write_string(&crate::state::checksum::CHECKSUM_SCHEMA, &input.checksum);
     let _ = validator.write_string(
         &crate::state::checksum_algorithm::CHECKSUM_ALGORITHM_SCHEMA,
         &input.checksum_algorithm,
