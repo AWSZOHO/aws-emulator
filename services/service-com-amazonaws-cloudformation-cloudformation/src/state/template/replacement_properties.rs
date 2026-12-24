@@ -1489,11 +1489,18 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // released to one stage besides: `CreateDeployment` takes that stage and
         // `UpdateDeployment` takes the description alone
         // (`crate::state::provisioner::ApiGatewayV2Child::create_only`).
-        APIGATEWAYV2_INTEGRATION
-        | APIGATEWAYV2_ROUTE
-        | APIGATEWAYV2_STAGE
-        | APIGATEWAYV2_AUTHORIZER => &["ApiId"],
-        APIGATEWAYV2_DEPLOYMENT => &["ApiId", "StageName"],
+        //
+        // Each type whose identifier that service ASSIGNS publishes that identifier as a
+        // READ-ONLY property, and a declaration stating one is the resource's physical id
+        // (`crate::state::provisioner::apigatewayv2_stated_identifier`) — an identity no call
+        // of the type can move — so a declaration stating it differently asks for a resource
+        // with another identity, which CloudFormation makes by replacing this one. (A STAGE
+        // publishes no such property: it is addressed by the name its own declaration states.)
+        APIGATEWAYV2_STAGE => &["ApiId"],
+        APIGATEWAYV2_INTEGRATION => &["ApiId", "IntegrationId"],
+        APIGATEWAYV2_ROUTE => &["ApiId", "RouteId"],
+        APIGATEWAYV2_AUTHORIZER => &["ApiId", "AuthorizerId"],
+        APIGATEWAYV2_DEPLOYMENT => &["ApiId", "DeploymentId", "StageName"],
         // An INTEGRATION RESPONSE lives inside one integration of one api and a ROUTE
         // RESPONSE inside one route of one api: both labels address every call on the
         // resource, the create included, and API Gateway v2 publishes no call that moves one
@@ -1501,10 +1508,13 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // different resource. A MODEL lives in its api the same way. Every other property of
         // the three is a member of their own patches
         // (`UpdateIntegrationResponse`, `UpdateRouteResponse`, `UpdateModel`), so stating one
-        // differently is a change to the resource the stack already has.
-        APIGATEWAYV2_INTEGRATION_RESPONSE => &["ApiId", "IntegrationId"],
-        APIGATEWAYV2_ROUTE_RESPONSE => &["ApiId", "RouteId"],
-        APIGATEWAYV2_MODEL => &["ApiId"],
+        // differently is a change to the resource the stack already has — their own read-only
+        // identifiers apart, which are in the position the four types above record.
+        APIGATEWAYV2_INTEGRATION_RESPONSE => {
+            &["ApiId", "IntegrationId", "IntegrationResponseId"]
+        }
+        APIGATEWAYV2_ROUTE_RESPONSE => &["ApiId", "RouteId", "RouteResponseId"],
+        APIGATEWAYV2_MODEL => &["ApiId", "ModelId"],
         // A ROUTING RULE exists on the custom domain name its `DomainNameArn` names, and API
         // Gateway v2 publishes no call that moves one to another domain — the domain is an
         // `@httpLabel` of every call on a rule, the create included — so a declaration naming
