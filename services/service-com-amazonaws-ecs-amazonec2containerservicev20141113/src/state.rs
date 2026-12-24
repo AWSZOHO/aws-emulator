@@ -2219,7 +2219,7 @@ pub fn empty_capacity_provider_message(provider_name: &str) -> String {
 /// guide's "awsvpc network mode" requirements), reported through
 /// `TaskDefinition$requiresAttributes` so a client can check an instance before placing
 /// a task on it. Recorded `awsvpc` revisions pair it with the Docker remote-API FLOOR
-/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]) and with no later API version.
+/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]), the mode itself asking for no later version.
 pub const ATTRIBUTE_TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// The Docker remote-API version a container's own logging and labelling members need on
