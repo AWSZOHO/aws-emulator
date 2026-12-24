@@ -26,14 +26,30 @@
 //! * a name THIS family holds no job under is refused the same way, whichever other
 //!   family holds a resource of that name, and that other resource is untouched.
 //!
-//! Neither test times anything. A job still being processed is held in that status for as
-//! long as the refusals below take (`crate::transcription_jobs::hold_jobs_in_flight`), and
-//! a job whose processing has to have finished is released
-//! (`crate::transcription_jobs::release_held_job_completions`) and then POLLED for through
-//! the crate's own poll-until helper
-//! (`crate::transcription_jobs::Transcribe::medical_transcription_job_settled`) until its
-//! status reports the transition materialised — so what these tests meet is the state a
-//! fast host meets, and nothing they assert turns on how fast this host runs.
+//! NEITHER TEST WAITS OUT A SPAN. Every state this service reaches on its own is reached
+//! here by moving the instant that transition is due at on the record it is stored on, and
+//! then POLLING the service's own reader until it reports the transition materialised —
+//! the condition, never a span, and never the host getting through the calls first:
+//!
+//! * a job still being processed is held in that status for as long as the refusals below
+//!   take (`crate::transcription_jobs::hold_jobs_in_flight`);
+//! * a job whose processing has to have finished has its completion made due
+//!   (`crate::transcription_jobs::release_held_job_completions`) and is then polled for
+//!   through the crate's own poll-until wait
+//!   (`crate::transcription_jobs::Transcribe::medical_transcription_job_settled`);
+//! * the custom medical vocabulary a row applies has its build made due the same way
+//!   (`crate::transcription_jobs::complete_pending_vocabulary_builds`) and is polled for
+//!   through that family's own wait.
+//!
+//! So what these tests meet is the state a fast host meets, whatever this one is doing.
+//! Each of those waits looks again until its condition holds and gives up only once a
+//! deadline far longer than the span it waits out has passed on the MONOTONIC clock
+//! (`crate::transcription_jobs::POLL_DEADLINE`) — not after a fixed number of looks, which
+//! is a fixed wall-clock budget in disguise and gives a loaded host no more room than an
+//! idle one.
+//!
+//! The rule the first test asserts for this family holds for every job family of this
+//! service, and `crate::job_delete_follows_the_clock` asserts it over all four.
 //!
 //! Each test asserts that over a table spanning the start class (media URI scheme and
 //! format, each published `MediaSampleRateHertz` bound, every documented form of
@@ -48,7 +64,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_transcribe_transcribe::state::DEFAULT_REGION;
 
 use crate::transcription_jobs::{
-    hold_jobs_in_flight, release_held_job_completions, Reply, Transcribe,
+    complete_pending_vocabulary_builds, hold_jobs_in_flight, release_held_job_completions, Reply,
+    Transcribe,
 };
 
 /// The ARN `<type>` segment that names this family, so a tag set can be read back
@@ -193,7 +210,7 @@ const STAGED_MEDIA: &[&str] = &[
 
 /// An emulator holding everything the rows name: the media each start is pointed at,
 /// and every custom medical vocabulary a row applies, built from a table file the object
-/// store serves and waited out until it is `READY`.
+/// store serves and POLLED for until it reports `READY`.
 ///
 /// A start may only name a custom medical vocabulary this account holds AND has finished
 /// building (the `medical_job_start_vocabulary_state` suite asserts that rule), and this
@@ -216,7 +233,15 @@ async fn given_what_the_rows_name() -> (Transcribe, Arc<engine::InMemoryEngine>)
         let Some(name) = request["Settings"]["VocabularyName"].as_str() else {
             continue;
         };
-        transcribe.medical_vocabulary_ready(name).await;
+        // The build this create starts is due at an instant stored on the record, exactly
+        // as a job's completion is: made due at once
+        // (`crate::transcription_jobs::complete_pending_vocabulary_builds`) and then POLLED
+        // for until the reader reports the state it settled in, so not even this fixture
+        // step waits out a span. WHICH state it settles in was decided when the create read
+        // the table file above, so nothing about it is decided here.
+        transcribe.given_medical_vocabulary(name).await;
+        complete_pending_vocabulary_builds(&engine);
+        transcribe.medical_vocabulary_built(name).await;
     }
     (transcribe, engine)
 }
@@ -413,7 +438,11 @@ async fn a_finished_medical_job_is_deleted_and_one_still_being_processed_is_refu
 
 #[tokio::test]
 async fn a_name_this_family_holds_no_medical_job_under_is_refused() {
-    let transcribe = Transcribe::new();
+    // The engine comes back with the emulator so the one job this test has to see FINISHED
+    // is reached by making the completion it is owed fall due
+    // (`crate::transcription_jobs::release_held_job_completions`) and polling for the
+    // transition, rather than by waiting out the span the service owes it after.
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
 
     // A name nothing at all was ever created under, in each form the name member's
     // pattern allows, including both published length bounds.
@@ -490,10 +519,13 @@ async fn a_name_this_family_holds_no_medical_job_under_is_refused() {
         .call("StartMedicalTranscriptionJob", named_job(shared))
         .await
         .ok("start the medical transcription job of the shared name");
-    // Waited out by POLLING this family's reader until the job's own status says the
-    // service has finished with it (`Transcribe::medical_transcription_job_settled`),
-    // rather than by sleeping a span: a delete is only performed for a job in a terminal
-    // status, so that status is the condition this wait is for.
+    // Its completion falls due at once, exactly as it would on a host fast enough to need
+    // no help, and is then waited for by POLLING this family's reader until the job's own
+    // status says the service has finished with it
+    // (`Transcribe::medical_transcription_job_settled`) rather than by sleeping a span: a
+    // delete is only performed for a job in a terminal status, so that status is the
+    // condition this wait is for.
+    release_held_job_completions(&engine);
     let settled = transcribe
         .medical_transcription_job_settled(shared, None)
         .await;
