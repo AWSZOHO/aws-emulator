@@ -238,8 +238,8 @@ async fn pool_with_signed_in_user(
     let id_token = as_str(&signed_in["AuthenticationResult"], "IdToken");
 
     // The claims the rows are stated about are the POOL's, not values written here: an identity
-    // token names its app client in `aud`, and the issuer it names is the pool's own provider
-    // name.
+    // token names its app client in `aud`, and the issuer it names is the base the pool's own
+    // documents are served at.
     let claims = claims_of(&id_token);
     assert_eq!(
         claims.get("aud").and_then(Value::as_str),
@@ -298,15 +298,15 @@ async fn a_jwt_route_admits_the_pool_token_however_its_authorizer_addresses_the_
     let home = pool_with_signed_in_user(&emulator, "issuer-addressing-home", "home-user").await;
     let second = pool_with_signed_in_user(&emulator, "issuer-addressing-second", "second-user").await;
 
-    // The condition every row below is about: the pool mints its tokens under its own provider
-    // name — the documented form a relying party registers — while the address it was created
-    // through, where its documents are served, is ANOTHER name of the same provider, the one a
-    // client on this machine can dial — so an authorizer configured from either name has to
-    // accept them.
+    // The condition every row below is about: the pool mints its tokens under the base its own
+    // documents are served at — the address it was created through, which is the one a client on
+    // this machine can dial — while its documented PROVIDER NAME is ANOTHER name of the same
+    // provider, the one a relying party registers — so an authorizer configured from either name
+    // has to accept them.
     assert_eq!(
         home.minted_issuer,
-        home.documented_issuer(),
-        "a pool mints its tokens under its own provider name"
+        home.addressed_issuer(),
+        "a pool mints its tokens under the base its documents are served at"
     );
     assert_ne!(
         home.documented_issuer(),
