@@ -173,10 +173,11 @@ pub fn search_configuration<'request>(
             // without one asks to rerank by a model it never named, which is a bad request
             // whatever a service could rerank with.
             let model_type = managed.reranking_model_type.as_deref();
-            if model_type == Some(RERANKING_MODEL_TYPE_CUSTOM)
-                && managed.reranking_configuration.is_none()
+            if let Some(custom) = model_type
+                .filter(|kind| *kind == RERANKING_MODEL_TYPE_CUSTOM)
+                .filter(|_| managed.reranking_configuration.is_none())
             {
-                return Err(missing_reranking_configuration(&managed_member));
+                return Err(missing_reranking_configuration(custom));
             }
             if managed.reranking_configuration.is_some() {
                 return Err(reranking_refusal(&managed_member));
@@ -218,14 +219,16 @@ fn reranking_refusal(member: &str) -> String {
 /// caller specifies, which travels in `rerankingConfiguration`, so that member is required of
 /// such a request and absent from it.
 ///
-/// The sentence states the requirement the member's own documentation gives and names both
-/// members by the path the request carried them at, so a caller is told which member of its
-/// own request has to carry what.
-fn missing_reranking_configuration(member: &str) -> String {
-    format!(
-        "{member}.rerankingConfiguration is required when {member}.rerankingModelType is \
-         {RERANKING_MODEL_TYPE_CUSTOM}"
-    )
+/// The sentence states the requirement the member's own documentation gives, and states it
+/// the way Amazon Bedrock states it: the two members at fault are named by their BARE (leaf)
+/// names rather than by the path the request carried them at, the rejected
+/// `rerankingModelType` value is the one the request sent, and the sentence terminates with a
+/// period. This wording is the whole of what a caller learns about the fault — a managed
+/// knowledge-base connector relays this very sentence, and nothing structured beside it, to
+/// its own callers — so the sentence is the same whichever request member the configuration
+/// travelled in.
+fn missing_reranking_configuration(model_type: &str) -> String {
+    format!("rerankingConfiguration is required when rerankingModelType is {model_type}.")
 }
 
 /// The `RerankingModelType` that asks for NO reranking, and the one that names the caller's
