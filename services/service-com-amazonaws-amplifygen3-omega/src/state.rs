@@ -29,6 +29,7 @@ pub mod environment_updates;
 pub mod git_connections;
 pub mod identity_provider;
 pub mod network_connectors;
+pub mod plan_violations;
 pub mod source_uploads;
 
 use std::collections::BTreeMap;
@@ -83,6 +84,10 @@ pub use environment_updates::{
     enables_access_log_delivery, enables_database_log_delivery, enables_waf_log_delivery,
     merge_environment_backend, merge_environment_network, merge_environment_web,
     only_turns_off_backend_logs, updated_environment_source, updated_waf_log_configs,
+};
+pub use plan_violations::{
+    plan_limits, plan_limits_unavailable_message, violation_code_rank, PlanLimits,
+    MAX_PLAN_VIOLATIONS, PLAN_TIER_BASIC, PLAN_TIER_PRO, VIOLATION_CODES,
 };
 
 use crate::ops::types::{
@@ -685,6 +690,17 @@ pub fn access_controls_sequence(app_name: &str) -> String {
 /// over a different collection.
 pub fn environments_sequence(app_name: &str) -> String {
     format!("apps/{app_name}/environments")
+}
+
+/// The sequence `ListPlanViolations` pages over: the violations the account's resources
+/// raise against ONE target plan.
+///
+/// The plan is part of the sequence, for the same reason an app's name is part of
+/// [`environments_sequence`]: the violations against one tier are a different listing from
+/// those against another, so a token issued while walking one tier names no position in the
+/// other and is refused there.
+pub fn plan_violations_sequence(target_plan: &str) -> String {
+    format!("plan-violations/{target_plan}")
 }
 
 /// The page size a listing serves: what the request asked for, or [`MAX_PAGE_SIZE`]
