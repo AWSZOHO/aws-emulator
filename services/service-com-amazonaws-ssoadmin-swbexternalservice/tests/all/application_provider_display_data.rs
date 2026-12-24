@@ -430,6 +430,18 @@ async fn reporting_a_provider_changes_nothing() {
     assert_eq!(status, 200, "expected 200, got {status} {first}");
     let (status, second) = describe(&router, &arn).await;
     assert_eq!(status, 200, "expected 200, got {status} {second}");
+    // What the catalog decides is compared, which is the entry's members and the ADDRESS of its
+    // icon ([`at_icon_addresses`]): an icon URL is presigned for the caller who read it, so the
+    // window each read signs for itself is a fact of WHEN that read happened — two reads either
+    // side of a second carry different ones, and comparing those would read the verdict off how
+    // fast the host ran rather than off what the two reads reported. That the address is still
+    // presigned at all is asserted here, so the comparison below cannot pass on an unsigned one.
+    assert!(
+        first["DisplayData"]["IconUrl"]
+            .as_str()
+            .is_some_and(|url| url.contains("X-Amz-Signature=")),
+        "the icon URL a provider reports is presigned, got {first}"
+    );
     assert_eq!(
         at_icon_addresses(&first),
         at_icon_addresses(&second),
