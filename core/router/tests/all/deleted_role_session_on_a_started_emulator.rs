@@ -15,15 +15,17 @@
 //! under the same name is a DIFFERENT principal carrying a new unique id, so neither half comes
 //! back, and a session of the recreated role is authorized by its own grants alone.
 //!
-//! The in-process suite over the same rule
-//! ([`crate::deleted_role_session_against_resource_policies`]) assembles a router on a runtime
-//! of its own and dispatches to it directly. This one answers the other half of the question: a
-//! client whose calls travel over the started emulator's socket, against the binary's own
-//! runtime, is answered the same way and is answered AT ALL — a call that never returns is a
-//! client hung on a request, which no in-process dispatch can show. Nothing here asserts how
-//! fast the host runs: every assertion is about the answer, and each refusal is read on the
-//! FIRST call rather than waited for, because a credential resolves to nobody the moment the
-//! account stops holding its principal.
+//! The tables over what the rule generalises over — the request form the credential is presented
+//! in, the path the account holds the role under, the spelling the statement names the principal
+//! by, and the kind of credential behind it — are read where the three services it takes already
+//! stand on one engine, in
+//! `services/service-com-amazonaws-sqs-amazonsqs/tests/all/withdrawn_credentials_and_deleted_principals.rs`.
+//! This suite answers the other half of the question: a client whose calls travel over the
+//! started emulator's socket, against the binary's own runtime, is answered the same way and is
+//! answered AT ALL — a call that never returns is a client hung on a request, which no in-process
+//! dispatch can show. Nothing here asserts how fast the host runs: every assertion is about the
+//! answer, and each refusal is read on the FIRST call rather than waited for, because a credential
+//! resolves to nobody the moment the account stops holding its principal.
 //!
 //! The probes differ along what the rule generalises over: the service presented the credential
 //! and its protocol family (the identity service's `awsQuery` form body, Amazon SQS's
