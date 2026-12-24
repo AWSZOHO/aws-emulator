@@ -186,6 +186,7 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
 /// words one entry failure differently from the rest.
 pub const RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
 
+
 /// The longest a receipt handle a request carries may be, as its own member declares
 /// (`smithy_query(query="shape",shape="ReceiptHandle")` -> `@length` 1..1024).
 pub const MAX_RECEIPT_HANDLE_LENGTH: usize = 1024;

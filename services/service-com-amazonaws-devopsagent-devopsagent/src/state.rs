@@ -2700,9 +2700,22 @@ pub const INVALID_ASSET_FILE_TOKEN_MESSAGE: &str = "Invalid pagination token";
 /// Wholly FIXED text, with no variable part: it states that what arrived is not in the
 /// form of a token this service hands out and says nothing else, naming neither the
 /// member the token arrived in nor the token itself, and reporting no constraint
-/// violation — so the refusal carries no `fieldList`. The asset plane words the same
-/// refusal its own way, in the words the constants above carry.
+/// violation — so the refusal carries no `fieldList`. The listing of the account's
+/// agent SPACES words the same refusal its own way
+/// ([`INVALID_AGENT_SPACE_PAGE_TOKEN_MESSAGE`]), and the asset plane words it in the
+/// words the constants above carry, so each is stated where it belongs rather than
+/// shared across all of them.
 pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token format";
+
+/// The refusal message the listing of the account's agent SPACES answers with when
+/// the `nextToken` it was given is not one it issued.
+///
+/// Wholly FIXED text, with no variable part: it names the member the unreadable token
+/// arrived in and says nothing else, echoing neither the offending token nor a
+/// constraint violation, so the refusal carries no `fieldList`. THAT listing alone
+/// words this refusal in these words; every other listing outside the asset plane
+/// answers in the words [`INVALID_PAGINATION_TOKEN_MESSAGE`] carries.
+pub const INVALID_AGENT_SPACE_PAGE_TOKEN_MESSAGE: &str = "Invalid `nextToken` provided.";
 
 /// The hex width of the sequence a minted id carries, which is what tells a
 /// minted id from a value that merely starts with the same prefix.
