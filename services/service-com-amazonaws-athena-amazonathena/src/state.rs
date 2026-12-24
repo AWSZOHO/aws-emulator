@@ -196,6 +196,10 @@ pub use sessions::*;
 mod session_logs;
 pub use session_logs::*;
 
+/// The Apache Spark framework's own logging, as a session's driver writes it.
+mod spark_driver_log;
+pub use spark_driver_log::*;
+
 /// The interface one session serves, and the ARN that addresses it.
 mod session_dashboards;
 pub use session_dashboards::*;
