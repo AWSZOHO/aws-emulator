@@ -555,6 +555,11 @@ pub mod data_plane_addressing;
 /// route an in-process client that was handed that address, which cannot read a service off
 /// an address the way it can off an endpoint host.
 pub mod published_data_planes;
+/// What an ENDPOINT this emulator published for a resource's data plane RESOLVES TO inside a
+/// VPC — the address it is served at, or the addresses of the interface VPC endpoint that
+/// privatises the service answering there — for every resolver that follows a caller's own
+/// record to such an endpoint.
+pub mod in_vpc_published_endpoint;
 /// The HOST a REGIONAL custom domain name of either API Gateway surface publishes for the
 /// endpoint that serves it — a DNS host name, with no port, in the zone this emulator answers
 /// for — composed once so the two surfaces cannot publish one in two forms.
