@@ -24,14 +24,21 @@
 //! every page: the last rows walk a permission listing to exhaustion at several page
 //! sizes and under each filter that narrows it, because a page is the only form in which
 //! most callers ever see a permission summary.
+//!
+//! And the member does not depend on how a listing was narrowed, so the rows also span
+//! every value the `permissionType` filter admits
+//! ([`PERMISSION_TYPE_FILTER_NAMES`], the one catalogue this service filters against):
+//! each value reports the owner of every permission it keeps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::state::{
     aws_managed_permission_arn, PermissionRecord, PermissionVersionRecord, AWS_MANAGED_PERMISSIONS,
     FIRST_PERMISSION_VERSION, PERMISSION_FEATURE_SET_STANDARD, PERMISSION_STATUS_ATTACHABLE,
-    PERMISSION_TYPE_CUSTOMER_MANAGED, RESOURCE_OWNER_OTHER_ACCOUNTS, RESOURCE_OWNER_SELF,
+    PERMISSION_TYPE_AWS_MANAGED, PERMISSION_TYPE_CUSTOMER_MANAGED, PERMISSION_TYPE_FILTER_ALL,
+    PERMISSION_TYPE_FILTER_AWS, PERMISSION_TYPE_FILTER_LOCAL, PERMISSION_TYPE_FILTER_NAMES,
+    RESOURCE_OWNER_OTHER_ACCOUNTS, RESOURCE_OWNER_SELF,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -614,6 +621,99 @@ async fn every_page_of_a_permission_listing_reports_the_owner_of_each_permission
                 paged, whole_store,
                 "case {case:?}: expected the paged walk to report exactly what the one-page \
                  listing reports"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_permission_type_filter_value_reports_the_owner_of_each_permission_it_keeps() {
+    let (router, engine) = emulator_with_engine();
+
+    // The three populations a narrowed listing can reach: a permission this account
+    // created, one another account owns and shares in — both customer managed — and the
+    // library Amazon Web Services publishes.
+    let own = mint(
+        &router,
+        "the permissionType rows",
+        "FilterOwnershipProbe",
+        COMPONENT_TYPE,
+        COMPONENT_ACTION,
+    )
+    .await;
+    let foreign = store_foreign_permission(&engine, "FilterOwnershipSharedInProbe");
+    let published = aws_managed_permission_arn(AWS_MANAGED_PERMISSIONS[0].name);
+
+    // One row per value the filter admits, plus the read that names none. Which
+    // population each value keeps is the member's own documentation ("AWS – returns only
+    // Amazon Web Services managed permissions. LOCAL – returns only customer managed
+    // permissions. ALL – returns both", `ListPermissions$permissionType`, beside the
+    // `AWS_MANAGED` and `CUSTOMER_MANAGED` its type declares); what the rows are about is
+    // that the owner a summary reports does not depend on which of them was asked for.
+    let rows: Vec<(&str, Option<&str>, bool, bool)> = vec![
+        ("no permissionType filter at all", None, true, true),
+        ("ALL", Some(PERMISSION_TYPE_FILTER_ALL), true, true),
+        (
+            "AWS_MANAGED",
+            Some(PERMISSION_TYPE_AWS_MANAGED),
+            false,
+            true,
+        ),
+        (
+            "AWS, the documented name",
+            Some(PERMISSION_TYPE_FILTER_AWS),
+            false,
+            true,
+        ),
+        (
+            "CUSTOMER_MANAGED",
+            Some(PERMISSION_TYPE_CUSTOMER_MANAGED),
+            true,
+            false,
+        ),
+        (
+            "LOCAL, the documented name",
+            Some(PERMISSION_TYPE_FILTER_LOCAL),
+            true,
+            false,
+        ),
+    ];
+
+    // The rows span the WHOLE catalogue the filter admits, so a value added to it is not
+    // silently left without a row here.
+    let covered: BTreeSet<&str> = rows.iter().filter_map(|(_, filter, _, _)| *filter).collect();
+    assert_eq!(
+        covered,
+        PERMISSION_TYPE_FILTER_NAMES.iter().copied().collect(),
+        "case the permissionType catalogue: expected a row per admitted filter value, got \
+         {covered:?}"
+    );
+
+    for (case, filter, keeps_customer_managed, keeps_library) in rows {
+        let mut request = json!({"maxResults": 500});
+        if let Some(value) = filter {
+            request["permissionType"] = json!(value);
+        }
+        // Every summary the narrowed listing reports carries the owner of the account its
+        // ARN names.
+        let listed = assert_owners(case, &ok(case, list_permissions(&router, &request).await));
+
+        // And each probe is reported, under the owner its ARN puts it on, exactly when the
+        // filter keeps its population.
+        for (probe, kept) in [
+            (&own, keeps_customer_managed),
+            (&foreign, keeps_customer_managed),
+            (&published, keeps_library),
+        ] {
+            let reported = listed
+                .iter()
+                .find(|(arn, _)| arn == probe)
+                .map(|(_, owner)| owner.as_str());
+            let expected = kept.then(|| expected_owner(case, probe));
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {probe} to be reported with {OWNER_MEMBER} {expected:?}, \
+                 got {reported:?}"
             );
         }
     }
