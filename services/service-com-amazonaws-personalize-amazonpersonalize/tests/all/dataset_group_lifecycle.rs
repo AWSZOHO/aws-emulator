@@ -1635,6 +1635,16 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
 // lengths and every character class their modelled pattern permits), the KIND of resource
 // the ARN addresses (a dataset group, a dataset, an event tracker, and a schema, which
 // carries no tags at all), and the shape of an ARN that resolves to nothing.
+//
+// What a tag WRITE leaves for that listing to report is the child suite below.
+
+/// The tag MUTATIONS — `TagResource` and `UntagResource` — whose result the listing above
+/// reports. A child module of this suite rather than a suite of its own because this crate
+/// declares each suite by hand in `tests/all.rs`, a file a fix may not edit; the `#[path]`
+/// is what points it into this suite's own directory, since this file is itself reached
+/// through one.
+#[path = "dataset_group_lifecycle/tag_writes.rs"]
+mod tag_writes;
 
 /// The longest `tagKey` the model admits: `TagKey` is `len 1..128`
 /// (`smithy_query(query="shape", shape="Tag")`).
@@ -1644,13 +1654,13 @@ const LONGEST_TAG_KEY: usize = 128;
 const LONGEST_TAG_VALUE: usize = 256;
 
 /// A tag as the wire spells it.
-fn tag(key: &str, value: &str) -> Value {
+pub(crate) fn tag(key: &str, value: &str) -> Value {
     json!({ "tagKey": key, "tagValue": value })
 }
 
 /// Create a dataset group carrying `tags` — or carrying no `tags` member at all, for
 /// `None` — and return its ARN.
-async fn create_tagged_group(
+pub(crate) async fn create_tagged_group(
     emulator: &Emulator,
     name: &str,
     tags: Option<&[Value]>,
@@ -1673,7 +1683,12 @@ async fn create_tagged_group(
 
 /// Assert the tag listing of `arn` answers exactly `expected`, twice over: a report must
 /// not change what the next caller sees.
-async fn assert_lists_tags(emulator: &Emulator, arn: &str, expected: &[Value], case: &str) {
+pub(crate) async fn assert_lists_tags(
+    emulator: &Emulator,
+    arn: &str,
+    expected: &[Value],
+    case: &str,
+) {
     let (status, body) = emulator
         .call("ListTagsForResource", json!({ "resourceArn": arn }))
         .await;
@@ -1685,7 +1700,7 @@ async fn assert_lists_tags(emulator: &Emulator, arn: &str, expected: &[Value], c
     assert_eq!(
         reported,
         Value::Array(expected.to_vec()),
-        "case {case:?}: expected the tags the create persisted, got {reported:?}"
+        "case {case:?}: expected the tag set the store holds, got {reported:?}"
     );
     let (again_status, again) = emulator
         .call("ListTagsForResource", json!({ "resourceArn": arn }))

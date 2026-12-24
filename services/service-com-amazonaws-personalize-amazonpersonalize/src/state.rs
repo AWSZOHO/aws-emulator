@@ -49,6 +49,11 @@ pub struct SchemaRecord {
     pub domain: Option<String>,
     pub creation_date_time: SystemTime,
     pub last_updated_date_time: SystemTime,
+    /// The tags attached to this schema. `CreateSchema` takes no `tags` member at all
+    /// (`smithy_query(query="operation", operation="CreateSchema")`), so a schema is
+    /// created holding none; a later `TagResource` is what attaches them, like any other
+    /// resource this store addresses by ARN ([`tagging`]).
+    pub tags: Vec<Tag>,
 }
 
 /// What `CreateDatasetGroup` persists, and what `DescribeDatasetGroup` /
