@@ -93,7 +93,8 @@ use crate::ops::types::{
     ClusterPendingModifiedValues,
     CreateDBClusterEndpointOutput, CreateDBShardGroupOutput,
     DBCapacityReservation, DBCapacityReservationCommitmentInfo,
-    DBCluster, DBClusterAutomatedBackup, DBClusterGroup, DBClusterGroupMember, DBClusterMember,
+    DBCluster, DBClusterAutomatedBackup, DBClusterGroup, DBClusterGroupAutomatedBackup,
+    DBClusterGroupMember, DBClusterMember,
     DBClusterOptionGroupStatus,
     DBClusterParameterGroup, DBClusterRole, DBClusterSnapshot, DBClusterSnapshotAttribute,
     DBClusterSnapshotAttributesResult, DBInstance, DBInstanceAutomatedBackup,
@@ -431,6 +432,10 @@ pub use instance_automated_backups::*;
 // `retained` record a delete that asked to keep it leaves behind.
 mod cluster_automated_backups;
 pub use cluster_automated_backups::*;
+// And the same for a DB CLUSTER GROUP: the `active` backups of a group this store holds, and
+// the `retained` record a delete that asked to keep them leaves behind.
+mod cluster_group_automated_backups;
+pub use cluster_group_automated_backups::*;
 // And the REPLICATION of those automated backups to another Amazon Web Services Region: the
 // destination Region's own record of one, which the start enables and the stop ends.
 mod instance_backup_replication;
@@ -831,6 +836,18 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// [`DB_CLUSTER_GROUP_QUOTA_PER_REGION`] per region and by [`MAX_REGIONS`] regions — and
     /// `DescribeDBClusterGroups` reports what is here.
     pub db_cluster_groups: BTreeMap<RegionalKey, DbClusterGroupRecord>,
+    /// The automated backups a deleted DB cluster group LEFT BEHIND, by `(region,
+    /// DBClusterGroupResourceId)` — the group's immutable id, so a page boundary is a cursor
+    /// that cannot move. Ordered, so `DescribeDBClusterGroupAutomatedBackups` pages
+    /// deterministically within a region.
+    ///
+    /// `DeleteDBClusterGroup` with `DeleteAutomatedBackups` turned off inserts here —
+    /// bounded by [`RETAINED_CLUSTER_GROUP_BACKUP_QUOTA_PER_REGION`] per region and by
+    /// [`MAX_REGIONS`] regions. The `active` backups of a group this store still HOLDS are
+    /// projected from the group's own record
+    /// ([`DbClusterGroupRecord::automated_backup_to_wire`]), so a group and its backups can
+    /// never disagree about its backup settings.
+    pub db_cluster_group_automated_backups: BTreeMap<RegionalKey, RetainedClusterGroupBackupRecord>,
     /// DB capacity reservations by `(region, DBCapacityReservationIdentifier)` — the
     /// `dbcr-` identifier this service MINTED, so a caller cannot choose a key; the NAME it
     /// chose is resolved against the same region's range
@@ -2501,6 +2518,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         note_regional_keys(&mut known, &self.db_security_groups);
         note_regional_keys(&mut known, &self.db_shard_groups);
         note_regional_keys(&mut known, &self.db_cluster_groups);
+        note_regional_keys(&mut known, &self.db_cluster_group_automated_backups);
         note_regional_keys(&mut known, &self.db_capacity_reservations);
         note_regional_keys(&mut known, &self.reserved_db_instances);
         note_regional_keys(&mut known, &self.blue_green_deployments);

@@ -159,6 +159,35 @@ pub fn db_cluster_group_quota_message(region: &str) -> String {
     )
 }
 
+/// What a delete of a DB cluster group that still holds member DB clusters is refused with.
+///
+/// `DeleteDBClusterGroup`: "remove all DB clusters from the DB cluster group with
+/// RemoveDBClusterFromDBClusterGroup before you delete it" — so a delete that would leave
+/// members behind is refused with the modelled state fault. Worded as this model words the
+/// same refusal for a DB cluster that still holds DB instances
+/// ([`CLUSTER_STILL_HAS_MEMBERS_MESSAGE`]): what cannot be deleted, then the precondition
+/// that blocks it, naming neither the group nor its members, so no member ARN is disclosed.
+pub const DB_CLUSTER_GROUP_STILL_HAS_MEMBERS_MESSAGE: &str =
+    "DB cluster group can't be deleted. It still contains member DB clusters.";
+
+/// What a request that needs a DB cluster group a delete has already taken is refused with:
+/// the `status` the group now reports, which is the fact the refusal rests on.
+///
+/// A delete "can't be canceled or reverted after it begins", so a second one inside the
+/// window is the modelled `InvalidDBClusterGroupStateFault` rather than a second
+/// acknowledgement — worded as this service words the same refusal for a DB cluster.
+pub fn db_cluster_group_already_deleting_message(identifier: &str, status: &str) -> String {
+    format!("DB cluster group {identifier} is already being deleted (status {status})")
+}
+
+/// The most `TagSpecifications` entries one request may carry.
+///
+/// The member publishes no bound of its own and every specification is STORED, so the list is
+/// bounded before anything is stored, the way this service bounds every other stored request
+/// list. One entry per resource type a create can tag is all a request has any use for, and
+/// `TagSpecification$ResourceType`'s own published value list is shorter than this.
+pub const MAX_TAG_SPECIFICATIONS_PER_REQUEST: usize = 10;
+
 /// Refuse an `Engine` no DB cluster group can run.
 ///
 /// The accepted values are the model's own enum for this member
@@ -361,6 +390,22 @@ pub struct DbClusterGroupRecord {
     pub member_cluster_arns: Vec<String>,
     /// `TagList`: the tags `CreateDBClusterGroup$Tags` assigned to the group.
     pub tags: Vec<Tag>,
+    /// The tags `CreateDBClusterGroup$TagSpecifications` assigned to "resources associated
+    /// with the DB cluster group", by the resource type each specification names.
+    ///
+    /// `TagSpecification$ResourceType` is "the type of resource to tag on creation", written
+    /// as the ARN resource type of that associated resource — the values it publishes are
+    /// exactly the resource-type segments this model's ARNs carry (`auto-backup` for a DB
+    /// instance's automated backup, `cluster-auto-backup` for a DB cluster's) — so the
+    /// associated resources of a DB cluster group are keyed here by theirs
+    /// ([`CLUSTER_GROUP_AUTOMATED_BACKUP_RESOURCE`]). One map rather than one field per
+    /// associated resource, so a specification for a resource kind this service does not hold
+    /// yet is kept as the request wrote it rather than silently dropped, and each report reads
+    /// its OWN key ([`Self::associated_resource_tags_of`]).
+    ///
+    /// Bounded by [`MAX_TAG_SPECIFICATIONS_PER_REQUEST`] entries, each of at most
+    /// [`MAX_TAGS_PER_RESOURCE`] tags.
+    pub associated_resource_tags: ::std::collections::BTreeMap<String, Vec<Tag>>,
     /// The status this record owes the clock, and when; see [`PendingStatus`].
     pub pending_status: Option<PendingStatus>,
 }
@@ -374,6 +419,33 @@ impl DbClusterGroupRecord {
     /// Whether the group is in the one status another request can be taken in.
     pub fn is_available(&self) -> bool {
         self.status == DB_CLUSTER_GROUP_STATUS_AVAILABLE
+    }
+
+    /// The tags the create assigned to the ASSOCIATED resource whose ARN resource type is
+    /// `resource_type`, or none where the request named no specification for it; see
+    /// [`Self::associated_resource_tags`].
+    pub fn associated_resource_tags_of(&self, resource_type: &str) -> Vec<Tag> {
+        self.associated_resource_tags
+            .get(resource_type)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Whether a delete of this group has already been accepted: its status is `deleting`,
+    /// and a delete "can't be canceled or reverted after it begins".
+    pub fn is_deleting(&self) -> bool {
+        self.status == DB_CLUSTER_GROUP_STATUS_DELETING
+    }
+
+    /// Accept a delete: the group reports `deleting` from now on, and the clock owes its
+    /// removal from the store [`STATUS_TRANSITION_DELAY`] from now, after which every read of
+    /// the identifier is a `DBClusterGroupNotFoundFault`. Nothing sleeps: the due instant is
+    /// stored and materialised by
+    /// [`ComAmazonawsRdsAmazonrdsv19State::settle_due_transitions`], exactly as
+    /// [`DbClusterRecord::begin_deletion`] does for a DB cluster.
+    pub fn begin_deletion(&mut self) {
+        self.status = DB_CLUSTER_GROUP_STATUS_DELETING.to_string();
+        self.pending_status = Some(PendingStatus::removal_in_a_moment());
     }
 
     /// Apply a change whose due instant has passed. Returns whether the record is now gone,

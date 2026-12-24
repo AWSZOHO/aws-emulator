@@ -3,8 +3,10 @@
 //! @op CreateDBClusterGroup
 //! IMPLEMENTED: this operation persists a new DB cluster group — "a set of Aurora DB
 //! clusters that Amazon RDS backs up, restores, and upgrades together" — in this service's
-//! store, which is what `DescribeDBClusterGroups` reports. It is the ONLY file to touch for
-//! this operation.
+//! store, which is what `DescribeDBClusterGroups` reports, together with the tags
+//! `TagSpecifications` assigns to the resources associated with it, which is what
+//! `DescribeDBClusterGroupAutomatedBackups` reports for its automated backups. It is the ONLY
+//! file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken".
@@ -244,11 +246,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tags = input.tags.unwrap_or_default();
         crate::state::check_tags(&tags)
             .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
-        // `TagSpecifications` tags "resources associated with the DB cluster group" — the
-        // group's automated backup and its snapshots, which this operation creates none of
-        // and this service holds no state of yet. Nothing reads it back, so claiming
-        // otherwise would report a tagging nothing stands behind.
-        let _ = &input.tag_specifications;
+        // `TagSpecifications` tags "resources associated with the DB cluster group", and
+        // `TagSpecification$ResourceType` is "the type of resource to tag on creation" —
+        // written as that resource's ARN resource type, which is what every value the member
+        // publishes is (`auto-backup` for a DB instance's automated backup,
+        // `cluster-auto-backup` for a DB cluster's). The one associated resource a DB cluster
+        // group HAS from the moment it is created is its automated backups, whose tags
+        // `DBClusterGroupAutomatedBackup$TagList` reports, so the specifications are stored by
+        // resource type and each report reads its own key. Every tag here is request data that
+        // is STORED, so the list and each specification's tags are bounded first; a
+        // specification carrying no resource type names no resource to tag — "when you specify
+        // a tag, you must specify the resource type to tag, otherwise the request will fail".
+        let tag_specifications = input.tag_specifications.unwrap_or_default();
+        crate::state::check_request_list_len(
+            "TagSpecifications",
+            tag_specifications.len(),
+            crate::state::MAX_TAG_SPECIFICATIONS_PER_REQUEST,
+        )
+        .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+        let mut associated_resource_tags: ::std::collections::BTreeMap<String, Vec<Tag>> =
+            ::std::collections::BTreeMap::new();
+        for specification in tag_specifications {
+            let Some(resource_type) = specification.resource_type else {
+                return Err(CreateDBClusterGroupError::invalid_parameter_combination(
+                    "TagSpecifications.ResourceType must be specified for each tag specification"
+                        .to_string(),
+                ));
+            };
+            crate::state::check_free_form("TagSpecifications.ResourceType", &resource_type)
+                .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            let specified = specification.tags.unwrap_or_default();
+            crate::state::check_tags(&specified)
+                .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+            // A second specification for one resource type tags the one resource, so its tags
+            // join the ones already named for it rather than replacing them.
+            associated_resource_tags
+                .entry(resource_type)
+                .or_default()
+                .extend(specified);
+        }
+        for tags in associated_resource_tags.values() {
+            crate::state::check_tags(tags)
+                .map_err(CreateDBClusterGroupError::invalid_parameter_value)?;
+        }
 
         // The admin user the ROUTING endpoint logs in to the member DB clusters as. Both
         // halves or neither: "If you specify AdminUsername, you must also specify
@@ -538,6 +578,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reported as an EMPTY member list rather than an invented member.
             member_cluster_arns: Vec::new(),
             tags,
+            associated_resource_tags,
             pending_status: Some(provisioning),
         };
         let db_cluster_group = record.to_wire();
