@@ -1620,10 +1620,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the call that asked for the change ([`crate::state::gateway_routes`]).
         guard.settle_gateway_routes(now);
 
-        let stored = guard
-            .services
-            .get(&key)
-            .expect("the service was just updated");
+        // "When you add, update, or remove the service connect configuration ... Amazon ECS
+        // starts a new deployment": the Cloud Map services the configuration this update leaves
+        // the service with asks for are created here, and the deployment publishes each as a
+        // `serviceConnectResources` entry — with OUR guard dropped, since that write takes the
+        // Cloud Map store's lock, and taken again so the service is reported with what it now
+        // publishes ([`crate::state::settle_service_connect_resources`]).
+        drop(guard);
+        crate::state::settle_service_connect_resources(&*self.engine);
+        let guard = state.lock();
+
+        // The service this update left behind, read back through the guard retaken above. A
+        // record this call owns can only be gone if another request in flight removed it while
+        // the guard was down, which is the server's own account of what happened rather than
+        // anything the caller sent — so it is answered as such and never unwound on.
+        let Some(stored) = guard.services.get(&key) else {
+            return Err(UpdateServiceErrorModeled::ServerException(ServerException {
+                message: Some("the updated service is no longer held by this account".to_string()),
+            })
+            .into());
+        };
         // `UpdateService` has no `include` member to narrow the response with, so the
         // service it just mutated is reported with its tags.
         let view = guard.service_view(stored, crate::state::ServiceFields::all());

@@ -1399,6 +1399,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.network_configuration.as_ref(),
             ),
             service_connect_configuration: input.service_connect_configuration.clone(),
+            // The Cloud Map services that configuration asks for are created once the record
+            // exists, by the settle below — so the created service publishes none yet
+            // ([`crate::state::settle_service_connect_resources`]).
+            service_connect_resources: Vec::new(),
             volume_configurations: input.volume_configurations.clone().unwrap_or_default(),
             vpc_lattice_configurations: input.vpc_lattice_configurations.clone().unwrap_or_default(),
             // "The gateway connectors that attach the service to a gateway ingress path": the
@@ -1535,10 +1539,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that asks for them ([`crate::state::gateway_routes`]).
         guard.settle_gateway_routes(now);
 
-        let stored = guard
-            .services
-            .get(&key)
-            .expect("the service was just inserted");
+        // "The configuration for this service to discover and connect to services, and be
+        // discovered by, and connected from, other services within a namespace": enabling
+        // Service Connect CREATES one Cloud Map service per `services[]` entry in the namespace
+        // the configuration names, and the deployment publishes each as a
+        // `serviceConnectResources` entry — so the create that asks for it is the call that
+        // makes it. Settled with OUR guard dropped, since that write takes the Cloud Map
+        // store's lock ([`crate::state::settle_service_connect_resources`]), and the guard is
+        // taken again below so the service is reported with what it publishes.
+        drop(guard);
+        crate::state::settle_service_connect_resources(&*self.engine);
+        let guard = state.lock();
+
+        // The service this create inserted, read back through the guard retaken above. A
+        // record this call owns can only be gone if another request in flight removed the name
+        // while the guard was down, which is the server's own account of what happened rather
+        // than anything the caller sent — so it is answered as such and never unwound on.
+        let Some(stored) = guard.services.get(&key) else {
+            return Err(CreateServiceErrorModeled::ServerException(ServerException {
+                message: Some("the created service is no longer held by this account".to_string()),
+            })
+            .into());
+        };
         // `CreateService` has no `include` member to narrow the response with, so the
         // service it just created is reported with the tags it was created with.
         let view = guard.service_view(stored, crate::state::ServiceFields::all());

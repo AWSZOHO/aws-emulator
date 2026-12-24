@@ -2824,9 +2824,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     }),
             ),
             service_connect_configuration: service.service_connect_configuration.clone(),
-            // A Service Connect resource is registered in Cloud Map, which this
-            // emulator does not provision, so a deployment has none.
-            service_connect_resources: Some(Vec::new()),
+            // "Each list entry maps a discovery name to a Cloud Map service name": the Cloud
+            // Map services this deployment's configuration had Amazon ECS create, as the call
+            // that created them recorded them
+            // ([`ServiceRecord::service_connect_resources`]).
+            service_connect_resources: Some(service.service_connect_resources.clone()),
             volume_configurations: Some(service.volume_configurations.clone()),
             fargate_ephemeral_storage: None,
             vpc_lattice_configurations: Some(service.vpc_lattice_configurations.clone()),
@@ -3237,7 +3239,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 rollout_state_reason(&superseded.id, superseded.rollout_completed)
             })),
             service_connect_configuration: superseded.service_connect_configuration.clone(),
-            service_connect_resources: Some(Vec::new()),
+            // What this deployment published while it was the service's current one, captured
+            // when it was superseded ([`SupersededDeployment::service_connect_resources`]).
+            service_connect_resources: Some(superseded.service_connect_resources.clone()),
             volume_configurations: Some(superseded.volume_configurations.clone()),
             fargate_ephemeral_storage: None,
             vpc_lattice_configurations: Some(superseded.vpc_lattice_configurations.clone()),

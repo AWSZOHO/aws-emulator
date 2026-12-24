@@ -155,6 +155,7 @@ use crate::ops::types::{
     ProxyConfiguration,
     ResolvedConfiguration, Resource, Rollback, RuntimePlatform, Scale, Service,
     ServiceConnectConfiguration,
+    ServiceConnectServiceResource,
     ServiceCurrentRevisionSummary, ServiceDeployment, ServiceDeploymentAlarms,
     ServiceDeploymentBrief, ServiceDeploymentCircuitBreaker, ServiceEvent, ServiceRegistry,
     ServiceRevision, ServiceRevisionLoadBalancer, ServiceRevisionSummary,
@@ -274,6 +275,11 @@ pub use service_discovery::*;
 /// of the namespace's own tasks makes to such a name.
 mod service_connect;
 pub use service_connect::*;
+
+/// The Cloud Map services Amazon ECS creates for a service that enables Service Connect, and
+/// the `serviceConnectResources` its deployment publishes them as.
+mod service_connect_registry;
+pub use service_connect_registry::*;
 
 /// The CPU and memory a container instance has left once the tasks on it are accounted
 /// for, and the placement that is held to it.
