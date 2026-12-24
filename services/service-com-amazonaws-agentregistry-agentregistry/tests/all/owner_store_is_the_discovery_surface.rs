@@ -83,6 +83,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// (`tests/all/discovery_read_path.rs`).
 const SEARCH_TYPE: &str = "HYBRID";
 
+/// The `SearchType` whose RESULT SET the query's terms decide, which a row that looks a
+/// record up by a term of its text names.
+const KEYWORD_SEARCH_TYPE: &str = "KEYWORD";
+
 /// The `BatchGetDiscoverableRegistryRecordErrorCode` reported for a record a batch-get
 /// could not retrieve (`smithy_query(query="shape")` lists the whole enum:
 /// RESOURCE_NOT_FOUND, ACCESS_DENIED, INTERNAL_ERROR).
@@ -666,14 +670,19 @@ async fn the_search_answer_carries_its_search_type_and_the_batch_answer_both_mem
     }
 
     // `searchType` is reported on EVERY successful search, whatever the query matched, so
-    // the rows differ along how many records the answer carries: both, one, none.
+    // the rows differ along how many records the answer carries: both, one, none. The count
+    // is read under `KEYWORD`, the one method whose result set the query's terms decide; the
+    // method a request naming none is served by combines that ranking with the similarity
+    // one, so it answers with the registry's other records as well — which the row below the
+    // table reads, beside the search type it reports.
     let rows: [(&str, &str, usize); 3] = [
         ("a query both records match", "agent", 2),
         ("a query one record matches", "alpha", 1),
         ("a query no record matches", "nothing-matches-this", 0),
     ];
     for (row, query, matched) in rows {
-        let searched = search_discoverable(&router, &registry_id, query).await;
+        let searched =
+            search_discoverable_by(&router, &registry_id, query, Some(KEYWORD_SEARCH_TYPE)).await;
         assert_eq!(
             searched.status, 200,
             "case {row:?}: a search over an existing registry answers 200, got {} {:?}",
@@ -687,7 +696,7 @@ async fn the_search_answer_carries_its_search_type_and_the_batch_answer_both_mem
         );
         assert_eq!(
             searched.str_field("searchType"),
-            SEARCH_TYPE,
+            KEYWORD_SEARCH_TYPE,
             "case {row:?}: every successful search reports its search type, got {:?}",
             searched.body
         );
@@ -697,6 +706,25 @@ async fn the_search_answer_carries_its_search_type_and_the_batch_answer_both_mem
             searched.content_type
         );
     }
+
+    // And the method a request naming none is served by reports ITSELF, over a query whose
+    // terms match no record of the registry: the records it answers with are the ones its
+    // similarity half ranks, which the data plane's own suite pins.
+    let defaulted = search_discoverable(&router, &registry_id, "nothing-matches-this").await;
+    assert_eq!(
+        (defaulted.status, defaulted.str_field("searchType")),
+        (200, SEARCH_TYPE),
+        "case \"a search naming no searchType\": it reports the Region's default, got {} {:?}",
+        defaulted.status,
+        defaulted.body
+    );
+    assert_eq!(
+        defaulted.record_ids().map(|ids| ids.len()),
+        Some(record_ids.len()),
+        "case \"a search naming no searchType\": the combined ranking carries the records its \
+         similarity half ranks, got {:?}",
+        defaulted.body
+    );
 
     // `errors` is REQUIRED on the batch answer and "is empty when all requested records
     // were returned": the rows differ along how many of the requested ids resolve.
@@ -1526,8 +1554,11 @@ async fn a_batch_get_reports_the_stored_skill_package_of_the_record_it_serves() 
 
         // "Only BatchGetDiscoverableRegistryRecord returns this member, not
         // SearchDiscoverableRegistryRecords": the same record in a search answer carries no
-        // artifact, whatever it was packaged with.
-        let searched = search_discoverable(&router, &registry_id, &name).await;
+        // artifact, whatever it was packaged with. Looked up by a term of its name under the
+        // method whose result set those terms decide, so what the row reads is one record
+        // while the registry holds the records of every row before it.
+        let searched =
+            search_discoverable_by(&router, &registry_id, &name, Some(KEYWORD_SEARCH_TYPE)).await;
         assert_eq!(
             (searched.status, searched.record_ids()),
             (200, Some(vec![record_id.clone()])),
@@ -2069,10 +2100,11 @@ fn url_naming_the_withheld_scheme(term: &str) -> String {
 /// The term every record of the rows below carries in its name.
 const SOURCE_RECORD_PREFIX: &str = "source-scheme";
 
-/// The ranking methods whose result set the query's terms decide, so a term carried by a
-/// descriptor source URL is looked for under each of them (the `HYBRID` default of a
-/// request naming no `searchType` among them).
-const TERM_RANKED_SEARCH_TYPES: [Option<&str>; 2] = [None, Some("KEYWORD")];
+/// The one ranking method whose RESULT SET the query's terms decide, so a term carried by a
+/// descriptor source URL is looked for under it: `KEYWORD`. The method a request naming no
+/// `searchType` is served by combines that ranking with the similarity one, and so answers
+/// with the registry's other records beside the ones the term matched.
+const TERM_MATCHED_SEARCH_TYPES: [Option<&str>; 1] = [Some(KEYWORD_SEARCH_TYPE)];
 
 /// One row: a record whose descriptors carry source URLs, what the owning plane is handed,
 /// what a discovery read owes for it, and the terms those URLs put in the record's text.
@@ -2431,7 +2463,7 @@ async fn a_discovery_read_withholds_a_descriptor_source_url_in_the_scheme_the_mo
             } else {
                 Vec::new()
             };
-            for search_type in TERM_RANKED_SEARCH_TYPES {
+            for search_type in TERM_MATCHED_SEARCH_TYPES {
                 let case = format!(
                     "{}: searchType={search_type:?} over the term {term:?}",
                     row.case
