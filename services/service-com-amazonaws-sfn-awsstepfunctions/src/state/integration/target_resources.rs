@@ -916,21 +916,32 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
         named: fis::FIS_EXPERIMENT_TEMPLATE,
         denied: None,
     },
-    // `arn:aws:states:::aws-sdk:codebuild:startBuild`, and a schedule's target naming the
-    // same call, start a build of the project its `projectName` names — "the name of the
+    // `arn:aws:states:::codebuild:startBuild`, the AWS SDK family's
+    // `aws-sdk:codebuild:startBuild` and a schedule's target naming the same call start a
+    // build of the project its `projectName` names — "the name of the
     // CodeBuild build project to start running a build", that input's one `@required`
-    // member (`smithy_query(query="operation",operation="StartBuild",
+    // member (`smithy_query(query="operation",operation="StartBuild,StartBuildBatch",
     // model_path="services/service-com-amazonaws-codebuild-codebuild-20161006/
     // smithy-model/com-amazonaws-codebuild-codebuild-20161006.json")`) — so the resource
     // `codebuild:StartBuild` is taken on is that project
     // ([`codebuild::CODEBUILD_PROJECT`]), which a request naming it by ARN already states.
-    // It publishes its permission under its own operation name, so the entry states no
-    // action of its own, and the operation models no access-denied error — only this
-    // service's own account-limit, input and not-found faults — so a withheld call carries
-    // the code that service's front door answers such a call with
+    // The start of a BATCH build names its project by the same `@required` member and acts
+    // on it the same way, so its entry is that one with the action its own operation
+    // publishes. Each publishes its permission under its own operation name, so neither
+    // entry states an action of its own, and neither operation models an access-denied
+    // error — only this service's own account-limit, input and not-found faults — so a
+    // withheld call carries the code that service's front door answers such a call with
     // ([`Api::access_denied_code`]).
     TargetResource {
         integration: codebuild::CODEBUILD_START_BUILD_INTEGRATION,
+        action: None,
+        member: codebuild::CODEBUILD_PROJECT_NAME_MEMBER,
+        default: None,
+        named: codebuild::CODEBUILD_PROJECT,
+        denied: None,
+    },
+    TargetResource {
+        integration: codebuild::CODEBUILD_START_BUILD_BATCH_INTEGRATION,
         action: None,
         member: codebuild::CODEBUILD_PROJECT_NAME_MEMBER,
         default: None,

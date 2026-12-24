@@ -1309,7 +1309,7 @@ async fn an_execution_runs_the_definition_to_its_own_outcome() {
         },
         RunCase {
             case: "a Task state whose Resource names an integration no call is made for",
-            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::codebuild:startBuild","End":true}}}"#,
+            definition: r#"{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::elasticmapreduce:createCluster","End":true}}}"#,
             input: "{}",
             status: "FAILED",
             output: None,

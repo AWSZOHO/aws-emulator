@@ -4095,7 +4095,7 @@ mod mq;
 /// AWS Batch's own wire facts, reached through the AWS SDK integration family alone.
 mod batch;
 
-/// AWS CodeBuild's own wire facts, reached through the AWS SDK integration family alone.
+/// AWS CodeBuild's own wire facts, reached through both integration families.
 mod codebuild;
 
 /// Security Agent's own wire facts, reached through the AWS SDK integration family
