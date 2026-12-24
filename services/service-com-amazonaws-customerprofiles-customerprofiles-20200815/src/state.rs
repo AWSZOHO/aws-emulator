@@ -288,20 +288,39 @@ pub use tagged_resources::{
 /// observe the transient state the call that started the work reported.
 pub const ASYNC_WORK_SPAN: Duration = Duration::from_millis(500);
 
-/// The page size applied when a caller sends no `MaxResults`. `SearchProfiles`
-/// documents its `MaxResults` as "The maximum number of objects returned per page. The
-/// default is 20 if this parameter is not included in the request." `ListDomains`
-/// documents no default for its own `MaxResults` ("The maximum number of objects
-/// returned per page"), so it serves the one this service states, which is this value.
+/// The page size `SearchProfiles` applies when a caller sends no `MaxResults`, which is the
+/// one read of this service that DOCUMENTS a default: "The maximum number of objects returned
+/// per page. The default is 20 if this parameter is not included in the request"
+/// (`smithy_query(query="doc",shape="SearchProfilesRequest",member="MaxResults")`).
+///
+/// It is that operation's own default and not this service's: a read whose `MaxResults`
+/// documents none ("The maximum number of objects returned per page", as `ListDomains` and
+/// every other listing here words it) withholds nothing from a caller that named no page size,
+/// so [`paginate`] applies no default at all and such a read answers its set in one page with
+/// no `NextToken`, up to the one page size every read of this service is bounded by
+/// ([`MAX_PAGE_ITEMS`]).
 pub const DEFAULT_PAGE_SIZE: usize = 20;
+
+/// The most items ONE page of this service may carry, whether the caller named a page size or
+/// named none.
+///
+/// The model's own per-page bound: every paginated read here targets its `MaxResults` at
+/// `maxSize100`, `range` 1..100 (`smithy_query(query="operation",operation="ListDomains,
+/// ListProfileObjects,ListCalculatedAttributeDefinitions,ListCalculatedAttributesForProfile,
+/// ListProfileHistoryRecords,GetSimilarProfiles")`), so no page AWS serves holds more than
+/// this many items and neither does one of this emulator's. Applied in [`paginate`], it is
+/// also what keeps the items a single request is answered — and the work of gathering them —
+/// independent of how much the store holds.
+pub const MAX_PAGE_ITEMS: usize = 100;
 
 /// The largest number of search values one `SearchProfiles` request may carry in total,
 /// across its required `Values` list and every `AdditionalSearchKeys[*].Values` list.
 ///
 /// The model bounds the number of search KEYS (one required plus up to four additional)
 /// but puts no length on a key's value list, so this is a CHOSEN protective cap. It
-/// bounds the index probes, and with [`DEFAULT_PAGE_SIZE`]/`MaxResults` bounding the
-/// page it bounds the PRODUCT of page size and value count that describing a page costs.
+/// bounds the index probes, and with the page size `MaxResults` bounds (and, for
+/// `SearchProfiles`, [`DEFAULT_PAGE_SIZE`]) it bounds the PRODUCT of page size and value count
+/// that describing a page costs.
 /// It is far above any real search, which carries a handful of values.
 pub const MAX_SEARCH_VALUES: usize = 100;
 
@@ -2906,6 +2925,16 @@ pub fn ingest_profile_object(
 /// rather than shifting the window. The returned token is the cursor of the first item
 /// that did not fit, and is `None` when the page is the last one.
 ///
+/// `max_results` is the page size the CALLER asked for. A caller that asked for none has
+/// nothing withheld from it short of [`MAX_PAGE_ITEMS`]: a default page size is the reader's
+/// own documented one ([`DEFAULT_PAGE_SIZE`], which only `SearchProfiles` documents) and a
+/// reader that documents none applies none, so the set is answered in one page and no token is
+/// handed back. A reader with a documented default passes it here itself.
+///
+/// Whatever the caller asked for, a page carries at most [`MAX_PAGE_ITEMS`] items — the most
+/// any page of this service may hold — so the items one request is answered, and the work of
+/// gathering them, are bounded by the model and not by what the store happens to hold.
+///
 /// The CURSOR is what this takes and hands back, never the `NextToken` a caller sees: a
 /// read whose tokens are authenticated ([`page_token`], [`page_cursor`]) resolves the one
 /// into the other around this call.
@@ -2914,7 +2943,9 @@ pub fn paginate<T>(
     next_token: Option<&str>,
     max_results: Option<i32>,
 ) -> (Vec<T>, Option<String>) {
-    let limit = max_results.map_or(DEFAULT_PAGE_SIZE, |max| max.max(1) as usize);
+    let limit = max_results.map_or(MAX_PAGE_ITEMS, |max| {
+        (max.max(1) as usize).min(MAX_PAGE_ITEMS)
+    });
     let mut page = Vec::new();
     let mut token = None;
     for (cursor, item) in items {

@@ -261,14 +261,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether the block the request DECLARES can be read off it at all, judged on the
         // request alone and so before the snapshot it names is resolved. `BlockData` is the
         // `@httpPayload` and `DataLength` declares how many bytes of it the request carries,
-        // so a payload that does not deliver exactly that many bytes leaves the service with
-        // no block to store: the declared block data could not be READ, whichever snapshot
-        // the request addressed. That is a bad request parameter/payload, which the modelled
+        // so a payload that does not deliver them leaves the service with no block to store:
+        // the declared block data could not be READ, whichever snapshot the request
+        // addressed. That is a bad request parameter/payload, which the modelled
         // `ValidationExceptionReason` calls `INVALID_PARAMETER_VALUE`, reported with the
         // service's fixed sentence for a failed read. `INVALID_BLOCK` is reserved below for
         // a block that WAS read and is then rejected on its content.
+        //
+        // The read this service performs is of a block of the ONE size it writes
+        // ("Currently, the only supported size is 524288 bytes"), so the DECLARED length is
+        // judged against that size — below, once the snapshot is resolved — BEFORE the
+        // payload is judged against the declared length: a request declaring any other
+        // number of bytes is refused by the value it declared, whatever its payload carries.
+        // What the read answers here is therefore a request that declares a length this
+        // service could write and does not deliver it, and a declared length that is no
+        // count of bytes at all, which no payload delivers.
+        let declared_length = i64::from(input.data_length);
         let actual_length = i64::try_from(input.block_data.len()).unwrap_or(i64::MAX);
-        if actual_length != i64::from(input.data_length) {
+        let readable_size = declared_length == i64::from(SNAPSHOT_BLOCK_SIZE_BYTES);
+        if declared_length < 0 || (readable_size && actual_length != declared_length) {
             return Err(validation(
                 "INVALID_PARAMETER_VALUE",
                 FAILED_TO_READ_BLOCK_DATA_MESSAGE.to_string(),
