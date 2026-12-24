@@ -3466,6 +3466,29 @@ fn invalid_data_quality_identifier(member: &str, prefix: &str) -> String {
     format!("Invalid {member} format. Valid identifiers begin with {prefix}")
 }
 
+/// `AnnotationError$FailureReason` of a batch annotation entry whose `ProfileId` is outside the
+/// grammar the service mints a profile id with ([`super::is_data_quality_profile_id`]).
+///
+/// RECORDED template: the fixed text states that the value is no profile id, and its one
+/// variable part is the `ProfileId` the entry itself sent. The entry's ids address ONE
+/// datapoint, so a value that names no profile is this entry's own failure and is reported
+/// beside its ids rather than refusing the batch — which is why this wording is the batch's and
+/// the constraint sentence the single-profile reads refuse such a value with
+/// ([`invalid_data_quality_profile_id`]) is theirs.
+pub fn not_a_valid_data_quality_profile_id(profile_id: &str) -> String {
+    format!("{profile_id} is not a valid profileId")
+}
+
+/// The same sentence class over the OTHER minted id of this surface: a batch annotation entry
+/// whose `StatisticId` is outside the grammar the service mints a statistic id with
+/// ([`super::is_data_quality_statistic_id`]).
+///
+/// The member a value failed is the one the sentence names, so a caller is told which of the
+/// entry's two ids names nothing instead of a constraint on the id it sent correctly.
+pub fn not_a_valid_data_quality_statistic_id(statistic_id: &str) -> String {
+    format!("{statistic_id} is not a valid statisticId")
+}
+
 /// A machine learning transform lookup (`GetMLTransform`, `UpdateMLTransform`,
 /// `DeleteMLTransform`, or a walk over one transform's task runs) for a `TransformId` no
 /// transform in this account has.

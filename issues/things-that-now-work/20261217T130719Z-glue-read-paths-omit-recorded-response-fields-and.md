@@ -53,3 +53,48 @@ Cause 7 - expected a `ResultId` of the recorded issued form; actual `dqresult-` 
 
 ## Steps to Reproduce
 Replay glue-cflog-get-tables-paginated-and-filtered step task#7 and each listed fixture#step, comparing status and the named response members against the recording.
+
+## Resolution
+
+Cause 1 (the page boundary) is closed by the rule the recording pins: `MaxResults` bounds how many
+of a database's tables ONE RESPONSE READS, in the catalog's own name order, and `Expression`
+selects inside that window — so a filtered response carries the matches among the next
+`MaxResults` tables, is short (or empty) wherever a table it passed over sits inside the window,
+and carries a `NextToken` while the database holds a table after the window. A walk therefore ends
+where the database's tables run out rather than where the matches do, and no table is pulled
+forward out of a later window. `GetTables` cut its page out of the FILTERED selection and packed
+every page full, which is what returned an extra table and dropped the continuation token. Pinned
+by `tests/all/get_tables_filtered_page_boundary.rs`, the filtered rows of
+`tests/all/get_tables_page_size_continuation.rs` and `tests/all/pagination_tokens.rs`.
+
+Cause 4 (`EvaluatedMetrics`) is closed by the rule the evaluator was missing: a rule whose
+condition bounds a column's values is decided by the extremum on EACH side it bounds, so a span
+(`between … and …`) is decided by both and a check of it measures both — the evaluator reported a
+metric only for a one-sided bound and nothing at all for a span. Pinned by the value-bound rows of
+`tests/all/data_quality_results.rs`.
+
+Cause 6 (`BatchPutDataQualityStatisticAnnotation`) is closed by the rule its output models: this
+write reports a verdict PER ENTRY, so an entry whose own ids address no datapoint — including an
+id outside the grammar the service mints that id with — is reported in `FailedInclusionAnnotations`
+beside the ids the entry sent, and the batch is served. Pinned by
+`tests/all/data_quality_statistic_annotations.rs`.
+
+Causes 5 (`GetSchema$Description`) and 7 (`PublishDataQualityResultV2$ResultId`) were already
+answered by the tree this fix was written against: both fixtures replay clean.
+
+Cause 2 is DECLINED: the `GetTables` continuation token is a value the service GENERATES per run.
+It carries the modelled type of its member (`Token`, a plain string with no length or pattern) and
+every invariant a continuation token has — opaque, one token per position of one listing however
+often it is read, unique, bound to the catalog and database it was minted for, and refused when
+this store did not mint it. The `$.TableList[*]` key is filed on the same continuation step, whose
+only remaining difference is that token's value.
+
+Cause 3 is closed in the one difference the recording pins about what this store computes: a
+LISTING of databases answers each element with the `Database` the model declares, and not with the
+two identity members the Data Catalog writes onto the database a SINGLE read answers with
+(`CatalogIdentifier`, `DatabaseId`, neither of them modelled). The recorded page's FIRST element
+is a database of the recording account's own catalog, which this store never created; with the
+catalog holding only the fixture-shaped database, and with every element projection the recording
+could pin, the replay reports the same withheld difference at that path, so what is left there is
+that account's content rather than a projection this store can compute. Pinned by
+`tests/all/database_listing.rs` and `tests/all/catalog_projections.rs`.

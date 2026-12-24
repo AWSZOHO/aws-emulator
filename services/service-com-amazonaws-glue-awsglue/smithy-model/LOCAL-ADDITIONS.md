@@ -189,9 +189,13 @@ table of connectors and environments.
 `Database$CatalogIdentifier`, `Database$DatabaseId`, `Catalog$CatalogIdentifier`,
 `Catalog$CatalogType`, `Blueprint$Version`, `JobRun$ExecutionArguments`, `Session$Timeout`
 
-- **What AWS does**: every read of a Data Catalog table or database attributes it to the
-  catalog that owns it and to the id the catalog assigned the database, and a table reports
-  whether a row-level filter is in force on it; a read of a catalog reports the identifier a
+- **What AWS does**: every read of a Data Catalog table attributes it to the
+  catalog that owns it and to the id the catalog assigned the database it is in, and reports
+  whether a row-level filter is in force on it; a read of ONE database attributes it the same
+  way, while a LISTING of databases answers each element with the members the snapshot declares
+  and neither of the two — so the two members travel with the table listing and with the
+  single-database read, and not with the database listing; a read of a catalog reports the
+  identifier a
   client keys on beside the id, and the KIND of catalog it is; a blueprint registration
   reports the version of the definition it holds; every read of a job run reports the
   arguments its START supplied beside the job's own defaults; and a read of a session reports
@@ -206,12 +210,16 @@ table of connectors and environments.
   resolves it through `types/mod.rs` as before.
 - **Where they are filled**: `crate::state::catalog`'s projections — `TableEntry::to_table`
   and `DatabaseEntry::to_database` for the table and database identity (the `DatabaseId` is
-  read off the database the table belongs to, so the two reads cannot disagree) and
+  read off the database the table belongs to, so the two reads cannot disagree),
+  `DatabaseEntry::to_listed_database` for the element of a database LISTING, which is the same
+  projection without the two members that read does not carry — and
   `CatalogEntry::to_catalog` for the catalog's — plus `BlueprintEntry::to_blueprint`,
   `JobRunEntry::to_job_run` and `SessionEntry::to_session`.
 
 `tests/all/catalog_identity.rs` and `tests/all/catalog_projections.rs` pin the table and
-database identity on the wire, `tests/all/started_run_and_session_configuration.rs` the run's
+database identity on the wire — including the elements a database listing answers with, which
+`tests/all/database_listing.rs` reads against the single-database read of the same record —
+`tests/all/started_run_and_session_configuration.rs` the run's
 arguments and the session's timeout, and `tests/all/data_catalog.rs` the catalog's own
 members.
 
