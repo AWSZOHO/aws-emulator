@@ -1424,8 +1424,8 @@ pub fn unrelated_snapshots_message(first_snapshot_id: &str, second_snapshot_id: 
     ])
 }
 
-/// The message `ListChangedBlocks` answers with when the snapshot the URI names holds no
-/// block at all, so there is no content for the comparison to report.
+/// The message `ListChangedBlocks` answers with when a snapshot the comparison names —
+/// either side of it — holds no block at all, so there is no content to compare.
 ///
 /// A request-derived template naming ONE value, the snapshot id as the request spelled it:
 /// `Snapshot (<snapshotId>) is empty`. Nothing else of the request or of the stored
