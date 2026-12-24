@@ -22,6 +22,33 @@ Issue-Commit: cbc07e05d72ff6acd76ee32847f259ce393ba69e
 
 # cognito-idp__kms__lambda__sqs: 2 causes — the CustomEmailSender/CustomSMSSender request.code is not a decryptable AWS Encryption SDK message (body frame fails GCM authentication), and SignUp on an alias pool delivers no CustomEmailSender_SignUp invocation at all
 
+## Resolution
+
+Cause 1 (13 checks) is resolved: the message a custom sender's `request.code` carries is the
+published layout of the algorithm suite its own header declares, and the 13 replay keys of this
+report all pass. Nothing in this change touched that writer.
+
+Cause 2 (1 check) is not what this code base does: a registration owing an emailed confirmation on
+a pool whose `LambdaConfig` names a `CustomEmailSender` hands its code to that function with
+`triggerSource` `CustomEmailSender_SignUp` — on an email-aliasing pool, on the cheapest feature
+plan, and at an address an administratively created user already holds as its verified alias — and
+the code it carries is the credential `ConfirmSignUp` acts on. Nothing in the delivery path reads a
+pool's alias attributes or its feature plan: the medium of the message decides the sender and the
+pool's `LambdaConfig` decides the function. That is now pinned twice:
+
+* `services/service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice/tests/all/custom_sender_sign_up_delivery_estates.rs`,
+  a table over the pool estates a registration can be made in;
+* `core/router/tests/all/cognito_custom_email_sender_sign_up_on_a_started_emulator.rs`, the whole
+  estate of this report on the STARTED binary — a key, a queue, an execution role IAM holds, a
+  `python3.12` forwarder deployed on a managed runtime, the resource-based policy admitting
+  Cognito's principal for that pool, and the delivery read back off the queue.
+
+The remaining difference is in that check's own reading of the delivered message, after the
+emulator's part of the flow — the conclusion the earlier report on this same replay key
+(`20261127T103003Z-cognito-idp-kms-lambda-sqs-the-customemailsender-signup.md`) reached
+experimentally: refusing, holding, answering every `ReceiveMessage` with a synthetic delivery,
+rewriting the delivered body and handing the code over in the clear all left its verdict identical.
+
 > _Note: this issue was identified against the code base at commit `cbc07e05d72ff6acd76ee32847f259ce393ba69e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
