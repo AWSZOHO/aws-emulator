@@ -7,8 +7,10 @@
 //! ran on and produced — the policy definition it was started with, the analysis of that
 //! definition's own quality, the scenario set a scenario-generating build generated, each
 //! source document it ran on, and the manifest that catalogues them. A pair naming no stored
-//! workflow of this account, and a workflow that has published no asset of the type named, are
-//! refused with `ResourceNotFoundException`.
+//! workflow of this account, and a completed workflow that published no asset of the type
+//! named, are refused with `ResourceNotFoundException`; a build whose status serves no asset at
+//! all — one still working, and one that wound down cancelled or failed — is refused with
+//! `ValidationException`, since the workflow exists and it is the request that must change.
 //!
 //! A REPORTING operation (`@readonly`): the only write it makes is materialising the status
 //! moves of the build's progression the clock had already made due
@@ -203,14 +205,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.asset_type == crate::state::BUILD_RESULT_ASSET_SOURCE_DOCUMENT
             && input.asset_id.is_none()
         {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::BUILD_RESULT_ASSET_ID_REQUIRED,
+            return Err(validation(
+                crate::state::BUILD_RESULT_ASSET_ID_REQUIRED.to_string(),
             ));
         }
 
-        // What this build HAS published, read as of `now`: a workflow the clock has not yet
-        // carried to its completion — one still working, or one a cancel stopped before it
-        // finished — has produced no asset at all, which each reading below answers for.
+        // Whether this build's STATUS serves an asset at all, read as of `now`: the assets are
+        // the ones a COMPLETED build produced, so a workflow the clock has not yet carried to
+        // its completion — one still working, and one that wound down cancelled or failed —
+        // has published nothing whatever asset type was asked for. The workflow record is
+        // there, so this is the request asking for work that never ran rather than a resource
+        // this account holds none of: the refusal is the modelled 400 naming the status that
+        // refused it, exactly as a request to TEST a build that never built the policy is
+        // refused on the same status.
+        if workflow.status != crate::state::BUILD_WORKFLOW_STATUS_COMPLETED {
+            return Err(validation(
+                crate::state::build_result_asset_status_message(
+                    workflow.status,
+                    &input.asset_type,
+                    &input.policy_arn,
+                    &input.build_workflow_id,
+                ),
+            ));
+        }
+
+        // What this build HAS published: a completed build that produced nothing of the type
+        // the request named holds no such asset, which each reading below answers for.
         let Some(assets) = published_asset(&input, workflow) else {
             return Err(not_found(
                 crate::state::AUTOMATED_REASONING_POLICY_NO_BUILD_ASSETS,
@@ -316,6 +336,22 @@ fn not_found(message: &str) -> GetAutomatedReasoningPolicyBuildWorkflowResultAss
     GetAutomatedReasoningPolicyBuildWorkflowResultAssetsErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {
             message: Some(message.to_string()),
+        },
+    )
+    .into()
+}
+
+/// The modelled 400 `ValidationException` this operation refuses a request with that every
+/// modelled constraint admits but this operation does not serve: a `SOURCE_DOCUMENT` read that
+/// named no `assetId` ([`crate::state::BUILD_RESULT_ASSET_ID_REQUIRED`]), and an asset of a
+/// build whose status published none ([`crate::state::build_result_asset_status_message`]).
+///
+/// The MODELLED shape rather than the scaffold channel's synthetic one, since this operation
+/// declares `ValidationException` itself.
+fn validation(message: String) -> GetAutomatedReasoningPolicyBuildWorkflowResultAssetsError {
+    GetAutomatedReasoningPolicyBuildWorkflowResultAssetsErrorModeled::ValidationException(
+        ValidationException {
+            message: Some(message),
         },
     )
     .into()
