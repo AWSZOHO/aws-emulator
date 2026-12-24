@@ -626,6 +626,12 @@ enum PresentedCredential {
     Session {
         /// See [`super::TemporaryCredentialRecord::issued`].
         issued: Option<::aws_smithy_types::DateTime>,
+        /// Whether the MINT of this credential validated a multi-factor-authentication
+        /// challenge, as the account's record of that mint carries it
+        /// ([`super::TemporaryCredentialRecord::mfa_authenticated`]) — and `None` for a
+        /// credential whose mint this account holds no record of, which is a fact this gate
+        /// cannot answer for and therefore leaves undeclared.
+        multi_factor: Option<bool>,
     },
 }
 
@@ -649,28 +655,70 @@ impl PresentedCredential {
     fn keys_settled_at_the_mint(self) -> &'static [&'static str] {
         match self {
             Self::LongTerm => &[],
-            Self::Session { issued: None } => SESSION_MINT_SETTLED_KEYS,
-            Self::Session { issued: Some(_) } => SESSION_MINT_SETTLED_KEYS_WITH_ISSUE_TIME,
+            Self::Session { issued: None, .. } => SESSION_MINT_SETTLED_KEYS,
+            Self::Session {
+                issued: Some(_), ..
+            } => SESSION_MINT_SETTLED_KEYS_WITH_ISSUE_TIME,
         }
     }
 
     /// The `(key, value)` entries this credential contributes to the condition context, and
     /// the keys it declares the request ANSWERS for — including the keys it answers by
     /// carrying no value at all.
-    fn context(self) -> (Vec<(String, String)>, Vec<&'static str>) {
-        match self {
-            Self::LongTerm => (Vec::new(), LONG_TERM_CREDENTIAL_ABSENT_KEYS.to_vec()),
-            Self::Session { issued: None } => (Vec::new(), Vec::new()),
-            Self::Session {
-                issued: Some(issued),
-            } => match issued.fmt(::aws_smithy_types::date_time::Format::DateTime) {
-                Ok(stated) => (
-                    vec![(TOKEN_ISSUE_TIME_KEY.to_string(), stated)],
-                    vec![TOKEN_ISSUE_TIME_KEY],
-                ),
-                Err(_) => (Vec::new(), Vec::new()),
-            },
+    ///
+    /// `now` is the instant the call is decided at, which is what the age of a multi-factor
+    /// validation is measured to ([`MULTI_FACTOR_AUTH_AGE_KEY`]): the validation happened when
+    /// the session was issued, so the number of seconds since it is the span from that instant
+    /// to this one.
+    fn context(
+        self,
+        now: ::aws_smithy_types::DateTime,
+    ) -> (Vec<(String, String)>, Vec<&'static str>) {
+        let Self::Session {
+            issued,
+            multi_factor,
+        } = self
+        else {
+            return (Vec::new(), LONG_TERM_CREDENTIAL_ABSENT_KEYS.to_vec());
+        };
+        let mut context = Vec::new();
+        let mut published = Vec::new();
+        if let Some(stated) = issued.and_then(|issued| {
+            issued
+                .fmt(::aws_smithy_types::date_time::Format::DateTime)
+                .ok()
+        }) {
+            context.push((TOKEN_ISSUE_TIME_KEY.to_string(), stated));
+            published.push(TOKEN_ISSUE_TIME_KEY);
         }
+        // Whether a multi-factor challenge validated this credential is a fact of its MINT, so
+        // the key is answered for every request it signs — `true` for a mint that validated
+        // one and `false` for every other temporary credential — and a clause over it decides
+        // rather than standing undecided, which withholds a grant and keeps a refusal.
+        if let Some(present) = multi_factor {
+            context.push((
+                MULTI_FACTOR_AUTH_PRESENT_KEY.to_string(),
+                present.to_string(),
+            ));
+            published.push(MULTI_FACTOR_AUTH_PRESENT_KEY);
+            // "The number of seconds since the MFA-validated credentials were issued" is a
+            // value only a validated credential has: one no challenge validated carries none
+            // at all, which is declared so a clause over it is decided from that absence. A
+            // validated credential whose issue instant this account holds no record of leaves
+            // the key undeclared instead: the span is not one this gate can measure.
+            match issued.filter(|_| present) {
+                Some(issued) => {
+                    context.push((
+                        MULTI_FACTOR_AUTH_AGE_KEY.to_string(),
+                        (now.secs().saturating_sub(issued.secs())).max(0).to_string(),
+                    ));
+                    published.push(MULTI_FACTOR_AUTH_AGE_KEY);
+                }
+                None if present => {}
+                None => published.push(MULTI_FACTOR_AUTH_AGE_KEY),
+            }
+        }
+        (context, published)
     }
 }
 
@@ -928,9 +976,11 @@ fn request_context<'a>(
     ));
     published.push(PRINCIPAL_TYPE_CONDITION_KEY);
     // What the CREDENTIAL presented publishes about itself: the instant the session it
-    // belongs to was issued, or — for an identity's own long-term key — that it carries no
-    // value for any of the keys that describe a session ([`PresentedCredential`]).
-    let (credential_context, credential_keys) = credential.context();
+    // belongs to was issued and whether a multi-factor challenge validated it, or — for an
+    // identity's own long-term key — that it carries no value for any of the keys that
+    // describe a session ([`PresentedCredential`]).
+    let now = super::now();
+    let (credential_context, credential_keys) = credential.context(now);
     context.extend(credential_context);
     published.extend(credential_keys);
     // The tags of the entity the request addresses, under both spellings of the key: one
@@ -983,8 +1033,8 @@ fn request_context<'a>(
         ));
         published.push(REQUESTED_REGION_KEY);
     }
-    let now = super::now();
-    // The instant the call is decided at, in the two spellings IAM publishes it under.
+    // The instant the call is decided at, in the two spellings IAM publishes it under — the
+    // same reading the credential's own context was built from above.
     if let Ok(stated) = now.fmt(::aws_smithy_types::date_time::Format::DateTime) {
         context.push((CURRENT_TIME_KEY.to_string(), stated));
     }
@@ -1717,11 +1767,15 @@ fn signing_principal<'a>(
     let credential = match minted {
         Some(minted) => PresentedCredential::Session {
             issued: Some(minted.issued),
+            multi_factor: Some(minted.mfa_authenticated),
         },
         // A credential a caller recorded a role session for without recording the mint
         // itself: it is still a session's, and its issue time is one this gate cannot answer
         // for.
-        None => PresentedCredential::Session { issued: None },
+        None => PresentedCredential::Session {
+            issued: None,
+            multi_factor: None,
+        },
     };
     if let Some(session) = store.role_session(access_key_id, now) {
         // The role the session is of, addressed by the ARN the account holds it under: a
