@@ -115,6 +115,12 @@ mod blank;
 
 pub(super) use blank::Blank;
 
+// This emulator's own runtime source COMPILED, which every execution environment runs and which
+// is therefore compiled once for this process rather than once per environment.
+mod runtime_code;
+
+use runtime_code::runtime_code;
+
 // What one run may spend and what it came to are the same for every engine, so they are
 // the shared ones ([`super::outcome`]) rather than this interpreter's own.
 pub use super::outcome::{Budget, Completion, Finished, Stop};
@@ -1907,15 +1913,7 @@ struct Entries {
 fn stand_up(vm: &VirtualMachine, session: &Arc<Session>, held: &TraceCell) -> PyResult<Entries> {
     let environ = prepare(vm, session)?;
     let scope = vm.new_scope_with_builtins();
-    let code = vm
-        .compile(
-            super::bootstrap::RUNTIME_SOURCE,
-            ::rustpython_vm::compiler::Mode::Exec,
-            RUNTIME_UNIT.to_owned(),
-        )
-        .map_err(|error| {
-            vm.new_runtime_error(format!("the Lambda runtime source does not compile: {error}"))
-        })?;
+    let code = runtime_code(vm)?;
     vm.run_code_obj(code, scope.clone())?;
     let library = scope.globals.get_item("__lambda_library", vm)?;
     let answered = library.call((vm.ctx.new_str(library_input()),), vm)?;
@@ -1944,12 +1942,18 @@ fn stand_up(vm: &VirtualMachine, session: &Arc<Session>, held: &TraceCell) -> Py
 /// Nothing of a function is in it — these are the same texts whichever function the
 /// environment goes on to serve — which is why it is handed over while the environment is
 /// stood up ([`stand_up`]) and not once per initialization.
-fn library_input() -> String {
-    ::serde_json::json!({
-        "runtimeStdlib": runtime_stdlib(),
-        "runtimeModules": runtime_modules(),
+/// Built ONCE for this process and handed to every environment after it: the texts are the same
+/// for every function, so rendering them again per environment would be the same document built
+/// again — and the document is large, so that is work every cold start would repeat for nothing.
+fn library_input() -> &'static str {
+    static DOCUMENT: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();
+    DOCUMENT.get_or_init(|| {
+        ::serde_json::json!({
+            "runtimeStdlib": runtime_stdlib(),
+            "runtimeModules": runtime_modules(),
+        })
+        .to_string()
     })
-    .to_string()
 }
 
 /// Apply the FUNCTION's own configuration to a standing environment and run the INIT phase
