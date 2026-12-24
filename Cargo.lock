@@ -13065,6 +13065,7 @@ dependencies = [
  "smithy-model-embed",
  "tokio",
  "tracing",
+ "yaml-rust2",
  "zip",
 ]
 
