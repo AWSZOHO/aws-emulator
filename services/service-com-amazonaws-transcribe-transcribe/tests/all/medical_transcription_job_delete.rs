@@ -26,27 +26,30 @@
 //! * a name THIS family holds no job under is refused the same way, whichever other
 //!   family holds a resource of that name, and that other resource is untouched.
 //!
+//! Neither test times anything. A job still being processed is held in that status for as
+//! long as the refusals below take (`crate::transcription_jobs::hold_jobs_in_flight`), and
+//! a job whose processing has to have finished is released
+//! (`crate::transcription_jobs::release_held_job_completions`) and then POLLED for through
+//! the crate's own poll-until helper
+//! (`crate::transcription_jobs::Transcribe::medical_transcription_job_settled`) until its
+//! status reports the transition materialised — so what these tests meet is the state a
+//! fast host meets, and nothing they assert turns on how fast this host runs.
+//!
 //! Each test asserts that over a table spanning the start class (media URI scheme and
 //! format, each published `MediaSampleRateHertz` bound, every documented form of
 //! `OutputKey`, both `Type` values, PHI content identification, the optional settings,
 //! encryption, tag count, and each published bound of the job-name length), not over
 //! one row.
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
 use service_com_amazonaws_transcribe_transcribe::state::DEFAULT_REGION;
 
-use crate::transcription_jobs::{Reply, Transcribe};
-
-/// Long enough for the `IN_PROGRESS -> COMPLETED` transition of a job started during
-/// the test to have fallen due: one span of `crate::state::JOB_TRANSITION_DELAY`
-/// (500 ms), with room for a slow machine.
-///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`, `rt`
-/// and `rt-multi-thread` features only, so `tokio::time::sleep` is not available here.
-const PAST_THE_TRANSITION: Duration = Duration::from_millis(900);
+use crate::transcription_jobs::{
+    hold_jobs_in_flight, release_held_job_completions, Reply, Transcribe,
+};
 
 /// The ARN `<type>` segment that names this family, so a tag set can be read back
 /// through the standard tagging API.
@@ -196,8 +199,13 @@ const STAGED_MEDIA: &[&str] = &[
 /// building (the `medical_job_start_vocabulary_state` suite asserts that rule), and this
 /// family's terms come only from its table file — so these rows need the object store
 /// beside the service.
-async fn given_what_the_rows_name() -> Transcribe {
-    let transcribe = Transcribe::with_object_store();
+///
+/// The engine both services are mounted on comes back with it, so a test whose premise is
+/// that the jobs it started are still being PROCESSED can hold them there
+/// (`crate::transcription_jobs::hold_jobs_in_flight`) instead of racing the span each of
+/// them is owed.
+async fn given_what_the_rows_name() -> (Transcribe, Arc<engine::InMemoryEngine>) {
+    let (transcribe, engine) = Transcribe::with_object_store_keeping_its_engine();
     transcribe.given_media_objects(STAGED_MEDIA).await;
     for (_, request) in start_requests() {
         // The bucket a row directs its output into: a start naming one the object store
@@ -210,7 +218,7 @@ async fn given_what_the_rows_name() -> Transcribe {
         };
         transcribe.medical_vocabulary_ready(name).await;
     }
-    transcribe
+    (transcribe, engine)
 }
 
 /// `GetMedicalTranscriptionJob` for `name`.
@@ -272,14 +280,22 @@ fn arn(name: &str) -> String {
 
 #[tokio::test]
 async fn a_finished_medical_job_is_deleted_and_one_still_being_processed_is_refused() {
-    let transcribe = given_what_the_rows_name().await;
+    let (transcribe, engine) = given_what_the_rows_name().await;
     let rows = start_requests();
 
+    // Each job is held in flight as it is started
+    // (`crate::transcription_jobs::hold_jobs_in_flight`): the completion this service owes
+    // a started job is due at an instant stored on its record, so the premise the refusals
+    // below rest on — every row still being processed — is held by moving those instants
+    // out of reach rather than by this host getting through the calls before the first of
+    // them falls due. The state those calls meet is then the state a fast host meets,
+    // whatever this one is doing, and nothing waits out a span.
     for (case, request) in &rows {
         transcribe
             .call("StartMedicalTranscriptionJob", request.clone())
             .await
             .ok(case);
+        hold_jobs_in_flight(&engine);
     }
 
     // Every row is IN_PROGRESS from the moment it is started — a non-terminal status —
@@ -316,19 +332,24 @@ async fn a_finished_medical_job_is_deleted_and_one_still_being_processed_is_refu
         "every refused delete must leave its job in the listing, got {stored:?}"
     );
 
-    // One wait for every row: once the processing span has elapsed each job is
-    // COMPLETED — a terminal status — and the same delete goes through.
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // The completion every held record is owed now falls due
+    // (`crate::transcription_jobs::release_held_job_completions`), exactly as it would on a
+    // host fast enough to need no hold at all, and each job is then POLLED for until its
+    // own status reports that transition materialised
+    // (`Transcribe::medical_transcription_job_settled`, the crate's poll-until helper) —
+    // the condition, not a span. Once in that terminal status the same delete goes through.
+    release_held_job_completions(&engine);
 
     for (case, request) in &rows {
         let name = job_name(request);
-        let finished = get(&transcribe, &name).await;
+        let finished = transcribe
+            .medical_transcription_job_settled(&name, None)
+            .await;
         assert_eq!(
-            finished.ok(case)["MedicalTranscriptionJob"]["TranscriptionJobStatus"],
+            finished["TranscriptionJobStatus"],
             json!(FINISHED_STATUS),
-            "case {case:?}: the processing span has elapsed, so the job must be \
-             {FINISHED_STATUS}, got {:?}",
-            finished.body
+            "case {case:?}: a job whose processing has finished must be \
+             {FINISHED_STATUS}, got {finished:?}"
         );
 
         let deleted = delete(&transcribe, &name).await;
@@ -469,7 +490,19 @@ async fn a_name_this_family_holds_no_medical_job_under_is_refused() {
         .call("StartMedicalTranscriptionJob", named_job(shared))
         .await
         .ok("start the medical transcription job of the shared name");
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // Waited out by POLLING this family's reader until the job's own status says the
+    // service has finished with it (`Transcribe::medical_transcription_job_settled`),
+    // rather than by sleeping a span: a delete is only performed for a job in a terminal
+    // status, so that status is the condition this wait is for.
+    let settled = transcribe
+        .medical_transcription_job_settled(shared, None)
+        .await;
+    assert_eq!(
+        settled["TranscriptionJobStatus"],
+        json!(FINISHED_STATUS),
+        "case {shared:?}: a job nothing was found wrong with must finish \
+         {FINISHED_STATUS}, got {settled:?}"
+    );
     delete(&transcribe, shared)
         .await
         .ok_status("delete the medical transcription job of the shared name", 200);
