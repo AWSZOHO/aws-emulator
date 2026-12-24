@@ -152,6 +152,23 @@ fn parse_page_arn<'a>(arn: &'a str, collection: &str) -> Option<(&'a str, &'a st
 /// The resource portion of an apiportal ARN of the account this emulator presents, or
 /// `None` for any other ARN.
 pub fn parse_apiportal_resource(arn: &str) -> Option<&str> {
+    let (account, resource) = parse_apiportal_arn(arn)?;
+    if !account.is_empty() && !super::is_emulator_account(account) {
+        return None;
+    }
+    Some(resource)
+}
+
+/// The `(account, resource)` portions of an apiportal ARN of ANY account, or `None` when
+/// `arn` is not an ARN of this service.
+///
+/// The ONE reading of an apiportal ARN's segments, which
+/// [`parse_apiportal_resource`] narrows to the account this emulator presents. An
+/// operation that is handed the ARN of a resource an OTHER account owns — a discovery
+/// configuration an org admin names, say — needs that account segment to tell a
+/// well-formed ARN naming a resource this store does not hold from a value that is no
+/// ARN at all.
+pub fn parse_apiportal_arn(arn: &str) -> Option<(&str, &str)> {
     let mut segments = arn.splitn(6, ':');
     let prefix = segments.next()?;
     let partition = segments.next()?;
@@ -162,10 +179,7 @@ pub fn parse_apiportal_resource(arn: &str) -> Option<&str> {
     if prefix != "arn" || !partition.starts_with("aws") || service != "apiportal" {
         return None;
     }
-    if !account.is_empty() && !super::is_emulator_account(account) {
-        return None;
-    }
-    Some(resource)
+    Some((account, resource))
 }
 
 /// One product page, as the store holds it.

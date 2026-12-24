@@ -248,10 +248,14 @@ impl ComAmazonawsApiportalApiportalcontrolserviceState {
     /// The only write a reporting operation makes: a product whose rule evaluation
     /// came due is `ACTIVE` from that instant onward whether or not anybody called, so
     /// its `updatedAt` is the instant the transition fell due, not the instant it was
-    /// observed.
+    /// observed. A started discovery source whose provisioning came due is `RUNNING`
+    /// from that instant for the same reason.
     pub fn settle(&mut self, now_millis: i64) {
         for product in self.products.values_mut() {
             product.settle(now_millis);
+        }
+        if let Some(configuration) = self.discovery_configuration.as_mut() {
+            configuration.settle(now_millis);
         }
     }
 
