@@ -47,7 +47,7 @@ const INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
 
 /// `BatchGetIntentForProfile` over the wire:
 /// `POST /domains/{DomainName}/intents/{IntentDomain}/batch-get-for-profile`.
-async fn batch_get(
+pub(crate) async fn batch_get(
     emulator: &Emulator,
     domain: &str,
     key_name: &str,
@@ -88,7 +88,7 @@ fn reported_errors(body: &Value) -> Vec<(String, String, String)> {
 
 /// The `Errors` of an answer as (`IntentType`, `Code`) pairs — what a row asserts when the
 /// sentence is asserted once elsewhere.
-fn reported_codes(body: &Value) -> Vec<(String, String)> {
+pub(crate) fn reported_codes(body: &Value) -> Vec<(String, String)> {
     reported_errors(body)
         .into_iter()
         .map(|(intent_type, code, _)| (intent_type, code))
@@ -124,7 +124,7 @@ const SESSION_KEY: &str = "SessionKey";
 
 /// `PutIntentDefinition` over the wire, asserting it succeeded: `Intents` carries one
 /// configuration per named type, enabled or not.
-async fn put_definition(emulator: &Emulator, domain: &str, configured: &[(&str, bool)]) {
+pub(crate) async fn put_definition(emulator: &Emulator, domain: &str, configured: &[(&str, bool)]) {
     let intents: Vec<Value> = configured
         .iter()
         .map(|(intent_type, enabled)| json!({ config_member(intent_type): { "Enabled": enabled } }))
@@ -156,7 +156,7 @@ fn config_member(intent_type: &str) -> &'static str {
 }
 
 /// `PutProfileObjectType` built from a published template, asserting it succeeded.
-async fn put_template_type(emulator: &Emulator, domain: &str, name: &str, template_id: &str) {
+pub(crate) async fn put_template_type(emulator: &Emulator, domain: &str, name: &str, template_id: &str) {
     let (status, body) = emulator
         .send(
             "PUT",
