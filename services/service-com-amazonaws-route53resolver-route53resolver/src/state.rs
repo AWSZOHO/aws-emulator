@@ -2355,8 +2355,23 @@ pub const NAME_PATTERN_AS_STATED: &str = r"(?!^[0-9]+$)([a-zA-Z0-9\-_' ']+)";
 /// ([`NAME_PATTERN_AS_STATED`]), so a name refused here differs from one the
 /// boundary validator refuses in the clause's requirement half alone.
 pub fn name_pattern_violation(name: &str) -> String {
+    name_pattern_violation_at(&[NAME_MEMBER], name)
+}
+
+/// The same message for a `Name` carried INSIDE another member of the request.
+///
+/// A constraint clause names the offending member by its whole path from the
+/// request's own shape down to it, each step in the lowerCamel spelling every
+/// path of this emulator uses, so a member nested in a settings structure is
+/// stated as that structure's member followed by its own — which is what lets a
+/// caller see which of a request's members carried the value.
+pub fn name_pattern_violation_at(path: &[&str], name: &str) -> String {
+    let segments: Vec<String> = path
+        .iter()
+        .map(|segment| ::aws_smithy_schema_server::constraints::path::member(segment))
+        .collect();
     let violation = ::aws_smithy_schema_server::constraints::Violation {
-        path: ::aws_smithy_schema_server::constraints::path::member(NAME_MEMBER),
+        path: ::aws_smithy_schema_server::constraints::path::join(&segments),
         kind: ::aws_smithy_schema_server::constraints::ViolationKind::Pattern(
             NAME_PATTERN_AS_STATED.to_string(),
         ),
