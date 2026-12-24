@@ -1341,6 +1341,16 @@ impl Bucket {
         if crate::state::access_points::addressed_outside_its_vpc().is_some() {
             return Some(ACCESS_DENIED_MESSAGE);
         }
+        // And the SCOPE that access point carries confines the path the same way, for the same
+        // reason: the prefixes and the API operations it names bound what may be reached
+        // through the access point whoever asks, so it is decided before this bucket's own
+        // configuration is read (the same reading the credentialed decision takes,
+        // `crate::state::access_point_scope::addressed_outside_its_scope`).
+        if crate::state::access_point_scope::addressed_outside_its_scope(action, resource)
+            .is_some()
+        {
+            return Some(ACCESS_DENIED_MESSAGE);
+        }
         if let Some(message) = self.requester_pays_anonymous_refusal() {
             return Some(message);
         }

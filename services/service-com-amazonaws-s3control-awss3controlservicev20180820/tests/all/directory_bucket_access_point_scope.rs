@@ -167,7 +167,7 @@ pub(crate) async fn create_directory_bucket(
 
 /// A `Scope` document carrying `prefixes` and `permissions`, in the element order
 /// the model declares (`Prefixes` then `Permissions`), under `element`.
-fn scope_xml(element: &str, prefixes: &[&str], permissions: &[&str]) -> String {
+pub(crate) fn scope_xml(element: &str, prefixes: &[&str], permissions: &[&str]) -> String {
     let list = |name: &str, entry: &str, values: &[&str]| -> String {
         if values.is_empty() {
             return String::new();
@@ -187,7 +187,7 @@ fn scope_xml(element: &str, prefixes: &[&str], permissions: &[&str]) -> String {
 
 /// The body of a `PutAccessPointScope` request restricting access to `prefixes`
 /// and `permissions`.
-fn put_scope_body(prefixes: &[&str], permissions: &[&str]) -> String {
+pub(crate) fn put_scope_body(prefixes: &[&str], permissions: &[&str]) -> String {
     format!(
         "<PutAccessPointScopeRequest xmlns=\"{XMLNS}\">{}</PutAccessPointScopeRequest>",
         scope_xml("Scope", prefixes, permissions)
