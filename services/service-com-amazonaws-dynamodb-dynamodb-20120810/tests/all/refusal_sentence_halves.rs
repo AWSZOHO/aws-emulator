@@ -453,7 +453,7 @@ async fn a_text_that_is_no_number_follows_the_separator_wherever_it_arrives() {
     .await;
 
     // The forms a text that denotes no number takes, the empty text among them: it is the one
-    // that shows the separator belongs to the SENTENCE rather than to the text it introduces.
+    // that shows the separator belongs to the SENTENCE rather than to the text behind it.
     for text in ["", " ", "abc", "-", "1.2.3", "0x10", "e2", "1,000", "NaN"] {
         let clause = format!("{NOT_NUMERIC}: {text}");
         for (position, operation, request, expected) in positions(text, &clause) {

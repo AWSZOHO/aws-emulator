@@ -787,7 +787,6 @@ const NUMBERS_TABLE: &str = "RefusalSelectionNumbers";
 /// behind a `: ` separator — the separator belonging to the SENTENCE, so a request that sent no
 /// text at all is named behind it as the nothing it is.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
-
 #[tokio::test]
 async fn the_numeric_conversion_sentence_names_the_text_behind_its_separator() {
     let router = emulator();

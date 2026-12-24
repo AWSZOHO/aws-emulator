@@ -4,9 +4,9 @@
 //! than one recorded request:
 //!
 //! 1. a text an `N` carries that denotes no number is refused with that class's fixed
-//!    sentence, and the text the request sent is named behind it as `: <text>` — the
-//!    separator INTRODUCES that text, so a literal of no characters earns the sentence
-//!    alone;
+//!    sentence, and the text the request sent is named behind it as `: <text>` — the sentence
+//!    WITH its separator is the fixed half of the template, so a literal of no characters fills
+//!    the variable half with nothing;
 //! 2. an ATTRIBUTE NAME a legacy condition carries — the name its entry is keyed by, and the
 //!    key of any map inside an operand — is held to the ceiling the model declares on the
 //!    shape every member carrying a name targets (`smithy_query(query="shape",
@@ -61,7 +61,7 @@ async fn refusal(
 }
 
 // ===========================================================================
-// RULE 1 — the separator belongs to the sentence that introduces the literal
+// RULE 1 — the separator belongs to the sentence, and the literal follows it
 // ===========================================================================
 
 /// The fixed sentence a text that denotes no number earns.
