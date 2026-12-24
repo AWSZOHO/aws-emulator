@@ -213,6 +213,18 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
     let auto_increment_key_clause = column_list_close
         .and_then(|close| mysql_auto_increment_key_clause(tokens, close))
         .inspect(|clause| table_constraints.push(clause.rewrite()));
+    // Those clauses INDEXED by the token each starts at, because the walk below asks once per
+    // token: a list of m clauses searched per token would cost the product of m and the
+    // statement's length, the same squared cost the note below is written to avoid, and one
+    // `CREATE TABLE` may carry a clause per column. Where two rewritings somehow name one
+    // position the FIRST keeps it, which is the entry a search of the list in order found.
+    let table_constraints: ::std::collections::HashMap<usize, TableConstraintRewrite> = {
+        let mut indexed = ::std::collections::HashMap::with_capacity(table_constraints.len());
+        for rewrite in table_constraints {
+            indexed.entry(rewrite.from).or_insert(rewrite);
+        }
+        indexed
+    };
     // Whether the auto-increment column being declared is still waiting for the PRIMARY KEY
     // its counter is declared with, which the client may write after the keyword.
     let mut counter_pending = false;
@@ -249,10 +261,7 @@ fn render_at(facts: &SessionFacts, tokens: &[Token], depth: usize) -> String {
         }
         // A table-constraint clause of a MySQL `CREATE TABLE`, written as the engine
         // declares the same constraint.
-        if let Some(rewrite) = table_constraints
-            .iter()
-            .find(|rewrite| rewrite.from == index)
-        {
+        if let Some(rewrite) = table_constraints.get(&index) {
             match &rewrite.declared {
                 Some(declared) => out.push(declared.clone()),
                 // A clause the engine declares nothing for leaves the list, and the comma
