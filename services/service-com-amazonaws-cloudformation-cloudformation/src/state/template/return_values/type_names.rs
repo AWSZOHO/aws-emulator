@@ -2315,13 +2315,52 @@ pub const MSK_ARN_NAMESPACE: &str = "kafka";
 /// The type of an Amazon MQ broker: that middle segment is the Amazon MQ model's own
 /// `awsService.cloudFormationName` (`AmazonMQ`).
 ///
-/// "Ref returns the Amazon MQ broker ID", and `Fn::GetAtt` reads `Arn` — the broker's own
-/// ARN. Amazon MQ MINTS that id (`CreateBroker` takes the broker's name and answers with
-/// the `brokerId` it generated, which is the `@httpLabel` every operation on a broker is
-/// addressed by), which is why [`identity_is_service_assigned`] names this type: the id a
-/// `Ref` resolves to is the one that service created the broker under, not one these naming
-/// rules computed.
+/// "Ref returns the Amazon MQ broker ID", and `Fn::GetAtt` reads the nine values the type's
+/// own "Return values" section publishes ([`MQ_BROKER_ATTRIBUTES`]). Amazon MQ MINTS that id
+/// (`CreateBroker` takes the broker's name and answers with the `brokerId` it generated, which
+/// is the `@httpLabel` every operation on a broker is addressed by), which is why
+/// [`identity_is_service_assigned`] names this type: the id a `Ref` resolves to is the one that
+/// service created the broker under, not one these naming rules computed.
 pub const MQ_BROKER: &str = "AWS::AmazonMQ::Broker";
+
+/// Every `Fn::GetAtt` attribute an [`MQ_BROKER`] publishes, in the sorted order a resource's
+/// own attribute map holds them in.
+///
+/// Source: that type's own "Return values" section — the broker's `Arn`, the wire endpoints of
+/// each broker instance published one list per protocol (`AmqpEndpoints`, `MqttEndpoints`,
+/// `OpenWireEndpoints`, `StompEndpoints`, `WssEndpoints`), the `IpAddresses` of the network
+/// interfaces attached to those instances, and the `ConfigurationId` and `ConfigurationRevision`
+/// of the configuration in force on the broker.
+///
+/// Every one of them is a value only Amazon MQ produces, and all but the ARN exist only once
+/// that service has brought the broker up, so they are read off its own record of the broker
+/// then ([`crate::state::provisioner::mq_brokers::mq_broker_ready_attributes`]).
+pub const MQ_BROKER_ATTRIBUTES: &[&str] = &[
+    "AmqpEndpoints",
+    "Arn",
+    "ConfigurationId",
+    "ConfigurationRevision",
+    "IpAddresses",
+    "MqttEndpoints",
+    "OpenWireEndpoints",
+    "StompEndpoints",
+    "WssEndpoints",
+];
+
+/// Which of those attributes are LIST-valued: the type publishes one endpoint "of each broker
+/// instance as a list of strings" per protocol, and the instances' `IpAddresses` the same way,
+/// while the ARN and the configuration's id and revision are each one value.
+///
+/// This is the catalogue `Fn::Select` reads such an attribute's entries through
+/// ([`super::published_list_attribute_names`]).
+pub const MQ_BROKER_LIST_ATTRIBUTES: &[&str] = &[
+    "AmqpEndpoints",
+    "IpAddresses",
+    "MqttEndpoints",
+    "OpenWireEndpoints",
+    "StompEndpoints",
+    "WssEndpoints",
+];
 
 /// Amazon MQ's ARN namespace, which is its model's own `awsService.arnNamespace` (`mq`)
 /// rather than the `AmazonMQ` its resource type is spelled with.

@@ -1192,7 +1192,7 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // Amazon MSK holds the attached policy at. Its `Ref` is the cluster the policy is on,
         // which is the resource's identity rather than an attribute.
         MSK_CLUSTER_POLICY => &[MSK_CLUSTER_POLICY_CURRENT_VERSION],
-        MQ_BROKER => &["Arn"],
+        MQ_BROKER => MQ_BROKER_ATTRIBUTES,
         // An Amazon MQ configuration publishes the ARN and the id that service minted for it
         // beside the number of its LATEST revision.
         MQ_CONFIGURATION => &["Arn", "Id", MQ_CONFIGURATION_REVISION_ATTRIBUTE],

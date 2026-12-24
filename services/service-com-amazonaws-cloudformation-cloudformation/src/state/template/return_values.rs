@@ -206,11 +206,13 @@ pub(super) fn service_assigned_document(name: &str, attribute: &str) -> String {
 }
 
 /// Which of the attributes a type publishes are LIST-valued: a load balancer's
-/// `SecurityGroups` ("the IDs of the security groups for the load balancer") and a target
+/// `SecurityGroups` ("the IDs of the security groups for the load balancer"), a target
 /// group's `LoadBalancerArns` ("the Amazon Resource Name (ARN) of the load balancer that
-/// routes traffic to this target group"), each a list in the owning service's own model
+/// routes traffic to this target group") — each a list in the owning service's own model
 /// (`smithy_query(query="shape",shape="LoadBalancer")` /
-/// `shape="TargetGroup"`).
+/// `shape="TargetGroup"`) — and an Amazon MQ broker's per-protocol endpoints and instance
+/// addresses, which that type publishes "of each broker instance as a list of strings"
+/// ([`MQ_BROKER_LIST_ATTRIBUTES`]).
 ///
 /// Such an attribute carries its entries as ONE value — the resource's record holds a string
 /// per attribute — so a template that wants a single entry of it reads the entries with
@@ -222,6 +224,7 @@ pub fn published_list_attribute_names(resource_type: &str) -> &'static [&'static
     match resource_type {
         ELB_LOAD_BALANCER => &["SecurityGroups"],
         ELB_TARGET_GROUP => &["LoadBalancerArns"],
+        MQ_BROKER => MQ_BROKER_LIST_ATTRIBUTES,
         _ => &[],
     }
 }

@@ -142,6 +142,12 @@ service-com-amazonaws-agentregistrycontrol-agentregistrycontrol = { workspace = 
 # (`devops_agent_provisioning`), which reads all three resources back through that service's own
 # wire — deliberately NOT by the shared harness, which no other suite needs it in.
 service-com-amazonaws-devopsagent-devopsagent = { workspace = true }
+# Amazon MQ, which OWNS the `AWS::AmazonMQ::Broker` a stack really creates there
+# (`state::provisioner::application_services::mq_brokers`). It is mounted by ONE suite's own
+# router (`mq_broker_published_attributes`), which reads the broker's state and every value the
+# type publishes back through that service's own wire — deliberately NOT by the shared harness,
+# which no other suite needs it in.
+service-com-amazonaws-mq-mq = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` from the single `all` test target's root
 # (`tests/all/main.rs`), so a new suite is a new file and nothing lists it.
 automod = { workspace = true }
