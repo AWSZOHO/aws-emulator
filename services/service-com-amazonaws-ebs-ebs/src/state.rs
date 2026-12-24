@@ -454,25 +454,39 @@ impl Snapshot {
     }
 
     /// Accept the completion a `CompleteSnapshot` declaring `declared_changed_blocks_count`
-    /// asks for, as of `now`, and answer the status it finalises this snapshot to.
+    /// and, where it carries one, `declared_checksum` asks for, as of `now`, and answer the
+    /// status it finalises this snapshot to.
     ///
-    /// `ChangedBlocksCount` is the producer's own accounting of the writes it made ("The
-    /// number of blocks that were written to the snapshot"), and completing a snapshot is
-    /// what checks it: the snapshot completes only when that count is the number of blocks
-    /// that really were written to it ([`Self::written_block_count`]). A count that
-    /// disagrees says the producer did not upload everything it claimed, so the snapshot's
-    /// content is incomplete and it finalises to `error` — the status the modelled `Status`
+    /// Both members are the producer's own account of the content it wrote — the number of
+    /// blocks ("The number of blocks that were written to the snapshot",
+    /// `ChangedBlocksCount`) and the aggregate over them ("An aggregated Base-64 SHA256
+    /// checksum based on the checksums of each written block", `Checksum`) — and completing
+    /// a snapshot is what checks that account against the blocks this snapshot really holds
+    /// ([`Self::written_block_count`], [`Self::written_blocks_linear_checksum`]). The
+    /// snapshot completes only when the account describes them. An account that disagrees
+    /// says the producer did not upload what it claimed, so the content is not the content
+    /// it declared and the snapshot finalises to `error` — the status the modelled `Status`
     /// enum keeps for a snapshot that cannot be used — and it is never readable.
+    ///
+    /// `Checksum` is optional, so a completion declaring no aggregate declares nothing for
+    /// the content to disagree with and is decided by the count alone.
     ///
     /// The declared count is recorded either way, because accepting the completion is what
     /// ends the writes whichever status it finalises to.
     pub fn apply_completion(
         &mut self,
         declared_changed_blocks_count: i32,
+        declared_checksum: Option<&str>,
         now: SystemTime,
     ) -> SnapshotStatus {
         self.declared_changed_blocks_count = Some(declared_changed_blocks_count);
-        if i64::from(declared_changed_blocks_count) == self.written_block_count() {
+        // Read off the blocks BEFORE any of them is released, so the aggregate is compared
+        // against the content the completion was applied to.
+        let content_is_as_declared = i64::from(declared_changed_blocks_count)
+            == self.written_block_count()
+            && declared_checksum
+                .is_none_or(|declared| declared == self.written_blocks_linear_checksum());
+        if content_is_as_declared {
             self.status = SnapshotStatus::Completed;
             // WHEN the seal was applied, stamped by the call that applied it. It is the
             // completion time the EC2 side of the same snapshot reports
