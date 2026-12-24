@@ -22,7 +22,9 @@ use super::vector_tile::{GeomType, GeometryWriter, LayerBuilder, TagValue, Tile}
 use crate::ops::types::{
     POI_CATEGORY_VALUES, STATIC_MAP_STYLE_VALUES, TILE_ADDITIONAL_FEATURE_VALUES,
 };
-use super::style_layers::{self, LayerGate, LayerRole, StyleLayerSpec};
+use super::style_layers::{
+    self, LayerGate, LayerRole, PublishedClause, PublishedOpacity, StyleLayerSpec,
+};
 use super::{
     boundaries, labels, ColorSchemeKind, ComAmazonawsGeomapsMapsserviceState, FontRecord, Hsla,
     IconShape, MapStyleKind, PaintValue, Palette, Rgba, SpriteSheetRecord, StyleRecord, TileFormat,
@@ -386,10 +388,16 @@ fn paint_value(value: &PaintValue) -> serde_json::Value {
 /// A zoom level as a JSON number: an integer when it is one, so a stop at zoom
 /// 16 is written `16` rather than `16.0`.
 fn zoom_literal(zoom: f64) -> serde_json::Value {
-    if zoom.fract() == 0.0 {
-        serde_json::json!(zoom as i64)
+    number_literal(zoom)
+}
+
+/// A published figure as a JSON number, written as the integer it is where it
+/// is one: a published document states a whole opacity as `1`, not `1.0`.
+fn number_literal(value: f64) -> serde_json::Value {
+    if value.fract() == 0.0 {
+        serde_json::json!(value as i64)
     } else {
-        serde_json::json!(zoom)
+        serde_json::json!(value)
     }
 }
 
@@ -433,6 +441,21 @@ pub const KIND_DETAIL_ATTRIBUTE: &str = "kind_detail";
 pub const TUNNEL_ATTRIBUTE: &str = "is_tunnel";
 pub const BRIDGE_ATTRIBUTE: &str = "is_bridge";
 pub const SERVICE_ATTRIBUTE: &str = "service";
+
+/// The attribute a tile feature carries saying how PROMINENT it is, which a
+/// published filter reads to thin a dense family out at the zooms the map is
+/// too small to carry all of it (see
+/// [`style_layers::PublishedClause::RankedUntilZoom`]).
+///
+/// A tile carries ONE feature set per class, each standing for its whole class,
+/// so every feature is written at the top of the scale
+/// ([`TOP_SORT_RANK`]) — a class a published thinning would then drop would be
+/// a class the tile no longer carries at all.
+pub const SORT_RANK_ATTRIBUTE: &str = "sort_rank";
+
+/// The rank the tiles write for every feature: the top of the scale a published
+/// basemap ranks a feature's prominence on.
+const TOP_SORT_RANK: i64 = 20;
 
 /// The `kind_detail` value of a grade that is no longer in use: the published
 /// network layers exclude it, so a disused alignment is not drawn as live
@@ -847,14 +870,21 @@ fn layer_object(
     let mut paint = serde_json::Map::new();
     match spec.role {
         LayerRole::Area | LayerRole::Shading => {
-            paint.insert("fill-color".to_string(), color.css().into());
+            // A surface the published style paints for itself is painted from
+            // its OWN value, which may be an interpolation over zoom; every
+            // other surface is painted from the entry its tile layer gives it.
+            let fill = palette
+                .land_cover_fill(spec.id)
+                .and_then(PaintValue::from_stops)
+                .unwrap_or(PaintValue::Flat(color));
+            paint.insert("fill-color".to_string(), paint_value(&fill));
             // A published fill states how its EDGE is drawn — smoothed, in the
             // outline colour of the surface — and the frame its translation is
             // measured in, which is the map rather than the viewport.
             paint.insert("fill-antialias".to_string(), true.into());
             paint.insert(
                 "fill-outline-color".to_string(),
-                color.darker(OUTLINE_DARKEN).css().into(),
+                paint_value(&fill.darker(OUTLINE_DARKEN)),
             );
             paint.insert(
                 "fill-translate-anchor".to_string(),
@@ -907,6 +937,12 @@ fn layer_object(
             // how wide it is.
             paint.insert("text-halo-blur".to_string(), LABEL_HALO_BLUR.into());
         }
+    }
+    // How opaque the layer is drawn, where its OWN published definition states
+    // it: under the opacity property of its type, and over the opacity its role
+    // would otherwise give it.
+    if let Some(opacity) = style_layers::published_opacity(spec) {
+        paint.insert(opacity_property(spec.role).to_string(), opacity_value(&opacity));
     }
     layer.insert("paint".to_string(), paint.into());
 
@@ -988,6 +1024,40 @@ fn line_layout(role: LayerRole) -> Option<serde_json::Value> {
             "line-join": LINE_JOIN,
         })),
         _ => None,
+    }
+}
+
+/// The paint property a layer of this type states its OPACITY under: MapLibre
+/// names the property after the type, so the same published opacity is
+/// `fill-opacity` on a surface and `line-opacity` on a stroke.
+fn opacity_property(role: LayerRole) -> &'static str {
+    match role {
+        LayerRole::Area | LayerRole::Shading => "fill-opacity",
+        LayerRole::Extrusion => "fill-extrusion-opacity",
+        LayerRole::Way | LayerRole::Casing | LayerRole::Shadow => "line-opacity",
+        LayerRole::Label | LayerRole::Icon => "text-opacity",
+    }
+}
+
+/// A published opacity as the JSON a MapLibre opacity property takes: a number
+/// for one opacity at every zoom, and an `interpolate` EXPRESSION for an
+/// opacity that changes with zoom — which is how a published surface is faded
+/// out where the drawing that supersedes it comes in.
+fn opacity_value(opacity: &PublishedOpacity) -> serde_json::Value {
+    match opacity {
+        PublishedOpacity::Flat(value) => number_literal(*value),
+        PublishedOpacity::ZoomRamp(stops) => {
+            let mut expression = vec![
+                serde_json::json!("interpolate"),
+                serde_json::json!(["linear"]),
+                serde_json::json!(["zoom"]),
+            ];
+            for (zoom, value) in *stops {
+                expression.push(zoom_literal(*zoom));
+                expression.push(number_literal(*value));
+            }
+            serde_json::Value::Array(expression)
+        }
     }
 }
 
@@ -1090,6 +1160,11 @@ fn geometry_filter(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json:
         LayerRole::Label | LayerRole::Icon => (POINT_ROLE, "Point"),
     };
     let mut clauses: Vec<serde_json::Value> = vec![serde_json::json!("all")];
+    // The clauses the layer's OWN published definition states, which come
+    // before the class it selects.
+    for clause in style_layers::published_clauses(spec) {
+        clauses.push(published_clause(clause));
+    }
     if spec.role.is_symbol() {
         clauses.push(selects(ROLE_ATTRIBUTE, &[role]));
     } else {
@@ -1148,6 +1223,27 @@ fn geometry_filter(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json:
     }
     clauses.push(serde_json::json!(["==", ["geometry-type"], geometry]));
     serde_json::Value::Array(clauses)
+}
+
+/// One clause a layer's own published definition states, as the expression a
+/// published document writes it as.
+fn published_clause(clause: &PublishedClause) -> serde_json::Value {
+    match clause {
+        // A `step` over zoom: below the zoom it states, the layer draws only
+        // the features the tiles rank at or above the rank it states; from that
+        // zoom on it draws every feature its other clauses select.
+        PublishedClause::RankedUntilZoom {
+            attribute,
+            rank,
+            zoom,
+        } => serde_json::json!([
+            "step",
+            ["zoom"],
+            [">=", ["get", attribute], rank],
+            zoom_literal(*zoom),
+            true,
+        ]),
+    }
 }
 
 /// The clause that selects the features whose `attribute` is one of `values`,
@@ -1391,6 +1487,7 @@ fn vector_tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[St
                     TagValue::Str(format!("{name} {}/{}/{}", coord.z, coord.x, coord.y)),
                 ),
                 ("height", TagValue::Int(i64::from(12 + coord.z))),
+                (SORT_RANK_ATTRIBUTE, TagValue::Int(TOP_SORT_RANK)),
             ];
             // The feature's own class, which is what a published style layer
             // selects on, and — for a way carried under or over the ground —
