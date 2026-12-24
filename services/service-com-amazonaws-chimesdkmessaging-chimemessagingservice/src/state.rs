@@ -2963,7 +2963,8 @@ pub use tagging_refusal::{
 /// materialises the ones the clock has made due — see [`channel_expiry`].
 mod channel_expiry;
 pub use channel_expiry::{
-    delete_expired_channels, CREATED_TIMESTAMP_CRITERION, MILLIS_PER_EXPIRATION_DAY,
+    delete_expired_channels, CREATED_TIMESTAMP_CRITERION, DELETION_WINDOW_MILLIS,
+    MILLIS_PER_EXPIRATION_DAY,
 };
 
 /// The ADDRESS a messaging session is opened on, which `GetMessagingSessionEndpoint`
@@ -3362,13 +3363,15 @@ const TOKEN_BASE64: ::base64::engine::GeneralPurpose = ::base64::engine::General
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
 /// Every handler reaches the store through here, which is also where the deletions the CLOCK
-/// owes are materialised: a channel whose `ExpirationSettings` interval has already elapsed
-/// is removed before the handler sees the store
+/// owes are materialised: a channel whose `ExpirationSettings` interval elapsed, and whose
+/// documented deletion window has since closed, is removed before the handler sees the store
 /// ([`delete_expired_channels`]). That is this emulator's "background process [that] deletes
 /// expired channels", and placing it here is what makes it one process rather than a rule
 /// each of the service's fifty-odd handlers would have to remember: a channel is removed only
-/// once the interval the caller configured has elapsed, so every request sees the store it
-/// would have seen had the deletion run the instant it fell due.
+/// once the interval the caller configured and the window that follows it have both elapsed,
+/// so every request sees the store it would have seen had the deletion run the instant it
+/// fell due. An expired channel inside that window is left where it is, so every handler
+/// serves it as the active channel the model says it still is.
 ///
 /// The sweep takes and releases the store lock before the handle is answered, so a caller
 /// that goes on to lock the store itself — which every handler does — cannot deadlock on it.
