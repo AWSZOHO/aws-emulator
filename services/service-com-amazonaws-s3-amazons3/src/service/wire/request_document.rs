@@ -393,28 +393,53 @@ pub const XML_BOOLEAN_DOCUMENT_ELEMENTS: &[&str] = &[
     "RestrictPublicBuckets",
 ];
 
-/// `document` with every boolean element spelled the numeric way re-spelled as the WORD that
-/// spelling states, or `None` when none of them is spelled that way (in which case nothing is
-/// rewritten and the original bytes are used).
+/// The boolean elements whose text S3 reads in ANY CASE — a subset of
+/// [`XML_BOOLEAN_DOCUMENT_ELEMENTS`].
 ///
-/// The framework's codec reads the two words alone, while the published space a request
-/// document states a boolean in carries the numeric spelling of each as well
-/// (`crate::state::document_boolean`), so each is folded onto the word it states before the
-/// codec reads the document, which leaves the VALUE the client stated unchanged.
+/// Recorded behaviour, element by element: `SSEKMSEncryption$BucketKeyEnabled` publishes its two
+/// values ("Valid Values: `true` | `false`") and S3 applies the setting a re-encryption spells
+/// `TRUE`, where the same spelling in an inventory configuration's `IsEnabled` is a document that
+/// did not validate (`tests/all/inventory_probe.rs` holds that one). So the fold is case-blind
+/// for the elements named here and exact for every other, and no element is read one way in one
+/// document and another way in another.
+pub const XML_CASED_BOOLEAN_DOCUMENT_ELEMENTS: &[&str] = &["BucketKeyEnabled"];
+
+/// `document` with every boolean element spelled the numeric way — and every CASED spelling of
+/// one the elements that take it ([`XML_CASED_BOOLEAN_DOCUMENT_ELEMENTS`]) — re-spelled as the
+/// WORD that spelling states, or `None` when none of them is spelled that way (in which case
+/// nothing is rewritten and the original bytes are used).
+///
+/// The framework's codec reads the two words alone and in lower case, while the published space a
+/// request document states a boolean in carries the numeric spelling of each as well
+/// (`crate::state::document_boolean`), so each is folded onto the word it states before the codec
+/// reads the document, which leaves the VALUE the client stated unchanged.
 ///
 /// Only the TEXT of an element the model declares a boolean changes
 /// ([`XML_BOOLEAN_DOCUMENT_ELEMENTS`]), and only when that text states a boolean at all: text
 /// in no spelling of one is left exactly as it arrived, every other element, every attribute
 /// and every other value with it.
 pub(super) fn document_booleans_folded(document: &[u8]) -> Option<Vec<u8>> {
-    fold_element_text(document, XML_BOOLEAN_DOCUMENT_ELEMENTS, &|raw| {
+    let spelled = fold_element_text(document, XML_BOOLEAN_DOCUMENT_ELEMENTS, &|raw| {
         let spelled = ::std::str::from_utf8(raw).ok()?;
         let word = match crate::state::document_boolean(spelled)? {
             true => crate::state::DOCUMENT_BOOLEAN_TRUE,
             false => crate::state::DOCUMENT_BOOLEAN_FALSE,
         };
         (word != spelled).then(|| word.to_string())
-    })
+    });
+    let cased = fold_element_text(
+        spelled.as_deref().unwrap_or(document),
+        XML_CASED_BOOLEAN_DOCUMENT_ELEMENTS,
+        &|raw| {
+            let spelled = ::std::str::from_utf8(raw).ok()?;
+            let word = match crate::state::document_boolean_in_any_case(spelled)? {
+                true => crate::state::DOCUMENT_BOOLEAN_TRUE,
+                false => crate::state::DOCUMENT_BOOLEAN_FALSE,
+            };
+            (word != spelled).then(|| word.to_string())
+        },
+    );
+    cased.or(spelled)
 }
 
 /// Every ELEMENT a request document of this service binds a TIMESTAMP member from — under the

@@ -433,6 +433,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
         // `versionId` this store never minted is the service's `NoSuchVersion` rather than
         // the key-level 404.
         if bucket.addressed_object(&input.key, version_id).is_none() {
+            // A key whose CURRENT version is a delete marker holds no object to set an ACL on —
+            // "if the current version is a delete marker, Amazon S3 behaves as if the object was
+            // deleted" — and the answer NAMES that marker in its two headers (see
+            // `crate::service::wire`'s delete-marker note), exactly as the read half of this
+            // subresource answers the same key.
+            if version_id.is_none() {
+                if let Some(marker) = bucket.addressed_delete_marker(&input.key, None) {
+                    crate::service::wire::note_addressed_delete_marker(
+                        marker.version_id.as_deref(),
+                        marker.last_modified,
+                    );
+                }
+            }
             return Err(match version_id {
                 Some(_) => crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::NO_SUCH_VERSION_CODE,
