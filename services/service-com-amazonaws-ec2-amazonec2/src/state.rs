@@ -3778,6 +3778,11 @@ mod volumes;
 /// re-exported below, so a handler reaches it as `crate::state::volume_key_refusal` like any
 /// other primitive of this module.
 mod volume_encryption;
+/// The KMS grant an attached, customer-key-encrypted EBS volume needs on its key, and the one
+/// reconciliation of those grants with the attachments that exist. Everything it declares is
+/// re-exported below, so a handler reaches it as
+/// `crate::state::settle_attached_volume_key_grants` like any other primitive of this module.
+mod attached_volume_key_grants;
 /// The keys the volumes of a LAUNCH are to be encrypted under, and the instance Amazon EC2
 /// takes back when one of them will not serve. Everything it declares is re-exported below,
 /// so a handler reaches it as `crate::state::launch_volume_encryption_keys` like any other
@@ -3910,6 +3915,7 @@ pub use outpost_lags::*;
 pub use service_link_virtual_interfaces::*;
 pub use tag_descriptions::*;
 pub use volume_encryption::*;
+pub use attached_volume_key_grants::*;
 pub use launch_volume_keys::*;
 pub use volume_notifications::*;
 pub use snapshot_notifications::*;
