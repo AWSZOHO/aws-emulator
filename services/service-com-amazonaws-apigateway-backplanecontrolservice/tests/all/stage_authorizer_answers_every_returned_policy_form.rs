@@ -283,9 +283,15 @@ async fn each_returned_policy_form_is_answered_terminally_by_the_deployed_stage(
     for row in ROWS {
         let case = row.case;
         let (expected_status, expected_body) = row.expected;
+        // What this row presents at the declared identity source, as the wire headers the call
+        // carries: nothing at all for the row that leaves the header out.
+        let presented: Vec<(&str, &str)> = row
+            .presented
+            .map(|value| vec![(IDENTITY_HEADER, value)])
+            .unwrap_or_default();
         let (status, answered) = tokio::time::timeout(
             ANSWERED_WITHIN,
-            stage_call(&router, &api, STAGE, VERB, PATH_PART, row.presented),
+            stage_call(&router, &api, STAGE, VERB, PATH_PART, &presented),
         )
         .await
         .unwrap_or_else(|_| {
