@@ -507,11 +507,12 @@ pub const MAX_MODEL_COPY_JOBS_PER_ACCOUNT: usize = 100;
 /// (`smithy_query(query="shape",shape="EvaluationJobStatus")`). An accepted evaluation job
 /// runs asynchronously, so this is the status it carries from the call that starts it.
 ///
-/// It is a NON-TERMINAL status: the run it names ends, so the clock owes the job its move
-/// to [`EVALUATION_JOB_STATUS_COMPLETED`] after [`EVALUATION_JOB_COMPLETE_AFTER`], the way
-/// an accepted model import job is owed [`IMPORT_JOB_STATUS_COMPLETED`]. `Failed` names a
-/// run that ended without its results; nothing here makes an accepted evaluation fail, so
-/// no call mints it. `Stopping` and `Stopped` are reached by a caller's own
+/// It is a NON-TERMINAL status: the run it names ends, and the job leaves it for the status
+/// that run ended in — at once for a run this emulator performed inside the call that
+/// accepted the job ([`crate::state::EvaluationJobRecord::record_run`]), and after
+/// [`EVALUATION_JOB_COMPLETE_AFTER`] for a job whose run nothing performed, the way an
+/// accepted model import job is owed [`IMPORT_JOB_STATUS_COMPLETED`]. `Failed` names a
+/// run that ended without its results. `Stopping` and `Stopped` are reached by a caller's own
 /// `StopEvaluationJob` (see [`EVALUATION_JOB_STATUS_STOPPING`]) and `Deleting` by
 /// `BatchDeleteEvaluationJob`.
 pub const EVALUATION_JOB_STATUS_IN_PROGRESS: &str = "InProgress";
@@ -540,19 +541,26 @@ pub const EVALUATION_JOB_STATUS_STOPPED: &str = "Stopped";
 /// on, so no handler sleeps.
 pub const EVALUATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 
-/// `EvaluationJobStatus` — the job ran to completion: the terminal status the non-terminal
-/// [`EVALUATION_JOB_STATUS_IN_PROGRESS`] is owed its move to, after
-/// [`EVALUATION_JOB_COMPLETE_AFTER`]. It is also one of the statuses a batch delete accepts
-/// a job in.
+/// `EvaluationJobStatus` — the job ran to completion: the terminal status a job whose run
+/// was performed reports, and one of the statuses a batch delete accepts a job in.
 pub const EVALUATION_JOB_STATUS_COMPLETED: &str = "Completed";
 
-/// How long after `CreateEvaluationJob` an accepted job's non-terminal `status` is owed its
-/// move to [`EVALUATION_JOB_STATUS_COMPLETED`].
+/// How long after `CreateEvaluationJob` an accepted job whose run NOTHING PERFORMED is owed
+/// its move out of [`EVALUATION_JOB_STATUS_IN_PROGRESS`].
+///
+/// The span belongs to the work that is still owed, not to the clock alone: a job whose run
+/// this emulator performed inside the call that accepted it
+/// ([`crate::state::evaluation_run::run_evaluation`]) has nothing left to wait for and is
+/// reported in the status that run ended in from the moment the run was recorded
+/// ([`crate::state::EvaluationJobRecord::record_run`]). What this span covers is the job
+/// whose configuration names work this emulator performs none of — a `human` evaluation,
+/// whose records its own workers rate — where no run decides the status and the move is the
+/// clock's alone.
 ///
 /// CHOSEN, not documented: AWS publishes no duration for running an evaluation (the real
 /// run depends on the dataset, the metrics and the models being evaluated), so this is the
 /// emulator's span, the one [`MODEL_COPY_JOB_COMPLETE_AFTER`] uses for the same kind of
-/// accepted-then-finishes job. It is non-zero, so a caller that reads the job straight
+/// accepted-then-finishes job. It is non-zero, so a caller that reads such a job straight
 /// after creating it still observes the `InProgress` status the real service reports — and
 /// can still stop it; and it is materialised from the stored due instant on the next call
 /// that touches the record rather than waited on, so no handler sleeps.
