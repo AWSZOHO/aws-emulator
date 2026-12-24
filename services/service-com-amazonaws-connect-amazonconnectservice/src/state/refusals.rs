@@ -864,12 +864,23 @@ pub fn analytics_name_already_taken() -> ResourceConflictException {
     }
 }
 
+/// The sentence this service's `DuplicateResourceException` carries where the plane that
+/// raises it states the error shape's OWN documented sentence rather than one naming the
+/// resource (`smithy_query(query="shape",shape="DuplicateResourceException")` -> "A resource
+/// with the specified name already exists.").
+///
+/// Entirely fixed text: it says neither which kind of resource already carries the name nor
+/// which name was asked for, so nothing the request carried is quoted back. It is written
+/// ONCE here and stated by every plane whose duplicate refusal is the shape's own sentence —
+/// the analytics metadata updates ([`analytics_name_already_exists`]) and the user plane
+/// ([`duplicate_username`]) — so the two can never drift apart.
+pub const SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE: &str =
+    "A resource with the specified name already exists.";
+
 /// The `Message` the metadata updates of the analytics plane state for a `Name` the instance
 /// already holds, as the error shape THEY model for it documents it
-/// (`smithy_query(query="shape",shape="DuplicateResourceException")` -> "A resource with the
-/// specified name already exists."). Entirely fixed text, like the sentence above.
-pub const ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE: &str =
-    "A resource with the specified name already exists.";
+/// ([`SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE`]). Entirely fixed text, like the sentence above.
+pub const ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE: &str = SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE;
 
 /// Connect's refusal for a rename of an analytics widget or dashboard onto a `Name` the
 /// instance already holds: the modelled `DuplicateResourceException` (HTTP 409) carrying
@@ -878,6 +889,22 @@ pub const ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE: &str =
 pub fn analytics_name_already_exists() -> DuplicateResourceException {
     DuplicateResourceException {
         message: Some(ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE.to_string()),
+    }
+}
+
+/// Connect's refusal for a `Username` the addressed instance already holds: the modelled
+/// `DuplicateResourceException` (HTTP 409) carrying
+/// [`SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE`].
+///
+/// A user name is unique within its instance, so the create of a user states this one
+/// sentence. The user plane states the error shape's own documented sentence rather than one
+/// quoting the name back, which is what tells it from the planes whose duplicate refusal
+/// names the resource ([`duplicate_routing_profile_name`] is one of those); the two are not
+/// interchangeable.
+#[must_use]
+pub fn duplicate_username() -> DuplicateResourceException {
+    DuplicateResourceException {
+        message: Some(SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE.to_string()),
     }
 }
 

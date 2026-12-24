@@ -200,7 +200,7 @@ pub use refusals::{
     addressed_instance_not_found, analytics_name_already_exists, analytics_name_already_taken,
     at_least_rule, at_most_rule, constraint_violation,
     contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
-    duplicate_routing_profile_name,
+    duplicate_routing_profile_name, duplicate_username,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
     instance_not_found, instance_not_owned, invalid_date, invalid_enum_value, invalid_parameter,
     invalid_parameter_value, invalid_request, limit_exceeded,
@@ -224,7 +224,8 @@ pub use refusals::{
     MAX_RESULT_100_MINIMUM, QUEUE_MAX_CONTACTS_MINIMUM, QUEUE_MAX_CONTACTS_PARAMETER,
     QUEUE_NAME_MAX_LENGTH,
     QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, REFERENCED_RESOURCE_NOT_FOUND_MESSAGE,
-    RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+    RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE,
+    SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
     RESOURCE_IN_USE_MESSAGE,
     STORAGE_CONFIG_NOT_FOUND_MESSAGE,
 };
@@ -341,6 +342,17 @@ pub use security_profiles::{
     unsupported_hierarchy_restricted_resource, SecurityProfileRecord,
     HIERARCHY_RESTRICTED_RESOURCE_NAMES, SECURITY_PROFILES_PER_INSTANCE_QUOTA,
     SECURITY_PROFILE_SEGMENT, SECURITY_PROFILE_TYPE_CUSTOMER_MANAGED,
+};
+
+/// The user accounts (agents) an instance holds, the rule the identity members of a create are
+/// held to and the projections a read and a listing of one report: one concern of its own, so
+/// its own file, re-exported so a handler reaches it through `crate::state` like everything
+/// else here.
+mod users;
+pub use users::{
+    identity_member_refusal, IdentityMemberRefusal, UserRecord,
+    IDENTITY_MANAGEMENT_CONNECT_MANAGED, IDENTITY_MANAGEMENT_SAML, USERS_PER_INSTANCE_QUOTA,
+    USER_SEGMENT,
 };
 
 /// What a control-plane search admits a stored resource by — a string condition on the fields
@@ -1482,6 +1494,11 @@ pub struct InstanceRecord {
     /// `CreateAnalyticsWidget` writes and `DescribeAnalyticsWidget` projects. Bounded by
     /// [`ANALYTICS_WIDGETS_PER_INSTANCE_QUOTA`].
     pub analytics_widgets: BTreeMap<String, AnalyticsWidgetRecord>,
+    /// This instance's user accounts, keyed by user id — the records `CreateUser` writes and
+    /// `DescribeUser` projects. A user names the routing profile and the security profiles it
+    /// works under, which are the ones above, so a user cannot be stored naming a profile this
+    /// instance does not hold. Bounded by [`USERS_PER_INSTANCE_QUOTA`].
+    pub users: BTreeMap<String, UserRecord>,
     /// This instance's analytics dashboards, keyed by dashboard id — the records
     /// `CreateAnalyticsDashboard` writes and `DescribeAnalyticsDashboard` projects. The
     /// widgets a dashboard LINKS are the ones above, so a dashboard cannot be stored naming a
@@ -1539,6 +1556,7 @@ impl InstanceRecord {
             quick_connects: BTreeMap::new(),
             routing_profiles: BTreeMap::new(),
             security_profiles: BTreeMap::new(),
+            users: BTreeMap::new(),
             analytics_widgets: BTreeMap::new(),
             analytics_dashboards: BTreeMap::new(),
         }
