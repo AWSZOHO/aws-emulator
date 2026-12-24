@@ -157,21 +157,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters = input.filters.unwrap_or_default();
 
         // A filter's `name` and its `values` are as much part of a well-formed request
-        // as each other: one filter narrows ONE dimension to ONE of the values that
-        // dimension admits, so a name no dimension is read in, a `values` list of any
-        // other length, or a value the named dimension does not have, is refused rather
-        // than applied. Checked for every filter before the caller is authorized, before
-        // the registry is resolved and before any record is read, so whether a request is
-        // well formed never depends on who asked or on what the store holds.
+        // as each other: one filter narrows ONE dimension to the SET of values it carries,
+        // so a name no dimension is read in, or a value the named dimension does not have,
+        // is refused rather than applied. Checked for every filter before the caller is
+        // authorized, before the registry is resolved and before any record is read, so
+        // whether a request is well formed never depends on who asked or on what the store
+        // holds.
         //
         // Each filter the request carried is resolved HERE into the dimension it names
         // ([`filter_dimension`], the one lookup into [`RECORD_FILTER_DIMENSIONS`]) paired
-        // with the single value it narrows that dimension to: the shape a record is read
-        // against below. The names this read admits are therefore that one table's own
-        // entries — the same table the value set and the record reader come from — so what
-        // is applied cannot name a dimension no value was admitted for, and a name admitted
-        // here cannot be one no record can be read in.
-        let mut narrowed: Vec<(&FilterDimension, &str)> = Vec::with_capacity(filters.len());
+        // with the values it narrows that dimension to: the shape a record is read against
+        // below. The names this read admits are therefore that one table's own entries —
+        // the same table the value set and the record reader come from — so what is applied
+        // cannot name a dimension no value was admitted for, and a name admitted here
+        // cannot be one no record can be read in.
+        let mut narrowed: Vec<(&FilterDimension, Vec<&str>)> = Vec::with_capacity(filters.len());
         for filter in &filters {
             // Unreachable for a name outside the enumerated type: `RegistryRecordFilter$name`
             // targets `RegistryRecordFilterName`, so the boundary validator refuses one
@@ -187,12 +187,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 ));
             };
-            if filter.values.len() != VALUES_PER_FILTER {
-                return Err(validation(&format!(
-                    "Filter {} must specify exactly one value.",
-                    filter.name
-                )));
-            }
             for value in &filter.values {
                 if !dimension.admissible_values.contains(&value.as_str()) {
                     return Err(validation(&format!(
@@ -200,8 +194,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         filter.name
                     )));
                 }
-                narrowed.push((dimension, value.as_str()));
             }
+            narrowed.push((
+                dimension,
+                filter.values.iter().map(String::as_str).collect(),
+            ));
         }
 
         // The page-size rule — default when absent, refuse what the documented range
@@ -310,13 +307,6 @@ const PAGE_SIZE_BOUNDS: crate::state::PageSizeBounds = crate::state::PageSizeBou
     max: MAX_MAX_RESULTS,
     default: DEFAULT_MAX_RESULTS,
 };
-
-/// How many values ONE filter narrows its dimension to.
-///
-/// `DiscoverableFilterValues` is modelled `@length{min:1,max:10}`, so the shape alone
-/// admits a list; the service narrows a dimension to a single value per filter and
-/// refuses a list of any other length.
-const VALUES_PER_FILTER: usize = 1;
 
 /// Version tag inside the opaque pagination token, so a token in any other shape is
 /// refused rather than misread as a record id.
@@ -429,8 +419,9 @@ fn refused_token(refusal: TokenRefusal) -> ListDiscoverableRegistryRecordsError 
     ListDiscoverableRegistryRecordsErrorModeled::ValidationException(exception).into()
 }
 
-/// Whether a record's own value in ONE dimension is the value a filter narrows that
-/// dimension to: the reader half of [`RECORD_FILTER_DIMENSIONS`].
+/// Whether a record's own value in ONE dimension is one of the values a filter narrows
+/// that dimension to: the reader half of [`RECORD_FILTER_DIMENSIONS`], asked once per
+/// value the filter carries.
 type DimensionMatches = fn(&RegistryRecord, &str) -> bool;
 
 /// One dimension a registry-record filter narrows.
@@ -501,14 +492,22 @@ fn filter_dimension_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether `record` satisfies every filter the request carried: filters are conjunctive,
-/// and each one narrows its dimension to the single value it carries — read through the
-/// reader the one table pairs with the values that dimension admits, so what is applied
-/// here cannot drift from what was validated.
-fn matches_filters(record: &RegistryRecord, narrowed: &[(&FilterDimension, &str)]) -> bool {
-    narrowed
-        .iter()
-        .all(|(dimension, value)| (dimension.matches)(record, value))
+/// Whether `record` satisfies every filter the request carried.
+///
+/// A filter's `values` are "[t]he values to match for the attribute" and each element is
+/// "[a] single filter value", so ONE filter holds for a record whose own value in the
+/// dimension it names is ANY of the values it carries — the list is a set of alternatives,
+/// not a conjunction a record could never satisfy. Separate filters narrow separate
+/// dimensions and are conjunctive: a record is on the page when every filter holds for it.
+///
+/// Each value is read through the reader the one table pairs with the values that dimension
+/// admits, so what is applied here cannot drift from what was validated.
+fn matches_filters(record: &RegistryRecord, narrowed: &[(&FilterDimension, Vec<&str>)]) -> bool {
+    narrowed.iter().all(|(dimension, values)| {
+        values
+            .iter()
+            .any(|value| (dimension.matches)(record, value))
+    })
 }
 
 /// A 400 `ValidationException` stating `message` verbatim: a refusal about a filter's

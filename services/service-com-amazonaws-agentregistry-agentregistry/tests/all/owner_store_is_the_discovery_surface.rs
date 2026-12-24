@@ -61,6 +61,11 @@ use service_com_amazonaws_agentregistry_agentregistry::state::owner::{
 use service_com_amazonaws_agentregistry_agentregistry::state::DESCRIPTOR_TYPE_KEYS;
 use smithy_server_runtime::MultiServiceRouter;
 
+// The modelled maximum a `filters` entry's `values` may carry, and a value no filter
+// dimension has, both read off the sibling suite that states them from the model
+// (`tests/all/registry_read_refusals.rs`).
+use crate::registry_read_refusals::{MOST_FILTER_VALUES, NO_DIMENSION_HAS_IT};
+
 /// The Region every call below signs for.
 const REGION: &str = "us-west-2";
 
@@ -1035,10 +1040,11 @@ async fn a_list_read_carries_a_page_of_the_registry_the_control_plane_holds() {
 }
 
 /// Whether a filter is well formed is a property of the REQUEST: a `filters` entry carrying
-/// any number of values other than one is refused with its own 400 `ValidationException`
-/// before the registry the path names is resolved — so whatever that registry holds, and
-/// whether the control plane holds it at all, never turns the refusal into a 404. A filter
-/// carrying one value the dimension it names has narrows the page instead.
+/// a value the dimension it names does not have is refused with its own 400
+/// `ValidationException` before the registry the path names is resolved — so whatever that
+/// registry holds, and whether the control plane holds it at all, never turns the refusal
+/// into a 404. A filter carrying values the dimension HAS narrows the page instead, matching
+/// a record whose value in that dimension is any one of them.
 #[tokio::test]
 async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
     let router = both_planes();
@@ -1049,15 +1055,15 @@ async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
     submit_record(&router, &registry_id, &record_id).await;
     record_reaching(&router, case, &registry_id, &record_id, "APPROVED").await;
 
-    // Both members of `RegistryRecordFilterName`, each carrying a value count
-    // `DiscoverableFilterValues` (@length 1..10) admits but a filter does not — every count
-    // other than one, at the modelled maximum and just above one — against a registry the
-    // control plane holds a discoverable record in and one it holds nothing under. The
-    // values are admissible for the dimension the filter names, so their NUMBER is the only
-    // defect.
+    // Both members of `RegistryRecordFilterName`, each carrying a value no dimension has
+    // beside value counts `DiscoverableFilterValues` (@length 1..10) admits — one value, two
+    // and the modelled maximum — against a registry the control plane holds a discoverable
+    // record in and one it holds nothing under. Every other value of the entry is one the
+    // dimension HAS, so the offending VALUE is the only defect.
     for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES {
-        for count in [2, 10] {
-            let values = filter_values(filter_name, count);
+        for admitted in [0_usize, 1, MOST_FILTER_VALUES - 1] {
+            let mut values = filter_values(filter_name, admitted);
+            values.push(NO_DIMENSION_HAS_IT);
             for (target, registry) in [
                 ("a registry the control plane holds", registry_id.as_str()),
                 (
@@ -1065,9 +1071,13 @@ async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
                     UNHELD_REGISTRY_ID,
                 ),
             ] {
-                let row = format!("{filter_name} carrying {count} values, against {target}");
+                let row = format!(
+                    "{filter_name} carrying {} values, the last one no dimension has, against \
+                     {target}",
+                    values.len()
+                );
                 let expected_message =
-                    format!("Filter {filter_name} must specify exactly one value.");
+                    format!("Invalid value for filter {filter_name}: {NO_DIMENSION_HAS_IT}");
                 let reply = list_discoverable_with(
                     &router,
                     registry,
@@ -1097,50 +1107,85 @@ async fn a_malformed_filter_is_refused_before_the_registry_is_resolved() {
         }
     }
 
-    // The other direction: one value the dimension has narrows the page. The rows span both
-    // dimensions and both answers — the record matches, or nothing does and the page is
-    // present and empty.
+    // The other direction: the values a filter carries are the values to match, so an entry
+    // matches a record whose value in that dimension is ANY of them. The rows span both
+    // dimensions, one value and several, and both answers — the record matches, or nothing
+    // does and the page is present and empty.
     let other_record_type = RECORD_TYPE_VALUES
         .iter()
         .copied()
         .find(|value| *value != CREATED_RECORD_TYPE)
         .expect("RecordType declares more than one value");
+    let third_record_type = RECORD_TYPE_VALUES
+        .iter()
+        .copied()
+        .find(|value| *value != CREATED_RECORD_TYPE && *value != other_record_type)
+        .expect("RecordType declares more than two values");
     let other_descriptor_key = DESCRIPTOR_TYPE_KEYS
         .iter()
         .copied()
         .find(|key| *key != CARRIED_DESCRIPTOR_KEY)
         .expect("Descriptors declares more than one entry key");
-    let rows: [(&str, &str, &str, bool); 4] = [
+    let third_descriptor_key = DESCRIPTOR_TYPE_KEYS
+        .iter()
+        .copied()
+        .find(|key| *key != CARRIED_DESCRIPTOR_KEY && *key != other_descriptor_key)
+        .expect("Descriptors declares more than two entry keys");
+    let rows: [(&str, &str, Vec<&str>, bool); 8] = [
         (
             "the record's own type",
             "recordType",
-            CREATED_RECORD_TYPE,
+            vec![CREATED_RECORD_TYPE],
             true,
         ),
         (
             "another type the enum declares",
             "recordType",
-            other_record_type,
+            vec![other_record_type],
+            false,
+        ),
+        (
+            "the record's own type beside another the enum declares",
+            "recordType",
+            vec![CREATED_RECORD_TYPE, other_record_type],
+            true,
+        ),
+        (
+            "two types the record does not have",
+            "recordType",
+            vec![other_record_type, third_record_type],
             false,
         ),
         (
             "the descriptor entry key the record carries",
             "descriptorType",
-            CARRIED_DESCRIPTOR_KEY,
+            vec![CARRIED_DESCRIPTOR_KEY],
             true,
         ),
         (
             "a descriptor entry key it does not carry",
             "descriptorType",
-            other_descriptor_key,
+            vec![other_descriptor_key],
+            false,
+        ),
+        (
+            "a key it does not carry beside the one it does",
+            "descriptorType",
+            vec![other_descriptor_key, CARRIED_DESCRIPTOR_KEY],
+            true,
+        ),
+        (
+            "two keys it does not carry",
+            "descriptorType",
+            vec![other_descriptor_key, third_descriptor_key],
             false,
         ),
     ];
-    for (row, filter_name, value, matches) in rows {
+    for (row, filter_name, values, matches) in rows {
         let reply = list_discoverable_with(
             &router,
             &registry_id,
-            json!({ "filters": [{ "name": filter_name, "values": [value] }] }),
+            json!({ "filters": [{ "name": filter_name, "values": values }] }),
         )
         .await;
         let expected = if matches {
