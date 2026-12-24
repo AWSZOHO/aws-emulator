@@ -21,7 +21,10 @@
 
 use super::*;
 
-use crate::ops::types::{IntermediateTable, IntermediateTableColumn, PopulationAnalysisConfiguration};
+use crate::ops::types::{
+    IntermediateTable, IntermediateTableColumn, IntermediateTableSummary,
+    PopulationAnalysisConfiguration,
+};
 
 /// The largest number of intermediate tables the store holds, for the same reason as
 /// [`MAX_COLLABORATIONS`]: `CreateIntermediateTable` is the only operation that adds one, every
@@ -231,6 +234,29 @@ pub fn retype_intermediate_table_columns(
         if let Some(update) = restated.iter().find(|stated| stated.name == column.name) {
             column.r#type = update.r#type.clone();
         }
+    }
+}
+
+/// The modelled `IntermediateTableSummary` for a stored table: the same resource projected onto
+/// the summary shape, which carries every member of the table that identifies it, places it and
+/// states its condition, and drops what only the full read carries (its description's
+/// neighbours: the KMS key, the population analysis configuration, the child resources, the base
+/// tables, the active version, the status reason and the column schema).
+pub fn intermediate_table_summary(table: &IntermediateTable) -> IntermediateTableSummary {
+    IntermediateTableSummary {
+        id: table.id.clone(),
+        arn: table.arn.clone(),
+        name: table.name.clone(),
+        description: table.description.clone(),
+        membership_arn: table.membership_arn.clone(),
+        membership_id: table.membership_id.clone(),
+        collaboration_arn: table.collaboration_arn.clone(),
+        collaboration_id: table.collaboration_id.clone(),
+        create_time: table.create_time,
+        update_time: table.update_time,
+        status: table.status.clone(),
+        retention_in_days: table.retention_in_days,
+        analysis_rule_types: table.analysis_rule_types.clone(),
     }
 }
 
