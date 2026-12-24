@@ -844,7 +844,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         table.attribute_definitions = definitions;
         table.global_secondary_indexes = indexes;
         table.vector_indexes = vector_indexes;
+        let replaced_stream_arn = table.stream.as_ref().map(|stream| stream.arn.clone());
         table.stream = stream;
+        // A table carries its STREAM's resource-based policy apart from its own, and that
+        // policy is addressed by the ARN of the stream the table publishes to
+        // ([`crate::state::Table::policy_slot`]), so an enable that mints a NEW stream
+        // moves the document onto it. It is published into the Streams service's own store
+        // for the same reason the attach path publishes it: the gate in front of every
+        // stream read evaluates it there, and a stream the account has a policy for that
+        // the store does not hold would serve reads the policy scopes.
+        //
+        // Only for a stream this call REGISTERED: an update that leaves the table's stream
+        // as it was changes nothing about which document decides reads of it, and the
+        // revision it already carries is the one the resource-policy surface published.
+        let registered_stream_arn = table
+            .stream
+            .as_ref()
+            .map(|stream| stream.arn.clone())
+            .filter(|arn| Some(arn) != replaced_stream_arn.as_ref());
+        if let Some(stream_arn) = registered_stream_arn {
+            let document = table
+                .stream_resource_policy
+                .stored()
+                .map(|policy| policy.document.clone());
+            crate::state::publish_stream_resource_policy(
+                crate::state::streams_state(&*self.engine).as_ref(),
+                &stream_arn,
+                document.as_deref(),
+            );
+        }
         if let Some(table_class) = input.table_class.clone() {
             // "The date and time at which the table class was last updated"
             // (`TableClassSummary$LastUpdateDateTime`): this call is that update, so it
