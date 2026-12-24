@@ -1425,6 +1425,19 @@ fn attribute_value_ceiling_sentence<O: Operation>(
     req: &RtRequest,
     violations: &[Violation],
 ) -> Option<String> {
+    let (name_path, maximum) = attribute_value_ceiling_asked(violations)?;
+    // The one thing read at the operation's own input TYPE, so it is read here and the
+    // sentence below names no operation type.
+    let submitted = submitted_request_leaves::<O>(protocol, req);
+    attribute_value_ceiling_of(&submitted, &name_path, maximum)
+}
+
+/// The member the ceiling sentence would be stated for, with the maximum that refused it — or
+/// `None` where the refusal is not that ceiling alone.
+///
+/// Non-generic for the reason [`refusing_and_served`] is: a violation carries the member and
+/// the bound, neither of which is about the input type the request was carried in.
+fn attribute_value_ceiling_asked(violations: &[Violation]) -> Option<(String, i64)> {
     let ceiling = violations.iter().try_fold(None, |stated, violation| {
         match (&violation.kind, states_a_submitted_attribute_value(
             &violation.path,
@@ -1445,10 +1458,17 @@ fn attribute_value_ceiling_sentence<O: Operation>(
         "{}{ATTRIBUTE_NAME_MEMBER_PATH}",
         value_path.strip_suffix(ATTRIBUTE_VALUE_MEMBER_PATH)?
     );
-    let submitted = submitted_request_leaves::<O>(protocol, req);
-    let (_, name) = submitted
-        .iter()
-        .find(|(path, _)| *path == name_path)?;
+    Some((name_path, maximum))
+}
+
+/// The ceiling sentence itself, read off the leaves the request carried at the position
+/// beside the one the clause names — one copy for every operation, as above.
+fn attribute_value_ceiling_of(
+    submitted: &[(String, String)],
+    name_path: &str,
+    maximum: i64,
+) -> Option<String> {
+    let (_, name) = submitted.iter().find(|(path, _)| path == name_path)?;
     Some(crate::state::attribute_value_too_long_message(
         name,
         usize::try_from(maximum).ok()?,
@@ -1555,10 +1575,18 @@ fn refused_by_the_published_expression<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<Violation> {
+    refused_attribute_names(submitted_request_leaves::<O>(protocol, req))
+}
+
+/// [`refused_by_the_published_expression`] over the leaves the request carried, which the
+/// per-operation shim above reads: nothing here is about the input TYPE those leaves were
+/// carried in, so one copy of this body serves every operation of this service instead of one
+/// copy per operation.
+fn refused_attribute_names(submitted: Vec<(String, String)>) -> Vec<Violation> {
     let Ok(expression) = ::regex::Regex::new(ATTRIBUTE_NAME_WHOLE_VALUE) else {
         return Vec::new();
     };
-    submitted_request_leaves::<O>(protocol, req)
+    submitted
         .into_iter()
         .filter(|(path, value)| names_a_user_attribute(path) && !expression.is_match(value))
         .take(MAX_VIOLATIONS)
@@ -1621,12 +1649,11 @@ const NEXT_TOKEN_MEMBER_PATH: &str = "nextToken";
 ///
 /// A token the MODEL's own maximum already refused earns the model's clause as well, and one
 /// refusal states a clause once ([`stated_report`]), so the two cannot both be reported.
-fn refused_by_the_published_maximum<O: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-) -> Vec<Violation> {
-    let _ = protocol;
-    if !PAGINATION_KEY_LISTINGS.contains(&O::NAME) {
+///
+/// The operation arrives as its NAME rather than as a type parameter, so one copy of this
+/// body serves every operation of this service instead of one copy per operation.
+fn refused_by_the_published_maximum(operation: &str, req: &RtRequest) -> Vec<Violation> {
+    if !PAGINATION_KEY_LISTINGS.contains(&operation) {
         return Vec::new();
     }
     let Some(submitted) = submitted_pagination_token(req) else {
@@ -2084,9 +2111,6 @@ struct SubmittedValueSeams {
     published: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>,
     /// The attribute-value ceiling sentence ([`attribute_value_ceiling_sentence`]).
     attribute_ceiling: fn(&dyn ServerHttpProtocol, &RtRequest, &[Violation]) -> Option<String>,
-    /// The `@length` of a map's KEY, which no walk ahead of an operation reports
-    /// ([`map_key_bounds`]).
-    map_key_refusal: fn(&RtRequest) -> Option<String>,
     /// The clause a constraint broken by a COLLECTION's elements or values is stated with
     /// ([`collection_constraints`]).
     grouped: fn(
@@ -2106,7 +2130,6 @@ impl SubmittedValueSeams {
             collected: collected_violations::<O>,
             published: published_violations::<O>,
             attribute_ceiling: attribute_value_ceiling_sentence::<O>,
-            map_key_refusal: map_key_bounds::stated_refusal::<O>,
             grouped: collection_constraints::stated_clauses::<O>,
         }
     }
@@ -2141,7 +2164,7 @@ fn published_violations<O: Operation>(
 ) -> Vec<Violation> {
     refused_by_the_published_expression::<O>(protocol, req)
         .into_iter()
-        .chain(refused_by_the_published_maximum::<O>(protocol, req))
+        .chain(refused_by_the_published_maximum(O::NAME, req))
         .chain(published_constraints::refused_by_the_published_expression::<O>(protocol, req))
         .collect()
 }
@@ -2183,7 +2206,7 @@ fn refusal_before_the_handler(
     .or_else(|| {
         refusing_violations
             .is_empty()
-            .then(|| (seams.map_key_refusal)(req))
+            .then(|| map_key_bounds::stated_refusal(seams.input_schema, req))
             .flatten()
             .map(|sentence| (INVALID_PARAMETER_EXCEPTION, sentence))
     });

@@ -168,21 +168,21 @@ pub struct UserPool {
     /// case-insensitivity trait, so a name is matched exactly as it was created.
     pub identity_providers: BTreeMap<String, IdentityProvider>,
     /// This pool's terms documents keyed by their minted `TermsId`, ordered so a
-    /// read of several is stable. A terms document belongs to one app client of
-    /// this pool, and "terms document names must be unique to the app client"
-    /// (`TermsExistsException` in this service's model), so the (`ClientId`,
-    /// `TermsName`) pair is unique across this map too. No separate bound is
-    /// needed: `TermsNameType` admits two names and a document names a stored
-    /// app client, so this map holds at most twice [`MAX_CLIENTS_PER_POOL`].
+    /// read of several is stable. A set of terms documents is assigned to the app
+    /// clients that display it, and "an app client displays one set of terms
+    /// documents for each TermsName" (`AssociateTerms`), so one app client holds
+    /// at most one entry of this map per name. A set assigned to no app client is
+    /// bounded by nothing of the kind, so the store is bounded by
+    /// [`MAX_TERMS_PER_POOL`].
     pub terms: BTreeMap<String, Terms>,
     /// This pool's managed login branding styles keyed by their minted
-    /// `ManagedLoginBrandingId`, ordered so a read of several is stable. A style
-    /// "is linked to an app client until you delete it"
-    /// (`CreateManagedLoginBranding.ClientId`) and an app client "that already
-    /// has an assigned style" refuses a second one
-    /// (`ManagedLoginBrandingExistsException`), so `ClientId` identifies at most
-    /// one entry of this map and it holds at most [`MAX_CLIENTS_PER_POOL`]
-    /// styles.
+    /// `ManagedLoginBrandingId`, ordered so a read of several is stable. "You can
+    /// assign one style to multiple app clients and reuse a single style across
+    /// your user pool" (`AssociateManagedLoginBranding`) and an app client
+    /// displays one style at a time, so an app client identifies at most one
+    /// entry of this map while a style names as many app clients as display it.
+    /// A style no app client displays is bounded by nothing of the kind, so the
+    /// store is bounded by [`MAX_MANAGED_LOGIN_BRANDINGS_PER_POOL`].
     pub managed_login_branding: BTreeMap<String, ManagedLoginBranding>,
     /// This pool's Client ID Metadata Document policies keyed by their minted
     /// `CIMDPolicyId`, ordered so a read of several is stable. A policy is
@@ -2421,27 +2421,45 @@ impl UserPool {
     /// This pool's terms documents that app client `client_id` holds under
     /// `terms_name`, or `None` when the client holds none of that name.
     ///
-    /// A terms document is assigned to one app client and its name is unique to
-    /// that client (`TermsExistsException` in this service's model), so at most
-    /// one stored document can answer.
+    /// "An app client displays one set of terms documents for each TermsName"
+    /// (`AssociateTerms`) and a second set of that name for the same app client
+    /// is refused (`TermsExistsException`), so at most one stored set can answer.
     pub fn terms_for_client(&self, client_id: &str, terms_name: &str) -> Option<&Terms> {
         self.terms
             .values()
-            .find(|stored| stored.client_id == client_id && stored.terms_name == terms_name)
+            .find(|stored| stored.is_assigned_to(client_id) && stored.terms_name == terms_name)
     }
 
     /// This pool's managed login branding style assigned to app client
     /// `client_id`, or `None` when that app client has none.
     ///
-    /// "Each style is linked to an app client until you delete it"
-    /// (`CreateManagedLoginBranding.ClientId`) and a second style for an app
+    /// An app client displays one style at a time — a second style for an app
     /// client "that already has an assigned style" is refused
-    /// (`ManagedLoginBrandingExistsException`), so at most one stored style can
+    /// (`ManagedLoginBrandingExistsException`) and an assignment of another one
+    /// "moves it to the requested style in one step"
+    /// (`AssociateManagedLoginBranding`) — so at most one stored style can
     /// answer.
     pub fn branding_for_client(&self, client_id: &str) -> Option<&ManagedLoginBranding> {
         self.managed_login_branding
             .values()
-            .find(|stored| stored.client_id == client_id)
+            .find(|stored| stored.is_assigned_to(client_id))
+    }
+
+    /// Stop app client `client_id` displaying every branding style and every set
+    /// of terms documents of this pool, and report whether anything changed.
+    ///
+    /// The one place an app client's assignments are dropped, so the operation
+    /// that removes ONE assignment and the one that removes an app client agree
+    /// on what an assignment is.
+    pub fn unassign_app_client(&mut self, client_id: &str) -> bool {
+        let mut changed = false;
+        for branding in self.managed_login_branding.values_mut() {
+            changed |= branding.clients.remove(client_id).is_some();
+        }
+        for terms in self.terms.values_mut() {
+            changed |= terms.clients.remove(client_id).is_some();
+        }
+        changed
     }
 
     /// The classic hosted UI branding in force for `client_id`, or `None` when
