@@ -59,8 +59,15 @@ use ::std::time::SystemTime;
 
 use ::serde_json::{Map, Value};
 use ::service_com_amazonaws_appconfig_amazonappconfig::state as appconfig;
+use ::service_common::relayed_refusal::{relayed_refusal_message, RelayedCall};
 
 use super::{text, AppConfigState, NativeRefusal, NativeResourceProvider};
+
+/// The owning service's SDK CLIENT a refusal AWS AppConfig answered is reported through,
+/// named as that client's rendering of an exception names the service: a refusal these
+/// handlers RELAY travels inside that client's account of the refused call, so the caller
+/// reads which service refused, with what status and under which request id.
+const SDK_CLIENT: &str = "AppConfig";
 
 /// The `TypeName` of an AWS AppConfig application.
 pub const APPLICATION_TYPE_NAME: &str = "AWS::AppConfig::Application";
@@ -260,6 +267,12 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         Some(compound(&[application_id, store.mint_id()]))
     }
 
+    /// The profile id in that identifier is one the owning service ALLOCATES; see
+    /// [`ApplicationProvider::identifier_is_allocated`].
+    fn identifier_is_allocated(&self) -> bool {
+        true
+    }
+
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
         let _ = region;
         let [application, profile] = segments(identifier)?;
@@ -302,6 +315,35 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
         // Nothing is held under this identifier yet, so a model carrying the `KmsKeyArn` the
         // owning service computes carries a value no profile answers to.
         let desired = DesiredProfile::read(&profile_id, properties, None)?;
+        // The cross-field rules AppConfig's own `CreateConfigurationProfile` holds a profile to,
+        // each read from that service rather than restated here, so a profile created through
+        // this API is one that service's own create would have made: the kind of configuration
+        // decides which store may hold it, where the configuration lives decides whether a
+        // retrieval role is needed to read it, and a customer managed key applies only to the
+        // configuration data AppConfig itself holds. Judged on the model alone, before the store
+        // is locked, so a refused create writes nothing.
+        if let Some(reason) = appconfig::location_uri_refusal_for_type(
+            desired
+                .profile_type
+                .as_deref()
+                .unwrap_or(appconfig::FREEFORM_PROFILE_TYPE),
+            &desired.location_uri,
+        ) {
+            return Err(relayed_bad_request(&reason));
+        }
+        if appconfig::location_uri_requires_retrieval_role(&desired.location_uri)
+            && desired.retrieval_role_arn.is_none()
+        {
+            return Err(relayed_bad_request(
+                &appconfig::retrieval_role_required_message(&desired.location_uri),
+            ));
+        }
+        if let Some(reason) = appconfig::configuration_key::non_hosted_key_refusal(
+            &desired.location_uri,
+            desired.kms_key_identifier.as_deref(),
+        ) {
+            return Err(relayed_bad_request(&reason));
+        }
         // The ARN of the key the model named, resolved where the identifier is written, as
         // the owning service's own create resolves it.
         let kms_key_arn = profile_key_arn(region, desired.kms_key_identifier.as_deref());
@@ -357,13 +399,31 @@ impl NativeResourceProvider for ConfigurationProfileProvider {
             .resolve_application_id(&application_id)
             .ok_or(NativeRefusal::NotFound)?;
         // The ARN the profile already reports, which is the value a model assembled from a read
-        // of it carries back at that read-only property.
-        let held_key_arn = store
+        // of it carries back at that read-only property — and the store its configuration lives
+        // in, which no patch can change (`LocationUri` is not a member of that service's own
+        // update), so it is the STORED location the rules below are judged against.
+        let (held_key_arn, location_uri) = store
             .resolve_configuration_profile(&resolved, &profile_id)
-            .ok_or(NativeRefusal::NotFound)?
-            .kms_key_arn
-            .clone();
+            .map(|profile| (profile.kms_key_arn.clone(), profile.location_uri.clone()))
+            .ok_or(NativeRefusal::NotFound)?;
         let desired = DesiredProfile::read(&profile_id, properties, held_key_arn.as_deref())?;
+        // The same cross-field rules AppConfig's own update applies to the record a patch would
+        // leave behind: a profile whose location needs a retrieval role must still carry one
+        // afterwards, and one pointing at another store may not name a customer managed key —
+        // AppConfig encrypts nothing of a configuration it does not hold.
+        if appconfig::location_uri_requires_retrieval_role(&location_uri)
+            && desired.retrieval_role_arn.is_none()
+        {
+            return Err(relayed_bad_request(
+                &appconfig::retrieval_role_required_message(&location_uri),
+            ));
+        }
+        if let Some(reason) = appconfig::configuration_key::non_hosted_key_refusal(
+            &location_uri,
+            desired.kms_key_identifier.as_deref(),
+        ) {
+            return Err(relayed_bad_request(&reason));
+        }
         // The ARN follows the identifier the patch writes, so the two cannot disagree about
         // which key the profile names: a model that re-points the profile reports that key's
         // ARN and one that names none reports no ARN.
@@ -444,6 +504,13 @@ impl NativeResourceProvider for ApplicationProvider {
     fn assigned_identifier(&self, region: &str, properties: &Value) -> Option<String> {
         let _ = (region, properties);
         Some(self.state.lock().mint_id())
+    }
+
+    /// That id is DRAWN from the owning service's own minting rather than computed from
+    /// anything the desired state named, so it names a resource only once that service has
+    /// really made one: a create it refused leaves nothing answering to it.
+    fn identifier_is_allocated(&self) -> bool {
+        true
     }
 
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
@@ -620,6 +687,12 @@ impl NativeResourceProvider for EnvironmentProvider {
         Some(compound(&[application_id, store.mint_id()]))
     }
 
+    /// The environment id in that identifier is one the owning service ALLOCATES; see
+    /// [`ApplicationProvider::identifier_is_allocated`].
+    fn identifier_is_allocated(&self) -> bool {
+        true
+    }
+
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
         let _ = region;
         let [application, environment] = segments(identifier)?;
@@ -768,6 +841,13 @@ impl NativeResourceProvider for HostedVersionProvider {
         Some(compound(&[application_id, profile_id, number.to_string()]))
     }
 
+    /// The version NUMBER in that identifier is one the profile ALLOCATES, so it names a
+    /// version only once the owning service has really written one; see
+    /// [`ApplicationProvider::identifier_is_allocated`].
+    fn identifier_is_allocated(&self) -> bool {
+        true
+    }
+
     fn read(&self, region: &str, identifier: &str) -> Option<Value> {
         let _ = region;
         let [application, profile, version] = segments(identifier)?;
@@ -827,6 +907,20 @@ impl NativeResourceProvider for HostedVersionProvider {
         let profile = store
             .configuration_profile_mut(&application_id, &profile_id)
             .ok_or(NativeRefusal::NotFound)?;
+        // A hosted configuration version only exists in AppConfig's OWN hosted store, which a
+        // profile selects with the one `LocationUri` that store is named by: a profile pointing
+        // at Amazon S3, Parameter Store, Secrets Manager or a pipeline holds its configuration
+        // THERE, so there is no hosted version to write and that service refuses the call with
+        // a 400 ([`appconfig::invalid_location_uri`], its own clause, read from the owning
+        // service rather than re-worded here). The create is held to that precondition exactly
+        // as that service's own `CreateHostedConfigurationVersion` is, so a version is never
+        // stored on a profile that could never serve it, and the refusal travels inside this
+        // handler's client's account of the refused call.
+        if profile.location_uri != appconfig::HOSTED_LOCATION_URI {
+            return Err(relayed_bad_request(&appconfig::invalid_location_uri(
+                &profile.location_uri,
+            )));
+        }
         if profile.hosted_versions.contains_key(&profile.next_version_number) {
             return Err(NativeRefusal::AlreadyExists);
         }
@@ -927,6 +1021,20 @@ impl NativeResourceProvider for HostedVersionProvider {
         store.release_hosted_configuration_bytes(removed.content.len());
         Ok(())
     }
+}
+
+/// The owning service's own 400 for a call its own API would refuse, as these handlers report
+/// one: that service's clause — read from the owning service rather than re-worded here —
+/// inside this handler's client's account of the refused call, under the verdict a handler
+/// states for invalid input from the user.
+///
+/// ONE rendering for every such refusal of this family, because what differs between them is
+/// the clause AppConfig worded and not how this handler reports one.
+fn relayed_bad_request(reason: &str) -> NativeRefusal {
+    NativeRefusal::Invalid(relayed_refusal_message(
+        reason,
+        RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+    ))
 }
 
 /// How the owning service states a hosted configuration content past the size it admits, with

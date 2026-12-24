@@ -402,6 +402,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for through its OWN API, the window is that service's own read, taken with no
         // store locked.
         let mut examined = match crate::state::owning_api::page(
+            &native,
             ctx,
             &region,
             &input.type_name,

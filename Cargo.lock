@@ -13610,6 +13610,7 @@ dependencies = [
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-apigatewayv2",
+ "aws-sdk-appconfig",
  "aws-sdk-cloudformation",
  "aws-sdk-lambda",
  "aws-smithy-runtime-api",

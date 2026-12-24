@@ -545,6 +545,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         crate::state::owning_api::settle(&*self.engine, ctx, now).await;
         let resolution = crate::state::owning_api::Resolution::of(
+            &native,
             ctx,
             &region,
             &input.type_name,

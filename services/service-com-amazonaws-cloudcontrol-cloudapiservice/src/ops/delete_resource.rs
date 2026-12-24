@@ -304,6 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ...and, for a type that service answers for, what its own read says about the
         // resource this delete names: a call, so it is made with no store locked.
         let resolution = crate::state::owning_api::Resolution::of(
+            &native,
             ctx,
             &region,
             &input.type_name,

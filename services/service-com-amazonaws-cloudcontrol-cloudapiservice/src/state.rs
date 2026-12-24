@@ -735,6 +735,48 @@ impl EffectFailure {
 // The store
 // ---------------------------------------------------------------------------
 
+/// Whether the identifier `record` was accepted for is one that NAMES A RESOURCE whatever the
+/// work it owes then does — which is what decides whether a request that failed still reports
+/// an `Identifier`.
+///
+/// "In some cases, the resource identifier may be available before the resource operation has
+/// reached a status of SUCCESS" (`ProgressEvent$Identifier`), and WHICH cases those are follows
+/// from where the identifier comes from. A create of a type whose primary identifier the
+/// DESIRED STATE names — the queue's name, the parameter's name — names that resource whether
+/// or not the create succeeds, and so does every update and delete, which address a resource
+/// that already exists. A create of a type whose identifier the OWNING service ASSIGNS carries
+/// no such value: the handle this store holds for it is drawn from that service's own minting
+/// ([`native::NativeResourceProvider::assigned_identifier`]) and only becomes the name of
+/// something when that service really makes the resource — so a create it refused names
+/// nothing at all.
+///
+/// Read off the desired state the request carried, against the properties the type's schema
+/// points `primaryIdentifier` at ([`model_identifier`]), and — where the desired state named
+/// none of them — off the type's own provider, which is what states whether the identifier it
+/// assigns is one the owning service ALLOCATES
+/// ([`native::NativeResourceProvider::identifier_is_allocated`]). So the answer follows the
+/// type's own schema and its own provider rather than a list of types kept beside them.
+fn caller_named(
+    record: &RequestRecord,
+    effect: &ResourceEffect,
+    native: &NativeResources,
+) -> bool {
+    let ResourceEffect::Create {
+        properties,
+        identifier_property,
+        ..
+    } = effect
+    else {
+        return true;
+    };
+    if model_identifier(&record.type_name, properties, identifier_property).is_some() {
+        return true;
+    }
+    !native
+        .provider(&record.type_name)
+        .is_some_and(native::NativeResourceProvider::identifier_is_allocated)
+}
+
 /// Per-service state for com-amazonaws-cloudcontrol-cloudapiservice. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsCloudcontrolCloudapiserviceState {
@@ -809,19 +851,33 @@ impl ComAmazonawsCloudcontrolCloudapiserviceState {
             };
             if let Some(pending) = record.pending.take() {
                 match pending.effect {
-                    Some(effect) => match self.apply(&record, effect, now, native) {
-                        Ok(resource_model) => {
-                            record.resource_model = resource_model;
-                            record.operation_status = STATUS_SUCCESS.to_string();
+                    Some(effect) => {
+                        // Whether the identifier this request was accepted for is one that
+                        // names a resource whatever the work then did ([`caller_named`]):
+                        // read BEFORE the work is applied, because the effect carries the
+                        // desired state the answer is read off.
+                        let named = caller_named(&record, &effect, native);
+                        match self.apply(&record, effect, now, native) {
+                            Ok(resource_model) => {
+                                record.resource_model = resource_model;
+                                record.operation_status = STATUS_SUCCESS.to_string();
+                            }
+                            Err(failure) => {
+                                // The work could not be applied, so the record reports what
+                                // actually happened rather than a success nothing performed.
+                                record.operation_status = STATUS_FAILED.to_string();
+                                record.error_code = Some(failure.error_code().to_string());
+                                record.status_message = Some(failure.status_message(&record));
+                                // ...and a create that was refused created nothing, so where
+                                // the identifier was the OWNING service's to assign the
+                                // request names no resource at all: the handle this store held
+                                // for it was provisional, and nothing answers to it.
+                                if !named {
+                                    record.identifier = None;
+                                }
+                            }
                         }
-                        Err(failure) => {
-                            // The work could not be applied, so the record reports what
-                            // actually happened rather than a success nothing performed.
-                            record.operation_status = STATUS_FAILED.to_string();
-                            record.error_code = Some(failure.error_code().to_string());
-                            record.status_message = Some(failure.status_message(&record));
-                        }
-                    },
+                    }
                     // A cancel abandoned the work this request owed, so there is nothing
                     // to apply and nothing to report a resource model of: what falls due
                     // is the cancellation itself, which is now complete.
@@ -2558,6 +2614,9 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::AppConfig::ConfigurationProfile",
         &["ConfigurationProfileId", "KmsKeyArn"],
     ),
+    // `AWS::AppConfig::Deployment`: the number AWS AppConfig ALLOCATES for one rollout, which
+    // `StartDeployment` answers and no caller supplies.
+    ("AWS::AppConfig::Deployment", &["DeploymentNumber"]),
     ("AWS::AppConfig::Environment", &["EnvironmentId"]),
     ("AWS::AppConfig::HostedConfigurationVersion", &["VersionNumber"]),
     ("AWS::Scheduler::ScheduleGroup", &["Arn", "CreationDate", "LastModificationDate", "State"]),
@@ -2674,6 +2733,10 @@ const WRITE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::AppConfig::HostedConfigurationVersion",
         &["LatestVersionNumber"],
     ),
+    // `AWS::AppConfig::Deployment`: the parameter map a declaration passes to the extensions
+    // invoked at the start of the rollout, which `appconfig:GetDeployment` — the call the
+    // type's read handler reads a deployment with — does not report.
+    ("AWS::AppConfig::Deployment", &["DynamicExtensionParameters"]),
     // `AWS::CloudFormation::Stack`: the template and the policy document a deployment is made
     // from BY REFERENCE, and the policy document by value — none of which a stack's own read
     // reports, so none is in the model a patch is applied to. The template BY VALUE is not one

@@ -411,6 +411,26 @@ pub trait NativeResourceProvider: Send + Sync {
         None
     }
 
+    /// Whether the identifier this provider assigns is one the OWNING service ALLOCATES per
+    /// resource — a value drawn from that service's own minting ([`AppConfigState::mint_id`]
+    /// and the sequence numbers beside it) rather than one computed from what the desired
+    /// state named.
+    ///
+    /// What it decides is whether a request that FAILED still names a resource: an identifier
+    /// COMPUTED from the desired state names the same resource whether or not the work
+    /// happened — a queue url is that queue's url for the name the caller gave, which is why a
+    /// create refused because the queue is already there still reports it — while one that
+    /// service allocates names something only once it has really made the resource, so a
+    /// create it refused leaves nothing answering to the handle this store held
+    /// ([`crate::state::caller_named`]).
+    ///
+    /// `false` for a provider that states nothing, the position every catalogue of this crate
+    /// takes about what it does not state: an identifier is treated as one the request settled
+    /// unless the type says otherwise.
+    fn identifier_is_allocated(&self) -> bool {
+        false
+    }
+
     /// The resource model of `identifier` in `region`, or `None` when the owning service
     /// holds no such resource there.
     fn read(&self, region: &str, identifier: &str) -> Option<Value>;
@@ -612,6 +632,12 @@ pub struct NativeResources {
     /// the permissions of. Held here beside the providers for the same reason they are: it
     /// is a handle to another service's store, built per request from the same engine.
     roles: RolePermissions,
+    /// The AWS AppConfig store, for the paths that READ a resource of that service which no
+    /// provider of this module stands behind: `AWS::AppConfig::Deployment` is created and
+    /// stopped by that service's OWN calls — they run its validators, its extension action
+    /// points and the clock that paces the rollout — while reading and enumerating one is
+    /// reading the store those calls wrote ([`crate::state::owning_api::deployments`]).
+    appconfig: Option<::engine::ServiceState<AppConfigState>>,
 }
 
 impl ::std::fmt::Debug for NativeResources {
@@ -736,12 +762,21 @@ impl NativeResources {
         Self {
             providers,
             roles: RolePermissions::for_engine(engine),
+            appconfig: ::service_com_amazonaws_appconfig_amazonappconfig::state::service_state(
+                engine,
+            ),
         }
     }
 
     /// What the account's roles let this service do, for a request that named one.
     pub fn roles(&self) -> &RolePermissions {
         &self.roles
+    }
+
+    /// The AWS AppConfig store THIS engine carries, or `None` when it carries none; see
+    /// [`Self::appconfig`]'s field.
+    pub fn appconfig(&self) -> Option<&::engine::ServiceState<AppConfigState>> {
+        self.appconfig.as_ref()
     }
 
     /// The provider that stands behind `type_name`, or `None` when the resources of that

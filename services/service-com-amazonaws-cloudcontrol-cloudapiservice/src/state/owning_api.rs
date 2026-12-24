@@ -44,6 +44,11 @@ pub mod apis;
 /// lifecycle that service reports.
 pub mod functions;
 
+/// `AWS::AppConfig::Deployment`, whose create STARTS a rollout in AWS AppConfig — allocating
+/// the number every later call on it is addressed by — and whose own lifecycle that service
+/// carries through the stages its deployment strategy paces.
+pub mod deployments;
+
 use ::std::time::SystemTime;
 
 use ::serde_json::Value;
@@ -103,6 +108,18 @@ impl Refusal {
     pub fn already_exists(detail: String) -> Self {
         Self::Refused {
             code: HANDLER_ERROR_ALREADY_EXISTS,
+            detail,
+        }
+    }
+
+    /// That service holds nothing the call NAMED, in its OWN words — a create whose model
+    /// named a resource of that service it does not hold, which is a different fact from this
+    /// service being unable to find the resource a request addressed ([`Self::NotFound`], whose
+    /// sentence is this service's own). The verdict is the same; the diagnostic is that
+    /// service's, which is what a handler that relays its client's answer reports.
+    pub fn missing(detail: String) -> Self {
+        Self::Refused {
+            code: HANDLER_ERROR_NOT_FOUND,
             detail,
         }
     }
@@ -239,6 +256,7 @@ pub fn identifier_property(type_name: &str) -> Option<&'static str> {
         stacks::TYPE_NAME => Some(stacks::IDENTIFIER_PROPERTY),
         apis::TYPE_NAME => Some(apis::IDENTIFIER_PROPERTY),
         functions::TYPE_NAME => Some(functions::IDENTIFIER_PROPERTY),
+        deployments::TYPE_NAME => Some(deployments::IDENTIFIER_PROPERTY),
         _ => None,
     }
 }
@@ -275,6 +293,7 @@ impl Resolution {
     /// Called by each operation that takes an `Identifier`, BEFORE it locks this store: the
     /// read is a call on another service, and this store's guard is never held across one.
     pub async fn of(
+        native: &NativeResources,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         region: &str,
         type_name: &str,
@@ -284,6 +303,9 @@ impl Resolution {
             stacks::TYPE_NAME => stacks::read(ctx, region, identifier).await,
             apis::TYPE_NAME => apis::read(ctx, region, identifier).await,
             functions::TYPE_NAME => functions::read(ctx, region, identifier).await,
+            // The rollout's own record, read in the store the calls that made it wrote; see
+            // that module's own docs for why its reads are not calls.
+            deployments::TYPE_NAME => deployments::read(native.appconfig(), identifier),
             _ => return Self::Stored,
         };
         let Some(identifier_property) = identifier_property(type_name) else {
@@ -297,6 +319,7 @@ impl Resolution {
 /// `limit` of them, and only those whose identifier sorts after `after` — or `None` for a
 /// type whose resources live in a store this emulator holds.
 pub async fn page(
+    native: &NativeResources,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     type_name: &str,
@@ -307,6 +330,7 @@ pub async fn page(
         stacks::TYPE_NAME => stacks::list(ctx, region, after, limit).await,
         apis::TYPE_NAME => apis::list(ctx, region, after, limit).await,
         functions::TYPE_NAME => functions::list(ctx, region, after, limit).await,
+        deployments::TYPE_NAME => deployments::list(native.appconfig(), after, limit),
         _ => return None,
     };
     let identifier_property = identifier_property(type_name)?;
@@ -571,6 +595,13 @@ pub async fn settle<Eng: Send + Sync + 'static>(
         return;
     };
     let owed = state.lock().claim_work_owed_to_owning_services(now);
+    if owed.is_empty() {
+        return;
+    }
+    // The owning STORES this engine carries, for the types whose reads are answered from the
+    // store the owning service's own calls wrote ([`deployments`]). Built once for the whole
+    // pass, with no store of this service locked, exactly as each operation builds it.
+    let native = NativeResources::for_engine(engine);
     for work in owed {
         let identifier = work.identifier.clone().unwrap_or_default();
         if work.started {
@@ -583,6 +614,9 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                 }
                 functions::TYPE_NAME => {
                     functions::progress(ctx, &work.region, &identifier, &work.operation).await
+                }
+                deployments::TYPE_NAME => {
+                    deployments::progress(native.appconfig(), &identifier, &work.operation)
                 }
                 // No owning API answers for this type, so there is no lifecycle to follow:
                 // the request fails rather than being read against another type's service.
@@ -671,6 +705,29 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                 )
                 .await
             }
+            (deployments::TYPE_NAME, crate::state::OPERATION_DELETE) => {
+                deployments::delete(ctx, native.appconfig(), &work.region, &identifier)
+                    .await
+                    .map(|()| identifier.clone())
+            }
+            // A rollout that has been started is not changed in place: the type's provider
+            // declares no update handler, so a patch of one is refused before any handler is
+            // asked (`crate::state::type_supports_action`) and this arm is reached only if that
+            // gate ever let one through.
+            (deployments::TYPE_NAME, crate::state::OPERATION_UPDATE) => {
+                Err(Refusal::invalid(format!(
+                    "{} cannot be updated",
+                    deployments::TYPE_NAME
+                )))
+            }
+            (deployments::TYPE_NAME, _) => {
+                deployments::create(
+                    ctx,
+                    &work.region,
+                    &work.properties.clone().unwrap_or_default(),
+                )
+                .await
+            }
             (other, _) => Err(unanswered(other)),
         };
         match started {
@@ -714,6 +771,7 @@ mod tests {
             (stacks::TYPE_NAME, stacks::IDENTIFIER_PROPERTY),
             (apis::TYPE_NAME, apis::IDENTIFIER_PROPERTY),
             (functions::TYPE_NAME, functions::IDENTIFIER_PROPERTY),
+            (deployments::TYPE_NAME, deployments::IDENTIFIER_PROPERTY),
         ] {
             assert_eq!(
                 identifier_property(type_name),
