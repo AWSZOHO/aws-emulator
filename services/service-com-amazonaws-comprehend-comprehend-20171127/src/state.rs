@@ -3111,15 +3111,16 @@ pub const DEFAULT_JOB_PAGE_SIZE: usize = 100;
 /// records into one response even if a value reaches a handler outside that range.
 pub const MAX_JOB_PAGE_SIZE: usize = 500;
 
-/// The message a `List*DetectionJobs` request whose `Filter` sets more than one
-/// criterion is refused with.
+/// The message a `List*` request whose `Filter` sets more than one criterion is
+/// refused with.
 ///
-/// Every family's `Filter` member carries the same cardinality rule — "You can filter
-/// jobs on their name, status, or the date and time that they were submitted. You can
-/// only set one filter at a time." — and Amazon Comprehend refuses an
-/// over-specified filter in ONE fixed sentence that states the rule: no member name,
-/// value or count from the request is interpolated into it, so the refusal reads the
-/// same whichever members were combined and whichever family was asked.
+/// Every analysis-job family's `Filter` member carries the same cardinality rule —
+/// "You can filter jobs on their name, status, or the date and time that they were
+/// submitted. You can only set one filter at a time." — and every resource listing
+/// whose `Filter` member states it too reads the same rule, so Amazon Comprehend
+/// refuses an over-specified filter in ONE fixed sentence that states it: no member
+/// name, value or count from the request is interpolated into it, so the refusal reads
+/// the same whichever members were combined and whichever list was asked.
 pub const MULTI_CRITERION_FILTER_MESSAGE: &str =
     "Filters, if specified, must specify exactly 1 filter.";
 

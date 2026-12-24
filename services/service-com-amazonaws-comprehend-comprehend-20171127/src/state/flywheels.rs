@@ -8,6 +8,9 @@
 //! — and [`Flywheel::flywheel_properties`] is the ONE place it is projected into the
 //! modelled `FlywheelProperties` shape the reporting operations return, exactly as
 //! [`super::Endpoint::endpoint_properties`] is for an endpoint.
+//! [`Flywheel::flywheel_summary`] is the matching projection into the shorter
+//! `FlywheelSummary` shape a listing answers with, so both reports read the same
+//! record rather than two copies of it.
 //! [`Flywheel::settle`] is the ONE place its clock-owed `FlywheelStatus` change is
 //! applied to a record, and
 //! [`super::ComAmazonawsComprehendComprehend20171127State::settle_flywheels`] the ONE
@@ -23,7 +26,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::ops::types::{DataSecurityConfig, FlywheelProperties, TaskConfig};
+use crate::ops::types::{DataSecurityConfig, FlywheelProperties, FlywheelSummary, TaskConfig};
 
 use super::*;
 
@@ -206,6 +209,28 @@ impl Flywheel {
             task_config: self.task_config.clone(),
             data_lake_s3_uri: Some(self.data_lake_s3_uri.clone()),
             data_security_config: self.data_security_config.clone(),
+            status: Some(self.status.clone()),
+            model_type: self.model_type.clone(),
+            message: self.message.clone(),
+            creation_time: Some(::aws_smithy_types::DateTime::from(self.creation_time)),
+            last_modified_time: Some(::aws_smithy_types::DateTime::from(self.last_modified_time)),
+            latest_flywheel_iteration: self.latest_flywheel_iteration.clone(),
+        }
+    }
+
+    /// Project this record into the modelled `FlywheelSummary` shape a flywheel
+    /// LISTING answers with.
+    ///
+    /// The summary is the properties block without the members that describe the
+    /// flywheel's configuration rather than its state — `DataAccessRoleArn`,
+    /// `TaskConfig` and `DataSecurityConfig` are not members of `FlywheelSummary` —
+    /// so every member it does declare is read from the same record
+    /// [`Self::flywheel_properties`] reads.
+    pub fn flywheel_summary(&self) -> FlywheelSummary {
+        FlywheelSummary {
+            flywheel_arn: Some(self.flywheel_arn.clone()),
+            active_model_arn: self.active_model_arn.clone(),
+            data_lake_s3_uri: Some(self.data_lake_s3_uri.clone()),
             status: Some(self.status.clone()),
             model_type: self.model_type.clone(),
             message: self.message.clone(),
