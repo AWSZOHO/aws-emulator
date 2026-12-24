@@ -2332,27 +2332,47 @@ impl ChannelRecord {
         self.message_idempotency.insert(
             client_request_token,
             RememberedRequest {
-                result: message_id,
+                result: message_id.clone(),
                 fingerprint: request_fingerprint,
             },
         );
-        self.enforce_message_retention_bounds();
+        self.enforce_message_retention_bounds(&message_id);
     }
 
-    /// Drop the OLDEST messages until this channel is inside both
-    /// [`MAX_MESSAGES_PER_CHANNEL`] and [`MAX_MESSAGE_BYTES_PER_CHANNEL`], each eviction
-    /// taking the `message_idempotency` record that named the evicted message with it.
+    /// Drop the OLDEST messages OTHER than the one `just_written` names until this channel is
+    /// inside both [`MAX_MESSAGES_PER_CHANNEL`] and [`MAX_MESSAGE_BYTES_PER_CHANNEL`], each
+    /// eviction taking the `message_idempotency` record that named the evicted message with
+    /// it.
     ///
     /// One function for the budget, called by every path that GROWS what a channel retains —
     /// the send that appends a message, the edit that replaces one's content and the
     /// channel-flow callback that rewrites one — so both bounds really do apply
     /// unconditionally and no retention path escapes them.
-    pub fn enforce_message_retention_bounds(&mut self) {
-        while !self.messages.is_empty()
-            && (self.messages.len() > MAX_MESSAGES_PER_CHANNEL
-                || self.stored_bytes() > MAX_MESSAGE_BYTES_PER_CHANNEL)
+    ///
+    /// Every such path reports the message it just committed back to its caller, so that
+    /// record is not the eviction's to take: making room for a write by deleting the very
+    /// record the write committed would report a success for a message no later reader can
+    /// find. The record a request just wrote is therefore passed in and skipped, and the
+    /// oldest OTHER message is evicted in its place — which costs the budget nothing, because
+    /// a single record can never be larger than [`MAX_MESSAGE_BYTES`] while the channel's
+    /// budget is a whole multiple of it. It matters only where that record is the channel's
+    /// oldest: on the append path the record is pushed at the END, so it is never the first
+    /// candidate anyway.
+    pub fn enforce_message_retention_bounds(&mut self, just_written: &str) {
+        while self.messages.len() > MAX_MESSAGES_PER_CHANNEL
+            || self.stored_bytes() > MAX_MESSAGE_BYTES_PER_CHANNEL
         {
-            let evicted = self.messages.remove(0);
+            // The oldest message the eviction may take, and `None` when the only message
+            // left is the one this request just wrote — which ends the loop rather than
+            // deleting it.
+            let Some(oldest) = self
+                .messages
+                .iter()
+                .position(|message| message.message_id != just_written)
+            else {
+                break;
+            };
+            let evicted = self.messages.remove(oldest);
             self.message_idempotency
                 .retain(|_, remembered| remembered.result != evicted.message_id);
         }

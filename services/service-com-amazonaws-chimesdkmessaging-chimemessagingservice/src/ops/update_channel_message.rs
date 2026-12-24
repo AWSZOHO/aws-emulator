@@ -299,8 +299,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let status = message.status_structure();
         // The edited content is stored, so the channel's retention budget applies to it the
         // way it applies to the content a send stores: an edit GROWS what the channel
-        // retains, and every path that grows it re-applies both bounds.
-        channel.enforce_message_retention_bounds();
+        // retains, and every path that grows it re-applies both bounds. The record this
+        // edit just committed is the one the answer below reports as updated, so the
+        // eviction makes room by dropping the oldest OTHER message — an edit of the
+        // channel's oldest message is not a request to delete it
+        // ([`crate::state::ChannelRecord::enforce_message_retention_bounds`]).
+        channel.enforce_message_retention_bounds(&input.message_id);
 
         Ok(UpdateChannelMessageOutput {
             channel_arn: Some(channel_arn),

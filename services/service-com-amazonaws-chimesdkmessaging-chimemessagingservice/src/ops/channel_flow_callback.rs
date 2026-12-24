@@ -363,8 +363,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // time the processing settled at.
             message.deliver_from_flow(now);
             // The answer's content is stored, so the channel's retention budget applies to
-            // it the way it applies to the content a send stores.
-            channel.enforce_message_retention_bounds();
+            // it the way it applies to the content a send stores — and the message this
+            // answer was just applied to is reported as settled, so the eviction makes room
+            // by dropping the oldest OTHER message rather than the record the callback just
+            // wrote ([`crate::state::ChannelRecord::enforce_message_retention_bounds`]).
+            channel.enforce_message_retention_bounds(&callback.message_id);
         }
         store.remember_channel_flow_callback(ledger_key, callback.message_id.clone(), request);
 
