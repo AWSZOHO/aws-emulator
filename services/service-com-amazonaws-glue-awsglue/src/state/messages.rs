@@ -127,19 +127,23 @@ pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
 /// ([`super::CRAWLER_STATE_READY`]) has no crawl for the call to stop.
 ///
-/// RECORDED constant, and the whole message: like the start's refusal above, the stop states
-/// the run state it found — no crawl under way — in fixed words, with a terminal period and
-/// nothing of the request in it.
-pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
+/// RECORDED wording: the stop states
+/// the run state it found — no crawl under way — naming the crawler by the `Name` the request
+/// carried, with no terminal period.
+pub fn crawler_not_running(name: &str) -> String {
+    format!("Crawler with name {name} is not running")
+}
 
 /// `StopCrawler` for a crawler whose crawl has ALREADY been asked to stop and has not
 /// finished ([`super::CRAWLER_STATE_STOPPING`]): the stop it asks for is already under way,
 /// which is the operation's own modelled `CrawlerStoppingException`.
 ///
 /// NOT recorded itself; worded as the SAME operation's recorded refusal above words this
-/// family ([`CRAWLER_NOT_RUNNING`]) — the run state the call found the crawler in, stated in
-/// fixed words with nothing of the request in it.
-pub const CRAWLER_STOPPING: &str = "Crawler is stopping.";
+/// family ([`crawler_not_running`]) — the run state the call found the crawler in, naming the
+/// crawler by the `Name` the request carried, with no terminal period.
+pub fn crawler_stopping(name: &str) -> String {
+    format!("Crawler with name {name} is stopping")
+}
 
 
 /// A request to suspend the schedule of a crawler that has NO schedule at all — one
@@ -330,25 +334,11 @@ pub const IDENTITY_CENTER_INSTANCE_NOT_IN_ACCOUNT: &str =
     "Provided identityCenterInstanceArn is invalid. Please check IdentityCenter instance \
      Arn in your account.";
 
-/// Any operation refusing a request member whose value spells no NUMBER where the member
-/// admits only numbers — the `Versions` of `DeleteSchemaVersions`, which is "a version range
-/// … of the format: a single version number, 5 a range, 5-8" and so carries numbers alone
-/// ([`super::parse_version_span`]).
-///
-/// RECORDED template: fixed text plus ONE variable part, the MEMBER's name as the model
-/// spells it. The value the caller sent is withheld, so the refusal discloses nothing of the
-/// request back to it. It is NOT the character-set sentence below
-/// ([`parameter_value_not_valid`]): a member that has to spell a number is refused as an
-/// invalid NUMBER, where one that has to stay inside a character set is refused for the
-/// characters it carries — so the two are two sentences and neither answers the other's
-/// check.
-pub fn invalid_number_parameter(parameter: &str) -> String {
-    format!("Invalid Number. Parameter Name: {parameter}")
-}
-
 /// Any operation refusing a request member whose value is outside the CHARACTER SET that
 /// member admits — a registry or schema reference that is no ARN, a `Description` carrying a
-/// character its modelled pattern does not admit.
+/// character its modelled pattern does not admit, and the `Versions` of `DeleteSchemaVersions`,
+/// which is "a version range … of the format: a single version number, 5 a range, 5-8" and so
+/// carries numbers and the range separator alone ([`super::parse_version_span`]).
 ///
 /// RECORDED template: fixed text plus ONE variable part, the MEMBER's name as the model
 /// spells it. The value the caller sent is withheld, so the refusal discloses nothing of
@@ -1986,18 +1976,18 @@ pub const CONNECTION_ALREADY_EXISTS: &str = "Connection already exists.";
 /// the type arrived on an INLINE `TestConnectionInput` or was read off the STORED connection
 /// a `ConnectionName` addresses.
 ///
-/// RECORDED template: the fixed text names the operation the restriction is a restriction on,
-/// as the API names it, states that it does not serve that kind, and ends with its ONE
-/// variable part — the connection type the call was asked to test, exactly as the request
-/// sent it or as the stored definition holds it. No trailing period, as recorded. The refusal
-/// is the operation's modelled `InvalidInputException`: the type is an input this operation
-/// will not act on, not a constraint of the model.
+/// RECORDED constant, and the whole message: the fixed text names the operation the
+/// restriction is a restriction on, as the API names it, and the KIND of connection it does
+/// serve. It echoes back nothing of the request — not the connection type it was asked to test
+/// — so a client reads one sentence whichever unsupported kind it named. No trailing period,
+/// as recorded. The refusal is the request-validation class (`ValidationException`, HTTP 400)
+/// and not one of the operation's modelled errors: the restriction is on the INPUT the request
+/// carried.
 ///
 /// ONE sentence for both request forms: the restriction is the CONNECTION's kind rather than
 /// the way the request named it, so a client reads the same refusal whichever form it sent.
-pub fn test_connection_type_not_supported(connection_type: &str) -> String {
-    format!("TestConnection is not supported for the ConnectionType: {connection_type}")
-}
+pub const TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS: &str =
+    "TestConnection is only supported for the Unified Connections";
 
 /// `TestConnection` whose inline `TestConnectionInput` states an `AuthenticationType`
 /// without the member its credentials live in
@@ -3215,6 +3205,25 @@ fn data_quality_not_found(resource: &str, id: &str) -> String {
     format!(
         "Cannot find {resource} in account {} with id {id}",
         ::engine::emulator_account_id()
+    )
+}
+
+/// A `RunId` that is no data quality run id at all — one without the grammar every run id this
+/// service mints has ([`super::is_data_quality_run_id`]) — on any operation that addresses a
+/// data quality RUN by id, a rule recommendation run's and a ruleset evaluation run's alike.
+///
+/// A value outside that grammar names no run that could ever exist, so it is a malformed
+/// request rather than a miss: RECORDED behaviour is the operations' modelled
+/// `InvalidInputException`, where a well-formed id nothing minted is the
+/// `EntityNotFoundException` above. RECORDED template: fixed text naming the member and
+/// quoting the one prefix the store MINTS a run id with
+/// ([`crate::state::DATA_QUALITY_RUN_ID_PREFIX`]) rather than a second spelling of it, so the
+/// stated grammar and the minted one cannot disagree. It echoes nothing of the request, so one
+/// wording answers every value outside the grammar.
+pub fn invalid_data_quality_run_id() -> String {
+    format!(
+        "Invalid RunId: must start with '{}'",
+        crate::state::DATA_QUALITY_RUN_ID_PREFIX
     )
 }
 

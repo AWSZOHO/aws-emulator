@@ -259,12 +259,10 @@ const MAX_RECEIVE_PER_CALL: i32 = 10;
 /// batch and never a dropped record.
 const MAX_RECORDS_PER_BATCH: usize = 1_000;
 
-/// The `BatchSize` a pipe whose source parameters name none polls with, by the kind of
-/// source: the same values a read of the pipe reports as in force, so the batch the poller
-/// takes and the batch the pipe reports are one number
-/// ([`super::DEFAULT_BATCH_SIZE`], [`super::DEFAULT_STREAM_BATCH_SIZE`]).
+/// The `BatchSize` a pipe whose source parameters name none polls with: the same value a read
+/// of the pipe reports as in force, so the batch the poller takes and the batch the pipe
+/// reports are one number ([`super::DEFAULT_BATCH_SIZE`]), whichever kind of source it is.
 const DEFAULT_BATCH_SIZE: usize = super::DEFAULT_BATCH_SIZE as usize;
-const DEFAULT_STREAM_BATCH_SIZE: usize = super::DEFAULT_STREAM_BATCH_SIZE as usize;
 
 /// `BatchSize`'s own `@range`, from `PipeSourceSqsQueueParameters` in
 /// `smithy-model/com-amazonaws-pipes-pipes.json`.
@@ -4152,7 +4150,7 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
                 },
                 batch_size: stream.batch_size,
                 window_seconds: stream.maximum_batching_window_in_seconds,
-                default_batch_size: DEFAULT_STREAM_BATCH_SIZE,
+                default_batch_size: DEFAULT_BATCH_SIZE,
                 retry_attempts: stream.maximum_retry_attempts,
                 record_age_seconds: stream.maximum_record_age_in_seconds,
                 on_partial_batch_item_failure: stream.on_partial_batch_item_failure.clone(),
@@ -4186,7 +4184,7 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
                 },
                 batch_size: stream.batch_size,
                 window_seconds: stream.maximum_batching_window_in_seconds,
-                default_batch_size: DEFAULT_STREAM_BATCH_SIZE,
+                default_batch_size: DEFAULT_BATCH_SIZE,
                 retry_attempts: stream.maximum_retry_attempts,
                 record_age_seconds: stream.maximum_record_age_in_seconds,
                 on_partial_batch_item_failure: stream.on_partial_batch_item_failure.clone(),

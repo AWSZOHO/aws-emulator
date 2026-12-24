@@ -1367,14 +1367,16 @@ async fn an_operations_own_refusal_envelope_covers_both_refusal_layers() {
     }
 }
 
-/// A data quality run `RunId` the member admits is an ADDRESS, whatever it spells: it reaches
-/// the lookup and a run nothing was minted under is the operation's modelled
-/// `EntityNotFoundException` naming the account and the requested id. A value the member's own
-/// `@pattern` rules out is no address at all and is refused by the request-validation layer
-/// before the store is consulted. The id a start minted serves its own run.
+/// A data quality run `RunId` carrying the spelling every minted one carries is an ADDRESS,
+/// whatever its token: it reaches the lookup and a run nothing was minted under is the
+/// operation's modelled `EntityNotFoundException` naming the account and the requested id. A
+/// value the member's own `@pattern` rules out is no value at all and is refused by the
+/// request-validation layer before the store is consulted, and one WITHOUT that spelling is the
+/// operation's own malformed-request refusal
+/// (`tests/all/data_quality_run_id_grammar.rs`). The id a start minted serves its own run.
 ///
-/// The rows differ along which operation addressed the run and how the id departs from the
-/// spelling a mint uses.
+/// The rows differ along which operation addressed the run and along the token behind the
+/// prefix.
 #[tokio::test]
 async fn a_run_id_the_member_admits_reaches_the_data_quality_lookup() {
     let router = emulator();
@@ -1384,11 +1386,13 @@ async fn a_run_id_the_member_admits_reaches_the_data_quality_lookup() {
         "CancelDataQualityRuleRecommendationRun",
     ] {
         for (case, run_id) in [
-            ("an id of no recognisable form", "not-a-run-id"),
-            ("the prefix in the wrong case", "DQRUN-0123456789abcdef"),
-            ("a prefix of the prefix", "dqru"),
-            ("the prefix carried in the middle", "run-dqrun-0123"),
-            ("a bare hexadecimal id", "ffffffffffffffffffffffffffffffff"),
+            ("a token of no recognisable form", "dqrun-not-a-run-id"),
+            ("a token of capitals", "dqrun-0123456789ABCDEF"),
+            ("a token carrying the prefix again", "dqrun-dqrun-0123"),
+            (
+                "a bare hexadecimal token",
+                "dqrun-ffffffffffffffffffffffffffffffff",
+            ),
         ] {
             let (status, body) = call(&router, operation, &json!({ "RunId": run_id })).await;
             assert_eq!(
