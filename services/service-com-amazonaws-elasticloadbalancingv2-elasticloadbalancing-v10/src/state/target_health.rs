@@ -878,6 +878,31 @@ impl TargetGroupRecord {
             .min()
     }
 
+    /// Whether a LOAD BALANCER has connections to this target group's registrations to
+    /// drain, which is what a deregistration of one waits out.
+    ///
+    /// Connection draining is something the load balancer does: it "stops sending requests
+    /// to targets that are deregistering, but uses connection draining to ensure that
+    /// in-flight traffic completes on the existing connections" (`DeregisterTargets`), and
+    /// `draining` is the state of a target the load balancer "is draining connections to"
+    /// (`TargetHealthStateEnum`). A target group no load balancer forwards to is therefore
+    /// one nothing has ever sent a request through — its registrations are reported
+    /// `unused`/`Target.NotInUse` for exactly that reason ([`Self::health_of`]) — so there
+    /// is no in-flight traffic on it to let finish.
+    pub fn drains_connections(&self) -> bool {
+        !self.load_balancer_arns.is_empty()
+    }
+
+    /// How long a deregistration from this target group drains for: the drain the group
+    /// carries ([`deregistration_delay`]) where a load balancer has connections to it to
+    /// drain, and no time at all where none has ([`Self::drains_connections`]).
+    fn drain_of_a_deregistration(&self) -> Duration {
+        if !self.drains_connections() {
+            return Duration::ZERO;
+        }
+        deregistration_delay(self)
+    }
+
     /// Deregister the registration `key` names: the state transition
     /// `DeregisterTargets` performs.
     ///
@@ -885,15 +910,13 @@ impl TargetGroupRecord {
     /// [`deregistration_delay`] has passed — "the amount of time ... to wait before
     /// changing the state of a deregistering target from `draining` to `unused`" — which
     /// is the contract a client that drains connections before tearing a target down
-    /// waits on. That drain is what the group's own attribute says it is, whoever forwards
-    /// to the group: the state a deregistration moves a registration into is a fact about
-    /// the deregistration, not about whether a listener happens to point at the group.
-    /// Only a drain that takes no time at all — a group whose attribute is written to zero,
-    /// or one the attribute does not apply to — removes the registration at once. A
+    /// waits on. Only a drain that takes no time at all — a group whose attribute is
+    /// written to zero, one the attribute does not apply to, or one with no connections to
+    /// drain at all ([`Self::drains_connections`]) — removes the registration at once. A
     /// deregistration asked for twice keeps the instant the first one set: the drain does
     /// not restart.
     pub fn deregister(&mut self, key: &TargetKey, now: SystemTime) {
-        let drains_for = deregistration_delay(self);
+        let drains_for = self.drain_of_a_deregistration();
         if drains_for.is_zero() {
             self.targets.remove(key);
             return;

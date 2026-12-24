@@ -29,14 +29,13 @@
 //! check, made when the schedule is WRITTEN and before anything is persisted
 //! ([`target_parameters_violation`]).
 //!
-//! A block is admitted only where the service PERFORMS the operation it templates for the
-//! target named, and one of this model's blocks is performed for no target at all: a write
-//! carrying `EventBridgePutEventsV2Parameters` is recorded refused as not supported for the
-//! target it names, the very event bus whose `PutEvents` it templates, so the member is
-//! modelled ahead of the operation it would describe and every target refuses it
-//! ([`NO_TARGET_PERFORMS_IT`]). Its sibling `EventBridgePutRawEventsParameters` — the block
-//! for that same v2 API's `PutRawEvents` — is recorded ACCEPTED on an event-bus target and
-//! keeps standing on one.
+//! A block is admitted where the target named is a resource of the service whose API
+//! operation it templates. Both event-bus blocks of the v2 API —
+//! `EventBridgePutEventsV2Parameters` and `EventBridgePutRawEventsParameters` — template a
+//! call on an event bus, so both stand on an event-bus target and on no other: the v2
+//! `PutEvents` block carries the same `Source`/`DetailType` the block modelled before it
+//! carries, and an occurrence of a schedule stating either publishes that event
+//! ([`super::event_bridge_target::event_identity`]).
 //!
 //! The service a target's ARN names is its VENDOR field, read through the one
 //! caller-supplied-ARN parse this tree keeps (`::service_common::arn::vendor`) and compared
@@ -78,9 +77,12 @@ fn parameters_not_supported(member: &str) -> String {
 }
 
 /// The templated blocks the request carried, as (the member name the API spells it with, the
-/// ARN vendor of the service whose API operation it templates — or [`NO_TARGET_PERFORMS_IT`]
-/// for a block this service performs the operation of for no target at all), in the order
-/// `Target` declares them.
+/// ARN vendor of the service whose API operation it templates), in the order `Target`
+/// declares them.
+///
+/// The vendor is an `Option` so that a block whose operation this service performs for no
+/// target at all can be stated as one, rather than as a second code path: no ARN names a
+/// vendor that is absent, so such a block would be refused on every target.
 ///
 /// The vendor of each is the one statement of that namespace this crate already keeps beside
 /// the module that resolves such a target, so a block's service cannot drift from the service
@@ -102,7 +104,7 @@ fn stated_blocks(target: &Target) -> Vec<(&'static str, Option<&'static str>)> {
             target.event_bridge_put_events_v2_parameters.is_some(),
             (
                 "EventBridgePutEventsV2Parameters",
-                NO_TARGET_PERFORMS_IT,
+                Some(EVENTS_ARN_NAMESPACE),
             ),
         ),
         (
@@ -132,14 +134,6 @@ fn stated_blocks(target: &Target) -> Vec<(&'static str, Option<&'static str>)> {
     .filter_map(|(stated, block)| stated.then_some(block))
     .collect()
 }
-
-/// The service an occurrence would have to call for a block this service performs the
-/// templated operation of for NO target: no ARN names it, so every target refuses the block.
-///
-/// It is a value rather than a second code path so that one table states every block, and so
-/// that a block whose operation the service starts performing becomes the vendor its ARN
-/// names rather than a rule somewhere else.
-const NO_TARGET_PERFORMS_IT: Option<&'static str> = None;
 
 /// Refuse a target carrying a templated parameter block whose API operation this service does
 /// not perform for the resource its ARN names; `None` for a target whose blocks all template
@@ -182,8 +176,7 @@ mod tests {
     }
 
     /// Each templated block of this model, applied to a target: the member name the API
-    /// spells it with, an ARN whose service that block templates a call on — `None` for the
-    /// block this service performs the templated operation of for no target — and how the
+    /// spells it with, an ARN whose service that block templates a call on, and how the
     /// block is put on a target.
     #[allow(clippy::type_complexity)]
     fn blocks() -> Vec<(&'static str, Option<&'static str>, fn(&mut Target))> {
@@ -211,7 +204,7 @@ mod tests {
             ),
             (
                 "EventBridgePutEventsV2Parameters",
-                None,
+                Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
                 |target: &mut Target| {
                     target.event_bridge_put_events_v2_parameters =
                         Some(EventBridgePutEventsV2Parameters {
@@ -271,8 +264,7 @@ mod tests {
 
     /// Every templated block stands on the target whose ARN names the service its own API
     /// operation belongs to, and on no other — including a UNIVERSAL target, which names
-    /// this service and takes no templated parameters. A block this service performs the
-    /// templated operation of for NO target stands on none of them at all.
+    /// this service and takes no templated parameters.
     #[test]
     fn a_block_stands_only_on_the_target_its_api_operation_belongs_to() {
         for (member, own_arn, apply) in blocks() {

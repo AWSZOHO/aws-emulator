@@ -11,18 +11,16 @@
 //! the schedule is WRITTEN, at the path of whichever member carries the value.
 //!
 //! WHICH of those blocks a target may carry at all is the rule beside it: a block is
-//! supported only where this service performs the API operation it templates for the target
-//! named, and the block for the v2 `PutEvents` is performed for NO target — a write carrying
-//! it is refused `Parameters EventBridgePutEventsV2Parameters not supported for the target.`
-//! on the event bus whose `PutEvents` it templates and on every other target kind
-//! (`tests/all/templated_target_parameters.rs` drives that table). The block for the same v2
-//! API's `PutRawEvents` IS served on an event-bus target, so what a target states in it is
-//! what the invocation carries.
+//! supported where this service performs the API operation it templates for the target
+//! named, and both v2 blocks template a call on an event bus — so each is served on an
+//! event-bus target and refused `Parameters <member> not supported for the target.` on every
+//! other target kind (`tests/all/templated_target_parameters.rs` drives that table). What a
+//! target states in either block is what the invocation carries.
 //!
 //! The boundary's own constraint walk is answered FIRST, which the second test pins: a
 //! `Source` outside the expression its member declares is reported as that broken
-//! expression even in the block no target supports, because the member's constraint is
-//! judged before the cross-member rule about the block.
+//! expression whichever block carries it, because the member's constraint is judged before
+//! the cross-member rule about the block.
 //!
 //! The rows span the class rather than one case: they differ along WHICH parameter block
 //! the target states, along the values it carries (a source and detail type, a metadata map
@@ -49,11 +47,6 @@ const V1_MEMBER: &str = "EventBridgeParameters";
 
 /// The member a target states the raw-events parameters at.
 const RAW_MEMBER: &str = "EventBridgePutRawEventsParameters";
-
-/// The sentence a block no target supports is refused with.
-fn not_supported(member: &str) -> String {
-    format!("Parameters {member} not supported for the target.")
-}
 
 /// The ARN of an event bus of the account's own, which is what a templated EventBridge
 /// target names. The bus itself is reached only when an occurrence is performed, so the
@@ -95,8 +88,7 @@ fn source_path(parameters: &str) -> &'static str {
 }
 
 /// Every parameter block a templated EventBridge target may state is persisted as written
-/// and reported back member-for-member by the service's own reader — and the one block no
-/// target supports is refused instead, whatever it carries.
+/// and reported back member-for-member by the service's own reader.
 ///
 /// The rows differ along which block the target states and along the values inside it: the
 /// source/detail-type pair the `PutEvents` blocks carry, a metadata map of one pair and one
@@ -107,48 +99,41 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
     let emulator = emulator();
     let role = given_execution_role_for(&emulator, case, "bus-v2-round-trip-role", &[]).await;
     let arn = bus_arn("round-trip-bus");
-    // (case, the member the target states the block at, the block, whether a target
-    // supports it)
-    let rows: [(&str, &str, Value, bool); 6] = [
+    // (case, the member the target states the block at, the block)
+    let rows: [(&str, &str, Value); 6] = [
         (
             "the v2 PutEvents block",
             V2_MEMBER,
             json!({ "Source": "orders.nightly", "DetailType": "Nightly Roll-Up" }),
-            false,
         ),
         (
             "the v2 PutEvents block with a reference-path source",
             V2_MEMBER,
             json!({ "Source": "$.detail.source", "DetailType": "Re-sourced" }),
-            false,
         ),
         (
             "the raw-events block carrying one metadata pair",
             RAW_MEMBER,
             json!({ "Metadata": { "tenant": "acme" } }),
-            true,
         ),
         (
             "the raw-events block carrying several metadata pairs",
             RAW_MEMBER,
             json!({ "Metadata": { "tenant": "acme", "tier": "gold", "run.id": "7" } }),
-            true,
         ),
         (
             "the PutEvents block modelled before them",
             V1_MEMBER,
             json!({ "Source": "returns.intake", "DetailType": "Return Received" }),
-            true,
         ),
         (
             "the PutEvents block modelled before them, with a reference-path source",
             V1_MEMBER,
             json!({ "Source": "$.detail.source", "DetailType": "Re-sourced" }),
-            true,
         ),
     ];
 
-    for (index, (row, parameters, block, supported)) in rows.iter().enumerate() {
+    for (index, (row, parameters, block)) in rows.iter().enumerate() {
         let name = format!("bus-v2-round-trip-{index}");
         let input = json!({ "probe": row }).to_string();
         let target = bus_target(&arn, &role, &input, parameters, block);
@@ -159,25 +144,6 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
             Some(schedule_body(target, FAR_OFF)),
         )
         .await;
-
-        if !supported {
-            assert_eq!(
-                (
-                    status,
-                    error_code(&created).as_str(),
-                    error_message(&created)
-                ),
-                (400, "ValidationException", not_supported(parameters)),
-                "case {row:?}: expected the block refused, got {status} {created}"
-            );
-            // Nothing was stored for a refused write.
-            let (status, read) = schedule_read(&emulator, "default", &name).await;
-            assert_eq!(
-                status, 404,
-                "case {row:?}: expected no schedule stored, got {status} {read}"
-            );
-            continue;
-        }
 
         assert_eq!(
             status, 200,
@@ -200,10 +166,8 @@ async fn each_eventbridge_parameter_block_round_trips_through_the_reader() {
 
 /// A `Source` outside the expression its member declares is refused when the schedule is
 /// WRITTEN — by `CreateSchedule` and by `UpdateSchedule` alike — whichever parameter block
-/// carries it, and the clause names THAT member's own path. A value the expression admits
-/// is accepted in the block a target supports and refused as an unsupported block in the
-/// one no target does, which is what makes the member's own constraint the FIRST thing
-/// answered.
+/// carries it, and the clause names THAT member's own path. A value the expression admits is
+/// accepted in either block on an event-bus target.
 ///
 /// The rows differ along the block carrying the member and along which part of the
 /// expression the value walks: its opening character class, the namespace its look-ahead
@@ -303,10 +267,10 @@ async fn a_source_outside_the_expression_is_refused_in_either_parameter_block() 
     for (index, (row, parameters, source, admitted)) in rows.iter().enumerate() {
         let name = format!("bus-v2-source-{index}");
         // What the write is answered with: the broken expression where the value is outside
-        // it, and — for a value the expression admits — nothing at all in the block a target
-        // supports, the unsupported-block sentence in the one no target does.
+        // it, and nothing at all for a value the expression admits — both blocks stand on
+        // the event-bus target these rows name.
         let expected = if *admitted {
-            (*parameters == V2_MEMBER).then(|| not_supported(parameters))
+            None
         } else {
             Some(format!(
                 "1 validation error detected: Value '{source}' at '{}' failed to satisfy \

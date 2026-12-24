@@ -18,12 +18,10 @@
 //! target.", nothing is stored, and the same block on the target its own operation belongs
 //! to is accepted and read back.
 //!
-//! A block is supported only where the service PERFORMS the operation it templates, and one
-//! of this model's blocks is performed for NO target: a write carrying
-//! `EventBridgePutEventsV2Parameters` is recorded refused with that same sentence on the
-//! event-bus target whose `PutEvents` it templates, so it is refused on every target kind
-//! here. Its sibling for that same v2 API's `PutRawEvents` is recorded accepted on an
-//! event-bus target and is driven as such.
+//! Both blocks of the event bus v2 API template a call on an event bus: the v2 `PutEvents`
+//! block and its `PutRawEvents` sibling are each recorded ACCEPTED on an event-bus target and
+//! refused on every other target kind, exactly as the `PutEvents` block modelled before them
+//! is.
 //!
 //! The table spans every templated block this model declares against every target kind in
 //! it, so no row is the one a report cited; the members every target kind may carry
@@ -79,8 +77,7 @@ const TARGETS: &[(&str, &str)] = &[
 ];
 
 /// Every templated block of this model: the member name the API spells it with, the target
-/// ARN whose service its own API operation belongs to — `None` for the block this service
-/// performs the templated operation of for no target at all — and the block's own body.
+/// ARN whose service its own API operation belongs to, and the block's own body.
 fn blocks() -> Vec<(&'static str, Option<&'static str>, Value)> {
     vec![
         (
@@ -95,7 +92,7 @@ fn blocks() -> Vec<(&'static str, Option<&'static str>, Value)> {
         ),
         (
             "EventBridgePutEventsV2Parameters",
-            None,
+            Some("arn:aws:events:eu-west-2:000000000000:event-bus/orders"),
             json!({ "DetailType": "Roll-Up", "Source": "orders.nightly" }),
         ),
         (

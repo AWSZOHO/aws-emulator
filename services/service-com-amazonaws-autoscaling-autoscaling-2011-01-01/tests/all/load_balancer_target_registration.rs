@@ -489,21 +489,16 @@ async fn a_detached_target_group_deregisters_the_groups_instances() {
         actual.is_empty(),
         "the detached target group must hold no target of the group, got {actual:?}"
     );
-    // What the detach DID to them: the deregistration it performed puts each of the group's
-    // instances in `draining` for the drain that target group carries, exactly as
-    // `DeregisterTargets` does.
-    let draining = target_health_states(&router, &dropped).await;
-    let mut expected_draining: Vec<(String, String)> = instances
-        .iter()
-        .map(|(id, _)| (id.clone(), TARGET_STATE_DRAINING.to_string()))
-        .collect();
-    expected_draining.sort();
-    let mut reported_draining = draining.clone();
-    reported_draining.sort();
-    assert_eq!(
-        reported_draining, expected_draining,
-        "the detached target group must report every instance of the group draining out of \
-         it, got {draining:?}"
+    // What the detach DID to them: the deregistration it performed took each of the group's
+    // instances out of that target group at once, exactly as `DeregisterTargets` does for a
+    // target group no load balancer forwards to — nothing holds a connection to those
+    // targets, so there is no in-flight traffic to drain and none of them is reported
+    // `draining` on the way out.
+    let after_detach = target_health_states(&router, &dropped).await;
+    assert!(
+        after_detach.is_empty(),
+        "the detached target group must report no registration of the group at all, got \
+         {after_detach:?}"
     );
     let actual = registered_targets(&router, &kept).await;
     assert_eq!(
