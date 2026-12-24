@@ -19418,6 +19418,7 @@ dependencies = [
  "percent-encoding",
  "rquickjs",
  "serde_json",
+ "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
@@ -19425,6 +19426,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "ulid",
  "zip",
 ]
 

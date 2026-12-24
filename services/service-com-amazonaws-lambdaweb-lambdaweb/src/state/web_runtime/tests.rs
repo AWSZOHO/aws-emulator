@@ -45,6 +45,7 @@ fn served(files: &[(&str, &str)], request: &HandlerRequest) -> HandlerOutcome {
         Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
         request,
     )
+    .outcome
 }
 
 /// The status and body of an answer, or a panic naming what the run came to instead.
@@ -377,7 +378,7 @@ fn the_code_reads_the_revisions_own_environment() {
         Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
         &get("/"),
     );
-    let (_, body) = answered("the revision's environment", &outcome);
+    let (_, body) = answered("the revision's environment", &outcome.outcome);
     let read: ::serde_json::Value = ::serde_json::from_str(&body).unwrap_or_default();
     assert_eq!(
         read,
@@ -398,8 +399,10 @@ fn the_code_reads_the_revisions_own_environment() {
 }
 
 /// RULE: a run that produces no response is reported as the run it was, and never as a
-/// response — a package that registers no server, code that raises, code that answers
-/// nothing, and a module that is not there.
+/// response — a package that registers no server, code that answers nothing, and code that
+/// raises while ANSWERING. Code that raises while it is being LOADED is reported apart from
+/// these, as the initialization failure it is
+/// ([`a_run_whose_code_raised_while_loading_is_reported_as_an_initialization_failure`]).
 #[test]
 fn a_run_that_answers_nothing_is_reported_as_what_it_was() {
     // (case, the package's files, what the outcome's clause must name)
@@ -408,16 +411,6 @@ fn a_run_that_answers_nothing_is_reported_as_what_it_was() {
             "a package that registers no server",
             vec![("index.js", "const held = 1 + 1;")],
             "registered no HTTP server",
-        ),
-        (
-            "code that raises while starting",
-            vec![("index.js", "throw new Error('no good');")],
-            "no good",
-        ),
-        (
-            "an ES module that raises while starting",
-            vec![("index.mjs", "throw new Error('no good either');")],
-            "no good either",
         ),
         (
             "a handler that raises",
@@ -442,11 +435,6 @@ fn a_run_that_answers_nothing_is_reported_as_what_it_was() {
             vec![("readme.md", "no code here")],
             "no module to start",
         ),
-        (
-            "a require of a module that is not there",
-            vec![("index.js", "require('./missing');")],
-            "Cannot find module",
-        ),
     ];
     for (case, files, expected) in rows {
         let outcome = served(&files, &get("/"));
@@ -458,6 +446,243 @@ fn a_run_that_answers_nothing_is_reported_as_what_it_was() {
             "case {case:?}: expected a clause naming {expected:?}, got {reason:?}"
         );
     }
+}
+
+/// One row of the init-failure table: the case, the package's files, what the failure's
+/// message must name, and the lines the code wrote before it raised.
+type InitFailureRow<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str, Vec<&'a str>);
+
+/// RULE: code that raises while it is being LOADED never reached the point of serving, so the
+/// run is reported as the INITIALIZATION failure it is, carrying the message the code's own
+/// error worded — and the lines the code wrote before it raised are reported with it, because
+/// they are what the function's log groups receive.
+///
+/// The rows span what the rule generalises over: the module form the package ships
+/// (CommonJS, ES module), the kind of error the load raises (one the code threw itself, one
+/// the module resolution raised, one the language raised while compiling) and whether the
+/// code had written anything before it raised.
+#[test]
+fn a_run_whose_code_raised_while_loading_is_reported_as_an_initialization_failure() {
+    // (case, the package's files, what the failure's message must name, the lines the code
+    // wrote before it raised)
+    let rows: Vec<InitFailureRow<'_>> = vec![
+        (
+            "a CommonJS package whose code throws",
+            vec![("index.js", "throw new Error('no good');")],
+            "no good",
+            Vec::new(),
+        ),
+        (
+            "an ES module whose code throws",
+            vec![("index.mjs", "throw new Error('no good either');")],
+            "no good either",
+            Vec::new(),
+        ),
+        (
+            "code that logs and then throws",
+            vec![(
+                "index.js",
+                "console.log('marker boot');\nthrow new Error('marker refused to start');\n",
+            )],
+            "marker refused to start",
+            vec!["marker boot"],
+        ),
+        (
+            "a require of a module that is not there",
+            vec![("index.js", "require('./missing');")],
+            "Cannot find module",
+            Vec::new(),
+        ),
+        (
+            "an entry module that does not compile",
+            vec![("index.js", "const held = ;")],
+            "unexpected token",
+            Vec::new(),
+        ),
+    ];
+    for (case, files, expected, wrote) in rows {
+        let report = run_bounded(
+            &package(&files),
+            &BTreeMap::new(),
+            "24.0.0",
+            Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+            &get("/"),
+        );
+        let HandlerOutcome::InitFailed(raised) = &report.outcome else {
+            panic!("case {case:?}: expected an initialization failure, got {report:?}");
+        };
+        assert!(
+            raised.contains(expected),
+            "case {case:?}: expected the message the code raised to name {expected:?}, got \
+             {raised:?}"
+        );
+        assert_eq!(
+            report.output, wrote,
+            "case {case:?}: expected the lines the code wrote before it raised, got {:?}",
+            report.output
+        );
+    }
+}
+
+/// RULE: a package's INITIALIZATION finishes before the request reaches it, as it does in
+/// Node: by the time the code is handed a request, the callbacks its startup scheduled for
+/// NOW have run — the one a server reports itself listening in, an immediate, a zero-delay
+/// timer — and a callback it scheduled for LATER has not, because that instant has not come.
+///
+/// Asserted FROM GUEST CODE: the handler answers with the list of callbacks that had already
+/// run when it was called, so what is read back is the code's own account of its startup.
+#[test]
+fn a_packages_startup_finishes_before_the_request_reaches_it() {
+    let report = run_bounded(
+        &package(&[(
+            "index.js",
+            "const ran = [];\n\
+             console.log('boot');\n\
+             setImmediate(() => { ran.push('immediate'); });\n\
+             setTimeout(() => { ran.push('zero delay'); }, 0);\n\
+             setTimeout(() => { ran.push('later'); }, 5000);\n\
+             require('http').createServer((req, res) => {\n\
+               res.writeHead(200, { 'content-type': 'application/json' });\n\
+               res.end(JSON.stringify(ran));\n\
+             }).listen(8080, () => { ran.push('listening'); console.log('listening'); });\n",
+        )]),
+        &BTreeMap::new(),
+        "24.0.0",
+        Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+        &get("/"),
+    );
+    let (_, body) = answered("a package that reports its own startup", &report.outcome);
+    let read: ::serde_json::Value = ::serde_json::from_str(&body).unwrap_or_default();
+    assert_eq!(
+        read,
+        ::serde_json::json!(["immediate", "zero delay", "listening"]),
+        "expected the startup's own due callbacks to have run before the request, got {read:?}"
+    );
+    assert_eq!(
+        report.output,
+        vec!["boot".to_string(), "listening".to_string()],
+        "expected the lines the startup wrote, got {:?}",
+        report.output
+    );
+}
+
+/// RULE: a message the GUEST worded is held and reported at the size ONE entry may carry,
+/// whatever size the guest built it at — the lines it wrote and the message its error carried
+/// are the same output channel, so a run cannot make this process hold, or a log group
+/// receive, a string of its own sizing.
+///
+/// The rows span both halves of that channel and both sides of the ceiling.
+#[test]
+fn a_message_the_guest_worded_is_reported_at_the_entry_ceiling() {
+    // How many characters the guest builds its oversized message from: far past the ceiling,
+    // and well inside the memory one run may hold.
+    let oversized = super::MAX_LOG_ENTRY_BYTES * 5;
+    // (case, the package's source, what the run then holds)
+    let rows: [(&str, String, bool); 3] = [
+        (
+            "an error message far past the ceiling",
+            format!("throw new Error('x'.repeat({oversized}));"),
+            true,
+        ),
+        (
+            "a written line far past the ceiling",
+            format!("console.log('y'.repeat({oversized}));\nthrow new Error('short');"),
+            true,
+        ),
+        (
+            "a message inside the ceiling",
+            "console.log('a short line');\nthrow new Error('a short raise');".to_string(),
+            false,
+        ),
+    ];
+    for (case, source, oversize) in rows {
+        let report = run_bounded(
+            &package(&[("index.js", source.as_str())]),
+            &BTreeMap::new(),
+            "24.0.0",
+            Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+            &get("/"),
+        );
+        let HandlerOutcome::InitFailed(raised) = &report.outcome else {
+            panic!("case {case:?}: expected an initialization failure, got {report:?}");
+        };
+        assert!(
+            raised.len() <= super::MAX_LOG_ENTRY_BYTES,
+            "case {case:?}: expected the raise to be held within {} bytes, got {}",
+            super::MAX_LOG_ENTRY_BYTES,
+            raised.len()
+        );
+        for line in &report.output {
+            assert!(
+                line.len() <= super::MAX_LOG_ENTRY_BYTES,
+                "case {case:?}: expected a written line to be held within {} bytes, got {}",
+                super::MAX_LOG_ENTRY_BYTES,
+                line.len()
+            );
+        }
+        if !oversize {
+            assert_eq!(
+                (raised.as_str(), report.output.as_slice()),
+                ("a short raise", ["a short line".to_string()].as_slice()),
+                "case {case:?}: expected a message inside the ceiling to be kept whole, got \
+                 {raised:?} and {:?}",
+                report.output
+            );
+        }
+    }
+}
+
+/// RULE: a run that STARTED the revision's own code is reported apart from a request that
+/// reached no run of it at all — which is the fact that decides whether the function's log
+/// groups hear about the request: a run that never loaded any of the code has no output to
+/// report and no initialization to report the outcome of.
+///
+/// The rows span the ways a request reaches no code: a runtime this emulator runs no engine
+/// for, and a package holding no module to start, beside a package that does run.
+#[tokio::test]
+async fn only_a_run_that_started_the_revisions_code_reports_one() {
+    let server = package(&[(
+        "index.js",
+        "console.log('up');\nrequire('http').createServer((req, res) => res.end('ok'))\n  \
+         .listen(8080);\n",
+    )]);
+    let served = super::serve_handler(
+        ::std::sync::Arc::new(server.clone()),
+        BTreeMap::new(),
+        3,
+        RUNTIME.to_string(),
+        get("/"),
+    )
+    .await;
+    assert!(
+        served.started && served.output == vec!["up".to_string()],
+        "expected a run that started the code to report it, got {served:?}"
+    );
+
+    let no_engine = super::serve_handler(
+        ::std::sync::Arc::new(server),
+        BTreeMap::new(),
+        3,
+        "python3.13".to_string(),
+        get("/"),
+    )
+    .await;
+    assert!(
+        !no_engine.started && no_engine.output.is_empty(),
+        "expected a request that reached no run to report none, got {no_engine:?}"
+    );
+
+    let no_module = run_bounded(
+        &package(&[("readme.md", "no code here")]),
+        &BTreeMap::new(),
+        "24.0.0",
+        Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+        &get("/"),
+    );
+    assert!(
+        !no_module.started && no_module.output.is_empty(),
+        "expected a package with no module to start to report no run, got {no_module:?}"
+    );
 }
 
 /// RULE: the host reaches nothing from inside a run — no filesystem, no socket, no child
@@ -573,7 +798,7 @@ fn a_run_past_its_bounds_is_stopped_whatever_the_code_catches() {
             Bounds::new(clock, budget),
             &get("/"),
         );
-        let HandlerOutcome::Stopped(reason) = &outcome else {
+        let HandlerOutcome::Stopped(reason) = &outcome.outcome else {
             panic!("case {case:?}: expected the run to be stopped, got {outcome:?}");
         };
         assert!(
@@ -603,7 +828,7 @@ fn a_waiting_run_spends_the_guests_clock_and_not_the_hosts() {
         Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
         &get("/"),
     );
-    let (status, body) = answered("a virtual wait", &outcome);
+    let (status, body) = answered("a virtual wait", &outcome.outcome);
     assert_eq!(
         (status, body.as_str()),
         (200, "an hour later"),
@@ -735,13 +960,14 @@ async fn only_a_runtime_this_emulator_runs_an_engine_for_is_run() {
             get("/"),
         )
         .await;
-        let answered = matches!(&outcome, HandlerOutcome::Answered(answer) if answer.body == b"ran");
+        let answered =
+            matches!(&outcome.outcome, HandlerOutcome::Answered(answer) if answer.body == b"ran");
         assert_eq!(
             answered, runs,
             "case {case:?}: expected a run {runs}, got {outcome:?}"
         );
         if !runs {
-            let HandlerOutcome::Unavailable(reason) = &outcome else {
+            let HandlerOutcome::Unavailable(reason) = &outcome.outcome else {
                 panic!("case {case:?}: expected nothing to have run, got {outcome:?}");
             };
             assert!(
@@ -940,7 +1166,7 @@ async fn a_served_run_holds_its_slot_only_while_the_caller_is_served() {
             get("/"),
         )
         .await;
-        let HandlerOutcome::Answered(answer) = &outcome else {
+        let HandlerOutcome::Answered(answer) = &outcome.outcome else {
             panic!("round {round}: expected the web function to answer, got {outcome:?}");
         };
         assert_eq!(

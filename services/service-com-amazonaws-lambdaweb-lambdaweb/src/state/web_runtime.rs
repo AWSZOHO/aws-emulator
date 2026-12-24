@@ -15,6 +15,12 @@
 //! answers, produces no response, and that is reported as what it is — nothing is
 //! synthesised in the handler's name.
 //!
+//! WHICH PHASE a run failed in is part of that report: code that raises while it is being
+//! LOADED never reached the point of serving at all, so it is reported apart from code that
+//! ran and then answered nothing ([`HandlerOutcome::InitFailed`]), carrying the message the
+//! code's own error worded. That is the one fact an endpoint and the function's log groups
+//! both report such a run by ([`super::function_logs`]).
+//!
 //! # What the guest can reach
 //!
 //! ONE engine per request, built here and dropped with the run, so nothing of one request's
@@ -176,8 +182,31 @@ pub const MAX_RESPONSE_BYTES: usize = 6 * 1024 * 1024;
 
 /// How many log lines of one run are kept, and how long each is.
 const MAX_LOG_ENTRIES: usize = 200;
-/// See [`MAX_LOG_ENTRIES`].
-const MAX_LOG_ENTRY_BYTES: usize = 4_096;
+/// See [`MAX_LOG_ENTRIES`]. Public because it is the ceiling on every message the GUEST
+/// worded, wherever one is reported: the lines it wrote and the message its error carried
+/// ([`one_entry_of`]) are held and reported at this size, so what the run can make this
+/// process hold — and what it can make a log group receive — is not the guest's to choose.
+pub const MAX_LOG_ENTRY_BYTES: usize = 4_096;
+
+/// `message` cut to the most bytes ONE reported entry may carry ([`MAX_LOG_ENTRY_BYTES`]), on
+/// a character boundary so what is kept is still a string.
+///
+/// The ONE ceiling every message the guest worded goes through: a line it wrote
+/// ([`Collected::log`]) and the message its error carried ([`raised_message`]) are the same
+/// channel, so neither is held or reported at a size the guest chose.
+#[must_use]
+pub fn one_entry_of(message: &str) -> &str {
+    if message.len() <= MAX_LOG_ENTRY_BYTES {
+        return message;
+    }
+    let boundary = message
+        .char_indices()
+        .map(|(index, _)| index)
+        .take_while(|index| *index <= MAX_LOG_ENTRY_BYTES)
+        .last()
+        .unwrap_or_default();
+    &message[..boundary]
+}
 
 /// How many timer callbacks one request may spend.
 const MAX_TIMER_TICKS: usize = 10_000;
@@ -323,13 +352,54 @@ pub struct HandlerResponse {
     pub body: Vec<u8>,
 }
 
+/// What one request handed to a revision's code came to, and what that code wrote while it
+/// ran.
+///
+/// The two travel together because a run is reported in TWO places: the client at the
+/// published address is served the outcome, and the function's log groups receive what the
+/// code itself wrote beside the record of what its initialization came to
+/// ([`super::function_logs`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunReport {
+    /// What the request came to.
+    pub outcome: HandlerOutcome,
+    /// The lines the code wrote to its standard output and error, in the order it wrote
+    /// them, under this module's own ceilings ([`MAX_LOG_ENTRIES`], [`MAX_LOG_ENTRY_BYTES`]).
+    /// Empty for a request that reached no run at all.
+    pub output: Vec<String>,
+    /// Whether any of the revision's OWN CODE was started in this run — whether the package's
+    /// entry module was handed to the engine at all.
+    ///
+    /// `false` for a request that reached no run (this process was already serving as many as
+    /// it serves at once, no engine or thread could be started, the revision names a runtime
+    /// nothing here runs) and for one whose package held no module to start: nothing was
+    /// initialized, so there is no initialization for the run to report the outcome of.
+    pub started: bool,
+}
+
+impl RunReport {
+    /// `outcome` for a request whose run wrote nothing and started nothing — which is every
+    /// request that reached no run at all.
+    fn of(outcome: HandlerOutcome) -> Self {
+        Self {
+            outcome,
+            output: Vec::new(),
+            started: false,
+        }
+    }
+}
+
 /// What one request handed to a revision's code came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandlerOutcome {
     /// The guest answered.
     Answered(HandlerResponse),
+    /// The guest's code raised while it was being LOADED, before it could serve anything:
+    /// the revision's INITIALIZATION failed, which is a fact about the deployed code rather
+    /// than about this request. The clause is the message the code's own error carried.
+    InitFailed(String),
     /// The guest ran and produced no response: it registered no server, its code raised
-    /// before answering, or it ended without answering. The clause says which.
+    /// while answering, or it ended without answering. The clause says which.
     NoResponse(String),
     /// A bound of this module stopped the run. The clause says which.
     Stopped(String),
@@ -398,29 +468,29 @@ pub async fn serve_handler(
     timeout_seconds: i32,
     runtime: String,
     request: HandlerRequest,
-) -> HandlerOutcome {
+) -> RunReport {
     let Some(version) = node_version(&runtime) else {
-        return HandlerOutcome::Unavailable(format!(
+        return RunReport::of(HandlerOutcome::Unavailable(format!(
             "the revision names the runtime {runtime:?}, which this emulator runs no engine for"
-        ));
+        )));
     };
     // One permit per run being SERVED, held by this future: it goes back when the caller is
     // answered, on every path including the one that gives up on the run, so an abandoned
     // run cannot hold a slot a later request is served from.
     let Ok(serving) = Arc::clone(&run_slots()).try_acquire_owned() else {
-        return HandlerOutcome::Busy(format!(
+        return RunReport::of(HandlerOutcome::Busy(format!(
             "the {MAX_LIVE_RUNS} web function runs this emulator serves at once were all busy"
-        ));
+        )));
     };
     let _serving: ::tokio::sync::OwnedSemaphorePermit = serving;
     // ... and one place in the live-thread count, held by the run's own THREAD until it
     // ends: that is what bounds how many abandoned runs this process can hold at once.
     let admission = run_admission();
     let Some(held) = admission.admit() else {
-        return HandlerOutcome::Busy(format!(
+        return RunReport::of(HandlerOutcome::Busy(format!(
             "the {MAX_LIVE_RUN_THREADS} web function runs this emulator holds at once were all \
              live"
-        ));
+        )));
     };
     let (reply, answer) = ::tokio::sync::oneshot::channel();
     let clock = run_clock(timeout_seconds);
@@ -430,20 +500,22 @@ pub async fn serve_handler(
         .spawn(move || {
             // Dropped where the thread ends, which is where its engine's heap is freed.
             let _held = held;
-            let outcome = run(&package, &environment, &version, clock, &request);
-            let _ = reply.send(outcome);
+            let report = run(&package, &environment, &version, clock, &request);
+            let _ = reply.send(report);
         });
     if started.is_err() {
         // `held` was moved into the closure the spawn did not take, so the place it held is
         // already back: a thread that never started holds nothing.
-        return HandlerOutcome::Unavailable(
+        return RunReport::of(HandlerOutcome::Unavailable(
             "no thread could be started for the web function's code".to_string(),
-        );
+        ));
     }
     match ::tokio::time::timeout(CALLER_WAIT_CEILING, answer).await {
-        Ok(Ok(outcome)) => outcome,
+        Ok(Ok(report)) => report,
         Ok(Err(_)) => {
-            HandlerOutcome::NoResponse("the run ended without answering".to_string())
+            RunReport::of(HandlerOutcome::NoResponse(
+                "the run ended without answering".to_string(),
+            ))
         }
         Err(_) => {
             // The run outlasted every bound the engine could land on it, so the caller is
@@ -462,10 +534,10 @@ pub async fn serve_handler(
                 waited_seconds = CALLER_WAIT_CEILING.as_secs(),
                 "a web function run was given up on and is still holding its place"
             );
-            HandlerOutcome::Stopped(format!(
+            RunReport::of(HandlerOutcome::Stopped(format!(
                 "the run was given up on after {} seconds",
                 CALLER_WAIT_CEILING.as_secs()
-            ))
+            )))
         }
     }
 }
@@ -478,7 +550,7 @@ fn run(
     node_version: &str,
     clock: Duration,
     request: &HandlerRequest,
-) -> HandlerOutcome {
+) -> RunReport {
     run_bounded(
         package,
         environment,
@@ -496,16 +568,18 @@ fn run_bounded(
     node_version: &str,
     bounds: Bounds,
     request: &HandlerRequest,
-) -> HandlerOutcome {
+) -> RunReport {
     if package.is_empty() {
-        return HandlerOutcome::NoResponse(
+        return RunReport::of(HandlerOutcome::NoResponse(
             "the revision's deployment package holds no module to start".to_string(),
-        );
+        ));
     }
     let bounds = Arc::new(bounds);
     let seams = Seams::new(Arc::clone(&bounds));
     let Ok(runtime) = Runtime::new() else {
-        return HandlerOutcome::Unavailable("the engine did not start".to_string());
+        return RunReport::of(HandlerOutcome::Unavailable(
+            "the engine did not start".to_string(),
+        ));
     };
     runtime.set_memory_limit(RUN_MEMORY_BYTES);
     runtime.set_max_stack_size(ENGINE_STACK_BYTES);
@@ -516,7 +590,9 @@ fn run_bounded(
     runtime.set_loader(RuntimeResolver, RuntimeLoader);
     let Ok(context) = Context::full(&runtime) else {
         runtime.set_interrupt_handler(None);
-        return HandlerOutcome::Unavailable("the engine did not start".to_string());
+        return RunReport::of(HandlerOutcome::Unavailable(
+            "the engine did not start".to_string(),
+        ));
     };
 
     let outcome = answer_in(
@@ -530,12 +606,17 @@ fn run_bounded(
     // The run is over; nothing the engine does while it is being torn down is the guest's
     // work, and nothing is in flight to stop.
     runtime.set_interrupt_handler(None);
-    for line in seams.logs() {
+    let output = seams.logs();
+    for line in &output {
         // The guest's own output, rendered in its escaped form so a line it wrote cannot
         // forge a log line of this emulator's.
         ::tracing::debug!(line = ?line, "a web function wrote a log line");
     }
-    outcome
+    RunReport {
+        outcome,
+        output,
+        started: seams.started(),
+    }
 }
 
 /// Start the package and hand it the request, inside an engine that is already built and
@@ -561,6 +642,13 @@ fn answer_in(
     // A package whose top-level code is still settling promises is driven through them, so
     // a server registered from one is listening by the time the request arrives.
     drive_jobs(context, &seams.bounds);
+    if let Some(breach) = seams.bounds.breach() {
+        return HandlerOutcome::Stopped(breach);
+    }
+    // ... and the callbacks its startup scheduled for NOW are run before anything is
+    // dispatched to it ([`settle_initialization`]), which is the phase of a Node program
+    // that happens between the entry module returning and the first request.
+    settle_initialization(context, &seams.bounds);
     if let Some(breach) = seams.bounds.breach() {
         return HandlerOutcome::Stopped(breach);
     }
@@ -724,7 +812,9 @@ fn start_guest(
 
     // From here on what runs is the GUEST's own code, started the way Node starts the
     // package's entry point: as an ES module where the package says so, and as a CommonJS
-    // module otherwise.
+    // module otherwise. Noted in host state, because a run that got this far has an
+    // INITIALIZATION to report and one that did not has none ([`RunReport::started`]).
+    seams.starting_the_package();
     if module {
         return evaluate_module(ctx, &path, &source);
     }
@@ -734,30 +824,18 @@ fn start_guest(
     require_entry
         .call::<_, ()>((path,))
         .catch(ctx)
-        .map_err(|caught| {
-            HandlerOutcome::NoResponse(format!(
-                "the web function raised before it answered: {}",
-                raised_message(&caught)
-            ))
-        })
+        .map_err(|caught| HandlerOutcome::InitFailed(raised_message(&caught)))
 }
 
 /// Compile and evaluate one ES module of the package as its entry point.
 fn evaluate_module(ctx: &Ctx<'_>, path: &str, source: &str) -> Result<(), HandlerOutcome> {
     let declared = Module::declare(ctx.clone(), path.to_string(), source.to_string())
         .catch(ctx)
-        .map_err(|caught| {
-            HandlerOutcome::NoResponse(format!(
-                "the web function raised before it answered: {}",
-                raised_message(&caught)
-            ))
-        })?;
-    let (_, evaluation) = declared.eval().catch(ctx).map_err(|caught| {
-        HandlerOutcome::NoResponse(format!(
-            "the web function raised before it answered: {}",
-            raised_message(&caught)
-        ))
-    })?;
+        .map_err(|caught| HandlerOutcome::InitFailed(raised_message(&caught)))?;
+    let (_, evaluation) = declared
+        .eval()
+        .catch(ctx)
+        .map_err(|caught| HandlerOutcome::InitFailed(raised_message(&caught)))?;
     // A module's evaluation answers a PROMISE, so an exception its body threw is that
     // promise's rejection rather than this call's error. A pending evaluation is settled by
     // the jobs the caller drives next.
@@ -765,12 +843,9 @@ fn evaluate_module(ctx: &Ctx<'_>, path: &str, source: &str) -> Result<(), Handle
     if matches!(finished, Err(::rquickjs::Error::WouldBlock)) {
         return Ok(());
     }
-    finished.catch(ctx).map_err(|caught| {
-        HandlerOutcome::NoResponse(format!(
-            "the web function raised before it answered: {}",
-            raised_message(&caught)
-        ))
-    })
+    finished
+        .catch(ctx)
+        .map_err(|caught| HandlerOutcome::InitFailed(raised_message(&caught)))
 }
 
 /// Settle the engine's pending jobs, under the bounds of the work in flight.
@@ -813,17 +888,48 @@ fn drain(
             return;
         }
         ticks += 1;
-        let more = context.with(|ctx| {
-            ctx.globals()
-                .get::<_, Object<'_>>(node_runtime::RUNTIME_GLOBAL)
-                .and_then(|runtime_object| runtime_object.get::<_, Function<'_>>("tick"))
-                .and_then(|tick| tick.call::<_, bool>(()))
-                .unwrap_or(false)
-        });
-        if !more {
+        if !ran_a_callback(context, "tick") {
             return;
         }
     }
+}
+
+/// Finish the package's INITIALIZATION, the way a Node program finishes starting up before
+/// the first request reaches the server it registered: the entry module's own top level has
+/// returned, so the callbacks its startup scheduled for NOW run here — the callback a server
+/// reports itself listening in, an immediate, a zero-delay timer — and what they write is
+/// part of what the initialization produced.
+///
+/// Only what is ALREADY due runs (`tickReady`): the guest's clock is not moved, so a callback
+/// the startup scheduled for later is not due yet and does not run before the request, exactly
+/// as it would not in Node. The work is bounded by the same budget everything else in the run
+/// is, and by [`MAX_TIMER_TICKS`], so a startup that keeps scheduling immediate work is
+/// stopped rather than left to spin.
+fn settle_initialization(context: &Context, bounds: &Arc<Bounds>) {
+    for _ in 0..MAX_TIMER_TICKS {
+        if bounds.stop_if_due() {
+            return;
+        }
+        drive_jobs(context, bounds);
+        if bounds.stop_if_due() {
+            return;
+        }
+        if !ran_a_callback(context, "tickReady") {
+            return;
+        }
+    }
+}
+
+/// Ask the runtime's own driver to run one callback through `name`, and answer whether it
+/// ran one.
+fn ran_a_callback(context: &Context, name: &str) -> bool {
+    context.with(|ctx| {
+        ctx.globals()
+            .get::<_, Object<'_>>(node_runtime::RUNTIME_GLOBAL)
+            .and_then(|runtime_object| runtime_object.get::<_, Function<'_>>(name))
+            .and_then(|run| run.call::<_, bool>(()))
+            .unwrap_or(false)
+    })
 }
 
 /// Install the host functions the guest's runtime is built over.
@@ -920,15 +1026,22 @@ fn response_bytes(written: &str, bytes: bool) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The message a raise carries: the error's own, as the guest's code worded it.
+/// The message a raise carries: the error's own, as the guest's code worded it, held at the
+/// size ONE reported entry may carry ([`one_entry_of`]).
+///
+/// The message is the GUEST's string, so its size is the guest's to choose up to its own heap:
+/// what is kept here is the prefix that may be reported, copied out of the message rather than
+/// the message itself, so neither this process nor the log groups the run is reported into
+/// hold a string of the guest's own sizing.
 fn raised_message(caught: &::rquickjs::CaughtError<'_>) -> String {
-    match caught {
+    let worded = match caught {
         ::rquickjs::CaughtError::Exception(exception) => exception
             .message()
             .filter(|message| !message.is_empty())
             .unwrap_or_else(|| exception.to_string()),
         other => other.to_string(),
-    }
+    };
+    one_entry_of(&worded).to_string()
 }
 
 /// How an `import` specifier is resolved: by the runtime's own registry, which answers with
@@ -1002,6 +1115,10 @@ struct Seams {
     refused: Arc<Mutex<Option<String>>>,
     /// The log lines it wrote.
     collected: Arc<Mutex<Collected>>,
+    /// Whether the package's ENTRY MODULE was handed to the engine — whether any of the
+    /// revision's own code was started at all, which is what decides whether this run has an
+    /// initialization to report ([`RunReport::started`]).
+    started: Arc<AtomicBool>,
     /// The budget the run is held to.
     bounds: Arc<Bounds>,
 }
@@ -1013,6 +1130,7 @@ impl Seams {
             answered: Arc::new(Mutex::new(None)),
             refused: Arc::new(Mutex::new(None)),
             collected: Arc::new(Mutex::new(Collected::default())),
+            started: Arc::new(AtomicBool::new(false)),
             bounds,
         }
     }
@@ -1041,6 +1159,17 @@ impl Seams {
             .logs
             .clone()
     }
+
+    /// Note that the package's entry module is about to be handed to the engine: from here
+    /// on the revision's own code is what runs, so the run has an initialization.
+    fn starting_the_package(&self) {
+        self.started.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether any of the revision's own code was started in this run.
+    fn started(&self) -> bool {
+        self.started.load(Ordering::Relaxed)
+    }
 }
 
 /// The log lines one run wrote, under this module's ceilings.
@@ -1051,7 +1180,7 @@ struct Collected {
 
 impl Collected {
     /// Record one line, under the count and length ceilings, cut on a character boundary so
-    /// a capped line is still a string.
+    /// a capped line is still a string ([`one_entry_of`]).
     ///
     /// What is KEPT is what is allocated: an oversized line is copied from its retained
     /// prefix rather than copied whole and then shortened, because shortening a `String`
@@ -1062,18 +1191,7 @@ impl Collected {
         if self.logs.len() >= MAX_LOG_ENTRIES {
             return;
         }
-        let kept = if message.len() > MAX_LOG_ENTRY_BYTES {
-            let boundary = message
-                .char_indices()
-                .map(|(index, _)| index)
-                .take_while(|index| *index <= MAX_LOG_ENTRY_BYTES)
-                .last()
-                .unwrap_or_default();
-            &message[..boundary]
-        } else {
-            message
-        };
-        self.logs.push(kept.to_string());
+        self.logs.push(one_entry_of(message).to_string());
     }
 }
 

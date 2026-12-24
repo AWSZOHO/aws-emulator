@@ -169,7 +169,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         return timer;
     }
     function clearTimer(timer) { if (timer && typeof timer === "object") { timer.live = false; } }
-    function tick() {
+    /* The live timer with the earliest due instant, with the dead ones dropped. */
+    function earliestLive() {
         var earliest = null;
         for (var i = 0; i < timers.length; i++) {
             var timer = timers[i];
@@ -178,13 +179,28 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 (timer.due === earliest.due && timer.order < earliest.order)) { earliest = timer; }
         }
         timers = timers.filter(function (held) { return held.live; });
-        if (earliest === null) { return false; }
-        if (earliest.due > clock) { clock = earliest.due; }
-        if (earliest.every === null) { earliest.live = false; }
-        else { earliest.due = clock + (earliest.every > 1 ? earliest.every : 1); }
-        try { earliest.fn.apply(null, earliest.args); }
+        return earliest;
+    }
+    /* Run one timer's callback, moving the guest's clock to the instant it was due at. */
+    function runTimer(timer) {
+        if (timer.due > clock) { clock = timer.due; }
+        if (timer.every === null) { timer.live = false; }
+        else { timer.due = clock + (timer.every > 1 ? timer.every : 1); }
+        try { timer.fn.apply(null, timer.args); }
         catch (error) { hostLog("Uncaught " + util.inspect(error)); }
         return true;
+    }
+    function tick() {
+        var earliest = earliestLive();
+        if (earliest === null) { return false; }
+        return runTimer(earliest);
+    }
+    /* Run the earliest callback that is due AT the clock the guest holds now, without
+       moving that clock: the work the event loop performs before anything else happens. */
+    function tickReady() {
+        var earliest = earliestLive();
+        if (earliest === null || earliest.due > clock) { return false; }
+        return runTimer(earliest);
     }
 
     /* ---- the console: every line goes to the host's collector, formatted the way Node
@@ -525,6 +541,9 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         },
         /* Run the earliest callback the guest's own clock has due. */
         tick: tick,
+        /* Run the earliest callback that is ALREADY due, without moving the guest's clock:
+           what the event loop performs while the package is still starting up. */
+        tickReady: tickReady,
         /* What the engine's module loader asks, answered by the shared registry. */
         resolveModule: function (base, name) {
             return registry === null ? null : registry.resolve(base, name);
