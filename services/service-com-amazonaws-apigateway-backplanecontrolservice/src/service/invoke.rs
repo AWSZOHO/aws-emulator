@@ -4811,6 +4811,12 @@ mod integration_mapping;
 /// resolution above, as every other part of this module's own work is.
 mod http_integration;
 use http_integration::*;
+/// Whether the certificate the endpoint an integration's `uri` names PRESENTS covers that
+/// endpoint's own host, in a file of its own beside the two integration types that reach one:
+/// the one concern that is about the CONNECTION to a backend rather than about the request
+/// carried over it.
+mod backend_certificate;
+use backend_certificate::*;
 pub use integration_mapping::*;
 use authorizer_cache::authorizer_cache_key;
 
