@@ -13,6 +13,39 @@ Issue-Commit: cc5d4f46ba22439b606391c5bfd2d0ab79c55121
 
 # rum GetAppMonitor reports a DataStorage.CwLog.CwLogGroup that is not the app monitor's vended log group
 
+## Resolution (cause 1 declined: the service-chosen part of the name is a per-run value)
+
+No behaviour changed, and the advertised name was deliberately NOT reshaped a sixth time.
+`CwLog$CwLogGroup` is an unconstrained `String` documented only as "The name of the log group
+where the copies are stored", so the only requirements the model and the documented semantics
+carry are the ones this service already meets: the name is composed ONCE by the call that
+creates the monitor, held on the record, provisioned in CloudWatch Logs under exactly that
+string, reported identically by every read for the life of the monitor, distinct per monitor,
+and the group the telemetry copies land in. Everything past that — the particular
+service-chosen part — is a value the real service generates per resource, which is why the
+corpus keeps the whole name as a normalized binding.
+
+Five structurally different advertised values have now been tried over the five earlier rounds
+of this same cluster (nothing appended; twelve hex characters from a private counter; an
+epoch-millisecond instant; a 36-character UUID; the node field of the monitor's own `Id`), and
+every one of them produced the IDENTICAL replay line, with the expected side left as the
+unresolved `{{cw_log_group}}` binding. No RUM response other than this one surfaces the group
+(`CreateAppMonitor` answers `Id` alone, `UpdateAppMonitor` answers an empty body,
+`AppMonitorSummary` carries no `DataStorage`, and a read taken while `CwLogEnabled` is false
+reports `CwLog` without `CwLogGroup`, which is the recorded behaviour of a third step of these
+fixtures), so nothing in the replayed session binds it and the step is satisfiable only by the
+recorded run's literal, which no rule produces. The cause is therefore declined as a per-run
+value.
+
+What this change adds is coverage of the half of the rule that was only partly pinned: the
+name's stability for the LIFE of the monitor.
+`tests/all/vended_cw_log_group.rs::every_later_change_to_the_monitor_readvertises_its_one_vended_group`
+drives, for a monitor whose delivery the create turned on and for one an update turned on, every
+later call that changes a monitor without deleting it (`Domain`, `DomainList`,
+`AppMonitorConfiguration`, `CustomEvents`, and a re-asserted `CwLogEnabled`) and asserts after
+each that the read re-advertises the one stored name, that exactly one group exists under the
+vended prefix, and that the name is still the one the monitor's `Name` and `Id` compose.
+
 > _Note: this issue was identified against the code base at commit `cc5d4f46ba22439b606391c5bfd2d0ab79c55121`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
