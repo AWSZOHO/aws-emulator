@@ -2667,6 +2667,7 @@ pub fn adopt_identity(resource: &mut StoredResource, identity: String) {
         }
     }
     resource.physical_resource_id = identity;
+    adopted_identity::repoint_arn_attributes(resource);
 }
 
 /// The attributes the uniform convention reads off a resource's PHYSICAL ID: its
@@ -2712,13 +2713,13 @@ fn type_segments(resource_type: &str) -> Option<(&str, &str)> {
 /// disagreeing with the ARN that type really publishes (`AWS::SNS::Topic`'s `TopicArn`,
 /// `AWS::SQS::Queue`'s `Arn`).
 fn known_arn(resource: &StoredResource) -> Option<String> {
-    if resource.physical_resource_id.starts_with("arn:") {
+    if resource.physical_resource_id.starts_with(ARN_PREFIX) {
         return Some(resource.physical_resource_id.clone());
     }
     let mut published = resource
         .attributes
         .iter()
-        .filter(|(attribute, value)| names_an_arn(attribute) && value.starts_with("arn:"));
+        .filter(|(attribute, value)| names_an_arn(attribute) && value.starts_with(ARN_PREFIX));
     let (_, only) = published.next()?;
     // Two published ARNs and no rule for which is "the" ARN: the convention mints the
     // resource's own rather than choosing one of them.
@@ -4966,6 +4967,8 @@ mod replacement_properties;
 mod read_only_properties;
 mod write_only_properties;
 mod identities_in_force;
+mod adopted_identity;
+pub(crate) use adopted_identity::ARN_PREFIX;
 mod language_extensions;
 pub use language_extensions::*;
 pub(crate) use identities_in_force::*;

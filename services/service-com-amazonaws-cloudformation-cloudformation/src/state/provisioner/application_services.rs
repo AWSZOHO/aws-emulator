@@ -39,6 +39,11 @@ pub(crate) use codepipeline_pipelines::*;
 // The `AWS::SQS::Queue` provider's own pre-create question about a queue that is already
 // there, beside that type's create below.
 mod sqs_queue_collision;
+// The reconciliation of an `AWS::SNS::Topic`'s INLINE `Subscription` list, whose entries are
+// resources of Amazon SNS's own; carried in a file of its own beside that type's create and
+// in-place update, and re-exported the same way, so this module is the one path to it.
+mod topic_subscriptions;
+pub(crate) use topic_subscriptions::*;
 // What a property an update of a queue NO LONGER declares goes back to, read off the attribute
 // catalogue Amazon SQS itself keeps; a concern of its own beside that type's update below.
 mod sqs_queue_defaults;
@@ -2689,13 +2694,13 @@ pub(super) const SNS_SET_TOPIC_ATTRIBUTES: &str = "SetTopicAttributes";
 /// and of the one call that writes it on a topic that exists, so a changed document travels
 /// through that call — and SNS's own answer to it is what the deployment reports.
 ///
-/// The inline `Subscription` list is not a property of the topic either: each entry is a
+/// The inline `Subscription` list is not an attribute of the topic either: each entry is a
 /// subscription of Amazon SNS's own, which `Subscribe` creates and `Unsubscribe` removes
-/// against the subscription ARN that answered — an identifier this type's record does not
-/// carry. A declaration that changes that list is therefore REFUSED rather than quietly
-/// dropped, so the stack never reports a topic whose subscribers differ from its
-/// declaration; `AWS::SNS::Subscription` is the type whose own resources this emulator
-/// reconciles.
+/// against the subscription ARN that service mints. It is still a MUTABLE property of the
+/// type, so a declaration that changes it is applied in place — the endpoints it adds are
+/// subscribed and the ones it dropped unsubscribed
+/// ([`reconcile_inline_subscriptions`]) — and the topic afterwards delivers to exactly the
+/// endpoints its declaration names.
 pub(super) async fn update_topic(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2703,14 +2708,17 @@ pub(super) async fn update_topic(
     declared: &Value,
 ) -> Result<Created, Refusal> {
     let arn = resource.physical_resource_id.clone();
-    if declared_subscriptions(declared) != declared_subscriptions(&resource.properties) {
-        return Err(Refusal {
-            code: NOT_IMPLEMENTED.to_string(),
-            message: format!(
-                "this emulator does not change the inline Subscription list of an existing \
-                 {SNS_TOPIC}; the resource was left as it is."
-            ),
-        });
+    let held_subscriptions = declared_subscriptions(&resource.properties);
+    let wanted_subscriptions = declared_subscriptions(declared);
+    if wanted_subscriptions != held_subscriptions {
+        reconcile_inline_subscriptions(
+            ctx,
+            region,
+            &arn,
+            &held_subscriptions,
+            &wanted_subscriptions,
+        )
+        .await?;
     }
     let held = topic_attributes(&resource.properties);
     let wanted = topic_attributes(declared);
