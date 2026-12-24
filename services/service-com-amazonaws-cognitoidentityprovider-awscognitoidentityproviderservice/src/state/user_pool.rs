@@ -819,6 +819,33 @@ pub fn published_pool_openid_configuration<Eng: Send + Sync + 'static>(
     Some(pool.openid_configuration(&pool.served_document_base()))
 }
 
+/// Whether THIS emulator holds the user pool reached under the hosted-UI domain `domain`, so
+/// that pool's hosted authorization server answers IN THIS PROCESS.
+///
+/// The question a service OTHER than this one asks before it completes an OAuth 2.0 flow
+/// against a pool's hosted authorization server: an Application Load Balancer rule that
+/// authenticates users against a user pool exchanges the authorization code that server
+/// handed back at its own callback, and the exchange is made in this process exactly where
+/// this emulator holds the pool ([`exchanged_authorization_code`]). A domain naming no pool
+/// of this emulator names a provider outside it, whose token endpoint is an address nothing
+/// here connects to.
+///
+/// The DOMAIN resolves a pool by every name it is reached under
+/// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::domain_reached_as`]):
+/// an Amazon Cognito prefix, the fully-qualified name that prefix yields, and a custom
+/// domain's own name — which are the hosts this emulator serves that pool's managed login and
+/// OAuth2 endpoints on (`crate::service::hosted_ui`, `crate::service::oauth2`).
+///
+/// LOCK ORDER: this takes THIS service's state lock and nothing else, as
+/// [`published_pool_issuer`] does.
+pub fn serves_hosted_domain<Eng: Send + Sync + 'static>(engine: &Eng, domain: &str) -> bool {
+    let Some(pools) = service_state(engine) else {
+        return false;
+    };
+    let pools = pools.lock();
+    pools.domain_reached_as(domain.trim()).is_some()
+}
+
 /// Whether `issuer` and `other` are token issuers of the SAME user pool this emulator
 /// serves — the reading that joins two spellings of one pool's issuer.
 ///

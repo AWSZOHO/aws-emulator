@@ -16772,6 +16772,7 @@ dependencies = [
  "service-com-amazonaws-acm-certificatemanager",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
+ "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-elasticloadbalancing-elasticloadbalancing-v7",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -16788,6 +16789,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "url",
  "x509-cert",
  "zip",
 ]

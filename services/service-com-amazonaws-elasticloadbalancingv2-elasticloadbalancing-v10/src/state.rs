@@ -401,6 +401,15 @@ pub mod published_names;
 
 pub use published_names::register_published_names;
 
+/// The authentication SESSION a load balancer seals for a user one of its authenticate
+/// actions signed in, and the key it signs the claims it hands a target with.
+pub mod authenticated_sessions;
+
+pub use authenticated_sessions::{
+    AuthenticatedSession, AuthenticatedSessions, CLAIMS_SIGNING_ALGORITHM,
+    DEFAULT_AUTHENTICATION_SESSION_TIMEOUT,
+};
+
 /// Whether an IAM ROLE another service was handed may perform the actions a target-group
 /// REGISTRATION performs here.
 pub mod role_target_group_access;
@@ -4390,6 +4399,12 @@ pub struct ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
     /// quota the create enforces; dropping an entry closes the port and severs every
     /// connection in flight on it.
     pub load_balancer_endpoints: HashMap<String, LoadBalancerEndpoint>,
+    /// The authentication SESSIONS this emulator's load balancers have sealed, by the
+    /// opaque id the client's own cookie carries ([`AuthenticatedSessions`]): the sessions
+    /// a user-authentication action established when the identity provider's answer came
+    /// back to the load balancer's own callback. Bounded and swept against the clock, so it
+    /// does not grow with the number of sign-ins.
+    pub authenticated_sessions: AuthenticatedSessions,
 }
 
 impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
