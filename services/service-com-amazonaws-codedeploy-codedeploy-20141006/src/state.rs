@@ -164,6 +164,11 @@ pub mod revision_location;
 /// removed.
 pub mod external_id;
 
+/// What leaves this store with an APPLICATION: the one place the cascade of an
+/// application delete over the deployment groups and the deployment records it
+/// owns is performed.
+pub mod application_deletion;
+
 /// The deployment members a read SUMMARISES or DEFAULTS rather than echoes back:
 /// the status summary of the targets a deployment holds, and the file-handling
 /// policy every deployment runs under.
@@ -2425,9 +2430,10 @@ pub struct ComAmazonawsCodedeployCodedeploy20141006State {
     /// The `applicationName`s this account has HELD an application under recently, oldest
     /// first, whether or not it still holds them.
     ///
-    /// A delete removes the application record but not the account's record OF it: the
-    /// deployments it ran are history and are kept, and so is the fact that the name
-    /// named an application here. That is what lets the BATCH read of an application's
+    /// A delete removes the application record, the deployment groups it owned and the
+    /// deployment records that ran under it ([`application_deletion`]), but not the
+    /// account's record OF the name: the fact that the name named an application here is
+    /// kept. That is what lets the BATCH read of an application's
     /// deployment groups tell the two not-found classes apart
     /// ([`batch_application_refusal`]) — a name this account has held, and a name that
     /// matches nothing it has ever held.
