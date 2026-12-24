@@ -202,7 +202,9 @@ pub use replication_configs::{
     MAX_REPLICATION_CONFIGS, REPLICATION_CONFIG_ARN_MEMBER,
 };
 pub use refresh_schemas::{
-    refresh_endpoint_not_found_message, schemas_never_refreshed_message, RefreshSchemasRecord,
+    describe_schemas_endpoint_not_found_message, describe_schemas_never_refreshed_message,
+    refresh_endpoint_not_found_message, refresh_schemas_status_endpoint_not_found_message,
+    refresh_schemas_status_never_refreshed_message, RefreshSchemasRecord,
     REFRESH_SCHEMAS_REFRESHING, REFRESH_SCHEMAS_SUCCESSFUL,
 };
 pub use result_location::{probe_s3_access, ProbedLocation, S3_ACCESS_PROBE_KEY};
