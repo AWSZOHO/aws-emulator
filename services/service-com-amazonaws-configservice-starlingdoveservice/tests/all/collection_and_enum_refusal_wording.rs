@@ -7,7 +7,8 @@
 //!    request carried element by element, each element as the modelled STRUCTURE it is —
 //!    `<Shape>(<member>=<value>, …)` over the members the request set, the shape read off
 //!    the model for that operation's own member, so the exception surface quotes
-//!    `RemediationExceptionResourceKey(…)` and the execution-status surface `ResourceKey(…)`;
+//!    `RemediationExceptionResourceKey(…)` — wherever that surface's key list travels, on its
+//!    read, its write and its delete — and the execution-status surface `ResourceKey(…)`;
 //! 2. a read that answers about a LIST of Config rule names refuses an unresolvable name
 //!    with the plural, value-free sentence, while an operation that resolves ONE rule to
 //!    act on names the name it carried;
@@ -49,7 +50,8 @@ struct KeyListCase {
     operation: &'static str,
     /// The element shape's own name, read off the model
     /// (`smithy_query(query="operation",
-    /// operation="DescribeRemediationExceptions,DescribeRemediationExecutionStatus,\
+    /// operation="DeleteRemediationExceptions,DescribeRemediationExceptions,\
+    /// DescribeRemediationExecutionStatus,PutRemediationExceptions,\
     /// StartRemediationExecution")`).
     class: &'static str,
     /// The member names the request spells the key with — `ResourceType`/`ResourceId` on
@@ -121,6 +123,25 @@ async fn a_resource_key_list_clause_quotes_each_key_as_the_structure_it_is() {
             declared: ["resourceType", "resourceId"],
             submitted: MAX_RESOURCE_KEYS + 1,
             resource_type: S3_BUCKET,
+        },
+        // The exception surface's WRITE and DELETE state the same clause as its read: the
+        // rendering is a property of the member's element shape, not of whether the call
+        // reads or writes.
+        KeyListCase {
+            name: "the exception write, one key past the maximum",
+            operation: "PutRemediationExceptions",
+            class: "RemediationExceptionResourceKey",
+            declared: ["ResourceType", "ResourceId"],
+            submitted: MAX_RESOURCE_KEYS + 1,
+            resource_type: S3_BUCKET,
+        },
+        KeyListCase {
+            name: "the exception delete, well past the maximum",
+            operation: "DeleteRemediationExceptions",
+            class: "RemediationExceptionResourceKey",
+            declared: ["ResourceType", "ResourceId"],
+            submitted: MAX_RESOURCE_KEYS + 11,
+            resource_type: EC2_VOLUME,
         },
     ];
 

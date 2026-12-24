@@ -42,7 +42,11 @@ const CONFIG_RULE_NAME_MEMBER: &str = "ConfigRuleName";
 
 /// The most characters a Config rule name carries: the member's own `@length` maximum
 /// (`smithy_query(query="shape", shape="ConfigRuleName")` gives `@length(1, 128)`).
-const CONFIG_RULE_NAME_MAX_CHARS: i64 = 128;
+///
+/// It is the bound of the NAME rather than of one member carrying it, so it is also the
+/// bound the wire applies at a member this model targets at a narrower alias
+/// (`crate::service`'s rule-name bound seam reads it from here).
+pub const CONFIG_RULE_NAME_MAX_CHARS: i64 = 128;
 
 /// The expression Config ADVERTISES wherever a value broke the `@pattern` of the shape a
 /// Config rule name is carried in: the characters Config writes rule names with.
