@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The refusal the ACCESS MANAGEMENT and EKS Pod Identity reads, and the published
-//! cluster-version calendar, answer a page size outside the range each ACCEPTS with,
-//! answered BEFORE the operation it was sent to runs.
+//! The refusal the reads that state a page-size contract of their OWN answer a page size
+//! outside the range each ACCEPTS with, answered BEFORE the operation it was sent to runs.
 //!
 //! RULE: Amazon EKS words a page-size refusal per OPERATION, and bounds the page size per
 //! operation too — the reads of this API's access entries and access policies and of its
 //! EKS Pod Identity associations accept the modelled one to a hundred and state it as
 //! `maxResults must be a number between <min> and <max>.`, the listings of the account's
 //! clusters and of the resources inside one state `maxResults needs to be between <min> and
-//! <max>` for the same defect, and the cluster-version calendar accepts a page size of zero
-//! as well (answering the whole calendar) and states `MaxResults must be between 0 to 100`
-//! for one above the maximum — so both which range and which sentence a request is held to
-//! are facts about the operation it was sent to, not about the member
-//! ([`super::parameter_contract::page_size_contract`] owns that division, and
-//! [`crate::state`] the sentences themselves).
+//! <max>` for the same defect, the cluster-version calendar accepts a page size of zero as
+//! well (answering the whole calendar) and states `MaxResults must be between 0 to 100` for
+//! one above the maximum, and the EKS Anywhere subscription listing states the ONE bound the
+//! value broke together with the page size the request asked for — so both which range and
+//! which sentence a request is held to are facts about the operation it was sent to, not
+//! about the member ([`super::parameter_contract::page_size_contract`] owns that division,
+//! and [`crate::state`] the sentences themselves).
 //!
 //! WHERE it is answered: the per-service message seam the validating walk calls
 //! ([`crate::service::EmulatedService::override_refusal`]) is handed the violations and no
@@ -24,7 +24,9 @@
 //! refusal but the sentence changes — so the page size is read off the REQUEST LINE through
 //! the shared reader every pre-dispatch layer of this tree reads a query-bound member with
 //! ([`::service_common::bound_query_parameter`]), exactly as the sibling layer reads the page
-//! token ([`super::page_token_ceiling`]), and no input is deserialized to see it.
+//! token ([`super::page_token_ceiling`]), and no input is deserialized to see it. Reading it
+//! there is also what lets the value-bearing sentence name the page size the caller asked
+//! for, which the violations the walk raises describe only as the bound it broke.
 //!
 //! It is answered BEFORE the page token's own ceiling and before the cluster the request is
 //! addressed to: `maxResults` travels in the query string (`@httpQuery`), so it is part of
@@ -61,9 +63,9 @@ fn bound_page_size(req: &RtRequest) -> Option<i32> {
 /// `None` when that operation states none of its own, when the request binds no page size,
 /// and when the page size is inside the range that operation ACCEPTS.
 fn refusal_message(key: &str, req: &RtRequest) -> Option<String> {
-    let (accepted, message) = super::parameter_contract::page_size_contract(key)?;
+    let (accepted, wording) = super::parameter_contract::page_size_contract(key)?;
     let asked = i64::from(bound_page_size(req)?);
-    (!accepted.contains(&asked)).then_some(message)
+    (!accepted.contains(&asked)).then(|| wording.sentence(asked))
 }
 
 /// The refusal such a request earns, rendered in this service's own envelope, or `None`
@@ -110,10 +112,16 @@ mod tests {
     type Row = (&'static str, &'static str, String, Option<String>);
 
     /// RULE: only a page size outside the range the served operation ACCEPTS, on one of the
-    /// reads that state a sentence of their own, is claimed — and the sentence it earns is
-    /// that operation's.
+    /// reads that state a contract of their own, is claimed — and the sentence it earns is
+    /// that operation's, rendered for the page size it was asked about.
+    ///
+    /// The rows span what the rule generalises over: which operation took the page size (one
+    /// of each wording this API states, and two that state none of their own), which end of
+    /// that operation's own range the value lay outside and how far outside it lay, and the
+    /// page sizes that are no refusal at all (each accepted bound, no page size, and one that
+    /// is no integer).
     #[test]
-    fn only_the_reads_that_state_this_sentence_are_claimed() {
+    fn only_the_reads_that_state_their_own_sentence_are_claimed() {
         let over = MAX_LIST_MAX_RESULTS + 1;
         let under = MIN_LIST_MAX_RESULTS - 1;
         // (case, the operation, the uri, the sentence this layer answers it with)
@@ -141,6 +149,30 @@ mod tests {
                 "ListAssociatedAccessPolicies",
                 format!("/clusters/a/access-entries/p/access-policies?nextToken=t&maxResults={over}"),
                 Some(crate::state::max_results_number_range_message()),
+            ),
+            (
+                "the EKS Anywhere subscription listing one past the maximum",
+                "ListEksAnywhereSubscriptions",
+                format!("/eks-anywhere-subscriptions?maxResults={over}"),
+                Some(crate::state::max_results_above_maximum_message(over)),
+            ),
+            (
+                "the EKS Anywhere subscription listing far past the maximum",
+                "ListEksAnywhereSubscriptions",
+                format!("/eks-anywhere-subscriptions?maxResults={}", 10 * over),
+                Some(crate::state::max_results_above_maximum_message(10 * over)),
+            ),
+            (
+                "the EKS Anywhere subscription listing one below the minimum",
+                "ListEksAnywhereSubscriptions",
+                format!("/eks-anywhere-subscriptions?maxResults={under}"),
+                Some(crate::state::max_results_below_minimum_message(under)),
+            ),
+            (
+                "the EKS Anywhere subscription listing at the maximum it accepts",
+                "ListEksAnywhereSubscriptions",
+                format!("/eks-anywhere-subscriptions?maxResults={MAX_LIST_MAX_RESULTS}"),
+                None,
             ),
             (
                 "the same read at the published maximum",
@@ -193,7 +225,7 @@ mod tests {
                 Some(crate::state::cluster_versions_max_results_message()),
             ),
             (
-                "a listing that states the other sentence, past the same maximum",
+                "a listing that states the general sentence, past the same maximum",
                 "ListNodegroups",
                 format!("/clusters/a/node-groups?maxResults={over}"),
                 None,

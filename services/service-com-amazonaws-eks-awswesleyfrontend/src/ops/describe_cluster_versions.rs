@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.version_status.as_deref() {
             status_filters.push(
                 SupportStatus::from_version_status(token)
-                    .ok_or_else(unknown_version_status)?,
+                    .ok_or_else(|| invalid_parameter(&state::cluster_version_status_message(token)))?,
             );
         }
         if let Some(token) = input.status.as_deref() {
@@ -321,22 +321,4 @@ fn invalid_parameter(message: &str) -> DescribeClusterVersionsError {
         ..Default::default()
     })
     .into()
-}
-
-/// Refuse a `versionStatus` whose token the modelled enum does not declare, naming
-/// the member and the values that member accepts — the sentence this service states
-/// for a member judged by an enum's value set
-/// ([`state::value_must_be_one_of_message`]).
-///
-/// The DEPRECATED `status` spelling of the same filter states a refusal of its own
-/// ([`state::cluster_version_status_message`]) rather than this one.
-fn unknown_version_status() -> DescribeClusterVersionsError {
-    let accepted: Vec<String> = SupportStatus::all()
-        .iter()
-        .map(|status| status.version_status().to_string())
-        .collect();
-    invalid_parameter(&state::value_must_be_one_of_message(
-        "versionStatus",
-        &accepted,
-    ))
 }
