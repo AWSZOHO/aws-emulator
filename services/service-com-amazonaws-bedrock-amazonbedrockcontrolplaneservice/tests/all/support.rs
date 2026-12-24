@@ -702,7 +702,6 @@ pub fn expected_reasoning_embedded(model: &bedrock::state::FoundationModel) -> O
         ("anthropic.claude-opus-4-8", false),
         ("anthropic.claude-opus-5", false),
         ("anthropic.claude-opus-5-5", false),
-        ("anthropic.claude-sonnet-4-20250514-v1:0", true),
         ("anthropic.claude-sonnet-4-5-20250929-v1:0", false),
         ("anthropic.claude-sonnet-4-6", false),
         ("anthropic.claude-sonnet-5", false),
@@ -865,7 +864,6 @@ pub fn expected_count_tokens_supported(model: &bedrock::state::FoundationModel) 
         "anthropic.claude-opus-4-1-20250805-v1:0",
         "anthropic.claude-opus-4-5-20251101-v1:0",
         "anthropic.claude-opus-4-6-v1",
-        "anthropic.claude-sonnet-4-20250514-v1:0",
         "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "anthropic.claude-sonnet-4-6",
     ];
