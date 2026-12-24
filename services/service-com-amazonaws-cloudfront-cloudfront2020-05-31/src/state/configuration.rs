@@ -2695,6 +2695,24 @@ pub fn missing_certificate_for_domain() -> crate::ops::types::InvalidArgument {
     }
 }
 
+/// The sentence CloudFront refuses a distribution tenant write that claims a domain the
+/// account's control of which this service cannot see proven, where a certificate for the
+/// tenant's viewers IS attached: the certificate can be presented, so what is left unproven is
+/// the DOMAIN, and the sentence states the requirement it has not met — a domain "that was
+/// previously validated". The whole text is fixed, so neither the domain claimed nor the
+/// certificate attached reaches any part of it. Recorded behaviour.
+pub const UNVALIDATED_DOMAIN_MESSAGE: &str =
+    "The specified domain isn't valid. Specify a domain that was previously validated and try \
+     again.";
+
+/// The modelled `InvalidArgument` (HTTP 400) for a domain the account's control of which is
+/// not proven ([`UNVALIDATED_DOMAIN_MESSAGE`]).
+pub fn unvalidated_domain() -> crate::ops::types::InvalidArgument {
+    crate::ops::types::InvalidArgument {
+        message: Some(UNVALIDATED_DOMAIN_MESSAGE.to_string()),
+    }
+}
+
 /// The sentence CloudFront refuses a value that is no domain name at all with: the condition
 /// is a property of the value submitted rather than of the account's certificates, so the
 /// sentence states that and names the value nowhere. Recorded behaviour.
