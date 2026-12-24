@@ -355,9 +355,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             multiple_values_setting: input.multiple_values_setting,
             sub_slot_setting,
             creation_date_time: now,
-            // A slot that has only been created has not been updated, so it carries no
-            // last-update instant until an update writes one.
-            last_updated_date_time: None,
+            // The create is the first write of the definition, so the instant it happened
+            // at is the last one that definition changed — the same instant every other
+            // resource of this service reports from the moment it is created.
+            last_updated_date_time: now,
         };
 
         // The response is read back off the record that was just stored, so a `slotId`

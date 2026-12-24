@@ -6,15 +6,15 @@
 //! ONE rule, asserted over a TABLE rather than over the one request a report cited: **a
 //! refusal states its clauses by CONSTRAINT CLASS and not by where in the request the
 //! offending member sits** — every clause about a value outside the SET its member admits
-//! first, then every clause about a value outside the EXPRESSION its member admits, then
-//! every other requirement (the length and range bounds), with the order the validating walk
-//! found them in kept among the clauses of one class (`src/service/clause_order.rs`, whose
-//! unit tests pin the order over the structured violations; this suite pins it over the
-//! WIRE).
+//! first, then every requirement that MEASURES the value (the length and range bounds), and
+//! last every clause about a value outside the EXPRESSION its member admits, with the order
+//! the validating walk found them in kept among the clauses of one class
+//! (`src/service/clause_order.rs`, whose unit tests pin the order over the structured
+//! violations; this suite pins it over the WIRE).
 //!
 //! The rows differ along what the rule generalises over:
 //!
-//! * the pair of classes one request breaks (an expression beside a length ceiling, a value
+//! * the pair of classes one request breaks (a length ceiling beside an expression, a value
 //!   set beside an expression, all three at once);
 //! * the member's binding — a URI path label, a query parameter and a body member, nested
 //!   inside a union and a structure as well as at the top level;
@@ -158,14 +158,14 @@ async fn assert_refused(emu: &Emulator, row: &Row) {
 }
 
 // ---------------------------------------------------------------------------------------
-// The expression is stated ahead of the bounds of the same member
+// The bounds of one member are stated ahead of its expression
 // ---------------------------------------------------------------------------------------
 
-/// A value that is both outside its member's `@pattern` and past that member's `@length`
-/// maximum is refused with the EXPRESSION clause first and the length clause behind it,
+/// A value that is both past its member's `@length` maximum and outside that member's
+/// `@pattern` is refused with the LENGTH clause first and the expression clause behind it,
 /// whatever the operation, the shape, the binding and how far past the bound the value is.
 #[tokio::test]
-async fn the_expression_is_stated_ahead_of_the_length_ceiling_of_one_member() {
+async fn the_length_ceiling_is_stated_ahead_of_the_expression_of_one_member() {
     let emu = emulator();
     let policy_arn = unminted_policy_arn();
     let workflows = format!(
@@ -181,8 +181,8 @@ async fn the_expression_is_stated_ahead_of_the_length_ceiling_of_one_member() {
     let long_token = "a".repeat(IDEMPOTENCY_TOKEN_MAX_LENGTH + 1);
     let workflow_id_clauses = |id_max: usize| {
         vec![
-            clause("buildWorkflowId", &pattern_requirement(BUILD_WORKFLOW_ID)),
             clause("buildWorkflowId", &max_length(id_max)),
+            clause("buildWorkflowId", &pattern_requirement(BUILD_WORKFLOW_ID)),
         ]
     };
     let rows = vec![
@@ -239,8 +239,8 @@ async fn the_expression_is_stated_ahead_of_the_length_ceiling_of_one_member() {
             ),
             body: None,
             clauses: vec![
-                clause("testCaseId", &pattern_requirement(TEST_CASE_ID)),
                 clause("testCaseId", &max_length(TEST_CASE_ID_MAX_LENGTH)),
+                clause("testCaseId", &pattern_requirement(TEST_CASE_ID)),
             ],
         },
         Row {
@@ -253,8 +253,8 @@ async fn the_expression_is_stated_ahead_of_the_length_ceiling_of_one_member() {
             ),
             body: None,
             clauses: vec![
-                clause("jobIdentifier", &pattern_requirement(APO_JOB_IDENTIFIER)),
                 clause("jobIdentifier", &max_length(APO_JOB_IDENTIFIER_MAX_LENGTH)),
+                clause("jobIdentifier", &pattern_requirement(APO_JOB_IDENTIFIER)),
             ],
         },
         Row {
@@ -269,11 +269,11 @@ async fn the_expression_is_stated_ahead_of_the_length_ceiling_of_one_member() {
                 "lastUpdatedDefinitionHash": well_formed_definition_hash(),
             })),
             clauses: vec![
-                clause("clientRequestToken", &pattern_requirement(IDEMPOTENCY_TOKEN)),
                 clause(
                     "clientRequestToken",
                     &max_length(IDEMPOTENCY_TOKEN_MAX_LENGTH),
                 ),
+                clause("clientRequestToken", &pattern_requirement(IDEMPOTENCY_TOKEN)),
             ],
         },
     ];
@@ -289,7 +289,7 @@ async fn the_expression_is_stated_ahead_of_the_length_ceiling_of_one_member() {
 /// A request breaking an enumerated member's value set beside another member's `@pattern` is
 /// refused with the value-set clause first, whichever of the two the input shape declares
 /// first and at whatever depth each member sits — and a third clause about a length ceiling
-/// is stated behind both.
+/// is stated between them, ahead of the expression it measures.
 #[tokio::test]
 async fn the_value_set_is_stated_ahead_of_an_expression_on_another_member() {
     let emu = emulator();
@@ -355,7 +355,7 @@ async fn the_value_set_is_stated_ahead_of_an_expression_on_another_member() {
             ],
         },
         Row {
-            // All three classes at once: the set, then the expression, then the bound.
+            // All three classes at once: the set, then the bound, then the expression.
             case: "CreateModelInvocationJob with a bad invocation type beside a job name \
                    outside its pattern and past its maximum",
             method: "POST",
@@ -367,11 +367,11 @@ async fn the_value_set_is_stated_ahead_of_an_expression_on_another_member() {
             )),
             clauses: vec![
                 value_set,
-                clause("jobName", &pattern_requirement(MODEL_INVOCATION_JOB_NAME)),
                 clause(
                     "jobName",
                     &max_length(MODEL_INVOCATION_JOB_NAME_MAX_LENGTH),
                 ),
+                clause("jobName", &pattern_requirement(MODEL_INVOCATION_JOB_NAME)),
             ],
         },
     ];

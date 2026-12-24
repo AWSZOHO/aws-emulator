@@ -307,12 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `ProductCode` is the REQUEST's own member, so it is resolved before the
         // records are read at all: a batch naming a product nobody published is refused
-        // for that, not for what one of its records reports. A request naming NEITHER
-        // identifier names no product for a member that must name one, so it is refused in
-        // the clause this service states for a member that names nothing — the absent one
-        // where the request carried no `ProductCode`, the too-short one where it submitted
-        // an empty value, because the `""` the model would default to is not a value a
-        // caller sent.
+        // for that, not for what one of its records reports.
         //
         // A request that names BOTH identifies its product twice, and one call identifies
         // it ONE way: the member the license integration does not take is refused for being
@@ -327,6 +322,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And a request naming NEITHER names no product for a member that had to name one:
+        // the licences are what name it for a batch that carries them, so a batch carrying
+        // none is held to the member, and refused as the member it left out or submitted
+        // empty ([`crate::service::required_members`]) before the catalog is consulted.
+        if !license_named {
+            if let Some(message) = crate::service::required_members::product_code_refusal(
+                input.product_code.as_deref(),
+            ) {
+                return Err(BatchMeterUsageError::validation(message));
+            }
+        }
         // Past that guard exactly one style named the product: a batch whose records carry
         // licenses is on the license style, and every other batch is on the code's.
         let named_product = if license_named {
@@ -335,10 +341,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Whether the catalog holds the code, and the sentence a code it does not hold
             // is refused with, are the service's one decision
             // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`]).
-            // A batch that named NO code is on the code style with the `""` the member
-            // defaults to, which names no published product: the catalog answers it, because
-            // the member's modelled constraints (`@length` floor 0, `^[-a-zA-Z0-9/=:_.@]*$`)
-            // admit that value and nothing about it is a constraint violation.
+            // Every batch reaching here on the code style named a code of at least one
+            // character: a member that named nothing was refused above, as the member it is.
             state
                 .published_product(&named_product_code)
                 .map_err(BatchMeterUsageErrorModeled::InvalidProductCodeException)?;

@@ -416,10 +416,14 @@ const REGISTRY_PARAMETER: &str = "registryId";
 /// is refused by the modelled constraint, which states that one), and the registry parameter's
 /// are both bounds of an id-or-alias and the shape of an account id.
 ///
-/// The image TAG is not one of them HERE: the character set a tag is composed of
-/// (`crate::state::image_tag`) is a rule about a tag the model ADMITS, checked where the tag is
-/// used, so a tag this walk refused broke a MODELLED constraint and keeps that constraint's
-/// clause, at the whole path the walk built to the member.
+/// The image TAG is one of them: the character set a tag is composed of
+/// ([`crate::state::image_tag`]) is the EXPRESSION the service holds every tag to, and that
+/// expression admits no empty value (its `+` requires a character) — so a tag the walk reported
+/// under the modelled `@length` FLOOR is a tag outside the service's own expression, and the
+/// service states it as one, at the tag parameter and in the quoted form. The tag's CEILING is
+/// not the grammar's business: a long tag of admitted characters is one the expression accepts
+/// and the modelled constraint refuses, so that bound keeps the modelled clause, at the whole
+/// path the walk built to the member.
 fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
     match &violation.kind {
         ViolationKind::MinLength(min) if REPOSITORY_NAME_PARAMETERS.contains(&parameter) => {
@@ -430,6 +434,11 @@ fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
         }
         ViolationKind::MaxLength(max) if parameter == REGISTRY_PARAMETER => {
             Some(format!("must have a length less than or equal to {max}"))
+        }
+        ViolationKind::MinLength(_)
+            if parameter == crate::state::image_tag::IMAGE_TAG_PARAMETER =>
+        {
+            Some(crate::state::image_tag::tag_grammar_requirement())
         }
         ViolationKind::Pattern(pattern) if OWN_EXPRESSION_PARAMETERS.contains(&parameter) => {
             Some(format!(

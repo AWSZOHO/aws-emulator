@@ -1653,10 +1653,12 @@ pub struct Slot {
     pub multiple_values_setting: Option<MultipleValuesSetting>,
     pub sub_slot_setting: Option<SubSlotSetting>,
     pub creation_date_time: SystemTime,
-    /// When this slot was UPDATED, and `None` for a slot no update has replaced yet: the
-    /// member is "the timestamp of the last date and time that the slot was updated", so a
-    /// slot that has only ever been created has no such instant to report and reports none.
-    pub last_updated_date_time: Option<SystemTime>,
+    /// When this slot's definition was last WRITTEN: the instant of its last update, and the
+    /// instant it was created at while no update has replaced it. A create is the first write
+    /// of the definition, so the instant it happened at is the last one the definition
+    /// changed, which is what this member reports — every resource of this service carries it
+    /// from the moment it is created, and a read of one never omits it.
+    pub last_updated_date_time: SystemTime,
 }
 
 impl Slot {
@@ -1695,7 +1697,7 @@ impl Slot {
                 .value_elicitation_setting
                 .prompt_specification
                 .clone(),
-            last_updated_date_time: self.last_updated_date_time.map(to_date_time),
+            last_updated_date_time: Some(to_date_time(self.last_updated_date_time)),
         }
     }
 
@@ -1704,7 +1706,7 @@ impl Slot {
     /// What the listing orders by when the request sorts on that attribute, so the order
     /// stays total over slots that have never been updated.
     pub fn last_changed(&self) -> SystemTime {
-        self.last_updated_date_time.unwrap_or(self.creation_date_time)
+        self.last_updated_date_time
     }
 }
 

@@ -33,14 +33,13 @@
 //!   (`imageIds.1.member.imageTag` is the `imageTag` of an identifier the request listed).
 //!
 //! One member carries a rule the model does not: an image TAG is admitted from the
-//! character set an ECR tag is composed of, and a tag the model's `@length` ADMITS that is
-//! built from any other character is refused as that expression
-//! ([`an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression`]), with the whole
-//! admitted set still stored and read back
-//! ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]). A tag the model's own
-//! `@length` refuses — the empty one — is not that rule's to state: it keeps the modelled
-//! clause, at the whole path the validating walk built to the member
-//! ([`an_empty_image_tag_is_stated_as_the_modelled_length_floor_at_the_walk_s_path`]).
+//! character set an ECR tag is composed of, and a tag built from any other character — or from
+//! no character at all — is refused as that expression, at the tag parameter
+//! ([`an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression`] and
+//! [`an_empty_image_tag_is_stated_as_the_tag_expression`]), with the whole admitted set still
+//! stored and read back ([`every_form_the_tag_grammar_admits_is_stored_and_read_back`]). The
+//! tag's modelled CEILING is not that rule's to state: a long tag of admitted characters keeps
+//! the modelled clause, at the whole path the validating walk built to the member.
 //!
 //! The `@pattern` half of that template carries a rule of its own, pinned over every
 //! pattern-constrained value class this model declares
@@ -108,8 +107,9 @@ const IMAGE_TAG_EXPRESSION: &str = "[a-zA-Z0-9-_.]+";
 /// which is the rule a tag the grammar ADMITS can still break.
 const IMAGE_TAG_MAX: usize = 300;
 
-/// The modelled FLOOR on an image tag, from the same `@length(1..300)`: the one bound an
-/// empty tag breaks, and so the constraint such a tag is stated as.
+/// The modelled FLOOR on an image tag, from the same `@length(1..300)`: the bound an empty tag
+/// is under, which the service's own tag expression — whose `+` matches no empty value — is
+/// what it is STATED by.
 const IMAGE_TAG_MIN: usize = 1;
 
 /// A well-formed upload id, which `CompleteLayerUpload` needs before its `layerDigests` are
@@ -266,15 +266,16 @@ async fn a_refused_member_is_stated_as_the_member_and_the_rule_it_failed() {
         ),
         (
             // `ImageIdentifier$imageTag` is a member of a STRUCTURE inside a list. An empty
-            // tag is under the `@length` floor the model declares for `ImageTag`, so that
-            // constraint states it, at the path the validating walk built for the member of
-            // the element it was carried in.
+            // tag is outside the service's own tag EXPRESSION (its `+` matches no empty
+            // value), so that expression states it — at the tag parameter, whatever position
+            // the request carried it at (`an_empty_image_tag_is_stated_as_the_tag_expression`
+            // drives every carrier).
             "an empty image tag inside a list element",
             "BatchDeleteImage",
             json!({"repositoryName": "probe", "imageIds": [{"imageTag": ""}]}),
             clause(
-                "imageIds.1.member.imageTag",
-                &format!("Member must have length greater than or equal to {IMAGE_TAG_MIN}"),
+                "imageTag",
+                &format!("must satisfy regular expression '{IMAGE_TAG_EXPRESSION}'"),
             ),
         ),
         (
@@ -751,12 +752,11 @@ async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s
 
 #[tokio::test]
 async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
-    // The ways a tag the model's `@length` admits falls outside the character set an ECR tag
-    // is composed of: a character no run admits (punctuation, a path separator, a reference
-    // separator), whitespace, and a non-ASCII letter — each one carried by every operation of
-    // this API that is handed a tag, since the rule is the tag's and not the operation's. The
-    // EMPTY tag is not among them: no character of it is outside the set, it is the modelled
-    // length floor it breaks, and the test below states it as that.
+    // The ways a tag falls outside the character set an ECR tag is composed of: a character no
+    // run admits (punctuation, a path separator, a reference separator), whitespace, a
+    // non-ASCII letter, and the EMPTY tag the expression's `+` cannot match either — each one
+    // carried by every operation of this API that is handed a tag, since the rule is the tag's
+    // and not the operation's.
     let outside = [
         ("a space between words", "two words".to_string()),
         ("a reference separator", "repo:tag".to_string()),
@@ -764,6 +764,7 @@ async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
         ("a plus", "1.0+build".to_string()),
         ("a non-ASCII letter", "versión".to_string()),
         ("a tag of one character outside the set", "!".to_string()),
+        ("a tag of no characters at all", String::new()),
     ];
     let expected = clause(
         "imageTag",
@@ -824,17 +825,23 @@ async fn an_image_tag_outside_the_tag_grammar_is_refused_as_that_expression() {
 }
 
 #[tokio::test]
-async fn an_empty_image_tag_is_stated_as_the_modelled_length_floor_at_the_walk_s_path() {
-    // A tag with no characters at all breaks the `@length(1..300)` the model declares for
-    // `ImageTag` and no rule of the service's own, so the clause is the MODELLED one, at the
-    // whole path the validating walk built to the member — which differs per carrier, and is
-    // what the rows below differ along: a member of a single identifier, the same member
-    // inside the first and a later element of an identifier LIST, and the top-level member a
-    // push applies. The requirement is built from the floor the model declares, not copied
-    // from a recording.
-    let floor = format!("Member must have length greater than or equal to {IMAGE_TAG_MIN}");
-    // (case, the operation, the request, the path the clause must name)
-    let carriers: Vec<(&str, &str, Value, &str)> = vec![
+async fn an_empty_image_tag_is_stated_as_the_tag_expression() {
+    // A tag with no characters at all satisfies no expression, and the expression this service
+    // holds every tag to is the rule it is stated by: the clause names the TAG PARAMETER and
+    // quotes that expression, wherever the request carried the value — which is what the rows
+    // differ along: a member of a single identifier, the same member inside the first and a
+    // later element of an identifier LIST, and the top-level member a push applies. The
+    // modelled floor is the same bound by another name, so no clause states it instead.
+    let expected = clause(
+        "imageTag",
+        &format!("must satisfy regular expression '{IMAGE_TAG_EXPRESSION}'"),
+    );
+    assert_eq!(
+        IMAGE_TAG_MIN, 1,
+        "the modelled floor and the expression bound the same empty value, got {IMAGE_TAG_MIN}"
+    );
+    // (case, the operation, the request)
+    let carriers: Vec<(&str, &str, Value)> = vec![
         (
             "the identifier of a single-image write",
             "SetImageStatus",
@@ -844,13 +851,11 @@ async fn an_empty_image_tag_is_stated_as_the_modelled_length_floor_at_the_walk_s
                 "imageId": {"imageTag": ""},
                 "status": "ACTIVE",
             }),
-            "imageId.imageTag",
         ),
         (
             "an identifier list entry",
             "DescribeImages",
             json!({"repositoryName": "team/app", "imageIds": [{"imageTag": ""}]}),
-            "imageIds.1.member.imageTag",
         ),
         (
             "the second identifier of a list",
@@ -859,7 +864,6 @@ async fn an_empty_image_tag_is_stated_as_the_modelled_length_floor_at_the_walk_s
                 "repositoryName": "team/app",
                 "imageIds": [{"imageTag": "well-formed"}, {"imageTag": ""}],
             }),
-            "imageIds.2.member.imageTag",
         ),
         (
             "the tag a push applies",
@@ -869,22 +873,20 @@ async fn an_empty_image_tag_is_stated_as_the_modelled_length_floor_at_the_walk_s
                 "imageManifest": image_manifest("empty-tag", 1, &[]),
                 "imageTag": "",
             }),
-            "imageTag",
         ),
     ];
 
-    for (case, operation, body, path) in carriers {
+    for (case, operation, body) in carriers {
         let actual = refusal_message(operation, body, case).await;
-        let expected = clause(path, &floor);
         assert_eq!(
             actual, expected,
             "case {case:?}: expected {expected:?}, got {actual:?}"
         );
-        // The service's own tag grammar is what states a tag the model ADMITS, so it may not
-        // speak for one the model refuses.
+        // The clause is the service's own, so it never states the walk's whole path to the
+        // position the value arrived at.
         assert!(
-            !actual.contains(IMAGE_TAG_EXPRESSION),
-            "case {case:?}: expected no tag-grammar expression, got {actual:?}"
+            !actual.contains(".member."),
+            "case {case:?}: expected the tag parameter alone, got {actual:?}"
         );
     }
 }

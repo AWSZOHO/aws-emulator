@@ -13,12 +13,13 @@
 //! identifier list, as the identifier a single-image call names, or as the tag a push applies.
 //! The rule is about the tag, not about the operation that carried it.
 //!
-//! What the grammar does NOT state is a tag the MODEL's own constraints already refuse: a
-//! value outside `@length(1..300)` never reaches a handler at all, and the validating walk's
-//! clause for it — the modelled requirement, at the whole path the walk built to the member —
-//! is the one the service answers with, because that constraint is what the value broke. The
-//! grammar is the rule for a tag the model ADMITS, which is why it is checked where the tag is
-//! used rather than restated over the boundary's refusals.
+//! What the grammar does NOT state is a tag the MODEL's own constraints already refuse for a
+//! reason the expression says nothing about: a tag PAST `@length(1..300)` is one the expression
+//! accepts, so the modelled clause — the modelled requirement, at the whole path the validating
+//! walk built to the member — is the one such a tag is answered with. The FLOOR is the
+//! expression's own business, because `+` matches no empty value either: an empty tag is
+//! refused by this grammar, at the tag parameter, wherever the request carried it
+//! (`crate::service`'s boundary seam states it from here).
 //!
 //! WHAT each operation answers with is its own, because the model gives them different
 //! channels for it:
@@ -59,9 +60,9 @@ pub const IMAGE_TAG_PARAMETER: &str = "imageTag";
 /// a letter, a digit or one of the three separators.
 ///
 /// An EMPTY tag is admitted by neither the expression (whose `+` requires a character) nor the
-/// model's `@length` floor; the floor is what the boundary refuses it for, and the modelled
-/// clause is what states it, so no caller is told about this expression for a tag that holds
-/// no character at all.
+/// model's `@length` floor, and the EXPRESSION is what the service states it by: a tag that
+/// holds no character at all satisfies no expression, so the clause a caller is told names this
+/// one.
 #[must_use]
 pub fn admits(tag: &str) -> bool {
     !tag.is_empty()

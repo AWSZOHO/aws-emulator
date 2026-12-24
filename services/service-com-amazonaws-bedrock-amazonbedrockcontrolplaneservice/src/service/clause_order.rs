@@ -8,7 +8,7 @@
 //! them in — that order is the input shape's member order, which is a fact about the model
 //! rather than about the request. This endpoint's refusals are recorded stating:
 //!
-//! * a member's `@pattern` clause ahead of the `@length` CEILING the SAME value broke, and
+//! * the `@length` CEILING a value broke ahead of the `@pattern` clause of that SAME value, and
 //! * an enumerated-value-set clause ahead of a `@pattern` clause whose member the model
 //!   declares EARLIER and at a deeper place in the same request.
 //!
@@ -17,15 +17,15 @@
 //! `service_common::validation_message::in_pattern_first_order` and its variants each do
 //! exactly that), so the order here is decided by the CONSTRAINT CLASS alone and not by
 //! where in the request the member sits: every clause about a value outside the SET its
-//! member admits is stated first, then every clause about a value outside the EXPRESSION its
-//! member admits, then every other requirement — the length and range bounds, an absent
-//! required member, a repeated element — with the walk's own order kept among the clauses of
-//! one class.
+//! member admits is stated first, then every requirement that MEASURES a value — the length
+//! and range bounds, an absent required member, a repeated element — and last every clause
+//! about a value outside the EXPRESSION its member admits, with the walk's own order kept
+//! among the clauses of one class.
 //!
-//! The reading behind that order: the value set is the whole vocabulary its member admits,
-//! the expression is the shape a value of that member must have, and every other requirement
-//! is a measure of a value already shaped that way, so the clauses run from the narrowest
-//! requirement to the measures taken over it.
+//! The reading behind that order: the value set is the whole vocabulary its member admits and
+//! the measures are taken over the value as it arrived, while the expression is the shape a
+//! value of that member must have — the requirement a caller is left with once every other one
+//! has been stated.
 //!
 //! Only the ORDER is decided here. Each clause, its member path, the subject it opens with
 //! and its requirement sentence are built by the one renderer in [`super::validation`], so a
@@ -43,8 +43,8 @@ use smithy_server_runtime::{Violation, ViolationKind};
 fn clause_rank(kind: &ViolationKind) -> u8 {
     match kind {
         ViolationKind::EnumValue(_) => 0,
-        ViolationKind::Pattern(_) => 1,
-        _ => 2,
+        ViolationKind::Pattern(_) => 2,
+        _ => 1,
     }
 }
 
@@ -87,20 +87,21 @@ mod tests {
             .collect()
     }
 
-    /// The value set, then the expression, then every other requirement — whichever order the
-    /// walk reported them in, on one member or across members at any depth.
+    /// The value set, then every requirement that measures the value, then the expression —
+    /// whichever order the walk reported them in, on one member or across members at any
+    /// depth.
     #[test]
-    fn the_classes_are_stated_set_then_expression_then_every_bound() {
+    fn the_classes_are_stated_set_then_every_bound_then_expression() {
         // (case, the violations as the walk collected them, the order they are stated in)
         let cases: Vec<(&str, Vec<Violation>, Vec<&str>)> = vec![
             (
-                "a ceiling and an expression on the SAME member, the ceiling reported first",
+                "a ceiling and an expression on the SAME member, the expression reported first",
                 vec![
-                    reported("buildWorkflowId", ViolationKind::MaxLength(36)),
                     reported(
                         "buildWorkflowId",
                         ViolationKind::Pattern("^[a-f0-9]{8}$".to_string()),
                     ),
+                    reported("buildWorkflowId", ViolationKind::MaxLength(36)),
                 ],
                 vec!["buildWorkflowId", "buildWorkflowId"],
             ),
@@ -143,11 +144,11 @@ mod tests {
                 ],
                 vec![
                     "modelInvocationType",
-                    "roleArn",
                     "jobName",
                     "outputDataConfig",
                     "timeoutDurationInHours",
                     "tags",
+                    "roleArn",
                 ],
             ),
         ];

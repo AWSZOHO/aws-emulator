@@ -14,8 +14,9 @@
 //!   description the SERVICE states for it, in every locale of every bot and every version,
 //!   so a client addresses it by that id without searching the listing first — while an
 //!   intent a caller authors carries a minted id of its own;
-//! * `SlotSummary.lastUpdatedDateTime` is the instant of the slot's last UPDATE, so a slot
-//!   that has only been created reports none and one that has been updated reports it;
+//! * `SlotSummary.lastUpdatedDateTime` is the instant the slot's definition was last WRITTEN,
+//!   so a slot that has only been created reports the instant of that create and one that has
+//!   been updated reports the instant of the update;
 //! * a user turn's input reports the session-state container the dialog state of the turn
 //!   lives in, with the container's own members unset where the imported file states none;
 //! * a value read out of a caller's test set file is reported only where it satisfies what
@@ -318,14 +319,12 @@ async fn a_slot_summary_reports_the_instant_its_definition_was_last_written() {
                  got {summary:?}"
             );
         } else {
-            // The member is "the timestamp of the last date and time that the slot was
-            // updated", so a slot nothing has updated has no such instant to report and
-            // carries no member at all — not the clock of the read.
-            assert_eq!(
-                reported,
-                Value::Null,
-                "case {case:?}: a slot that has only been created must report no update \
-                 instant, got {summary:?}"
+            // The create is the first write of the definition, so a slot nothing has
+            // updated since reports the instant it was created at — never no member at all.
+            assert!(
+                at.is_some_and(|at| (at - created_at).abs() < 1e-3),
+                "case {case:?}: a slot that has only been created must report the instant it \
+                 was created at, got {summary:?}"
             );
         }
 
