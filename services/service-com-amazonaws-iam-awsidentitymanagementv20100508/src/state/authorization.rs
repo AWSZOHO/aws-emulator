@@ -554,6 +554,22 @@ const PUBLISHED_ABSENT_KEYS: &[&str] = &[
 /// answers the key.
 const TOKEN_ISSUE_TIME_KEY: &str = "aws:TokenIssueTime";
 
+/// The global condition key naming whether MULTI-FACTOR AUTHENTICATION validated the
+/// credential the request was signed with: "whether multi-factor authentication (MFA) was used
+/// to validate the temporary security credentials that made the request" (AWS General
+/// Reference, *Global condition context keys*).
+///
+/// What it answers is settled when the credential is MINTED — the mint either validated a
+/// multi-factor challenge or it did not — and no later request that credential makes changes
+/// it, which is what [`PresentedCredential::keys_settled_at_the_mint`] reads it for.
+const MULTI_FACTOR_AUTH_PRESENT_KEY: &str = "aws:MultiFactorAuthPresent";
+
+/// The global condition key naming HOW LONG AGO that validation happened
+/// (`aws:MultiFactorAuthAge`, "the number of seconds since the MFA-validated credentials were
+/// issued"), settled at the same mint: the instant it is measured from is the mint's, so a
+/// clause over it reaches the same credential the same way for as long as it lives.
+const MULTI_FACTOR_AUTH_AGE_KEY: &str = "aws:MultiFactorAuthAge";
+
 /// The condition keys a request signed with an IAM user's LONG-TERM access key cannot
 /// carry: it carries no multi-factor claim ("this key is not present when the request is
 /// made using long-term credentials") and no session's issue time, source identity or
@@ -566,11 +582,26 @@ const TOKEN_ISSUE_TIME_KEY: &str = "aws:TokenIssueTime";
 /// undeclared and a clause over one of them is left undecided, which withholds a grant and
 /// keeps a refusal.
 const LONG_TERM_CREDENTIAL_ABSENT_KEYS: &[&str] = &[
-    "aws:MultiFactorAuthPresent",
-    "aws:MultiFactorAuthAge",
+    MULTI_FACTOR_AUTH_PRESENT_KEY,
+    MULTI_FACTOR_AUTH_AGE_KEY,
     TOKEN_ISSUE_TIME_KEY,
     "aws:SourceIdentity",
     "aws:FederatedProvider",
+];
+
+/// The keys a SESSION's credential answers with a value its MINT settled, for a session this
+/// account holds no record of the mint itself for: whether a multi-factor challenge validated
+/// the credential, and how long ago it did. Neither is a fact of the request, so neither
+/// differs between two requests the same credential signs.
+const SESSION_MINT_SETTLED_KEYS: &[&str] =
+    &[MULTI_FACTOR_AUTH_PRESENT_KEY, MULTI_FACTOR_AUTH_AGE_KEY];
+
+/// The same keys for a session whose mint this account DID record, which settled the instant
+/// the session was issued at beside them ([`TOKEN_ISSUE_TIME_KEY`]).
+const SESSION_MINT_SETTLED_KEYS_WITH_ISSUE_TIME: &[&str] = &[
+    TOKEN_ISSUE_TIME_KEY,
+    MULTI_FACTOR_AUTH_PRESENT_KEY,
+    MULTI_FACTOR_AUTH_AGE_KEY,
 ];
 
 /// What the CREDENTIAL a request was signed with publishes about ITSELF, beside what the
@@ -600,20 +631,26 @@ enum PresentedCredential {
 
 impl PresentedCredential {
     /// The condition keys this credential answers with a value settled when it was MINTED, so
-    /// a clause over one of them decides every request the credential signs alike: the instant
-    /// the session it belongs to was issued, for a credential whose mint this account recorded
-    /// that instant beside ([`TOKEN_ISSUE_TIME_KEY`]). An identity's own long-term key belongs
-    /// to no session and answers none of them, and neither does a session whose issue instant
-    /// this gate holds no record of.
+    /// a clause over one of them decides every request the credential signs alike: whether a
+    /// multi-factor challenge validated the credential and how long ago it did
+    /// ([`MULTI_FACTOR_AUTH_PRESENT_KEY`], [`MULTI_FACTOR_AUTH_AGE_KEY`]), which a session
+    /// answers from its own mint, and the instant the session it belongs to was issued, for a
+    /// credential whose mint this account recorded that instant beside
+    /// ([`TOKEN_ISSUE_TIME_KEY`]).
     ///
-    /// Read where a refusal is WORDED ([`grant_withheld_by_the_credentials_issue`]): a grant
+    /// An identity's own long-term key answers none of them: it belongs to no session, and the
+    /// keys that describe one are published for it as carrying no value at all
+    /// ([`LONG_TERM_CREDENTIAL_ABSENT_KEYS`]), which the decision itself already reads.
+    ///
+    /// Read where a refusal is WORDED ([`grant_withheld_by_the_credentials_mint`]): a grant
     /// such a clause withholds is withheld from the credential itself rather than from this
     /// one request, which is what the wording of the refusal turns on
     /// ([`details::DeniedRequest::points_at_its_detail`]).
     fn keys_settled_at_the_mint(self) -> &'static [&'static str] {
         match self {
-            Self::LongTerm | Self::Session { issued: None } => &[],
-            Self::Session { issued: Some(_) } => &[TOKEN_ISSUE_TIME_KEY],
+            Self::LongTerm => &[],
+            Self::Session { issued: None } => SESSION_MINT_SETTLED_KEYS,
+            Self::Session { issued: Some(_) } => SESSION_MINT_SETTLED_KEYS_WITH_ISSUE_TIME,
         }
     }
 
@@ -1273,10 +1310,10 @@ fn authorize_request(
                 && !granted
                 && !explicit_deny
                 && scope_allows_the_action_unnamed(action, &scope),
-            identity_grant_withheld_by_the_credentials_issue: session_credential
+            identity_grant_withheld_by_the_credentials_mint: session_credential
                 && !granted
                 && !explicit_deny
-                && grant_withheld_by_the_credentials_issue(&policies, &request, credential),
+                && grant_withheld_by_the_credentials_mint(&policies, &request, credential),
         },
         named_as,
         &reason,
@@ -1352,15 +1389,35 @@ fn identity_grant_names_the_action(action: &str, policies: &PrincipalPolicies) -
 /// tags, over the target or over the clock, which another request of the same credential does
 /// satisfy.
 ///
+/// Asked of the request DECLARING those keys, whether or not the decision was: the credential
+/// answers each of them with what its mint settled, and it answers one by carrying NO value
+/// where the context this gate assembles holds none for it — a session's requests answer the
+/// multi-factor keys with nothing at all — which is what lets this reading decide a clause over
+/// it instead of leaving it undecided. The DECISION is made without that declaration, because a
+/// clause IT cannot decide has to keep refusing (an `Allow` that may not hold grants nothing
+/// and a `Deny` that may hold is never weakened into permission); what is asked here is only
+/// whether the grant is out of the credential's reach.
+///
 /// Read on the refusal path only, like the two questions beside it: each costs a parse of the
 /// documents in force.
-fn grant_withheld_by_the_credentials_issue(
+fn grant_withheld_by_the_credentials_mint(
     policies: &PrincipalPolicies,
     request: &iam::Request<'_>,
     credential: PresentedCredential,
 ) -> bool {
-    credential.keys_settled_at_the_mint().iter().any(|key| {
-        iam::identity_grant_withheld_by_condition_key(&policies.documents, request, key)
+    let settled = credential.keys_settled_at_the_mint();
+    let mut declared: Vec<&str> = request.published.to_vec();
+    for key in settled {
+        if !declared.iter().any(|known| known.eq_ignore_ascii_case(key)) {
+            declared.push(key);
+        }
+    }
+    let asked = iam::Request {
+        published: declared.as_slice(),
+        ..*request
+    };
+    settled.iter().any(|key| {
+        iam::identity_grant_withheld_by_condition_key(&policies.documents, &asked, key)
     })
 }
 
