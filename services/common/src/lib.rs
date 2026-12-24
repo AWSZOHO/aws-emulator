@@ -983,6 +983,10 @@ pub mod delivering_trails;
 /// naming the service that made it — so every service that reaches another one on a
 /// caller's behalf records it the same way.
 pub mod on_behalf_of_calls;
+/// WHICH emulated service made the request being served, for a call one service makes to
+/// another's API through this emulator's own front door — the fact the record of that call
+/// carries as `invokedBy`.
+pub mod invoking_service;
 /// The ONE construction of the in-process Amazon S3 client a service writing an object
 /// drives, so no two services configure that hop differently.
 pub mod s3_client;

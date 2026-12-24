@@ -1685,8 +1685,20 @@ async fn dispatched(
         parts,
         ::aws_smithy_types::body::SdkBody::from(::bytes::Bytes::from(body)),
     );
-    let request = ::aws_smithy_runtime_api::http::Request::try_from(request)
+    let mut request = ::aws_smithy_runtime_api::http::Request::try_from(request)
         .map_err(|error| error.to_string())?;
+    // WHO is making this call, and as WHOSE identity, for the record the CALLED service
+    // writes of it: a call this service made while carrying out a caller's own stack
+    // operation is recorded with `invokedBy` naming this service, under the identity the
+    // deployment acts as — a session of the stack's service role where it names one, and the
+    // caller's own principal where it does not (`::service_common::invoking_service`). Stated
+    // on every wire a resource provider reaches an owning service over, because it is the
+    // same fact on each.
+    ::service_common::invoking_service::stamp(
+        &mut request,
+        crate::service::management_events::EVENT_SOURCE,
+        crate::state::service_role::acting_session(),
+    );
     // The connector is a cloneable handle to the router, so the task owns everything it
     // needs and borrows nothing of this request's context. It is taken from the CALLBACK, so
     // the chain's recursion depth is stamped on the request exactly as it is for a call made

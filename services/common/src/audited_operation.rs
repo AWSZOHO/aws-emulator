@@ -311,10 +311,19 @@ pub fn hold_refused(
         error_message: refused.error_message,
     });
     let caller = recorded_caller(ctx.parts());
-    let session = caller
-        .access_key_id
-        .as_deref()
-        .and_then(|access_key_id| recorder.recorded_session(access_key_id));
+    // WHO made the refused call, and as whose identity — the same statement a SERVED call's
+    // record carries ([`crate::invoking_service`]): the service that refused it answers for
+    // the record either way.
+    let invoking = crate::invoking_service::invoking_service(ctx.parts());
+    let session = invoking
+        .as_ref()
+        .and_then(|invoking| invoking.acting_as.clone())
+        .or_else(|| {
+            caller
+                .access_key_id
+                .as_deref()
+                .and_then(|access_key_id| recorder.recorded_session(access_key_id))
+        });
     hold_record(ServedApiCall {
         event_name: recorder.event_name(refused.operation),
         event_source: recorder.event_source().to_string(),
@@ -336,8 +345,11 @@ pub fn hold_refused(
         // A call signed with an AWS credential was authenticated by this account, not by an
         // external provider.
         identity_provider: None,
-        // The refused caller made the call itself.
-        invoked_by: None,
+        // WHOSE call this was: the caller's own, unless another service of this emulator made
+        // it while carrying out a call of that caller's
+        // ([`crate::invoking_service`]) — a refusal is recorded by the service that
+        // answered it, so the service that MADE the call names itself on this record too.
+        invoked_by: invoking.map(|invoking| invoking.principal),
         session,
         account_id: recorder.account_id(),
         user_agent: recorded_user_agent(ctx.parts()),
@@ -1265,13 +1277,24 @@ impl ServedCall<'_> {
                 .stopped_before_dispatch(self.operation, shape_name, status)
         });
         let caller = crate::management_events::recorded_caller(ctx.parts());
+        // WHO made this call, and as WHOSE identity: a call another service of this emulator
+        // made while carrying out a call of this caller's states both
+        // ([`crate::invoking_service`]).
+        let invoking = crate::invoking_service::invoking_service(ctx.parts());
         // The session the credential belongs to, when the call was made with one: a session
         // knows its own principal type, id and name, so those come from it rather than from
-        // the access-key prefix the request carried.
-        let session = caller
-            .access_key_id
-            .as_deref()
-            .and_then(|access_key_id| self.service.recorded_session(access_key_id));
+        // the access-key prefix the request carried. A call a service made AS a role it
+        // assumed is that role's session, whatever credential the in-process request
+        // presented — the identity CloudTrail attributes such a call to.
+        let session = invoking
+            .as_ref()
+            .and_then(|invoking| invoking.acting_as.clone())
+            .or_else(|| {
+                caller
+                    .access_key_id
+                    .as_deref()
+                    .and_then(|access_key_id| self.service.recorded_session(access_key_id))
+            });
         ServedApiCall {
             // The name CloudTrail publishes this operation's calls under, which the serving
             // service spells ([`AuditedService::event_name`]); every other lookup below
@@ -1296,11 +1319,14 @@ impl ServedCall<'_> {
             // A call signed with an AWS credential was authenticated by this account, not
             // by an external provider.
             identity_provider: None,
-            // The caller served through this wrapper made the call itself: a call one
-            // SERVICE made for a caller is recorded by
-            // [`crate::on_behalf_of_calls`], which is the one place that names the
-            // service that made it.
-            invoked_by: None,
+            // The caller served through this wrapper made the call itself, unless another
+            // service of this emulator made it through the in-process callback while
+            // carrying out a call of that caller's, which is the one fact that tells the two
+            // apart ([`crate::invoking_service`]). A call one service makes against
+            // another's STATE rather than through its front door is recorded by
+            // [`crate::on_behalf_of_calls`], which names the service that made it the same
+            // way.
+            invoked_by: invoking.map(|invoking| invoking.principal),
             session,
             account_id: self.service.account_id(),
             user_agent: crate::management_events::recorded_user_agent(ctx.parts()),
