@@ -1979,14 +1979,15 @@ fn mq<Eng: Send + Sync + 'static>(
     }
     let mut state = state.lock();
     let Some(held) = state.tags_of_mut(&arn.arn) else {
-        // That service's own refusal for a `ResourceArn` that resolves to nothing:
-        // `NotFoundException` at HTTP 404
-        // (`smithy_query(query="operation", operation="ListTags")` on the mq model),
-        // carrying the sentence it words that failure with.
+        // That service's own refusal for a tagging `ResourceArn` that resolves to
+        // nothing: its tagging path classifies such an ARN as a BAD REQUEST rather than
+        // as a missing resource — `BadRequestException` at HTTP 400
+        // (`smithy_query(query="operation", operation="CreateTags")` on the mq model),
+        // carrying the sentence it names the ARN with.
         return absent_with_status(
-            404,
-            "NotFoundException",
-            owner_mq::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+            400,
+            "BadRequestException",
+            owner_mq::state::resource_arn_does_not_exist_message(&arn.arn),
         );
     };
     if let Some(change) = change {
