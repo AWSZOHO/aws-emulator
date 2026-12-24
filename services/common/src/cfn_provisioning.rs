@@ -37,6 +37,14 @@
 /// handler anything outside a stack operation could call, which is the provisioning class
 /// `NON_PROVISIONABLE` states.
 ///
+/// The other kind in the class is a LEGACY type: one CloudFormation provisioned before the
+/// resource-provider framework existed and still provisions with its own code inside the stack
+/// that declares it, so its published schema declares no `handlers` block either and the
+/// registry reports it in the same class. An IAM access key is one — the registry reports
+/// `AWS::IAM::AccessKey` as `NON_PROVISIONABLE`, and with no source repository, because no
+/// handler package is published for it — while a stack that declares one still gets its key,
+/// created by CloudFormation itself through the owning service's own `CreateAccessKey`.
+///
 /// A LIST of names, because that is what this knowledge is: the registry holds a record for
 /// each of them, and the class a record is reported in has to be the same one an action
 /// against it is judged by.
@@ -44,6 +52,7 @@ pub const NON_PROVISIONABLE_RESOURCE_TYPES: &[&str] = &[
     "AWS::CloudFormation::CustomResource",
     "AWS::CloudFormation::WaitCondition",
     "AWS::CloudFormation::WaitConditionHandle",
+    "AWS::IAM::AccessKey",
 ];
 
 /// Whether the resource type `type_name` is one no resource provider stands behind
@@ -273,6 +282,11 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     ("AWS::CloudFormation::CustomResource", &[]),
     ("AWS::CloudFormation::WaitCondition", &[]),
     ("AWS::CloudFormation::WaitConditionHandle", &[]),
+    // The LEGACY IAM access key, which CloudFormation provisions with its own code rather than
+    // through a published handler package: its schema declares no `handlers` block, so the
+    // registry reports it in that same class and an API acting through a handler has none to
+    // call.
+    ("AWS::IAM::AccessKey", &[]),
 ];
 
 /// The handlers `type_name`'s resource provider declares, or `None` for a type whose handler
@@ -342,6 +356,10 @@ const DECLARED_REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
         "AWS::CloudWatch::Alarm",
         &["ComparisonOperator", "EvaluationPeriods"],
     ),
+    // `AWS::IAM::AccessKey`: a key is minted FOR one IAM user — the owning service's own
+    // `CreateAccessKey` is what mints it and the reference publishes `UserName` with "Required:
+    // Yes" — so a model carrying no user describes no key.
+    ("AWS::IAM::AccessKey", &["UserName"]),
     // `AWS::Kinesis::StreamConsumer`: a registration IS the pair of a consumer name and the
     // stream it reads — the owning service's `RegisterStreamConsumer` declares `ConsumerName`
     // and `StreamARN` required, and neither is something that service picks for a consumer —
