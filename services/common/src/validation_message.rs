@@ -3499,9 +3499,37 @@ pub fn envelope_over_with_fixed_plural(clauses: &[String]) -> Option<String> {
 /// The fixed text [`envelope_over_with_fixed_plural`] writes after the count.
 const FIXED_PLURAL_ENVELOPE_SUFFIX: &str = " validation error(s) detected: ";
 
-/// What [`envelope_over_with_fixed_plural`] separates two clauses with: the framework's own
-/// separator, so a refusal stating two clauses reads as the rest of the tree's do.
+/// What [`envelope_over_with_fixed_plural`] and [`envelope_over_without_the_error_count`]
+/// separate two clauses with: the framework's own separator, so a refusal stating two clauses
+/// reads as the rest of the tree's do.
 const FIXED_PLURAL_CLAUSE_SEPARATOR: &str = "; ";
+
+/// [`envelope_over`]'s sibling for the refusals whose envelope states NO error count at all:
+/// `Validation error detected: `, where the framework instead opens with the count and
+/// inflects the word (`1 validation error detected`, `2 validation errors detected`).
+///
+/// Which of the envelopes a refusal carries is part of the calling service's
+/// validation-message dialect ([`crate::validation`]'s module header) — some planes of a
+/// service word it one way and the rest of that service the other — so the choice stays with
+/// the service, while the TEXT of each is the tree's, spelled once here: an envelope
+/// re-spelled per crate is how one service's opening sentence comes to differ from another's.
+/// The clauses themselves are the framework's and this module's ([`stated_clauses`]), and the
+/// separator is the framework's own, so only the opening differs from [`envelope_over`]'s.
+///
+/// `None` for no clause at all, exactly as [`envelope_over`] answers.
+#[must_use]
+pub fn envelope_over_without_the_error_count(clauses: &[String]) -> Option<String> {
+    if clauses.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{UNCOUNTED_ENVELOPE_PREFIX}{}",
+        clauses.join(FIXED_PLURAL_CLAUSE_SEPARATOR)
+    ))
+}
+
+/// The fixed text [`envelope_over_without_the_error_count`] opens with.
+const UNCOUNTED_ENVELOPE_PREFIX: &str = "Validation error detected: ";
 
 #[cfg(test)]
 mod tests;
