@@ -64,3 +64,51 @@ rds.cloudwatch-logs-export-delivers-only-while-enabled — Error: Check timed ou
 2. Create a DB instance with BackupRetentionPeriod=1, wait for a LatestRestorableTime, then RestoreDBInstanceToPointInTime with a RestoreToTime before the window and compare the lower bound the refusal names with LatestRestorableTime minus 1 day.
 3. On a served MySQL instance: SET autocommit=1; UPDATE a row; ROLLBACK; SELECT the row — it reads its pre-update value.
 4. Drive StartDBInstanceAutomatedBackupsReplication in a second Region and poll the replicated backup for Status 'replicating'; separately, enable a CloudWatch log export, execute a marker statement and poll FilterLogEvents — neither flow ever reaches the state it must.
+
+## Resolution
+
+Cause 2 (the point-in-time-restore lower bound) and cause 3 (the MySQL autocommit ROLLBACK) are
+fixed; cause 4's cross-Region automated-backups flow replays green. The two causes that are NOT
+fixed are re-filed as their own open report,
+`issues/things-that-do-not-work/20261224T061500Z-rds-2-causes-the-db-instance-endpoint-is-one-loopback-address.md`,
+so they are not recorded as working; what this fix established about each is below.
+
+* **Cause 2 — fixed.** The window a point-in-time restore may target now reaches the retention
+  period back from the published recovery point and nothing else: `LatestRestorableTime` minus
+  `BackupRetentionPeriod` days, whatever the instance's own age
+  (`crate::state::DbInstanceRecord::restorable_window`). It used to be clamped at
+  `InstanceCreateTime`, so a freshly created instance refused an earlier instant with its own
+  creation instant while naming the retention period beside it. The span a backup HOLDS data from
+  is the separate reading (`covered_backup_window`), which is what `DBInstanceAutomatedBackup`'s
+  `RestoreWindow` reports and which still reaches back no further than the instance. An instant
+  inside the window that the backup holds nothing older than is now restored from the OLDEST point
+  the backup holds — the data the instance came up with, recorded when its engine opened — instead
+  of being refused with that point's instant. Covered by
+  `tests/all/point_in_time_restore_window.rs`.
+* **Cause 3 — fixed.** `SET autocommit = 1` now ends the transaction a MySQL session with the mode
+  off had open by COMMITTING it, which is the implicit commit MySQL documents for that statement,
+  and a session-scoped assignment written as `SET @@SESSION.<name> = …` is recorded under the
+  variable's own name. So a `ROLLBACK` after it undoes nothing. Covered by
+  `tests/all/mysql_autocommit_rollback.rs`.
+* **Cause 1 — NOT fixed, blocked.** `Endpoint.Address` cannot be the DNS form Amazon RDS gives the
+  instance while the emulator serves that instance's engine wire. The core binds every resource
+  listener on the ONE operator-chosen interface (`vendor/server/src/listeners.rs`), so there is a
+  single dialable host for every instance's plane, and the published pair has to be an address the
+  caller can route to — the rule established in
+  `issues/things-that-now-work/20261206T000000Z-rds-the-published-db-instance-endpoint-is-unreachable-from-the-replay-clients-sql-session.md`.
+  Publishing the minted name instead is exactly the state recorded in
+  `issues/things-that-do-not-work/20261221T125233Z-rds-every-db-instance-and-db-proxy-endpoint.md`,
+  where 86 recorded data-plane units are refused before any traffic because the published host is
+  not one of the emulator's own hosts. The same single host is why this report's follow-on
+  assertion (a restore must publish an address of its own, not the source's) cannot be met either:
+  two instances' planes differ only in the port the core assigned them. Either the core lets a
+  service open a resource listener on a per-resource address and report it back, or this check and
+  the 86 above cannot both be served.
+* **Cause 4 — half fixed.** `rds.cross-region-automated-backups-replication-start-list-stop`
+  replays green. The CloudWatch log-export flow still times out; its recorded failure is at the
+  client's own `conn.close()`, and nothing in the delivery path reproduces it in process: the
+  engine's lines reach `/aws/rds/instance/<id>/<log type>` and stop when the type is disabled
+  (`core/router/tests/all/rds_instance_log_export_starts_and_stops_with_the_log_type.rs`, which
+  passes), and a closing client is answered with the orderly end of its connection, `close_notify`
+  included (`tests/all/engine_session_close.rs`). No divergence was identified, so nothing was
+  changed for it.
