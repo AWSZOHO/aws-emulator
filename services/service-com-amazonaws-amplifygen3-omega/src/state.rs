@@ -22,6 +22,7 @@
 
 pub mod access_control;
 pub mod access_log_delivery;
+pub mod branches;
 pub mod environment_updates;
 pub mod git_connections;
 pub mod identity_provider;
@@ -51,6 +52,10 @@ pub use source_uploads::{
     source_upload_zip_url, too_many_source_uploads_message, SourceUpload, SourceUploadTarget,
     SourceUploads, MAX_SOURCE_UPLOADS, MAX_STORED_ZIP_BYTES, MAX_ZIP_BYTES,
     SOURCE_UPLOAD_URL_VALIDITY, SOURCE_UPLOAD_WINDOW, UPLOAD_URL_UNAVAILABLE_MESSAGE,
+};
+pub use branches::{
+    branch_arn, parse_branch_arn, Branch, BranchArnParts, RestoreWindow, BRANCH_DOES_NOT_EXIST,
+    BRANCH_NOT_RESTORABLE,
 };
 pub use git_connections::{
     branch_not_found_message, file_not_found_message, file_too_large_message,
@@ -434,6 +439,12 @@ pub struct Environment {
     /// environment holds at most one and a read of an environment holding none reports that
     /// access control is not enabled on it ([`access_control`]).
     pub access_control: Option<access_control::AccessControl>,
+    /// The branches of this environment's backend, keyed by the name each is addressed by,
+    /// in one total order for the same reason as [`App::environments`].
+    ///
+    /// Empty until something creates one, which is what makes a read addressed to a branch of
+    /// this environment report that the branch does not exist ([`branches`]).
+    pub branches: BTreeMap<String, Branch>,
 }
 
 impl Environment {
