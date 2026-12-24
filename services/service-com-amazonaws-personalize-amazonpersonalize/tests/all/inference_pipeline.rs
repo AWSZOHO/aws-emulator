@@ -31,6 +31,14 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+/// What a BULK IMPORT being outstanding means for the creates resting on the records it
+/// reads — the one stage of this pipeline AWS documents as taking time of its own. A child
+/// module of this suite rather than a suite of its own because this crate declares each
+/// suite by hand in `tests/all.rs`, a file a fix may not edit; the `#[path]` is what points
+/// it into this suite's own directory, since this file is itself reached through one.
+#[path = "inference_pipeline/import_readiness.rs"]
+mod import_readiness;
+
 /// The region every request is signed for, and every minted ARN is scoped to.
 const REGION: &str = "us-east-1";
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`).
@@ -1830,14 +1838,22 @@ async fn created(emulator: &Pipeline, operation: &str, body: &Value, arn_member:
         .to_string()
 }
 
-/// Every provisioning stage is in its terminal status for the FIRST `Describe*` that
-/// follows its create, so a client's poll loop exits on its first iteration and the
-/// campaign at the end of the pipeline serves inference straight away.
+/// Every provisioning stage whose own work the create carries out is in its terminal
+/// status for the FIRST `Describe*` that follows that create, so a client's poll loop
+/// exits on its first iteration and the campaign at the end of the pipeline serves
+/// inference straight away.
+///
+/// The BULK IMPORT is the one stage that is not: AWS documents it as taking time of its
+/// own ("Importing takes time. You must wait until the status shows as ACTIVE before
+/// training a model using the dataset"), so its submission is accepted and the job is read
+/// here as still outstanding and then waited out — which is the rule
+/// `import_readiness` is about.
 ///
 /// The rows span the recipe families the pipeline can be provisioned with — which decides
 /// the datasets imported and the inference route the campaign is served by — and the
 /// recorded case the issue cited (a personalized-ranking round trip) is one row among
-/// them. NOTHING in this case polls: each create is followed by exactly one read.
+/// them. Nothing but that import is waited for: every other create is followed by exactly
+/// one read.
 #[tokio::test]
 async fn every_stage_is_terminal_for_the_first_describe_after_its_create() {
     let cases = [
@@ -1962,7 +1978,23 @@ async fn every_stage_is_terminal_for_the_first_describe_after_its_create() {
                     case,
                 )
                 .await;
-            assert_first_read(case, "DescribeDatasetImportJob", &described, "ACTIVE");
+            let reported = described["status"].as_str().unwrap_or("");
+            assert!(
+                TRANSIENT_STATUSES.contains(&reported),
+                "case {case:?}: the first DescribeDatasetImportJob after the submission must \
+                 report an import still outstanding, one of {TRANSIENT_STATUSES:?}, got \
+                 {described}"
+            );
+            // And the clock makes it due: the stages below rest on the records it read.
+            emulator
+                .await_active(
+                    "DescribeDatasetImportJob",
+                    "datasetImportJobArn",
+                    "datasetImportJob",
+                    &job,
+                    case,
+                )
+                .await;
         }
 
         // An event tracker appends its event data to the Item interactions dataset of its
@@ -2106,9 +2138,11 @@ async fn every_stage_is_terminal_for_the_first_describe_after_its_create() {
     }
 }
 
-/// A stage whose own work did NOT succeed is in the OTHER terminal status for that first
-/// read: `CREATE FAILED`, carrying the reason the work recorded. The status is the
-/// outcome of the work, not a constant.
+/// A stage whose own work did NOT succeed is in the OTHER terminal status once the clock
+/// has made that status due: `CREATE FAILED`, carrying the reason the work recorded. The
+/// status is the outcome of the work, not a constant — and for the bulk import, whose
+/// completion AWS documents as taking time, the reads before it is due report the import
+/// as still outstanding rather than the failure it will settle in.
 #[tokio::test]
 async fn a_stage_whose_work_failed_reports_create_failed_to_the_first_describe() {
     let emulator = Pipeline::new();
@@ -2165,7 +2199,26 @@ async fn a_stage_whose_work_failed_reports_create_failed_to_the_first_describe()
             case,
         )
         .await;
-    assert_first_read(case, "DescribeDatasetImportJob", &described, "CREATE FAILED");
+    assert!(
+        TRANSIENT_STATUSES.contains(&described["status"].as_str().unwrap_or("")),
+        "case {case:?}: the first read of a submitted import must report it outstanding, one of \
+         {TRANSIENT_STATUSES:?}, got {described}"
+    );
+    // Once the clock makes the job due, the status is the outcome of the work that ran.
+    let described = emulator
+        .await_terminal(
+            "DescribeDatasetImportJob",
+            "datasetImportJobArn",
+            "datasetImportJob",
+            &job,
+            case,
+        )
+        .await;
+    assert_eq!(
+        described["status"].as_str().unwrap_or(""),
+        "CREATE FAILED",
+        "case {case:?}: an import that read nothing must report CREATE FAILED, got {described}"
+    );
     assert!(
         described["failureReason"]
             .as_str()

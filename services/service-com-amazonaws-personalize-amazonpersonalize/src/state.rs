@@ -541,24 +541,57 @@ pub fn active_at(created_at: SystemTime) -> SystemTime {
     created_at + CREATE_SPAN
 }
 
-/// The status of a resource whose terminal status falls due at `active_at`.
+/// The status of WORK that began at `started_at` and whose completion falls due at
+/// `due_at`.
 ///
-/// A pure function of the stored due instant and the current time: a read reports the
+/// A pure function of those two stored instants and the current time: a read reports the
 /// transition the clock has already made due and writes nothing, so two callers reading at
-/// the same instant see the same status.
-pub fn creation_status(active_at: SystemTime) -> &'static str {
+/// the same instant see the same status. The documented progression's transient states are
+/// what a read before the due instant reports — `CREATE IN_PROGRESS` once the second half
+/// of the span the work was given has begun, `CREATE PENDING` before that — so a client
+/// polling work that is genuinely outstanding walks the states the model documents for it.
+pub fn progress_status(started_at: SystemTime, due_at: SystemTime) -> &'static str {
     let now = SystemTime::now();
-    if now >= active_at {
+    if now >= due_at {
         return STATUS_ACTIVE;
     }
-    // Not due yet, so this resource's completion is still outstanding and the documented
-    // progression's transient states are what a read reports: `CREATE IN_PROGRESS` once
-    // the second half of the span it waits out has begun, `CREATE PENDING` before that.
-    // With a zero [`CREATE_SPAN`] that second half is empty, and a resource is only ever
-    // not-due because the stage it depends on is not ([`pipeline::due_after`]).
-    match active_at.checked_sub(CREATE_SPAN / 2) {
+    let span = due_at.duration_since(started_at).unwrap_or_default();
+    match due_at.checked_sub(span / 2) {
         Some(in_progress_at) if now >= in_progress_at => STATUS_CREATE_IN_PROGRESS,
         _ => STATUS_CREATE_PENDING,
+    }
+}
+
+/// Whether `status` is one of the documented statuses a create reports while its work is
+/// still outstanding, rather than one it ends in.
+pub fn is_creating(status: &str) -> bool {
+    status == STATUS_CREATE_PENDING || status == STATUS_CREATE_IN_PROGRESS
+}
+
+/// The status of a resource whose terminal status falls due at `active_at`.
+///
+/// The work such a resource's create carries out is the create itself ([`CREATE_SPAN`]),
+/// so the span it is read against begins where it ends; a resource is only ever not-due
+/// because the stage it depends on is not ([`pipeline::due_after`]).
+pub fn creation_status(active_at: SystemTime) -> &'static str {
+    progress_status(
+        active_at.checked_sub(CREATE_SPAN).unwrap_or(active_at),
+        active_at,
+    )
+}
+
+/// The status of WORK that began at `started_at`, falls due at `due_at` and could FAIL:
+/// `ACTIVE` once the clock has made its completion due and the work succeeded,
+/// `CREATE FAILED` once it is due and the work did not, and the transient statuses of
+/// [`progress_status`] before then.
+pub fn work_status(
+    started_at: SystemTime,
+    due_at: SystemTime,
+    failure_reason: Option<&str>,
+) -> &'static str {
+    match progress_status(started_at, due_at) {
+        STATUS_ACTIVE if failure_reason.is_some() => STATUS_CREATE_FAILED,
+        status => status,
     }
 }
 
@@ -853,8 +886,8 @@ pub fn holds_dataset_of_type(
 /// Two sources put records there, and either one counts:
 ///
 /// * BULK: a dataset of the group that a dataset import job read records into and
-///   COMPLETED — a job still running has imported nothing yet, and one that ended in
-///   failure ([`terminal_status`]) imported nothing at all;
+///   COMPLETED — a job whose import is still outstanding has imported nothing yet, and one
+///   that ended in failure ([`pipeline::import_job_status`]) imported nothing at all;
 /// * STREAMED: a record the Amazon Personalize Events data plane took for one of the
 ///   group's datasets — the events a `PutEvents` caller sends through one of the group's
 ///   event trackers, and the entities a `PutItems`/`PutUsers`/`PutActions` caller sends
@@ -882,8 +915,7 @@ pub fn holds_records(
         .any(|dataset| {
             let imported = store.dataset_import_jobs.values().any(|job| {
                 job.dataset_arn == dataset.dataset_arn
-                    && terminal_status(job.active_at, job.failure_reason.as_deref())
-                        == STATUS_ACTIVE
+                    && pipeline::import_job_status(job) == STATUS_ACTIVE
             });
             imported || !ingested::put_rows(ingested, dataset, 1).is_empty()
         })

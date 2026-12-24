@@ -19,7 +19,11 @@
 //!   a function of the stored due instant and the clock
 //!   ([`crate::state::terminal_status`]) and that instant is the create's own
 //!   ([`crate::state::CREATE_SPAN`]): a read reports a transition the clock has already
-//!   made due and writes nothing;
+//!   made due and writes nothing. The ONE stage AWS documents as taking time of its own is
+//!   the bulk import — "Importing takes time. You must wait until the status shows as
+//!   ACTIVE before training a model using the dataset" — so that job is due its terminal
+//!   status a span after its submission ([`import_completes_at`]) and reports the
+//!   documented transient statuses until then;
 //! * a stage that depends on an earlier one becomes ready only once that one is
 //!   ([`due_after`]), so a campaign is never served before the solution version it
 //!   deploys has finished training;
@@ -38,7 +42,7 @@ use crate::ops::types::{
     SolutionUpdateConfig, SolutionUpdateSummary, SolutionVersion, SolutionVersionSummary, Tag,
 };
 use crate::state::{
-    active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE,
+    active_at, creation_status, terminal_status, timestamp_of, work_status, STATUS_ACTIVE,
     STATUS_CREATE_STOPPED, STATUS_CREATE_STOPPING,
 };
 
@@ -664,6 +668,31 @@ pub fn due_after(created_at: SystemTime, dependency: SystemTime) -> SystemTime {
     active_at(created_at.max(dependency))
 }
 
+/// The instant the clock owes a dataset import job SUBMITTED at `submitted_at`, into a
+/// dataset due at `dataset_active_at`, its terminal status.
+///
+/// The import itself takes time (`crate::state::import::IMPORT_RUNS_FOR`), so the job is
+/// due that span after the submission — and never before the dataset it imports into is
+/// due ([`due_after`]).
+pub fn import_completes_at(
+    submitted_at: SystemTime,
+    dataset_active_at: SystemTime,
+) -> SystemTime {
+    due_after(submitted_at, dataset_active_at) + crate::state::import::IMPORT_RUNS_FOR
+}
+
+/// The status a read reports for the dataset import job `record`, and the ONE derivation
+/// of it: the documented transient statuses while the import is still outstanding, then
+/// `ACTIVE`, or `CREATE FAILED` carrying the reason the run recorded
+/// ([`crate::state::work_status`]).
+pub fn import_job_status(record: &DatasetImportJobRecord) -> &'static str {
+    work_status(
+        record.creation_date_time,
+        record.active_at,
+        record.failure_reason.as_deref(),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Records
 // ---------------------------------------------------------------------------
@@ -876,7 +905,7 @@ pub const MAX_RETAINED_CATALOG_ENTRIES: usize = 50_000;
 
 /// The `DatasetImportJob` `DescribeDatasetImportJob` returns for a stored record.
 pub fn dataset_import_job_of(record: &DatasetImportJobRecord) -> DatasetImportJob {
-    let status = terminal_status(record.active_at, record.failure_reason.as_deref());
+    let status = import_job_status(record);
     DatasetImportJob {
         job_name: Some(record.job_name.clone()),
         dataset_import_job_arn: Some(record.dataset_import_job_arn.clone()),
