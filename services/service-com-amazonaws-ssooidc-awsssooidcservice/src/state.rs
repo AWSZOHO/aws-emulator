@@ -377,13 +377,26 @@ impl OidcClient {
         self.grant_types.is_empty() || self.grant_types.iter().any(|named| named == grant_type)
     }
 
-    /// Whether this registration may be granted `scope`. "Upon authorization,
-    /// this list is used to restrict permissions when granting an access token"
-    /// (`RegisterClientRequest$scopes`), so a registration that named no scope
-    /// restricts nothing.
-    pub fn allows_scope(&self, scope: &str) -> bool {
-        self.scopes.is_empty() || self.scopes.iter().any(|named| named == scope)
+    /// Whether this registration may be granted every scope in `requested`. "Upon
+    /// authorization, this list is used to restrict permissions when granting an
+    /// access token" (`RegisterClientRequest$scopes`), so a registration that named
+    /// no scope restricts nothing — which is [`scopes_within_grant`]'s rule read
+    /// against the registration's own scopes.
+    pub fn allows_scopes(&self, requested: &[String]) -> bool {
+        scopes_within_grant(&self.scopes, requested)
     }
+}
+
+/// Whether `requested` only NARROWS `granted`: a granted set naming no scope restricts
+/// nothing, and otherwise every requested scope must already be carried by the grant
+/// being spent.
+///
+/// This is the one statement of that rule for every set a token this service issues can
+/// be bounded by — the registration's `scopes`, the subject token's, the refresh grant's,
+/// the application's — so how scopes are compared is settled in a single place instead of
+/// once per grant.
+pub fn scopes_within_grant(granted: &[String], requested: &[String]) -> bool {
+    granted.is_empty() || requested.iter().all(|scope| granted.contains(scope))
 }
 
 /// Prints the registration without its secret: a debug line can become a log line.
@@ -1142,15 +1155,11 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
             return Err(RefreshFailure::Expired);
         }
         // RFC 6749 §6: a refreshed token's scope is no broader than the grant it
-        // was issued from. A grant carrying no scope restricts nothing, matching
-        // how a registration naming no scope restricts nothing.
+        // was issued from, which is [`scopes_within_grant`]'s rule read against the
+        // grant being spent.
         let scopes = match requested_scopes {
             Some(requested) => {
-                let widened = !grant.scopes.is_empty()
-                    && requested
-                        .iter()
-                        .any(|scope| !grant.scopes.contains(scope));
-                if widened {
+                if !scopes_within_grant(&grant.scopes, &requested) {
                     return Err(RefreshFailure::ScopeTooBroad);
                 }
                 requested
