@@ -68,12 +68,14 @@
 /// The serializer that renders this service's responses in the wire form the protocol
 /// gives them: the awsJson shape discriminator on every structure that carries one.
 pub mod action_type_wire_form;
-/// WHICH structures carry that discriminator, and the shape name each one carries.
-pub mod shape_discriminator;
+/// The ORDER a refusal lists an enumerated type's admissible values in.
+mod enum_value_sets;
 pub mod management_events;
 /// WHICH of the two protocols this service's model declares serves one request — and what
 /// serves the one request of this service that names neither of them.
 pub mod request_protocol;
+/// WHICH structures carry that discriminator, and the shape name each one carries.
+pub mod shape_discriminator;
 pub mod webhook_trigger;
 
 use service_common::audited_operation::AuditedDefinition;
@@ -296,6 +298,9 @@ fn length_floor(path: &str) -> Option<&'static LengthFloor> {
 ///
 /// Three rules, each applied over every member rather than to one operation's:
 ///
+/// * a value outside an enumerated type is reported with that type's admissible values
+///   listed in the order this front door's own table of them is walked rather than in the
+///   model's declaration order ([`enum_value_sets`]);
 /// * a value below a length floor the model leaves unstated ([`LENGTH_FLOORS`]) is
 ///   reported for that too, so a value that breaks both the expression and that floor is
 ///   reported against both;
@@ -314,7 +319,9 @@ fn stated_violations(violations: &[Violation]) -> Vec<Violation> {
     let mut stated: Vec<Violation> = Vec::with_capacity(violations.len());
     let mut floored: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for violation in violations {
-        stated.push(violation.clone());
+        // The one restatement of the violation itself: an enumerated type's value set in
+        // the order this front door lists one. Every other violation is pushed unchanged.
+        stated.push(enum_value_sets::as_stated(violation));
         let Some(floor) = length_floor(&violation.path) else {
             continue;
         };
