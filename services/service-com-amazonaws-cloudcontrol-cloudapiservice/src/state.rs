@@ -2769,7 +2769,7 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     // ([`native::job_templates`]).
     ("AWS::IoT::JobTemplate", &["Arn"]),
     ("AWS::Lambda::Function", &["Arn", "SnapStartResponse"]),
-    ("AWS::Logs::LogGroup", &["Arn", "LogGroupArn"]),
+    ("AWS::Logs::LogGroup", &["Arn"]),
     ("AWS::S3::Bucket", &["Arn", "DomainName", "DualStackDomainName", "RegionalDomainName", "WebsiteURL"]),
     ("AWS::SecretsManager::Secret", &["Id"]),
     ("AWS::SNS::Topic", &["TopicArn"]),

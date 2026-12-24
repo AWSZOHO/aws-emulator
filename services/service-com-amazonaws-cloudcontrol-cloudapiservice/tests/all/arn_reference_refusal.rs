@@ -26,11 +26,11 @@
 //!
 //! The rows differ along which ARN the reference is and whether the identifier member admits it:
 //! the group's own `Arn` (ending `:*`, outside the class), the ARN of a group nothing created
-//! with that same suffix, the same ARN WITHOUT it (`LogGroupArn`, inside the class), and the ARN
-//! of another service's resource entirely (also inside it). The controls are the references that
-//! are not ARNs: the group's NAME, which reads, and a name outside the owning service's own
-//! class, which keeps the refusal the name filter states (`unreadable_identifier_refusal` is the
-//! suite that states it).
+//! with that same suffix, the same ARN WITHOUT it (the spelling the owning service's own reader
+//! answers beside it, inside the class), and the ARN of another service's resource entirely (also
+//! inside it). The controls are the references that are not ARNs: the group's NAME, which reads,
+//! and a name outside the owning service's own class, which keeps the refusal the name filter
+//! states (`unreadable_identifier_refusal` is the suite that states it).
 
 use serde_json::{json, Value};
 
@@ -133,13 +133,13 @@ async fn an_arn_where_the_name_belongs_is_refused_by_the_member_that_carried_it(
         .await;
     let model = emulator.properties(LOG_GROUP, &identifier).await;
     let arn = model["Arn"].as_str().unwrap_or_default().to_string();
-    let log_group_arn = model["LogGroupArn"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    // The same ARN without the suffix the owning service scopes a group's events with, which is
+    // the other spelling that service's own reader answers for the group. The type's schema
+    // declares no property for it, so the row builds it from the ARN the model reports.
+    let log_group_arn = arn.strip_suffix(":*").unwrap_or_default().to_string();
     assert!(
         arn.starts_with("arn:") && log_group_arn.starts_with("arn:"),
-        "the group the rows are about must report its ARNs, got {model:?}"
+        "the group the rows are about must report its ARN, got {model:?}"
     );
     assert!(
         arn.ends_with(":*") && !log_group_arn.ends_with(":*"),
