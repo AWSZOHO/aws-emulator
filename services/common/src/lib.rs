@@ -1411,6 +1411,10 @@ pub mod xml_document;
 /// reference that survives the parse — where the framework's XML writer leaves it literal
 /// and every conforming reader folds it away.
 pub mod xml_carriage_returns;
+/// The TEXT of an XML request element a service carries VERBATIM, restated as the character
+/// references the framework's XML reader cannot strip as a formatter's layout — the
+/// request-side mirror of [`xml_carriage_returns`].
+pub mod xml_verbatim_text;
 /// The ONE bound on how deeply a caller-supplied YAML document nests, taken before that
 /// document is handed to a parser — so how deeply a caller's text may nest is decided in
 /// one place rather than per service.

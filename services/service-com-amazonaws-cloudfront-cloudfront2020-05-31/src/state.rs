@@ -1885,6 +1885,17 @@ pub fn resolve_streaming_distribution_config(
         bucket: String::new(),
         prefix: String::new(),
     }));
+    // A configuration that switches logging OFF carries no destination: "If you specify
+    // `false` for `Enabled` but you specify values for `Bucket` and `Prefix`, the values are
+    // automatically deleted" (`StreamingLoggingConfig$Enabled`, word for word the rule
+    // `LoggingConfig$Enabled` states for a web distribution), so the two members a
+    // destination is written in are stored empty whatever the request submitted.
+    if let Some(logging) = config.logging.as_mut() {
+        if !logging.enabled {
+            logging.bucket = String::new();
+            logging.prefix = String::new();
+        }
+    }
     config.price_class = Some(
         config
             .price_class
