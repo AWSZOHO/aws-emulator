@@ -309,9 +309,10 @@ const DOMAIN_MEMBER_PATH: &str = "domain";
 /// of a CUSTOM domain — "for custom domains, this is the fully-qualified domain name, such as
 /// auth.example.com" (`CreateUserPoolDomain.Domain` in this service's model) — which the
 /// PREFIX form the model's pattern states admits nowhere, so the pattern is not what decides
-/// such a request ([`served_despite`]): the handler judges the name against the form of the
-/// kind of domain the request asks for
-/// ([`crate::state::domain_name_form_defect`]).
+/// such a request ([`served_despite`]): the create, which asks the pool FOR a name, judges it
+/// against the form of the kind of domain the request asks for
+/// ([`crate::state::domain_name_form_defect`]), while the operations that address a domain
+/// the pool already has resolve the name and answer with their own lookup.
 const DOMAIN_ADDRESSING_OPERATIONS: [&str; 4] = [
     "CreateUserPoolDomain",
     "UpdateUserPoolDomain",
@@ -1292,9 +1293,10 @@ fn withheld_value_quoted(violation: Violation, echo: &SubmittedEcho) -> Violatio
 ///
 /// Only an `operation` that asks for a name answered it before; now the operations that
 /// address a domain BY ITS NAME never reach it, because the pattern is not what decides their
-/// request ([`DOMAIN_ADDRESSING_OPERATIONS`], [`served_despite`]) and each of their handlers
-/// judges the name against the form of the kind of domain asked for, answering this same
-/// sentence ([`crate::state::domain_name_form_message`]). It stands for any other operation
+/// request ([`DOMAIN_ADDRESSING_OPERATIONS`], [`served_despite`]) — the create judges the
+/// name against the form of the kind of domain asked for, answering this same sentence
+/// ([`crate::state::domain_name_form_message`]), and the operations that address a domain the
+/// pool already has resolve the name with their own lookup. It stands for any other operation
 /// the model binds the member on, and only for a request refused for the FORM of its domain
 /// name and nothing else: a
 /// request that breaks another member's constraint too is a refusal of more than this

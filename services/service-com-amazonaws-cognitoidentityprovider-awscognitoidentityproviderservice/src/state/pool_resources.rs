@@ -620,6 +620,19 @@ pub fn absent_pool_for_app_client_message(user_pool_id: &str, client_id: &str) -
     }
 }
 
+/// The sentence the terms-document operations addressed by the pair `UserPoolId` +
+/// `TermsId` — the read, the delete and the update of one set of documents — carry when
+/// the `UserPoolId` names no stored pool.
+///
+/// The fixed text is `User pool ` and ` does not exist`, with NO terminating full stop,
+/// and the one variable part is the `UserPoolId` the REQUEST carried. A not-found
+/// sentence belongs to the operation that answers it rather than to the resource kind —
+/// the operations that punctuate the same lookup word it
+/// [`user_pool_not_found_message`] — which is why these three keep their own.
+pub fn terms_user_pool_not_found_message(user_pool_id: &str) -> String {
+    format!("User pool {user_pool_id} does not exist")
+}
+
 /// The `ClientType` an app client minted through `CreateUserPoolClient` carries: "The
 /// app client wasn't created through dynamic client registration. For example, you created
 /// it with `CreateUserPoolClient`" (`ClientTypeType.REGULAR`, this service's model), as

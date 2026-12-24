@@ -1416,21 +1416,26 @@ pub fn user_pool_with_id_not_found_message(user_pool_id: &str) -> String {
 }
 
 /// The message an operation that resolves a domain by the PAIR it is addressed
-/// by — a `UserPoolId` and a `Domain` — carries when that pair holds no domain.
+/// by — a `UserPoolId` and a `Domain` — carries when the `Domain` is no name a
+/// stored domain could ever have ([`names_a_domain`]), so it names neither a
+/// domain nor a pool configured with one.
 ///
-/// The pair is resolved as a unit, so the refusal reports the pair and names
-/// neither half: one fixed sentence for a pool that holds no domain of that
-/// name, whichever of the two the caller got wrong.
+/// The sentence names neither half of the pair: a value that is no domain name
+/// resolves to no domain and no pool's configuration, which is what it reports.
 pub const NO_SUCH_DOMAIN_MESSAGE: &str = "No such domain or user pool exists.";
 
-/// The message an operation that resolves a domain by the PAIR `UserPoolId` +
-/// `Domain` carries when the `Domain` half resolves to a domain of ANOTHER pool.
+/// The message an operation addressed by the PAIR `UserPoolId` + `Domain`
+/// carries when the `Domain` is a name a domain CAN have and the pool the
+/// request names is not configured with it.
 ///
-/// A domain name is unique across pools, so this pair does not name a resource
-/// that is missing: it names one the pool it was asked for is not configured
-/// with. The sentence is fixed text in full and names neither half of the pair,
-/// so it discloses nothing about the pool that does hold the domain.
-pub const DOMAIN_OF_OTHER_POOL_MESSAGE: &str = "The domain is not configured for this user pool.";
+/// The domain is resolved through the pool, so what the refusal reports is the
+/// pool's configuration rather than a value that names nothing: the pool is not
+/// configured with that domain, whether the name is one no pool holds, one
+/// another pool holds, or one a pool that is not stored at all would have had.
+/// The sentence is fixed text in full and names neither half of the pair, so it
+/// discloses nothing about the pool that does hold the domain.
+pub const DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE: &str =
+    "The domain is not configured for this user pool.";
 
 /// The message `CreateUserPoolDomain` carries when the domain configuration the
 /// request would add is one the pool it NAMES already has — the same domain

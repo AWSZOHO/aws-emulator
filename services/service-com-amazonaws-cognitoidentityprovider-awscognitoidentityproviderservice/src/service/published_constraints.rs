@@ -144,6 +144,15 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         expression: USERNAME_CLASS_PUBLISHED,
         value_withheld: true,
     },
+    // The administrative deactivation of a user profile, recorded answering a username
+    // outside the MODELLED class with the user lookup it performs — `UserNotFoundException`
+    // and the sentence that reports no user was found — rather than refusing it for its form.
+    PublishedExpression {
+        operation: "AdminDisableUser",
+        member: "username",
+        expression: USERNAME_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
     // The administrative write of a user's MFA options, whose recorded refusals quote the
     // narrow class for an empty `MFAOptions` attribute name and refuse one carrying a space
     // for its form.
