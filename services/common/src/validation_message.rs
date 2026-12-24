@@ -2865,6 +2865,56 @@ pub fn aws_validation_refusal_over_elements_quoting_withholding_violations(
     )
 }
 
+/// [`aws_validation_refusal_over_elements_quoting_withholding_violations`], with the WHOLE
+/// clause a violation earns stated by the caller — the entry point for a service whose
+/// recordings word one member's refusal in a form the framework's clause does not take at
+/// all, naming the member with no requirement behind it
+/// ([`invalid_value_clause`] is the one such form recorded so far).
+///
+/// `stated_clause` is asked about the violation as it will be STATED, after the collection
+/// groupings and before the value half is dropped, so a clause it answers is the whole clause
+/// and nothing else about that violation is rendered; `None` keeps every clause this body
+/// otherwise states, so a service words only the members whose own form its recordings show.
+/// Everything it does not answer for — the grouping, the element sets read off
+/// `input_schemas`, the value halves `withholds_value` drops, the envelope, the member paths,
+/// the `@pattern` rendering and every other requirement — is the same [`grouped_refusal`]
+/// body's and the framework's, so a service that words ONE clause cannot drift on the rest.
+pub fn aws_validation_refusal_over_elements_quoting_withholding_violations_stating_clauses(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: impl Fn(&str) -> String,
+    quoted_collection: impl Fn(&str) -> Option<String>,
+    withholds_value: impl Fn(&Violation) -> bool,
+    stated_clause: impl Fn(&Violation) -> Option<String>,
+) -> Option<Refused> {
+    grouped_refusal_stating_clauses(
+        refusal,
+        input_schemas,
+        &quote_pattern,
+        &GroupedClauseChoices {
+            quoted_collection: &quoted_collection,
+            withholds_value: &withholds_value,
+            element_set: &|_| None,
+            map_value_clause: &|_| None,
+            stated_clause: &stated_clause,
+        },
+    )
+}
+
+/// The clause a refusal states for a value a member's declared FORM does not admit, where the
+/// recordings of that class name the member and state no requirement at all: `Invalid value at
+/// '<member path>'`.
+///
+/// The form AWS words where the requirement is the SHAPE of the value rather than one bound on
+/// it — the expression itself is not disclosed, and neither is the value that missed it — so
+/// the clause is the member path and nothing else. WHICH members a service states this way is
+/// the service's (its recordings say), and the envelope, the count and every other clause stay
+/// where they already live.
+#[must_use]
+pub fn invalid_value_clause(member_path: &str) -> String {
+    format!("Invalid value at '{member_path}'")
+}
+
 /// [`aws_validation_refusal_over_elements_quoting_withholding_violations`], with a constraint
 /// broken by one of a MAP's VALUES stated at the MAP MEMBER as well — the entry point for a
 /// service whose recordings show BOTH collection groupings AND a value half withheld for
@@ -3217,6 +3267,69 @@ fn grouped_clauses(
     element_set: &dyn Fn(&str) -> Option<String>,
     map_value_clause: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<String> {
+    grouped_clauses_stating(
+        refusal,
+        input_schemas,
+        quote_pattern,
+        &GroupedClauseChoices {
+            quoted_collection,
+            withholds_value,
+            element_set,
+            map_value_clause,
+            stated_clause: &|_| None,
+        },
+    )
+}
+
+/// [`grouped_refusal`], with the whole clause a violation earns stated by the caller
+/// (`stated_clause`, the knob
+/// [`aws_validation_refusal_over_elements_quoting_withholding_violations_stating_clauses`]
+/// takes) — the same body and the same envelope, so a service that words ONE clause states
+/// every other one exactly as every other service does.
+fn grouped_refusal_stating_clauses(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: &dyn Fn(&str) -> String,
+    choices: &GroupedClauseChoices<'_>,
+) -> Option<Refused> {
+    let clauses = grouped_clauses_stating(refusal, input_schemas, quote_pattern, choices);
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_owned(),
+        message: envelope_over(&clauses)?,
+    })
+}
+
+/// The clause choices a service makes over the grouped body, each asked by the one entry
+/// point that offers it — carried together so the body takes them as one argument rather than
+/// as a list of closures that grows with every new choice.
+struct GroupedClauseChoices<'c> {
+    /// The collection a grouped clause quotes, by the member path it is stated at.
+    quoted_collection: &'c dyn Fn(&str) -> Option<String>,
+    /// Whether a clause states no value at all.
+    withholds_value: &'c dyn Fn(&Violation) -> bool,
+    /// The nested requirement a grouped clause states, by that same member path.
+    element_set: &'c dyn Fn(&str) -> Option<String>,
+    /// The clause a constraint one of a MAP's values broke earns, by the violation's path.
+    map_value_clause: &'c dyn Fn(&str) -> Option<String>,
+    /// The WHOLE clause a violation earns, where the service words one itself.
+    stated_clause: &'c dyn Fn(&Violation) -> Option<String>,
+}
+
+/// The ONE clause body behind every grouped entry point above, over the choices a service
+/// states ([`GroupedClauseChoices`]).
+fn grouped_clauses_stating(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: &dyn Fn(&str) -> String,
+    choices: &GroupedClauseChoices<'_>,
+) -> Vec<String> {
+    let &GroupedClauseChoices {
+        quoted_collection,
+        withholds_value,
+        element_set,
+        map_value_clause,
+        stated_clause,
+    } = choices;
     let Refusal::Invalid(violations) = refusal else {
         return Vec::new();
     };
@@ -3225,26 +3338,32 @@ fn grouped_clauses(
     // stays linear in the clause count.
     let mut stated: HashSet<String> = HashSet::new();
     for violation in &restated_violations(violations, quote_pattern) {
-        let clause = scalar_element_of(&violation.path, input_schemas)
-            .and_then(|collection| {
-                // The requirement the CALLER states for that collection comes first, and
-                // the set this module reads off the schemas stands for every collection it
-                // does not state (see
-                // [`aws_validation_refusal_over_elements_stating`]).
-                let quoted = quoted_collection(collection);
-                match element_set(collection) {
-                    Some(requirement) => Some(stated_element_clause(
-                        collection,
-                        quoted.as_deref(),
-                        &requirement,
-                    )),
-                    None => element_set_clause(
-                        collection,
-                        input_schemas,
-                        quote_pattern,
-                        quoted.as_deref(),
-                    ),
-                }
+        // The clause the CALLER words for this violation comes first and is the whole clause:
+        // a form the framework's own clause does not take at all leaves nothing of it to
+        // render (see
+        // [`aws_validation_refusal_over_elements_quoting_withholding_violations_stating_clauses`]).
+        let clause = stated_clause(violation)
+            .or_else(|| {
+                scalar_element_of(&violation.path, input_schemas).and_then(|collection| {
+                    // The requirement the CALLER states for that collection comes first, and
+                    // the set this module reads off the schemas stands for every collection it
+                    // does not state (see
+                    // [`aws_validation_refusal_over_elements_stating`]).
+                    let quoted = quoted_collection(collection);
+                    match element_set(collection) {
+                        Some(requirement) => Some(stated_element_clause(
+                            collection,
+                            quoted.as_deref(),
+                            &requirement,
+                        )),
+                        None => element_set_clause(
+                            collection,
+                            input_schemas,
+                            quote_pattern,
+                            quoted.as_deref(),
+                        ),
+                    }
+                })
             })
             // A constraint one of a MAP's VALUES broke is the other collection grouping:
             // the clause the caller states at the map member, which needs the request the
