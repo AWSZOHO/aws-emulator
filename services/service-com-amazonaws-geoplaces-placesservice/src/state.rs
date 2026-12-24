@@ -45,6 +45,8 @@ mod query_id;
 pub use query_id::*;
 mod seed;
 use seed::seed_catalog;
+mod secondary;
+pub use secondary::*;
 mod translations;
 pub use translations::*;
 
@@ -57,6 +59,8 @@ pub use translations::*;
 pub const PLACE_TYPE_POINT_OF_INTEREST: &str = "PointOfInterest";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
 pub const PLACE_TYPE_POINT_ADDRESS: &str = "PointAddress";
+/// See [`PLACE_TYPE_POINT_OF_INTEREST`].
+pub const PLACE_TYPE_SECONDARY_ADDRESS: &str = "SecondaryAddress";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
 pub const PLACE_TYPE_LOCALITY: &str = "Locality";
 /// See [`PLACE_TYPE_POINT_OF_INTEREST`].
@@ -229,6 +233,9 @@ pub const FEATURE_ACCESS: &str = "Access";
 pub const FEATURE_CONTACT: &str = "Contact";
 /// See [`FEATURE_ACCESS`].
 pub const FEATURE_TIME_ZONE: &str = "TimeZone";
+/// See [`FEATURE_ACCESS`]. The feature that asks for the places RELATED to a
+/// result by their secondary designators ([`RelatedPlaces`]).
+pub const FEATURE_SECONDARY_ADDRESSES: &str = "SecondaryAddresses";
 
 /// The `AdditionalFeatures` ONE request asked for.
 ///
@@ -285,6 +292,10 @@ impl<'a> RequestedFeatures<'a> {
     /// The gating itself: a member the request did not ask the feature for is
     /// not reported, and one it did ask for is reported only where the place has
     /// it, since a place that records none of it reports none.
+    ///
+    /// Every gated projection of this service goes through here — the ones above
+    /// and the related-place ones in [`RelatedPlaces`], which need the catalog as
+    /// well as the record — so the rule itself is stated once.
     fn gate<T>(&self, feature: &str, project: impl FnOnce() -> Option<T>) -> Option<T> {
         self.wants(feature).then(project).flatten()
     }
@@ -1538,6 +1549,15 @@ pub struct AddressRecord {
     pub postal_code: String,
     pub street: Option<String>,
     pub address_number: Option<String>,
+    /// The secondary designators this address carries, finest identifier last:
+    /// "components that correspond to secondary identifiers on an Address.
+    /// Secondary address components include information such as Suite or Unit
+    /// Number, Building, or Floor" (`Address$SecondaryAddressComponents`).
+    ///
+    /// An address that names none is a MAIN address; one that names any is a
+    /// secondary address of the main address its other components name
+    /// ([`AddressRecord::names_same_street_address`]).
+    pub secondary_address_components: Vec<SecondaryAddressComponentRecord>,
     /// The BCP 47 language this record's OWN text is written in: "the default
     /// language for the entry" the per-operation `Language` member falls back to,
     /// and the language reported as the street components' `Language`.
@@ -1640,6 +1660,7 @@ impl AddressRecord {
             street: self.street.clone(),
             street_components: self.street_components_modeled(),
             address_number: self.address_number.clone(),
+            secondary_address_components: self.secondary_address_components_modeled(),
             ..Address::default()
         }
     }
@@ -1754,20 +1775,27 @@ impl AddressRecord {
             })
     }
 
-    /// `[address number] [street]`, the street line of a postal address, or `None`
-    /// when the address names no street.
+    /// `[address number] [street][ secondary designators]`, the street line of a
+    /// postal address, or `None` when the address names no street.
+    ///
+    /// A secondary address writes its designators on the street line, after the
+    /// number and street they identify a part of, which is what the regional
+    /// postal rules `Address$Label` is assembled "according to" put there.
     fn street_line(&self) -> Option<String> {
         let street = self.street.as_deref().filter(|street| !street.is_empty())?;
-        Some(
-            match self
-                .address_number
-                .as_deref()
-                .filter(|number| !number.is_empty())
-            {
-                Some(number) => format!("{number} {street}"),
-                None => street.to_string(),
-            },
-        )
+        let mut line = match self
+            .address_number
+            .as_deref()
+            .filter(|number| !number.is_empty())
+        {
+            Some(number) => format!("{number} {street}"),
+            None => street.to_string(),
+        };
+        for component in &self.secondary_address_components {
+            line.push(' ');
+            line.push_str(&component.written());
+        }
+        Some(line)
     }
 }
 
@@ -4133,6 +4161,7 @@ fn us_area(
         postal_code: postal_code.to_string(),
         street: None,
         address_number: None,
+        secondary_address_components: Vec::new(),
         language: "en".to_string(),
         names_by_language: BTreeMap::new(),
     }
