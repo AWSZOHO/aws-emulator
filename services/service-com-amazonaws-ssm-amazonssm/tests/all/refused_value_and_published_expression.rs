@@ -21,8 +21,9 @@
 //!    checkout's model, declaring the length alone, stated one clause of the two.
 //! 3. **A clause carries the value the caller sent except where the operation states none, and
 //!    NEVER for a member the model marks `@sensitive`** — so the two automation-execution
-//!    entry points, the window edit and the window-target register state the member and the
-//!    requirement alone, a parameter's `Value` does too whatever else that put is refused for,
+//!    entry points, the window edit, the window-target register, the window read and its
+//!    target's edit state the member and the requirement alone, a parameter's `Value` does too
+//!    whatever else that put is refused for,
 //!    and the operations outside that set quote what they refused.
 //!
 //! Every call goes through the front door a client uses — the shared harness in
@@ -64,6 +65,12 @@ const AUTOMATION_EXECUTION_ID_EXPRESSION: &str =
 /// (`smithy_query(query="shape",shape="MaintenanceWindowId")`: `length 20..20` with this
 /// pattern), the pair included.
 const WINDOW_ID_EXPRESSION: &str = "^mw-[0-9a-f]{17}$";
+
+/// The expression the service publishes for the id of one inventory deletion
+/// (`smithy_query(query="shape",shape="InventoryDeletionId")`), published without the pair the
+/// model wrote around it.
+const DELETION_ID_EXPRESSION: &str =
+    "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
 
 /// The expression the service publishes for the KMS key a `SecureString` is sealed under
 /// (`smithy_query(query="shape",shape="PutParameterRequest",member="KeyId")`: the member
@@ -138,11 +145,12 @@ async fn a_pattern_clause_quotes_the_expression_the_parameter_publishes() {
             )],
         ),
         (
+            // The same parameter on the other document READ, whose clauses state no value:
+            // one published text, and the value half the operation's own.
             "the same version parameter on the other document read",
             "GetDocument",
             json!({ "Name": A_DOCUMENT, "DocumentVersion": NOT_A_VERSION }),
-            vec![clause(
-                NOT_A_VERSION,
+            vec![valueless_clause(
                 "documentVersion",
                 &pattern(REVIEWED_DOCUMENT_VERSION_EXPRESSION),
             )],
@@ -334,15 +342,17 @@ async fn a_clause_carries_the_value_only_where_the_operation_and_the_member_allo
             ],
         ),
         (
-            // A member of ANOTHER operation targeting the same shape: the decision is the
-            // operation's, so the same window id shape is quoted where the operation quotes.
-            "the same window id shape on an operation that quotes its values",
-            "GetMaintenanceWindow",
-            json!({ "WindowId": "mw-abc" }),
-            vec![
-                clause("mw-abc", "windowId", &pattern(WINDOW_ID_EXPRESSION)),
-                clause("mw-abc", "windowId", &at_least(WINDOW_ID_LENGTH)),
-            ],
+            // A member of ANOTHER operation, addressed by an expression of its own: the
+            // decision is the operation's, so an operation outside that set quotes what it
+            // refused over the same constraint class.
+            "an id on an operation that quotes its values",
+            "DescribeInventoryDeletions",
+            json!({ "DeletionId": "not-a-valid-deletion-id" }),
+            vec![clause(
+                "not-a-valid-deletion-id",
+                "deletionId",
+                &pattern(DELETION_ID_EXPRESSION),
+            )],
         ),
         (
             // The KMS key a put names is not `@sensitive`, so the put quotes it — the same

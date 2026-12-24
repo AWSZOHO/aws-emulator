@@ -278,24 +278,16 @@ const MAINTENANCE_WINDOW_UUID_PATTERN: &str =
 /// expression, so two literals of one text could not be told apart by either.
 const MAINTENANCE_WINDOW_NAME_PATTERN: &str = DOCUMENT_NAME_PATTERN;
 
-/// The version of a document a parameter that may select one UNDER REVIEW is held to, as the
-/// live service publishes it: the same alternation [`DOCUMENT_VERSION_PATTERN`] holds, widened
-/// by the two DOCUMENT REVIEW labels a document awaiting or past review is selected by.
-///
-/// This checkout's model gives every such member the one shape `DocumentVersion`, whose text
-/// names three branches, so the five-branch text belongs to the PARAMETER — which is why every
-/// row stating it names the operations it holds for ([`STATED_PATHS`], [`STATED_SHAPES`]), and
-/// why a parameter the recordings show the narrower alternation for (the execution preview's
-/// own version) keeps the shape-wide row.
-///
 /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`): the automation runbook version a
 /// `RegisterTaskWithMaintenanceWindow` registers
 /// (`ssm-maintenance-window-automation-task-document-version-grammar` step `task#6`), the
 /// version a `DescribeDocument` reads a document at
-/// (`ssm-describe-document-name-and-version-pattern` step `task#7`) and the version an
+/// (`ssm-describe-document-name-and-version-pattern` step `task#7`), the version an
 /// `UpdateAssociation` binds to its targets
-/// (`ssm-update-association-id-and-document-version-pattern-edges` step `task#4`) are each
-/// refused with this five-branch expression quoted.
+/// (`ssm-update-association-id-and-document-version-pattern-edges` step `task#4`) and the
+/// version a `DeleteDocument` removes
+/// (`ssm-delete-document-name-and-version-pattern` step `task#6`) are each refused with this
+/// five-branch expression quoted.
 const REVIEWED_DOCUMENT_VERSION_PATTERN: &str =
     r"^([$]LATEST|[$]DEFAULT|[$]APPROVED|[$]PENDING_REVIEW|^[1-9][0-9]*$)$";
 
@@ -1334,7 +1326,8 @@ const STATED_SHAPES: &[StatedShape] = &[
         constraints: INSTANCE_ID,
     },
     StatedShape {
-        // The version of a document an addressed document's READ and an association's WRITE
+        // The version of a document an addressed document's READ, a document's DELETE and an
+        // association's WRITE
         // select, which the live service publishes the review-widened alternation for. Keyed
         // to those operations because the five-branch text belongs to the PARAMETER: the
         // shape this model gives every version member names three branches, and the parameter
@@ -1352,6 +1345,7 @@ const STATED_SHAPES: &[StatedShape] = &[
         operations: &[
             "DescribeDocument",
             "GetDocument",
+            "DeleteDocument",
             "CreateAssociation",
             "UpdateAssociation",
         ],
@@ -1666,15 +1660,17 @@ const COMMAND_FILTER_VALUE: &[Constraint] = &[
 const MAINTENANCE_WINDOW_TASK_DOCUMENT_VERSION: &[Constraint] =
     &[Constraint::Pattern(REVIEWED_DOCUMENT_VERSION_PATTERN)];
 
-/// The version of a document an ADDRESSED document's read and an association's write select:
+/// The version of a document an ADDRESSED document's read, a document's DELETE and an
+/// association's write select:
 /// the expression the live service publishes for a version a parameter may select under review
 /// ([`REVIEWED_DOCUMENT_VERSION_PATTERN`]), then the length [`DOCUMENT_VERSION`] holds every
 /// version of this service to — the same two clauses in the same order the shape-wide row
 /// states, with the published expression in place of the model's narrower text.
 ///
 /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
-/// `ssm-describe-document-name-and-version-pattern` step `task#7` and
-/// `ssm-update-association-id-and-document-version-pattern-edges` step `task#4`): a version
+/// `ssm-describe-document-name-and-version-pattern` step `task#7`,
+/// `ssm-update-association-id-and-document-version-pattern-edges` step `task#4` and
+/// `ssm-delete-document-name-and-version-pattern` step `task#6`): a version
 /// that is neither a label the five-branch alternation names nor a version number is refused
 /// with that alternation quoted.
 const REVIEWED_DOCUMENT_VERSION: &[Constraint] = &[
@@ -1775,12 +1771,12 @@ const STATED_PATHS: &[StatedPath] = &[
         constraints: SESSION_FILTER_VALUE,
     },
     StatedPath {
-        // The two document reads whose `Name` ADDRESSES a document at the width the service
+        // The three document reads whose `Name` ADDRESSES a document at the width the service
         // publishes for one (`smithy_query(query="operation",operation="DescribeDocument,
-        // ListDocumentVersions")`). Named because the expression is these PARAMETERS' rather
-        // than the shape's: the create's own `Name` is a `DocumentName`, whose narrower
-        // expression the service publishes as declared.
-        operations: &["DescribeDocument", "ListDocumentVersions"],
+        // ListDocumentVersions,GetDocument")`). Named because the expression is these
+        // PARAMETERS' rather than the shape's: the create's own `Name` is a `DocumentName`,
+        // whose narrower expression the service publishes as declared.
+        operations: &["DescribeDocument", "ListDocumentVersions", "GetDocument"],
         member: "name",
         shape: "com.amazonaws.ssm#DocumentARN",
         constraints: ADDRESSED_DOCUMENT_NAME,
