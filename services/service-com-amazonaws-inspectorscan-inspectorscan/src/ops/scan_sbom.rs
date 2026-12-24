@@ -1600,7 +1600,9 @@ impl ReportRefs {
     /// one ref — the ambiguity CycloneDX's uniqueness rule forbids, and the one
     /// a submitted document is refused for at the component tree
     /// ([`collect_component_refs`]). The collection therefore REFUSES a repeat
-    /// instead of collapsing it to one set entry.
+    /// instead of collapsing it to one set entry, and refuses a `bom-ref`
+    /// carrying a JSON type the member cannot hold ([`collect_carried_refs`]),
+    /// which is a ref the repeat test could not be applied to at all.
     fn carried_over(document: &Map<String, Value>) -> Result<Self, ScanSbomError> {
         let mut used = BTreeSet::new();
         for (member, value) in document {
@@ -1677,7 +1679,14 @@ impl ReportRefs {
 /// Every STRING the member carries is compared, whatever it spells: the report
 /// copies the site over as submitted, so a consumer of the answered document
 /// reads the two sites as named the same whether or not the spelling is one a
-/// generator would choose.
+/// generator would choose. The member is read through [`submitted_string`], the
+/// accessor that states the type CycloneDX gives it, so a value of ANOTHER JSON
+/// type is refused here exactly as it is at the sites the scan reads a component
+/// off ([`validate_component_members`]): the walk could not compare a ref it
+/// cannot read, so a non-string left to fall through would be copied into the
+/// answered document and let one ref name two of its elements — the very
+/// ambiguity this collection exists to refuse. A member present as `null`
+/// states no ref, read as absent exactly as an absent member is.
 ///
 /// Bounded by [`MAX_SBOM_DEPTH`], which the submitted document was already
 /// refused for exceeding ([`document_to_json`]): the bound belongs at every site
@@ -1697,12 +1706,10 @@ fn collect_carried_refs(
             }
         }
         Value::Object(members) => {
-            for (member, member_value) in members {
-                if member.as_str() == "bom-ref" {
-                    if let Some(carried) = member_value.as_str() {
-                        claim_carried_ref(carried, into)?;
-                    }
-                }
+            if let Some(carried) = submitted_string(members, "bom-ref")? {
+                claim_carried_ref(carried, into)?;
+            }
+            for member_value in members.values() {
                 collect_carried_refs(member_value, depth + 1, into)?;
             }
         }
