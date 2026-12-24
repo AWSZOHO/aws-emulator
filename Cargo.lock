@@ -11783,6 +11783,7 @@ dependencies = [
  "aws-sdk-eventbridge",
  "aws-sdk-kms",
  "aws-sdk-lambda",
+ "aws-sdk-secretsmanager",
  "aws-sdk-sns",
  "aws-sdk-sqs",
  "aws-smithy-runtime-api",
