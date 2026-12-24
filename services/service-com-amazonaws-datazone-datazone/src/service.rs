@@ -113,6 +113,10 @@ mod payload_media_type;
 /// a graph query asks to be traversed.
 mod unenforced_traversal_depth;
 
+/// Which error class a refusal of the resource-tagging plane names in `x-amzn-errortype`: the
+/// shared tagging layer's own, rather than a shape this model declares.
+pub(crate) mod error_type_locator;
+
 /// The `com-amazonaws-datazone-datazone` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
