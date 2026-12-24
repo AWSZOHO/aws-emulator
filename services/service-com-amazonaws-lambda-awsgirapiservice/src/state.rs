@@ -108,9 +108,9 @@
 //! qualifier, and `GetFunctionScalingConfig` reports exactly that record. The bounds the
 //! call asked for are the REQUESTED configuration at once, and become the APPLIED one —
 //! "the actual scaling settings in effect" — when the CLOCK makes that due (see
-//! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. A read reports BOTH
-//! at every instant — the bounds asked for stay the ones that were requested once they are
-//! in effect, and the service-managed ones are what is in effect until then (see
+//! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. A read reports the
+//! requested bounds while they are OUTSTANDING and not once they are in effect, and reports
+//! the bounds in effect at every instant (see
 //! [`FunctionScalingConfigRecord::reported`]). A
 //! qualifier nobody has configured already has the bounds the SERVICE scales it by in
 //! effect, because a Managed Instances function is scaled from the moment it exists (see
@@ -2178,13 +2178,13 @@ impl FunctionScalingConfigRecord {
     /// What a reader of one configuration reports, built entirely out of what is stored;
     /// `function_arn` is the ARN of the qualifier the configuration was set on.
     ///
-    /// BOTH members are reported, because both are facts about the qualifier at every
-    /// instant: "the scaling configuration that was requested for the function" is the one
-    /// the most recent call asked for, which stays what was requested once it is in effect,
-    /// and "the scaling configuration that is currently applied to the function", which
-    /// "represents the actual scaling settings in effect", is the service-managed one until
-    /// the clock has applied a request. What tells a caller its request landed is therefore
-    /// the two agreeing, never a member going missing.
+    /// "The scaling configuration that was requested for the function" is an OUTSTANDING
+    /// request: it is reported while the bounds a call asked for are not yet in effect, and
+    /// no longer once they are — an applied request has nothing left outstanding, so the
+    /// member's disappearance is what tells a caller its request landed. "The scaling
+    /// configuration that is currently applied to the function", which "represents the actual
+    /// scaling settings in effect", is reported at every instant: the service-managed bounds
+    /// until the clock has applied a request, the requested ones from then on.
     ///
     /// Read it only after [`Self::materialize`], so bounds the clock has already applied
     /// are not reported as still only requested.
@@ -2197,7 +2197,10 @@ impl FunctionScalingConfigRecord {
                     .clone()
                     .unwrap_or_else(service_managed_function_scaling_config),
             ),
-            requested_function_scaling_config: Some(self.requested.clone()),
+            requested_function_scaling_config: self
+                .applied_due
+                .is_some()
+                .then(|| self.requested.clone()),
         }
     }
 }

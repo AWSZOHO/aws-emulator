@@ -565,9 +565,9 @@ async fn stored_bounds_round_trip_through_get() {
         );
         assert_eq!(
             applied.at("/RequestedFunctionScalingConfig"),
-            reported(last),
-            "case {:?}: bounds the clock has applied are still the ones that were requested, \
-             got {}",
+            Value::Null,
+            "case {:?}: bounds the clock has applied are outstanding no longer, so nothing is \
+             reported as requested, got {}",
             case.name,
             applied.text()
         );
