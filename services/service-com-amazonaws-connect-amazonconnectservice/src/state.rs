@@ -36,8 +36,9 @@ pub use attached_files::{
 /// everything else here.
 mod chat_contacts;
 pub use chat_contacts::{
-    attributes_problem, chat_attached_file_limits, chat_duration, chat_session_for,
-    chat_session_state, connection_token_expiry, publish_chat_file_configuration,
+    attributes_problem, attributes_size_problem, chat_attached_file_limits, chat_duration,
+    chat_session_for, chat_session_state, connection_token_expiry,
+    publish_chat_file_configuration,
     ChatContactRecord, ContactStop, ATTACHMENTS_STORAGE_RESOURCE_TYPE,
     CHAT_ATTACHMENT_SCOPE, CHAT_CONTACTS_PER_INSTANCE_QUOTA, CHAT_CONTACT_INITIATION_METHOD,
     CHAT_DURATION_DEFAULT_MINUTES, CHAT_MESSAGE_CONTENT_TYPES, MAX_ATTRIBUTES_BYTES,
@@ -54,6 +55,14 @@ pub use chat_streaming::{
     chat_streams_of, publish_chat_streaming, standard_sns_topic, streaming_endpoint_region,
     ChatStreaming, STREAMING_ENDPOINTS_PER_CONTACT_QUOTA, STREAMING_ENDPOINT_ARN_PARAMETER,
 };
+
+/// The user-defined attributes a contact of an instance carries, whichever start recorded
+/// it: the one rule that writes them and the one lookup that reaches them. Its own file
+/// because it is one concern of its own — shared by the operations that read a contact's
+/// attributes and the ones that change them — and it is re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod contact_attributes;
+pub use contact_attributes::{merged_attributes, stored_attributes_problem};
 
 /// The task half of the instance: what `StartTaskContact` records here, and the one reader
 /// of a contact of an instance whatever started it. Its own file because it is one concern
