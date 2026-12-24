@@ -22,6 +22,43 @@ Issue-Commit: d1a844f83008eb0e659bedb46db4223a95e0a375
 
 > _Note: this issue was identified against the code base at commit `d1a844f83008eb0e659bedb46db4223a95e0a375`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution: all four causes are DECLINED — the sixth re-file of the same ask on the same
+> fixtures, after `20261216T234538Z-dynamodb-scan-and-partiql-select-return-items-in.md`,
+> `20261204T135837Z-dynamodb-scan-serves-items-in-the-wrong-order.md`,
+> `20261120T225636Z-dynamodb-scan-partition-ordering-and-parallel-scan-segment.md`,
+> `20261119T004805Z-dynamodb-parallel-scan-ignores-segment-totalsegments-partitioning-so.md` and
+> `20261115T115757Z-dynamodb-scan-parallel-scan-segments-and-index-consumedcapacity.md`. Every one of
+> the four asks for the POSITION a given partition key takes in the walk: cause 1 and cause 2 read it
+> as the sequence of an unfiltered page, cause 3 as which of two surviving rows is `Items[0]`, and
+> cause 4 as which rows a `Limit`-cut page holds. That placement is the output of the service's own
+> internal hash function over the partition key — published nowhere, and derivable from neither the
+> request, the model (`Scan` -> `ScanOutput$Items : ItemList`, no ordering trait) nor the stored
+> state — so the recorded sequence can be served only by fitting the recording, which is no rule a
+> client can hold the service to. This change searched for it once more rather than asserting it
+> cannot be found: 576 candidate placements — nine hash families (md5, sha1, sha256, sha512, crc32,
+> an fnv word hash, a java-style word hash, murmur3 and siphash) over eight serializations of a key
+> value and four orderings of the resulting digest, each read both ascending and descending — were
+> scored against the relative positions these fixtures pin (eight of the ten string keys and six of
+> the ten number keys), and not one reproduced the pinned order of either, matching the 456 and 1380
+> candidates the two previous resolutions report. What a client CAN hold the walk to is implemented
+> and unchanged (`src/ops/scan.rs`: the key-space walk ordered by `partition_hash`, with
+> `Segmentation::owns` dividing that space into one contiguous block per segment, applied to the
+> scanned set BEFORE `Limit`, the filter and the projection) and is pinned by
+> `tests/all/scan_unfiltered_walk_order.rs`, `tests/all/scan_parallel_paging_contract.rs`,
+> `tests/all/scan_segment_partitions.rs`, `tests/all/scan_key_space_walk.rs` and
+> `tests/all/scan_segment_key_types_and_fan_out.rs`. The dimension THIS re-file adds — causes 3 and
+> 4, the walk read through a `FilterExpression` and cut by a `Limit` — is now read by
+> `tests/all/scan_filtered_walk_order_and_limit.rs`: over nine filter forms and four page sizes it
+> pins that a filter removes rows and reorders none (a filtered scan answers the table's own
+> unfiltered walk restricted to the rows the filter keeps), that a `Limit` bounds what a page
+> EVALUATES and not what it answers (a page evaluates at most that many rows, answers at most the
+> ones of them the filter kept, and still reports where it stopped, so a page that answered none of
+> what it read hands the client a token to page on), and that paging a filtered scan carries along
+> that same restricted order while the pages together evaluate every row exactly once. The
+> `ConsumedCapacity` figure cause 4 also names is the separate capacity issue this one links. A later
+> sweep that re-files these Scan steps should read this paragraph and close the re-file instead of
+> re-deriving the placement._
+
 ## Operation
 Scan
 
