@@ -48,3 +48,37 @@ Cause 2 — expected: CreateCluster -> 'creating', then DescribeClusters reports
 Cause 1: create a PAY_PER_REQUEST DynamoDB table, wait for ACTIVE, UpdateContinuousBackups(PointInTimeRecoveryEnabled=true), then PutResourcePolicy(ResourceArn=<table arn>, Policy={"Version":"2012-10-17","Statement":[{"Sid":"RedshiftReadsAndExportsTable","Effect":"Allow","Principal":{"Service":"redshift.amazonaws.com"},"Action":["dynamodb:ExportTableToPointInTime","dynamodb:DescribeTable"],"Resource":"<table arn>","Condition":{"StringEquals":{"aws:SourceAccount":"<account>"},"ArnEquals":{"aws:SourceArn":"arn:aws:redshift:<region>:<account>:integration:*"}}},{"Sid":"RedshiftFollowsExports","Effect":"Allow","Principal":{"Service":"redshift.amazonaws.com"},"Action":"dynamodb:DescribeExport","Resource":"<table arn>/export/*","Condition":{...same...}}]}). Expect 200 with a RevisionId (and GetResourcePolicy reporting the document back); observed 400 ValidationException 'One or more parameter values were invalid: Invalid policy document: Policy contains invalid service principal'. Then (unreachable today) attach the namespace policy with redshift PutResourcePolicy and call CreateIntegration(SourceArn=<table arn>, TargetArn=<namespace arn>). Keep the lambda.amazonaws.com statement of 20261221T000250Z refused with the same sentence.
 
 Cause 2: CreateCluster(ClusterIdentifier=<id>, NodeType='ra3.large', ClusterType='single-node', DBName='dev', MasterUsername='awsuser', MasterUserPassword=<valid>, PubliclyAccessible=false, Encrypted=true, AutomatedSnapshotRetentionPeriod=1, Tags=[{Key:'sim2real',Value:<check>}]); poll DescribeClusters(ClusterIdentifier=<id>) with a 2 s backoff inside one client session and read Clusters[0].ClusterStatus — it stays 'creating' and is never read as 'available'. Once it settles, exercise CreateUsageLimit(FeatureType='spectrum', LimitType='time', ...), CreateUsageLimit(Amount=0 / ModifyUsageLimit(Amount=-1)), a second BreachAction='disable' limit on one feature, and DescribeUsageLimits(MaxRecords=19|101 and 20|100) as described above.
+
+## Resolution
+
+Cause 1 — FIXED. A table resource policy is refused for its `Principal` only when a value under the
+SERVICE principal type names a service this resource's policies do not grant to; the decision is per
+service NAMED, never per principal TYPE. The attach path decides it that way
+(`services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/policies.rs`, the grantable
+service catalogue and the element reader beside it), so the zero-ETL source grant naming
+`redshift.amazonaws.com` is attached and read back while an unsupported service principal keeps the
+same refusal sentence; that crate's `tests/all/table_policy_service_principals.rs` pins the rule over
+a table of document forms. All six integration checks listed above pass.
+
+Cause 2 — DECLINED: the behaviour is the one this emulator is built to have, and the five checks ask
+for its opposite. A cluster is announced `creating` and the `creating` -> `available` transition is
+owed to the emulator's clock at the provisioning span, materialised by any later call that reports
+the record — so a client that reads the cluster again converges on `available` with no other call
+and no wait, which this crate pins in `tests/all/cluster_provisioning_settles_on_reads_alone.rs`,
+`tests/all/transient_states_outlive_the_next_call.rs` and
+`tests/all/clock_owed_transitions_are_due_by_the_next_read.rs`. The five checks here take exactly
+ONE read, milliseconds after the create, with their wait budget already spent, so only a cluster
+that is available at that read satisfies them. Measured against the recorded units: at spans of 2 s,
+1 s and 300 ms the five fail identically, and only at 1 ms do they pass — where two units of THIS
+issue regress (concurrency-integration-conflict-operation, integration-concurrent-conflict-operation-blocked),
+because the conflict semantics exist only while the window does. Shrinking only the cluster's own
+window contradicts recorded AWS behaviour in the same corpus, which asserts `creating` at exactly
+that read (the units of 20261217T043109Z-redshift-the-cluster-state-machine-has-no-transient.md:
+pause-creating-cluster-fails, identity-center-auth-token-ttl, register-namespace-invalid-state-rejected,
+namespace-register-wrong-state-blocked, namespace-invalid-state-and-namespace-errors), and the only
+remaining mechanism — advancing a status because the resource was read — is a read that writes.
+Nothing behind the wait is missing: in the 1 ms run all five checks passed end to end, so every
+usage-limit assertion they were blocking on (the feature/LimitType pairing refusal, the non-positive
+amount refusal on create and on modify, one DISABLE limit per feature, the 20..100 MaxRecords window
+and the feature/tag filters) is already served, in `src/state/usage_limits.rs` and pinned in
+`tests/all/usage_limits.rs`.
