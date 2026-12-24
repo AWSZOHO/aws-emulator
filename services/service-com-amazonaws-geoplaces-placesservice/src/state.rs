@@ -3521,6 +3521,14 @@ pub fn fingerprint_coordinates(values: &[f64]) -> String {
 /// dimension's value is written [length-first](length_delimited) rather than
 /// pasted between separators the value itself may carry; a list dimension's own
 /// entries are written the same way ([`fingerprint_list`]).
+///
+/// A query's DIMENSIONS are every part of the request that decides which records
+/// the operation selects, or the order it selects them in — the term and the kind
+/// of term, the search area, the filters, and the political view, which decides
+/// which country each record is in and so which of them a country filter admits
+/// ([`PlaceRecord::in_countries`]). What only decides how a selected record is
+/// RENDERED (the result language, the additional features asked for) is no
+/// dimension: it leaves the sequence an offset indexes into untouched.
 pub fn query_fingerprint(dimensions: &[(&str, String)]) -> String {
     let canonical = dimensions
         .iter()
