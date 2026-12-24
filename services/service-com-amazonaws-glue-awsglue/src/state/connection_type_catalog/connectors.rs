@@ -1665,6 +1665,16 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .credentials(ICEBERG_REST_CATALOG_CREDENTIALS),
     profile("SNOWFLAKE").listening_on("443"),
     profile("REDSHIFT").listening_on("5439"),
+    // The stores a FEDERATED CATALOG queries through a connector of this service's own
+    // ([`CONNECTION_TYPE_CATALOG`](super::CONNECTION_TYPE_CATALOG) records their rows): the
+    // engine running the federated query hands the connector a bucket to spill to, so what that
+    // environment is configured with is where the spill is written and how it is encrypted
+    // ([`FEDERATED_QUERY_ENVIRONMENTS`]), exactly as it is for the stores the catalog already
+    // publishes for a federated query.
+    profile("HORTONWORKSHIVE").in_environments(FEDERATED_QUERY_ENVIRONMENTS),
+    profile("MSK").in_environments(FEDERATED_QUERY_ENVIRONMENTS),
+    profile("NEPTUNE").in_environments(FEDERATED_QUERY_ENVIRONMENTS),
+    profile("REDIS").in_environments(FEDERATED_QUERY_ENVIRONMENTS),
 ];
 
 /// The create properties a table catalog read over the Iceberg REST protocol publishes beside

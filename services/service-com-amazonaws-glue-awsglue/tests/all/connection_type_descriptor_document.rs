@@ -490,11 +490,23 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
 #[tokio::test]
 async fn a_connection_types_publication_is_reported_by_both_reads() {
     let router = emulator();
-    let listed = ok(&router, "ListConnectionTypes", &json!({})).await;
-    let briefs: Vec<Value> = listed["ConnectionTypes"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    // The whole listing, page by page: the catalog publishes more types than one page holds,
+    // and every one of them is published the same way.
+    let mut briefs: Vec<Value> = Vec::new();
+    let mut request = json!({});
+    loop {
+        let page = ok(&router, "ListConnectionTypes", &request).await;
+        briefs.extend(
+            page["ConnectionTypes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let Some(token) = page["NextToken"].as_str() else {
+            break;
+        };
+        request = json!({ "NextToken": token });
+    }
     for row in ROWS {
         let case = row.case;
         let read = describe(&router, row.connection_type).await;
@@ -527,7 +539,12 @@ async fn a_connection_types_publication_is_reported_by_both_reads() {
         let brief = briefs
             .iter()
             .find(|brief| brief["ConnectionType"].as_str() == Some(row.connection_type))
-            .unwrap_or_else(|| panic!("case {case}: the type must be listed, got {listed}"));
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case}: the type must be listed, got {} listed type(s)",
+                    briefs.len()
+                )
+            });
         for member in ["DisplayName", "Vendor", "LogoUrl"] {
             assert_eq!(
                 brief.get(member).and_then(Value::as_str),

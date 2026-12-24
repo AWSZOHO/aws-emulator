@@ -45,11 +45,13 @@ mod connectors;
 mod entries;
 mod environments;
 mod publication;
+mod published_rest_connectors;
 
 pub use connectors::*;
 pub use entries::*;
 pub use environments::*;
 pub use publication::*;
+pub use published_rest_connectors::*;
 
 /// The `AuthenticationType` whose credentials are the caller's own IAM identity, so the
 /// connection carries none: the fourth of the modelled `AuthenticationType` values, beside
@@ -466,10 +468,29 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         None => family.listed_connection_options(),
     };
     let connection_options = property_map(listed_options.clone());
-    let compute_environment_configurations =
-        family.compute_environment_configurations(&capabilities, &listed_options, profile);
-    let authentication_configuration =
+    // A connector published as a REST INTEGRATION publishes no configuration of a compute
+    // environment's own driver: what reads it is the connector the service ships for the
+    // protocol, configured with what a REST source's family publishes, so such a read answers
+    // no per-environment configuration at all
+    // ([`published_rest_connectors`]).
+    let compute_environment_configurations = if entry.rest_integration {
+        HashMap::new()
+    } else {
+        family.compute_environment_configurations(&capabilities, &listed_options, profile)
+    };
+    let mut authentication_configuration =
         authentication_configuration(entry.authentication_types, family, profile);
+    // Such a connector's credentials are keyed by the key its provider issues the credential
+    // under, which is published for the KIND of connector rather than per product, so a row
+    // the catalog records no credential key of its own for publishes that key
+    // ([`rest_connector_credential_descriptors`]) instead of the credential map itself.
+    if entry.rest_integration && profile.is_none_or(|profile| profile.credentials.is_empty()) {
+        if let Some(configuration) = authentication_configuration.as_mut() {
+            configuration.custom_authentication_properties = Some(at_credential_phase(
+                rest_connector_credential_descriptors(),
+            ));
+        }
+    }
     let shared_properties =
         family.connection_properties(takes_stored_credentials(entry.authentication_types));
     let connection_properties = match profile {
@@ -501,10 +522,15 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         compute_environment_configurations,
         physical_connection_requirements: family.physical_connection_requirements(),
         // A connector the service ships is reached by the driver it ships with, not by a
-        // REST configuration an account registered for it, and the authentication it takes
-        // is the one the service publishes rather than one a registration declared.
+        // REST configuration an account registered for it. The authentication it takes is the
+        // one the service publishes — and where the catalog publishes the connector as a REST
+        // INTEGRATION, the declaration those descriptors are composed from is published beside
+        // them, exactly as a read of a REGISTERED connector answers the one its registration
+        // stated.
         rest_configuration: None,
-        connector_authentication_configuration: None,
+        connector_authentication_configuration: entry
+            .rest_integration
+            .then(published_rest_connector_authentication),
         display_name: summary.display_name,
         vendor: summary.vendor,
         categories: summary.categories,
@@ -627,11 +653,11 @@ impl ConnectionTypeEntry {
             description: Some(self.published_description()),
             capabilities: self.capabilities(),
             display_name: Some(connection_type_display_name(self.connection_type).to_string()),
-            vendor: Some(self.vendor.to_string()),
+            vendor: self.vendor.map(ToString::to_string),
             categories: published_values(self.categories),
             documentation_url: connection_type_documentation_url(
                 self.connection_type,
-                self.vendor == CONNECTOR_VENDOR_SELF,
+                self.vendor == Some(CONNECTOR_VENDOR_SELF),
             ),
         }
     }
