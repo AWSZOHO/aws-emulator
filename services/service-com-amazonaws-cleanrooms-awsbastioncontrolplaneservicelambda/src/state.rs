@@ -93,7 +93,7 @@ use crate::ops::types::{
     ConfiguredTableAssociationSummary, ConfiguredTableSummary, DataEncryptionMetadata,
     DifferentialPrivacyParameters,
     DifferentialPrivacyTemplateParametersOutput, ErrorMessageConfiguration, IdMappingTable,
-    IntermediateTable, JobComputePaymentConfig,
+    IntermediateTable, IntermediateTableAnalysisRule, JobComputePaymentConfig,
     MLMemberAbilities, MLPaymentConfig,
     MemberChangeSpecification, MemberSpecification, MemberSummary, Membership,
     MembershipJobComputePaymentConfig, MembershipMLPaymentConfig,
@@ -168,6 +168,11 @@ pub use analysis_log_exports::*;
 /// ability creates in it, to populate from an analysis of the collaboration's data.
 mod intermediate_tables;
 pub use intermediate_tables::*;
+
+/// The ANALYSIS RULE an intermediate table holds: the custom policy its owner approves
+/// analyses by, addressed under the table and its analysis rule type.
+mod intermediate_table_analysis_rules;
+pub use intermediate_table_analysis_rules::*;
 
 /// The analysis templates of a COLLABORATION: the stored templates its members created,
 /// projected onto the collaboration-scoped shape and addressed by ARN.
@@ -1092,6 +1097,15 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// create under one name a conflict rather than a second resource. The display name
     /// identifies a table within its membership, so two of one membership cannot share one.
     pub intermediate_table_by_name: HashMap<(String, String), String>,
+    /// Intermediate table analysis rules by `(intermediate table id, analysis rule type)`.
+    ///
+    /// The modelled `IntermediateTableAnalysisRule` is stored as-is, like the
+    /// [`IntermediateTable`] it belongs to: every one of its members is absolute. The key is the
+    /// pair the analysis-rule operations address a rule by, so a read is a lookup and not a
+    /// scan, and which types a table holds a rule for stays on the table itself, in
+    /// `IntermediateTable$analysisRuleTypes`. See [`intermediate_table_analysis_rules`].
+    pub intermediate_table_analysis_rules:
+        HashMap<(String, String), IntermediateTableAnalysisRule>,
     /// Analysis log exports by `AnalysisLogExport.analysisLogExportId`. The modelled shape is
     /// stored as-is, with the write the clock owes it beside it, like every other membership
     /// sub-resource here. See [`analysis_log_exports`].
