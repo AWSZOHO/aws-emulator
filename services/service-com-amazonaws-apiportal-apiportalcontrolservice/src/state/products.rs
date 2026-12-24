@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::pages::ProductPage;
 use super::sharing_policy::SharingPolicy;
-use crate::ops::types::{ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter};
+use crate::ops::types::{
+    ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter, Section,
+};
 
 /// `ACTIVE` — the product's member APIs match its `apiSelectionConfiguration`.
 ///
@@ -206,17 +208,35 @@ pub fn validate_api_selection_configuration(
 }
 
 /// `display_order` as a response reports it: the collection members a `DisplayOrder`
-/// carries are reported, as the empty list when nothing is ordered.
+/// carries are reported, as the empty list when nothing is ordered — including the one
+/// every `Section` of its `contents` carries.
 ///
-/// `DisplayOrder.productPageArns` and `DisplayOrder.contents` both admit
-/// `@length(min: 0)` (`smithy_query(query="shape", shape="DisplayOrder")`), so "nothing
-/// ordered" is the value `[]`, a member that is PRESENT and empty — not an absent one.
-/// A client walking the navigation order reads a list either way.
+/// `DisplayOrder.productPageArns`, `DisplayOrder.contents` and
+/// `Section.productApiPageArns` all admit `@length(min: 0)`
+/// (`smithy_query(query="shape", shape="DisplayOrder,Section")`), so "nothing ordered"
+/// is the value `[]`, a member that is PRESENT and empty — not an absent one. A client
+/// walking the navigation order reads a list either way.
 fn reported_display_order(display_order: DisplayOrder) -> DisplayOrder {
     DisplayOrder {
         overview_page_arn: display_order.overview_page_arn,
         product_page_arns: Some(display_order.product_page_arns.unwrap_or_default()),
-        contents: Some(display_order.contents.unwrap_or_default()),
+        contents: Some(
+            display_order
+                .contents
+                .unwrap_or_default()
+                .into_iter()
+                .map(reported_section)
+                .collect(),
+        ),
+    }
+}
+
+/// One section as a response reports it: the API pages it groups, as the empty list for
+/// a section that groups none. See [`reported_display_order`] for the rule.
+fn reported_section(section: Section) -> Section {
+    Section {
+        section_name: section.section_name,
+        product_api_page_arns: Some(section.product_api_page_arns.unwrap_or_default()),
     }
 }
 

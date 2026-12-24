@@ -66,14 +66,72 @@ pub fn parse_product_page_arn(arn: &str) -> Option<(&str, &str)> {
     parse_page_arn(arn, "productpages")
 }
 
-/// The `(productId, pageId)` a `ProductApiPageArn` names, or `None` when `arn` is not
-/// of that form.
+/// The `productApiPageArn` of `product_api_page_id` under `product_id` in `region`.
 ///
 /// `ProductApiPageArn` differs from `ProductPageArn` in exactly one segment —
 /// `apipages` rather than `productpages` (`smithy_query(query="shape",
-/// shape="ProductApiPageArn")`).
+/// shape="ProductApiPageArn")`) — so the resource portion is
+/// `products/<productId>/apipages/<productApiPageId>`. The ONE form this service issues
+/// an API page ARN in, which is also what [`is_well_formed_product_api_page_arn`] reads
+/// an incoming reference against.
+pub fn product_api_page_arn(region: &str, product_id: &str, product_api_page_id: &str) -> String {
+    ::engine::emulator_arn(
+        "apiportal",
+        region,
+        &format!("products/{product_id}/apipages/{product_api_page_id}"),
+    )
+}
+
+/// The `(productId, pageId)` a `ProductApiPageArn` names, or `None` when `arn` is not
+/// of that form.
 pub fn parse_product_api_page_arn(arn: &str) -> Option<(&str, &str)> {
     parse_page_arn(arn, "apipages")
+}
+
+/// The `BadRequestException` message for a navigation entry that is not a
+/// `ProductApiPageArn` at all.
+///
+/// The whole sentence is fixed text, in the same form as the `not found` sentences of
+/// this control plane: the resource's name, then what is wrong with the value — the
+/// offending ARN is part of the request rather than of the sentence.
+pub const PRODUCT_API_PAGE_ARN_MALFORMED_MESSAGE: &str = "ProductApiPage ARN is malformed";
+
+/// Whether `arn` is an ARN that names a product API page of this service at all.
+///
+/// A reference member is read against the ARN form the service ISSUES for that resource
+/// — `arn:aws:apiportal:<region>:<account>:products/<productId>/apipages/<productApiPageId>`
+/// as [`product_api_page_arn`] builds it, with ids of the `@length(min: 10, max: 30)`,
+/// `^[a-z0-9]+$` form `ProductApiPageId` and `ProductId` declare
+/// (`smithy_query(query="shape", shape="ProductApiPageId")`) — and not against the
+/// member's `@pattern` alone, which admits ARNs of a partition, service or account no
+/// resource of this emulator is issued in. An ARN outside that form names nothing this
+/// service could ever hold, whereas one inside it that resolves to no stored page is a
+/// reference the product simply does not carry.
+pub fn is_well_formed_product_api_page_arn(arn: &str) -> bool {
+    // The region is the one segment the minted form below cannot supply, since an ARN
+    // names the region its resource lives in; everything else about the form — the
+    // prefix, the partition, the service, the account and the resource portion — is
+    // decided by comparing the whole value with the ARN this service would issue.
+    let Some(region) = arn.split(':').nth(3) else {
+        return false;
+    };
+    let Some((product_id, page_id)) = parse_product_api_page_arn(arn) else {
+        return false;
+    };
+    super::region_is_well_formed(region)
+        && is_well_formed_page_identifier(product_id)
+        && is_well_formed_page_identifier(page_id)
+        && arn == product_api_page_arn(region, product_id, page_id)
+}
+
+/// Whether `identifier` is of the form every identifier this control plane mints takes:
+/// `@length(min: 10, max: 30)` over `^[a-z0-9]+$`, which `ProductId`, `ProductPageId`
+/// and `ProductApiPageId` all declare.
+fn is_well_formed_page_identifier(identifier: &str) -> bool {
+    (10..=30).contains(&identifier.len())
+        && identifier
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
 }
 
 /// The `(productId, pageId)` an `arn:...:products/<productId>/<collection>/<pageId>`
@@ -192,6 +250,49 @@ mod tests {
                 parse_product_page_arn(arn),
                 None,
                 "case {arn:?}: expected no ProductPage reference, got one"
+            );
+        }
+    }
+
+    /// An API page reference is read against the ARN form this service ISSUES, not
+    /// against the member's `@pattern` alone: the rows differ in the segment that leaves
+    /// the issued form (partition, service, account, the page collection, the id form,
+    /// the region form) and in the region and id lengths an issued ARN admits.
+    #[test]
+    fn an_api_page_reference_is_read_against_the_form_the_service_issues() {
+        let well_formed = [
+            product_api_page_arn("us-west-2", "p000000001", "ap00000001"),
+            product_api_page_arn("eu-central-1", &"a".repeat(30), &"b".repeat(30)),
+            product_api_page_arn("us-gov-east-1", "p000000001", "ap00000001"),
+        ];
+        for arn in &well_formed {
+            assert!(
+                is_well_formed_product_api_page_arn(arn),
+                "case {arn:?}: an ARN of the issued form must be read as one, got malformed"
+            );
+        }
+
+        let malformed = [
+            // A partition, service or account no resource of this emulator is issued in,
+            // each still inside `ProductApiPageArn`'s own `@pattern`.
+            "arn:awsxxxxxxxx:apiportal:us-west-2:000000000000:products/p000000001/apipages/ap00000001",
+            "arn:aws-not-a-partition:apiportal:us-west-2:000000000000:products/p000000001/apipages/ap00000001",
+            "arn:aws:apiportal:us-west-2:111111111111:products/p000000001/apipages/ap00000001",
+            // The other page collection, the product itself, and values that are no ARN.
+            "arn:aws:apiportal:us-west-2:000000000000:products/p000000001/productpages/pg00000001",
+            "arn:aws:apiportal:us-west-2:000000000000:products/p000000001",
+            "arn:aws:apigateway:us-west-2:000000000000:products/p000000001/apipages/ap00000001",
+            "not-an-arn",
+            "",
+            // Identifiers outside the 10..30 `^[a-z0-9]+$` form, and an empty region.
+            "arn:aws:apiportal:us-west-2:000000000000:products/short/apipages/ap00000001",
+            "arn:aws:apiportal:us-west-2:000000000000:products/p000000001/apipages/AP00000001",
+            "arn:aws:apiportal::000000000000:products/p000000001/apipages/ap00000001",
+        ];
+        for arn in malformed {
+            assert!(
+                !is_well_formed_product_api_page_arn(arn),
+                "case {arn:?}: an ARN outside the issued form must be read as malformed"
             );
         }
     }
