@@ -38,3 +38,36 @@ Actual: no leg is reached; the suite reports "Error: Check timed out after 60.0s
 3. CreateRoute for the peer CIDR on both route tables.
 4. RunInstances one t3.micro guest per side from the AL2023 AMI with the instance profile attached, and poll ssm DescribeInstanceInformation for PingStatus=Online on both.
 5. The scenario does not reach the traffic legs within the suite's budget.
+
+## Resolution
+
+The cause as reported — a fixture state that never settles — does not reproduce. Measured against
+this checkout, driven exactly as the scenario drives it: `pending-acceptance` 0.51 s after the
+create, `active` 0.51 s after the acceptance, both nodes reported `Online` at once, each guest
+answering its own listener and then the PEER's own document across the peering, and nothing coming
+back in either direction once one side's peer route is gone. The peering control plane, the route
+state and the two-guest data plane are pinned by
+`core/router/tests/all/ec2_peered_vpc_guests_need_the_peer_route_on_both_sides.rs` and
+`services/service-com-amazonaws-ec2-amazonec2/tests/all/peered_guest_server_request_logs.rs`.
+
+Two defects WERE found on the path the scenario's in-guest observations take, and both are fixed
+with this report (see `services/service-com-amazonaws-ssm-amazonssm/src/state/command_deliveries.rs`
+and `.../state/commands.rs`, with
+`tests/all/delivery_waits_for_the_guests_boot.rs`):
+
+* a command addressed to a node whose guest had not come up was delivered only if that guest came
+  up inside the span the invocation's own move off `Pending` was owed in; past it the delivery
+  stayed owed with nothing to re-arm it, so a client watching only where the output is delivered
+  never read it at all. The armed delivery now waits for the instant the owning service owes that
+  guest's first boot, bounded by the command's own expiry, and a batch of deliveries is performed
+  in the order they come due so one slow machine holds back nothing but itself;
+* that move off `Pending` was owed 3 s — six times the span this emulator gives a transition the
+  clock owes elsewhere — while it is crossed once per observation a client makes inside a machine.
+  It is now one such span.
+
+What still keeps this check from reaching a verdict inside its 60 s harness budget is neither
+peering nor the fixture: each of its probes ends in an in-guest `python3` program, and standing up
+one contained Python environment for a program costs about 3.2 s of host time. That is filed, with
+the measurements and the two engine changes that remove it, as
+`20261216T014500Z-ssm-in-guest-python-programs-cost-seconds-of-host-time.md`, which carries this
+check's replay key.

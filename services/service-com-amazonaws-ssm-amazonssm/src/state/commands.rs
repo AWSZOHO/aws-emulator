@@ -654,11 +654,20 @@ pub const COMMAND_STATUS_DETAILS_NO_INSTANCES_IN_TAG: &str = "NoInstancesInTag";
 
 /// How long after a send the invocation it created has finished running.
 ///
-/// CHOSEN: the span this emulator gives a transition the clock owes. The span is never
-/// zero, so a caller reading an invocation straight after `SendCommand` sees the `Pending`
-/// the send itself reported, and a client polling for a terminal status converges well
-/// inside any budget.
-pub const INVOCATION_COMPLETES_AFTER: Duration = Duration::from_secs(3);
+/// CHOSEN: ONE span of the kind this emulator gives a transition the clock owes, kept to the
+/// order the rest of the emulator's spans are kept to rather than to what the real agent's
+/// poll cycle costs. The span is never zero, so a caller reading an invocation straight after
+/// `SendCommand` sees the `Pending` the send itself reported.
+///
+/// Why it is a SMALL span rather than a generous one: this is the span a client crosses ONCE
+/// PER OBSERVATION it makes inside a machine, and an observation is how a client reads a data
+/// plane at all — one invocation to start a program, one to read what it answered, one per leg
+/// of the network it probes. The script of each of them has already been performed by the time
+/// the send answers (see [`SEND_WAITS_FOR_DELIVERIES`]), so what the span delays is the
+/// REPORTING of an outcome this store already holds; a client that makes a dozen observations
+/// in a row therefore waits a dozen of these, which is what keeps the span one span rather than
+/// several seconds of one.
+pub const INVOCATION_COMPLETES_AFTER: Duration = Duration::from_secs(1);
 
 /// How much of THIS HOST's own clock ONE send spends waiting for the runs it delivers, across
 /// every node it reaches.
