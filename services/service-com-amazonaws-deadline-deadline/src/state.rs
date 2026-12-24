@@ -31,6 +31,10 @@ pub use queue_environments::*;
 mod queue_members;
 pub use queue_members::*;
 
+/// The principals a job holds a membership for, and the level each one holds.
+mod job_members;
+pub use job_members::*;
+
 /// The IAM Identity Center principal a membership names, read from the service that owns
 /// users and groups.
 mod member_principals;
@@ -1620,6 +1624,12 @@ pub struct Job {
     /// the model's paths nest it
     /// (`/2023-10-12/farms/{farmId}/queues/{queueId}/jobs/{jobId}/sessions/{sessionId}`).
     pub sessions: HashMap<String, Session>,
+    /// Every principal this job holds a membership for, keyed by `principalId`, exactly as
+    /// the model's paths nest the membership
+    /// (`/2023-10-12/farms/{farmId}/queues/{queueId}/jobs/{jobId}/members/{principalId}`),
+    /// so a membership is reachable only through its own job and a job holds at most one of
+    /// them per principal (see [`job_members`]).
+    pub members: HashMap<String, JobMembership>,
 }
 
 impl Job {
