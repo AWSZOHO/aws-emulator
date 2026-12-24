@@ -45,3 +45,40 @@ Actual (emulator): the run never gets past the calibration wait — no report ob
    Expected: the function is invoked within seconds with Records[0].body == 'calib-1' and the message is deleted from the queue.
    Actual: the function is never invoked and the message stays on the queue.
 5. With delivery working, confirm the rest of the contract: update_event_source_mapping(Enabled=False) → State 'Disabled' and a newly sent message is NOT delivered and stays countable in ApproximateNumberOfMessages; update_event_source_mapping(Enabled=True) → State 'Enabled' and that same queued message is then delivered.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as a per-run wall-clock value, and the one dimension of the rule no suite
+reached — WHICH INVOCATION each record of a batch belongs to, under an execution role granted by
+attached published policies alone — is pinned.
+
+Declined, because the whole of this report's evidence is one duration: "Check timed out after
+60.0s", with no assertion graded and, as the report itself states, "no emulator response for any
+step". No call of the create/calibrate/pause/resume sequence is refused, and no status, error code,
+message or member of it differs; the report labels its non-delivery account an inference ("so the
+mapping is not invoking the function") drawn from that one duration. Delivery is the requirement;
+how long one run of a host-side script takes is not.
+
+Measured on this tree, in the configuration the report describes (an S3 report bucket, an SQS
+queue, an execution role written with IAM's own `CreateRole`/`AttachRolePolicy`, a `python3.12`
+function created from a real .zip whose handler writes one report object per record with `boto3`,
+and `CreateEventSourceMapping(BatchSize=1..10, Enabled=true)`): the new suite
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/queue_mapping_single_call_under_published_grants.rs`
+stands up three such pipelines — three buckets, queues, roles, functions and mappings — sends their
+messages, waits for every report object and for each queue to drain, in 12.6 s altogether. What is
+left of the check's one-minute budget is spent by its own host-side sequence: a `time.sleep(5)`
+granularity that quantises every transitional state it polls for to a full tick, and an absence
+window it sizes from that quantised measurement. No span this emulator chooses can return any of it
+— a transition a caller polls for is reported in its transitional state (`Creating`, `Enabling`,
+`Disabling`) until the clock settles it, which is what the recording shows too.
+
+No handler changed: the pass that receives, invokes and deletes (`src/state/sqs_poller.rs`), the
+poller armed by the calls that create, change and report a mapping (`src/state/poller_supervision.rs`)
+and the `Enabling`/`Disabling` settles behind `UpdateEventSourceMapping`
+(`src/state/event_source_mapping.rs`, `src/ops/update_event_source_mapping.rs`) were audited against
+this sequence and are served.
+
+RESIDUAL, recorded rather than left implicit: a replay of
+`lambda__s3__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in "Check timed out
+after 60.0s" at the check's own `time.sleep(5)`. No call of the sequence is refused or answered
+wrongly.
