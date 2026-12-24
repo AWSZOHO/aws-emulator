@@ -24,7 +24,8 @@
 //! `tests/all/wire.rs`; the cluster request builders are `cluster_lifecycle`'s.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    MAX_CLUSTER_NAME_LEN, MAX_LIST_MAX_RESULTS, MIN_LIST_MAX_RESULTS,
+    cluster_versions_max_results_message, MAX_CLUSTER_NAME_LEN, MAX_LIST_MAX_RESULTS,
+    MIN_CLUSTER_VERSIONS_MAX_RESULTS, MIN_LIST_MAX_RESULTS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -317,31 +318,48 @@ async fn an_omitted_required_parameter_is_refused_in_the_services_own_sentence()
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a page size outside the bounds the model declares for it is refused with the
-// sentence this service states for `maxResults`, whatever listing it was sent to.
+// RULE: a page size outside the range its own listing accepts is refused with the
+// sentence that listing states for `maxResults` — the cluster listing is held to the
+// bounds the model declares, while the published cluster-version calendar accepts a
+// page size of zero as "no page limit" and states a sentence of its own.
 // ---------------------------------------------------------------------------
+
+/// One listing of this slice as the page-size table names it: the operation, the path it
+/// is addressed at, the smallest page size it ACCEPTS, and the sentence it refuses one
+/// outside that range with.
+type PagedListing = (&'static str, &'static str, i64, fn() -> String);
 
 #[tokio::test]
 async fn a_page_size_outside_the_published_bounds_is_refused_in_the_services_own_sentence() {
     let router = emulator();
     create(&router, &minimal_request("paged")).await;
 
-    // The listings of this slice, each bounding `maxResults` 1..100, and the values
-    // that miss those bounds: each published bound's own far side, far past it, and a
-    // negative page.
-    let listings: [(&str, &str); 2] = [
-        ("ListClusters", "/clusters"),
-        ("DescribeClusterVersions", "/cluster-versions"),
-    ];
-    let outside: [(&str, i64); 4] = [
-        ("one below the minimum", MIN_LIST_MAX_RESULTS - 1),
-        ("one past the maximum", MAX_LIST_MAX_RESULTS + 1),
-        ("far past the maximum", 1_000),
-        ("a negative page", -1),
+    // The listings of this slice, with the range each ACCEPTS and the sentence each
+    // states, and the values that miss those ranges: each accepted bound's own far
+    // side, far past the maximum, and a negative page.
+    let listings: [PagedListing; 2] = [
+        (
+            "ListClusters",
+            "/clusters",
+            MIN_LIST_MAX_RESULTS,
+            page_size_out_of_range,
+        ),
+        (
+            "DescribeClusterVersions",
+            "/cluster-versions",
+            MIN_CLUSTER_VERSIONS_MAX_RESULTS,
+            cluster_versions_max_results_message,
+        ),
     ];
 
-    for (operation, path) in listings {
-        for (case, size) in outside {
+    for (operation, path, minimum, sentence) in listings {
+        let expected = sentence();
+        for (case, size) in [
+            ("one below the minimum it accepts", minimum - 1),
+            ("one past the maximum", MAX_LIST_MAX_RESULTS + 1),
+            ("far past the maximum", 1_000),
+            ("a far negative page", -100),
+        ] {
             let answer = call(
                 &router,
                 REGION,
@@ -361,16 +379,15 @@ async fn a_page_size_outside_the_published_bounds_is_refused_in_the_services_own
             );
             assert_eq!(
                 answer.message(),
-                page_size_out_of_range(),
-                "case {operation}/{case}: expected {:?}, got {:?}",
-                page_size_out_of_range(),
+                expected,
+                "case {operation}/{case}: expected {expected:?}, got {:?}",
                 answer.message()
             );
         }
 
-        // Each published bound itself is a page this service serves.
+        // Each bound of the range it accepts is a page this service serves.
         for (case, size) in [
-            ("the minimum", MIN_LIST_MAX_RESULTS),
+            ("the minimum it accepts", minimum),
             ("the maximum", MAX_LIST_MAX_RESULTS),
         ] {
             let answer = call(

@@ -145,9 +145,10 @@ async fn a_cluster_reports_the_service_cidr_it_was_assigned() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the OIDC issuer a cluster publishes is an address of THIS emulator — the
-// endpoint the create was made through — under the path EKS publishes a cluster's
-// issuer at.
+// RULE: the OIDC issuer a cluster publishes is the HOST of an address of THIS
+// emulator — the endpoint the create was made through, under the `oidc.` label AWS
+// publishes a cluster's issuer host under and carrying no port — followed by the
+// `/id/<32 hex characters>` path EKS publishes a cluster's issuer at.
 // ---------------------------------------------------------------------------
 
 /// One `CreateCluster` addressed at `host`, which is the endpoint the creating client
@@ -193,18 +194,24 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
 
     // The rows span how a client addresses this emulator: a loopback literal with a
     // port, a loopback NAME on another port, a bracketed IPv6 literal — each an
-    // address that names no service, which is the endpoint the cluster then announces
-    // — and, as the boundary, a client that resolves AWS's own hostnames and reached
-    // this service's regional endpoint, where an emulator served on no port of its
-    // own has no address to publish and the documented regional form stands.
-    let rows: [(&str, bool); 4] = [
-        ("127.0.0.1:45923", true),
-        ("localhost:9297", true),
-        ("[::1]:9297", true),
-        ("eks.us-west-2.amazonaws.com", false),
+    // address that names no service, which is the endpoint host the cluster then
+    // announces under the `oidc.` label, with the port dropped — and, as the boundary,
+    // a client that resolves AWS's own hostnames and reached this service's regional
+    // endpoint, where an emulator served on no port of its own has no address to
+    // publish and the documented regional form stands. The IPv6 literal is the one
+    // host no label can be put in front of, so it is published as itself.
+    // (case, the host addressed, the issuer host it publishes)
+    let rows: [(&str, &str); 4] = [
+        ("127.0.0.1:45923", "oidc.127.0.0.1"),
+        ("localhost:9297", "oidc.localhost"),
+        ("[::1]:9297", "[::1]"),
+        (
+            "eks.us-west-2.amazonaws.com",
+            "oidc.eks.us-west-2.amazonaws.com",
+        ),
     ];
 
-    for (index, (host, reaches_only_the_emulator)) in rows.iter().enumerate() {
+    for (index, (host, issuer_host)) in rows.iter().enumerate() {
         let name = format!("issuer-host-{index}");
         create_at_host(&router, host, &minimal_request(&name)).await;
 
@@ -222,11 +229,7 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
             .unwrap_or_default()
             .to_string();
 
-        let expected_prefix = if *reaches_only_the_emulator {
-            format!("https://{host}/id/")
-        } else {
-            format!("https://oidc.eks.{REGION}.amazonaws.com/id/")
-        };
+        let expected_prefix = format!("https://{issuer_host}/id/");
         assert!(
             issuer.starts_with(&expected_prefix),
             "case {host:?}: expected the issuer to be published under \
@@ -239,10 +242,19 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
             "case {host:?}: the issuer's last segment must be the cluster's 32-hex \
              resource id, got {resource_id:?}"
         );
+        // The published host carries NO userinfo, query or fragment, and no port: a
+        // consumer keys an OpenID Connect provider on `<host><path>` verbatim. The
+        // prefix asserted above is the whole authority, so the port is pinned by it.
+        for forbidden in ['@', '?', '#'] {
+            assert!(
+                !issuer.contains(forbidden),
+                "case {host:?}: the issuer must carry no {forbidden:?}, got {issuer:?}"
+            );
+        }
         // For a client that resolves nothing but this emulator, the issuer is NOT an
         // address only AWS answers on — which is the whole point: a relying party
         // that fetches it has to reach this emulator.
-        if *reaches_only_the_emulator {
+        if !host.contains("amazonaws.com") {
             assert!(
                 !issuer.contains("amazonaws.com"),
                 "case {host:?}: the issuer must not name a host AWS serves, got {issuer:?}"

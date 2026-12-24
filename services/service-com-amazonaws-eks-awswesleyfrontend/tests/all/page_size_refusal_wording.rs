@@ -3,12 +3,14 @@
 //! The SENTENCE a page size outside its published range is refused with, end to end over
 //! the wire.
 //!
-//! RULE under test: **a `maxResults` outside the range its member publishes is refused 400
-//! with the page-size sentence the OPERATION that took it states — the published bounds
-//! either way, and this API's two wordings for them: the listings of the account's clusters
-//! and of the resources inside one state `maxResults needs to be between <min> and <max>`,
-//! while the access-management and EKS Pod Identity reads state `maxResults must be a number
-//! between <min> and <max>.` — whichever end of the range the value lay outside.**
+//! RULE under test: **a `maxResults` outside the range its own OPERATION accepts is refused
+//! 400 with the page-size sentence that operation states — the listings of the account's
+//! clusters and of the resources inside one accept the modelled one to a hundred and state
+//! `maxResults needs to be between <min> and <max>`, the access-management and EKS Pod
+//! Identity reads accept the same range and state `maxResults must be a number between <min>
+//! and <max>.`, and the published cluster-version calendar accepts zero as well — "no page
+//! limit" — and states `MaxResults must be between 0 to 100` — whichever end of the range the
+//! value lay outside.**
 //!
 //! Both sentences are recorded behaviour: the model declares the bounds
 //! (`smithy_query(query="operation",operation="ListClusters,ListAddons,ListAccessEntries,
@@ -19,11 +21,14 @@
 //!
 //! The rows span what the rule generalises over: which listing took the page size — a
 //! listing of the account's clusters, two listings of one cluster's children addressed by a
-//! cluster name, the published cluster-version calendar, and the four reads of the other
-//! family — and which end of the range the value lay outside (each published bound is
-//! accepted, and one past each is refused).
+//! cluster name, the published cluster-version calendar with its own range and sentence, and
+//! the four reads of the other family — and which end of the range the value lay outside
+//! (each bound of the accepted range is accepted, and one past each is refused).
 
-use service_com_amazonaws_eks_awswesleyfrontend::state::{MAX_LIST_MAX_RESULTS, MIN_LIST_MAX_RESULTS};
+use service_com_amazonaws_eks_awswesleyfrontend::state::{
+    cluster_versions_max_results_message, MAX_LIST_MAX_RESULTS, MIN_CLUSTER_VERSIONS_MAX_RESULTS,
+    MIN_LIST_MAX_RESULTS,
+};
 
 use crate::cluster_lifecycle::REGION;
 use crate::wire::{call, emulator, error_code};
@@ -49,17 +54,19 @@ const ABSENT_CLUSTER: &str = "page-size-wording-no-such-cluster";
 /// (`ListAssociatedAccessPolicies` binds `principalArn` to `@httpLabel`).
 const PRINCIPAL_LABEL: &str = "arn%3Aaws%3Aiam%3A%3A000000000000%3Arole%2Fpage-size";
 
-/// Which of the two sentences a listing states.
+/// Which of the sentences a listing states, and the range it accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wording {
     /// The listings of the account's clusters and of the resources inside one.
     ClusterScope,
     /// The access-management and EKS Pod Identity reads.
     NumberRange,
+    /// The published cluster-version calendar, which accepts a page size of zero too.
+    ClusterVersions,
 }
 
 impl Wording {
-    /// The whole sentence this wording states for the published bounds.
+    /// The whole sentence this wording states for the range it accepts.
     fn sentence(self) -> String {
         match self {
             Self::ClusterScope => format!(
@@ -69,6 +76,16 @@ impl Wording {
                 "{NUMBER_RANGE_SENTENCE_OPENING}{MIN_LIST_MAX_RESULTS} and \
                  {MAX_LIST_MAX_RESULTS}{NUMBER_RANGE_SENTENCE_CLOSING}"
             ),
+            Self::ClusterVersions => cluster_versions_max_results_message(),
+        }
+    }
+
+    /// The smallest page size the listing ACCEPTS, which is what makes one below it the
+    /// value the sentence is asserted on.
+    fn minimum(self) -> i64 {
+        match self {
+            Self::ClusterScope | Self::NumberRange => MIN_LIST_MAX_RESULTS,
+            Self::ClusterVersions => MIN_CLUSTER_VERSIONS_MAX_RESULTS,
         }
     }
 }
@@ -85,7 +102,7 @@ fn listings() -> Vec<(&'static str, String, Wording)> {
         (
             "the published cluster-version calendar",
             "/cluster-versions".to_string(),
-            Wording::ClusterScope,
+            Wording::ClusterVersions,
         ),
         (
             "a cluster's add-ons",
@@ -128,9 +145,10 @@ async fn a_page_size_outside_the_published_range_is_refused_in_its_operations_se
 
     for (what, path, wording) in listings() {
         let expected = wording.sentence();
-        // One past each published bound, and a value far outside each.
+        // One past each bound of the range this listing accepts, and a value far outside
+        // each.
         for page_size in [
-            MIN_LIST_MAX_RESULTS - 1,
+            wording.minimum() - 1,
             -MAX_LIST_MAX_RESULTS,
             MAX_LIST_MAX_RESULTS + 1,
             10 * MAX_LIST_MAX_RESULTS,

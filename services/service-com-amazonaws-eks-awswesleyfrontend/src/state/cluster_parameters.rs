@@ -135,6 +135,33 @@ pub fn max_results_number_range_message() -> String {
     )
 }
 
+/// The sentence a `maxResults` outside the range the published cluster-version calendar
+/// accepts is refused with: fixed text whose two numbers are the ends of that range,
+/// stating the member with a capital `M`, the ends joined by `to`, and no closing full
+/// stop — the form this API was recorded stating the page-size bound in on that read.
+///
+/// RECORDED: `DescribeClusterVersions` accepts a page size of
+/// [`MIN_CLUSTER_VERSIONS_MAX_RESULTS`] — which asks for no page limit and is answered
+/// the whole calendar — and refuses one above [`MAX_LIST_MAX_RESULTS`] with this
+/// sentence, where the listings of a cluster and of the resources inside one state
+/// [`max_results_range_message`] and the access-management reads
+/// [`max_results_number_range_message`] for the same defect. Which sentence, and which
+/// range, is a fact about the operation (see
+/// `crate::service::parameter_contract::page_size_contract`).
+pub fn cluster_versions_max_results_message() -> String {
+    format!(
+        "MaxResults must be between {MIN_CLUSTER_VERSIONS_MAX_RESULTS} to {MAX_LIST_MAX_RESULTS}"
+    )
+}
+
+/// The smallest page size the published cluster-version calendar accepts, which is
+/// WIDER at the low end than the `@range {min: 1}` its member declares
+/// (`smithy_query(query="operation",operation="DescribeClusterVersions")` reports
+/// `DescribeClusterVersionMaxResults` with `min: 1`): the recorded service answers a
+/// `maxResults` of zero with the whole calendar and no `nextToken`, reading it as "no
+/// page limit" rather than as a page of no rows.
+pub const MIN_CLUSTER_VERSIONS_MAX_RESULTS: i64 = 0;
+
 /// The sentence a value outside the control-plane log types is refused with: the
 /// rejected value from the request plus fixed text. It names the VALUE rather than the
 /// member, which is why it holds wherever that member sits — a log type arrives inside

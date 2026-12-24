@@ -206,11 +206,14 @@ pub fn refusal_message(violations: &[Violation]) -> Option<String> {
 ///
 /// WHICH sentence is a fact about the operation, not about the member: this API words the
 /// page-size bound one way on the listings of a cluster and of the resources inside one
-/// ([`state::max_results_range_message`]) and another on the access-management and Pod
-/// Identity reads ([`state::max_results_number_range_message`]), over the same modelled
-/// bound. That is why it is worded HERE, where the served operation is known, rather than in
-/// the per-service message seam, which is handed violations and no operation identity (see
-/// [`crate::service::EmulatedService::override_refusal`]).
+/// ([`state::max_results_range_message`]), another on the access-management and Pod
+/// Identity reads ([`state::max_results_number_range_message`]) and a third on the
+/// published cluster-version calendar ([`state::cluster_versions_max_results_message`]),
+/// over the same modelled bound. That is why it is worded HERE, where the served operation
+/// is known, rather than in the per-service message seam, which is handed violations and no
+/// operation identity (see [`crate::service::EmulatedService::override_refusal`]). The
+/// reads whose own range is not the modelled one never reach this seam at all: their page
+/// size is answered before dispatch ([`page_size_contract`]).
 pub fn page_size_refusal(
     operation: &str,
     violations: &[Violation],
@@ -254,6 +257,48 @@ const NUMBER_RANGE_PAGE_SIZE_READS: &[&str] = &[
 pub fn states_the_number_range_page_size(operation: &str) -> bool {
     NUMBER_RANGE_PAGE_SIZE_READS.contains(&operation)
 }
+
+/// The page-size contract one operation of this API states for itself: the page sizes it
+/// ACCEPTS, and the sentence it refuses one outside them with (see
+/// [`page_size_contract`]).
+pub type PageSizeContract = (::std::ops::RangeInclusive<i64>, String);
+
+/// The page-size contract `operation` states for itself: the page sizes it ACCEPTS and
+/// the sentence it refuses one outside them with — and `None` for an operation whose
+/// page size is judged by the modelled bound and worded by the seams above.
+///
+/// Two readings sit here, both facts about the OPERATION rather than about the member:
+///
+/// * the access-management and EKS Pod Identity reads accept the modelled range and word
+///   the refusal their own way ([`state::max_results_number_range_message`]);
+/// * the published cluster-version calendar accepts a WIDER range than its member
+///   declares — a page size of [`state::MIN_CLUSTER_VERSIONS_MAX_RESULTS`] asks for no
+///   page limit and is answered the whole calendar — and states its own sentence for one
+///   outside it ([`state::cluster_versions_max_results_message`]). Its page size carries
+///   no modelled `@range` at all (`smithy-model/LOCAL-ADDITIONS.md`), so this contract is
+///   the only bound it is held to and no second check can refuse what it accepts.
+///
+/// Read by [`super::page_size_sentence`], which answers such a request before dispatch
+/// from the page size on the REQUEST LINE.
+pub fn page_size_contract(operation: &str) -> Option<PageSizeContract> {
+    if states_the_number_range_page_size(operation) {
+        return Some((
+            state::MIN_LIST_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+            state::max_results_number_range_message(),
+        ));
+    }
+    if operation == CLUSTER_VERSIONS_LISTING {
+        return Some((
+            state::MIN_CLUSTER_VERSIONS_MAX_RESULTS..=state::MAX_LIST_MAX_RESULTS,
+            state::cluster_versions_max_results_message(),
+        ));
+    }
+    None
+}
+
+/// The operation whose page size is held to a range of its own (see
+/// [`page_size_contract`]).
+const CLUSTER_VERSIONS_LISTING: &str = "DescribeClusterVersions";
 
 /// The page-size sentence `operation` states.
 pub fn page_size_message(operation: &str) -> String {

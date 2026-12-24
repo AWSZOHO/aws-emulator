@@ -139,16 +139,30 @@ pub fn oidc_issuer_authority(
         .or_else(|| ::service_common::data_plane_addressing::served_endpoint_authority(served_base))
 }
 
-/// The cluster's OIDC identity provider issuer URL: `endpoint_authority` — the
-/// address this emulator is reached at ([`oidc_issuer_authority`]) — followed by
-/// the `/id/<resource id>` path EKS publishes a cluster's issuer under.
+/// The cluster's OIDC identity provider issuer URL: the `oidc.` HOST of
+/// `endpoint_authority` — the address this emulator is reached at
+/// ([`oidc_issuer_authority`]) — followed by the `/id/<resource id>` path EKS
+/// publishes a cluster's issuer under.
 ///
-/// The PATH is the one AWS gives it, so a client that reads the cluster's
-/// identifier out of the issuer URL reads the same segment it would against AWS;
-/// only the host is this emulator's, because the issuer is an address a relying
-/// party dials. A cluster created on an emulator with no address of its own to
-/// publish falls back to the regional host AWS's own form names
-/// (`https://oidc.eks.<region>.amazonaws.com/id/<resource id>`).
+/// The FORM is the one AWS gives it: "the issuer URL for the OIDC identity provider"
+/// (`OIDC$issuer`) is `https://oidc.<the regional Amazon EKS endpoint host>/id/<32
+/// upper-case hex characters>` — an `https` URL whose host is that endpoint's host
+/// under an added `oidc.` label, carrying NO port, userinfo, query or fragment, and
+/// whose path is exactly `/id/` and the cluster's resource id. The string is consumed
+/// VERBATIM by whoever reads it: `iam:CreateOpenIDConnectProvider` keys a provider on
+/// `<host><path>` and derives its ARN from that, and an IRSA trust policy embeds the
+/// same `<host>/id/<id>` as its federated principal and as its condition-key prefix —
+/// so a host carrying a port or missing the label mints a provider no trust policy
+/// names.
+///
+/// Only the HOST the label is added to is this emulator's, because the issuer is an
+/// address a relying party dials: it is the host of the endpoint the caller reached
+/// this emulator at, with any port it carried dropped
+/// ([`::service_common::data_plane_addressing::host_only`]), since the published form
+/// carries none. The documents under the issuer are served by PATH, so each still
+/// resolves ([`crate::service::cluster_oidc_provider`]). A cluster created on an
+/// emulator with no address of its own to publish falls back to the regional host AWS's
+/// own form names (`https://oidc.eks.<region>.amazonaws.com/id/<resource id>`).
 ///
 /// It is computed once, when the cluster is created, and stored on the record, so
 /// one cluster announces ONE issuer however its later callers address this
@@ -159,10 +173,27 @@ pub fn derive_oidc_issuer(
     endpoint_authority: Option<&str>,
 ) -> String {
     match endpoint_authority {
-        Some(authority) => format!("https://{authority}/id/{resource_id}"),
-        None => format!("https://oidc.eks.{region}.amazonaws.com/id/{resource_id}"),
+        Some(authority) => {
+            let host = ::service_common::data_plane_addressing::host_only(authority);
+            // A bracketed IPv6 literal is no NAME a label can be put in front of — the
+            // brackets are part of the authority's syntax — so such an address is
+            // published as itself, which keeps the issuer a URL a relying party can
+            // parse and dial. Every other host takes the label AWS publishes.
+            if host.starts_with('[') {
+                return format!("https://{host}/id/{resource_id}");
+            }
+            format!("https://{OIDC_ISSUER_HOST_LABEL}.{host}/id/{resource_id}")
+        }
+        None => {
+            format!("https://{OIDC_ISSUER_HOST_LABEL}.eks.{region}.amazonaws.com/id/{resource_id}")
+        }
     }
 }
+
+/// The label Amazon EKS publishes a cluster's OIDC issuer host under, ahead of the
+/// endpoint host itself (`oidc.eks.<region>.amazonaws.com` for the regional endpoint
+/// `eks.<region>.amazonaws.com`). See [`derive_oidc_issuer`].
+pub const OIDC_ISSUER_HOST_LABEL: &str = "oidc";
 
 /// A fresh 32-hex-character resource identifier, in the shape
 /// [`derive_cluster_resource_id`] gives a cluster.
