@@ -24,13 +24,17 @@
 //!   for EVERY request the model routes: the authorization decision AWS takes in front of a
 //!   handler is taken here (see [`authorization`]), so a caller whose identity-based IAM
 //!   policies do not allow the action is refused before any handler reads or writes anything,
-//!   and the request is then served by the very operation the generated routing table holds.
-//!   Three requests are named here besides: the data portal address a domain reports, which
+//!   and the request is then served by the very operation the generated routing table holds —
+//!   or, for the few operations this service serves through a front of its own, by that front
+//!   behind the same decision: the one constraint clause whose wording depends on the BINDING
+//!   that carried the value it refused, which the refusal seam below cannot see (see
+//!   [`ranged_body_members`]), the traversal depth the graph query's own maximum does not
+//!   bound (see [`unenforced_traversal_depth`]), and the media type a modelled blob
+//!   `@httpPayload` is announced under (see [`payload_media_type`]).
+//!   Two requests are named here besides: the data portal address a domain reports, which
 //!   no modelled operation names and which is served through this seam so the router
-//!   AUTHENTICATES its caller before the page is read (see [`data_portal`]), the one
-//!   constraint clause whose wording depends on the BINDING that carried the value it refused,
-//!   which the refusal seam below cannot see (see [`ranged_body_members`], served behind the
-//!   decision), and a request whose method and path are a route of this model that the
+//!   AUTHENTICATES its caller before the page is read (see [`data_portal`]), and a request
+//!   whose method and path are a route of this model that the
 //!   framework's own route lookup withheld because a `@required` query-bound member is absent
 //!   (see [`required_query_route`]), which the request boundary refuses for the absent member
 //!   before it is judged against anything.
@@ -101,6 +105,14 @@ pub mod authorization;
 /// because a `@required` query-bound member of that route is absent.
 pub mod required_query_route;
 
+/// The media type this service announces on a response whose whole body is a modelled blob
+/// `@httpPayload`.
+mod payload_media_type;
+
+/// The one modelled `@range` maximum this service declares and does not apply: how many hops
+/// a graph query asks to be traversed.
+mod unenforced_traversal_depth;
+
 /// The `com-amazonaws-datazone-datazone` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -118,8 +130,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// in front of a handler ([`authorization`]), holding the fronts this service serves some
     /// of those operations through — the front that states the value a `@range` clause refused
     /// when the BODY carried it, one per operation whose model can carry such a member (see
-    /// [`ranged_body_members`]) — so that decision is taken before anything about the
-    /// request's input is examined.
+    /// [`ranged_body_members`]), the one that serves a graph traversal deeper than the model's
+    /// own maximum (see [`unenforced_traversal_depth`]), and the one that announces the media
+    /// type a modelled blob `@httpPayload` is served under (see [`payload_media_type`]) — so
+    /// that decision is taken before anything about the request's input is examined.
     authorized: authorization::Gated<Eng>,
 }
 
@@ -160,17 +174,41 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             // operations are served through the front, never how a clause is worded. The
             // fronts sit BEHIND the authorization gate, which decides every modelled operation
             // of this service.
-            authorized: authorization::Gated::new(
-                engine,
-                ranged_body_front![
+            authorized: authorization::Gated::new(engine, {
+                let mut fronts = ranged_body_front![
                     crate::ops::search::Search<Eng>,
                     crate::ops::search_group_profiles::SearchGroupProfiles<Eng>,
                     crate::ops::search_listings::SearchListings<Eng>,
                     crate::ops::search_types::SearchTypes<Eng>,
                     crate::ops::search_user_profiles::SearchUserProfiles<Eng>,
-                    crate::ops::query_graph::QueryGraph<Eng>,
-                ],
-            ),
+                ];
+                // The graph query reaches that front THROUGH the one that serves a traversal
+                // deeper than the model's own maximum, which this service does not apply to
+                // the value a request states (see [`unenforced_traversal_depth`]): the depth
+                // is put at the deepest walk the service runs before anything validates it,
+                // and every other bound of this operation's body is then stated exactly as
+                // every other operation above states one.
+                fronts.insert(
+                    <crate::ops::query_graph::QueryGraph<Eng> as smithy_server_runtime::Operation>::NAME,
+                    Box::new(unenforced_traversal_depth::ServedAtTheDeepestWalk::<
+                        crate::ops::query_graph::QueryGraph<Eng>,
+                    >(::std::marker::PhantomData)) as Box<dyn ErasedOperation>,
+                );
+                // And every operation whose whole response body is a modelled blob
+                // `@httpPayload` is served through the front that announces the media type
+                // the document that payload carries is labelled with (see
+                // [`payload_media_type`]) — a property of the rendered RESPONSE, which
+                // neither the handler nor the refusal seam below can state. WHICH operations
+                // those are is read off the shipped output schemas rather than listed here.
+                for read in payload_media_type::payload_bodied_reads() {
+                    fronts.insert(
+                        read,
+                        Box::new(payload_media_type::ANNOUNCED_EVENT_PAYLOAD)
+                            as Box<dyn ErasedOperation>,
+                    );
+                }
+                fronts
+            }),
         }
     }
 
@@ -239,12 +277,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // re-route, since the key is the one the generated table's own protocol resolves and
         // the operation it names is the one served — the gate hands the request to the
         // instance that table holds, or to the front this service serves that operation
-        // through. That front is the one constraint clause whose wording depends on the
-        // binding that carried the value it refused: an operation that can carry a `@range`
+        // through. Those fronts are the one constraint clause whose wording depends on the
+        // binding that carried the value it refused — an operation that can carry a `@range`
         // member in the body is served through its [`ranged_body_members`] front, so such a
         // value outside its range is refused with the value stated, which the refusal seam
         // below — handed the violations and no request — cannot tell from a query parameter's
-        // refusal.
+        // refusal — the traversal depth the graph query's own maximum does not bound (see
+        // [`unenforced_traversal_depth`]), and the media type a blob `@httpPayload` response
+        // is announced under (see [`payload_media_type`]).
         if self.routing_key(req).is_some() {
             return Some(&self.authorized);
         }
