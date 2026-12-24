@@ -913,8 +913,10 @@ async fn unknown_pipe_is_not_found_and_a_taken_name_conflicts() {
     );
 }
 
-/// RULE: a request outside a modelled constraint, or carrying a `NextToken` this service
-/// did not issue, is refused with `ValidationException` (400) — never accepted silently.
+/// RULE: a request outside a modelled constraint the service APPLIES, or carrying a
+/// `NextToken` this service did not issue, is refused with `ValidationException` (400) —
+/// never accepted silently. A name a request RESOLVES and a filter that narrows a listing
+/// are not among them: `tests/all/front_door_refusals.rs` holds their tables.
 #[tokio::test]
 async fn requests_outside_a_modelled_constraint_are_refused() {
     let router = router();
@@ -929,8 +931,8 @@ async fn requests_outside_a_modelled_constraint_are_refused() {
     );
 
     // (case, method, uri, body). Each row is outside one modelled constraint: the
-    // `Limit` range, the `PipeName` length and pattern, the `RequestedPipeState` enum,
-    // or the `NextToken` this service issues.
+    // `Limit` range, the `PipeName` length and pattern a CREATE is graded against, the
+    // `RequestedPipeState` enum, or the `NextToken` this service issues.
     let rows: Vec<(&str, &str, String, Option<Value>)> = vec![
         ("Limit below the range", "GET", "/v1/pipes?Limit=0".into(), None),
         ("Limit above the range", "GET", "/v1/pipes?Limit=101".into(), None),
@@ -958,16 +960,16 @@ async fn requests_outside_a_modelled_constraint_are_refused() {
             }),
         ),
         (
-            "name outside the PipeName pattern",
-            "GET",
+            "a minted name outside the PipeName pattern",
+            "POST",
             "/v1/pipes/bad~name".into(),
-            None,
+            Some(body.clone()),
         ),
         (
-            "name longer than PipeName allows",
-            "GET",
+            "a minted name longer than PipeName allows",
+            "POST",
             format!("/v1/pipes/{}", "p".repeat(65)),
-            None,
+            Some(body.clone()),
         ),
     ];
 

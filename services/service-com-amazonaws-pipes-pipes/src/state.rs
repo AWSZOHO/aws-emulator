@@ -2127,6 +2127,27 @@ pub fn pipe_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn("pipes", region, &format!("pipe/{name}"))
 }
 
+/// Where the `Name` label sits among the path segments of every URI that addresses ONE pipe:
+/// `/v1/pipes/{Name}` and `/v1/pipes/{Name}/start`, so the third segment either way
+/// (`smithy_query(query="digest")`).
+const PIPE_NAME_SEGMENT: usize = 2;
+
+/// The pipe name a refusal ECHOES: the `Name` as the request URI spelled it, before the
+/// codec that built the input resolved its percent escapes.
+///
+/// Recorded behaviour of the name-addressed operations: the not-found sentence quotes the
+/// label the request carried, so a name carrying a character a client percent-encodes is
+/// reported with that escape rather than with the character it stands for. Every name a pipe
+/// can actually HOLD is made only of characters no client escapes (`PipeName`'s pattern), so
+/// the two readings differ only for a name no pipe can carry — which is exactly the name
+/// these operations report absent. Falls back to the value the codec built for a path with
+/// no such segment.
+pub fn addressed_pipe_name(parts: &::http::request::Parts, built: &str) -> String {
+    ::service_common::nth_path_segment(parts.uri.path(), PIPE_NAME_SEGMENT)
+        .map(str::to_string)
+        .unwrap_or_else(|| built.to_string())
+}
+
 /// A stored instant as the modelled `Timestamp`, at the granularity this service REPORTS
 /// one: whole seconds.
 ///
