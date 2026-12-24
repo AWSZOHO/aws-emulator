@@ -6,6 +6,38 @@ Issue-Finder-Service: com.amazonaws.rds#AmazonRDSv19
 Issue-Trace-Services: com.amazonaws.rds#AmazonRDSv19 com.amazonaws.s3#AmazonS3
 Issue-Commit: 67584d23ccbaf776d4479880791ef9cc09c98009
 
+## Fix record
+
+- Cause 1 of 1: DECLINED — the reported behaviour is not this emulator's. Measured on this
+  checkout: `CreateStack` for the estate (an `AWS::S3::Bucket`, an `AWS::IAM::Role` trusted by
+  `export.rds.amazonaws.com`, an `AWS::KMS::Key` granting that role `kms:CreateGrant` /
+  `kms:DescribeKey`, and an `AWS::RDS::DBInstance`) reaches the terminal `CREATE_COMPLETE` and
+  publishes every declared output; Amazon RDS reports the declared instance `available` on the
+  first read; the manual snapshot leaves `creating` for `available` inside one interval of a
+  client that polls it; and `StartExportTask` is decided ON THE CALL — HTTP 400
+  `InvalidS3BucketFault` with the sentence that fault words for the bucket the request named and
+  no task recorded, for a destination the object store holds nothing under, and accepted at
+  `STARTING` for the bucket the stack created. The whole chain runs in seconds, including on the
+  BUILT BINARY in its own process over TLS with signed, verified calls and with nobody reading
+  the stack (`core/router/tests/all/cloudformation_rds_s3_export_estate_chain.rs`,
+  `core/router/tests/all/cloudformation_rds_stack_settles_without_being_read.rs`).
+- What exhausts the check's 60 s PROCESS budget is its own poll sleeps, as the fix records of
+  `20261125T121533Z-rds-s3-2-net-new-causes-startexporttask-refuses.md`,
+  `20261220T042132Z-rds-s3-a-cloudformation-stack-containing-an-aws.md` and
+  `20261221T021835Z-rds-s3-a-cloudformation-stack-holding-an-aws-87ae04.md` already measured: the
+  statuses it waits on before its first assertion are ones AWS itself reports non-terminal on a
+  caller's first read — the stack's `CREATE_IN_PROGRESS` and the manual snapshot's `creating` —
+  and each costs the client one poll interval of its own. Reporting either terminal on the first
+  read would announce an outcome before the work it stands for was due, which both the recording
+  and the suites pinning those transitions rule out.
+- What this change ADDS is the one axis none of those suites covered: the destination verdict
+  follows what the service that OWNS buckets holds at the INSTANT of the call — not what the
+  stack once created, and not what the export role is granted on. The estate now declares a
+  second bucket the export role is granted on exactly as it is on the control destination; the
+  row takes that bucket out of the object store through Amazon S3's own `DeleteBucket` and names
+  it as the export's destination, which is refused with the same fault and sentence and records
+  no task (`core/router/tests/all/cloudformation_rds_s3_export_estate_chain.rs`).
+
 # rds__s3: a CloudFormation stack holding an AWS::RDS::DBInstance plus its export role/bucket/KMS key never settles, so StartExportTask against a missing bucket is never reached
 
 > _Note: this issue was identified against the code base at commit `67584d23ccbaf776d4479880791ef9cc09c98009`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
