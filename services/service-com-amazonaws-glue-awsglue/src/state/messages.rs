@@ -4202,16 +4202,21 @@ pub const MAPPING_DESTINATION_MISSING: &str = "Either Sinks or Location must be 
 /// than stored.
 ///
 /// RECORDED template: the refusal text is itself a JSON document carrying the sentence under
-/// a `Message` key, the way this surface's other documents are
-/// ([`super::glossary_already_exists_message`]), and the sentence names the bucket the export
+/// a `Message` key, the way EVERY refusal of this operation's input travels
+/// (`crate::service::export_setting_required_refusal` renders the same object for the
+/// requirement this write states itself), and the sentence names the bucket the export
 /// writes into — which is the service's own bucket for it
 /// ([`super::EXPORT_TABLE_BUCKET_NAME`]) and the one variable part, since no request names a
-/// bucket.
+/// bucket. `serde_json` renders the object, so a bucket name carrying a quote or a backslash
+/// still yields a well-formed document.
 pub fn export_table_bucket_encryption_conflict(table_bucket_name: &str) -> String {
-    super::catalog_refusal_document(&format!(
-        "The existing table bucket {table_bucket_name} uses a different encryption \
+    ::serde_json::json!({
+        "Message": format!(
+            "The existing table bucket {table_bucket_name} uses a different encryption \
              configuration than the request."
-    ))
+        ),
+    })
+    .to_string()
 }
 
 /// A `PutDataCatalogExportConfiguration` whose `ExportEncryptionConfiguration` names an
