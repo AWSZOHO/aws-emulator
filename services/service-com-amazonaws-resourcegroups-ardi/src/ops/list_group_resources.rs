@@ -14,7 +14,10 @@
 //! ([`crate::state::inventory`]), beside the groups this service records and their
 //! memberships. A `TAG_FILTERS_1_0` query selects by resource type and tags; a
 //! `CLOUDFORMATION_STACK_1_0` query selects the resources the CloudFormation stack it
-//! names holds ([`crate::state::stacks`]), and reports an identifier the account holds
+//! names holds ([`crate::state::stacks`]) whose type a STACK-BASED group holds
+//! ([`crate::state::supports_stack_membership_type`] — `AWS::AllSupported` expands to
+//! those there, so a stack resource of another type is no member even though the
+//! stack reports it), and reports an identifier the account holds
 //! no stack under in `QueryErrors` beside no resource. A group created without a query
 //! holds the memberships `GroupResources` recorded against it, minus any removed.
 //!

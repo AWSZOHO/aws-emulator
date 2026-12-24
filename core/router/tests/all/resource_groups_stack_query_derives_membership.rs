@@ -10,7 +10,10 @@
 //! resources of the CloudFormation stack its `StackIdentifier` names — each
 //! reported under the ARN the service that OWNS it minted and the type
 //! CloudFormation records for it, limited to the types the query's
-//! `ResourceTypeFilters` admits — and the modelled
+//! `ResourceTypeFilters` admits and to the resource types RESOURCE GROUPS
+//! SUPPORTS (`AWS::AllSupported` names exactly those, so a resource of an
+//! unsupported type is no member even though the stack holding it reports it) —
+//! and the modelled
 //! `CLOUDFORMATION_STACK_NOT_EXISTING` query error is reported only for an
 //! identifier the account holds no stack under. `ListGroupResources` and
 //! `SearchResources` both name the stack reads among their required permissions
@@ -24,7 +27,8 @@
 //!
 //! The rows differ along what the rule generalises over: which types the query
 //! admits and how many, `AWS::AllSupported` and no type element at all, a supported
-//! type the stack holds no resource of, whether the stack is named by its NAME or by
+//! type the stack holds no resource of, a type Resource Groups does not support that
+//! the stack DOES hold a resource of, whether the stack is named by its NAME or by
 //! its id, and an identifier of neither form that resolves to nothing. The same
 //! table is asserted through `ListGroupResources` (the stored query of a group) and
 //! through `SearchResources` (the query a request carries), since one resolution
@@ -37,7 +41,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{form_encode, opt_element, outputs_of, physical_ids_of};
+use crate::query_wire::{form_encode, opt_element, outputs_of, pairs_of, physical_ids_of};
 
 /// The Region every request below is signed for, and so the Region the stack, its
 /// resources and the groups live in.
@@ -69,6 +73,14 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const TOPIC_TYPE: &str = "AWS::SNS::Topic";
 const QUEUE_TYPE: &str = "AWS::SQS::Queue";
 const TABLE_TYPE: &str = "AWS::DynamoDB::Table";
+
+/// A type the stack below DOES hold a resource of and Resource Groups does not
+/// support: the list of supported resources in the Resource Groups and Tag Editor
+/// user guide
+/// (<https://docs.aws.amazon.com/ARG/latest/userguide/supported-resources.html>) —
+/// what `AWS::AllSupported` expands to — carries no Amazon EventBridge Scheduler
+/// resource.
+const SCHEDULE_GROUP_TYPE: &str = "AWS::Scheduler::ScheduleGroup";
 
 /// The `ResourceTypeFilters` value that names no limit at all: it makes a query
 /// "match resources of any resource type that also match the query"
@@ -189,10 +201,12 @@ async fn settled_stack(router: &MultiServiceRouter, stack: &str) -> (String, Str
     }
 }
 
-/// The template every stack below deploys: one Amazon SNS topic and one Amazon SQS
-/// queue, two resources of two different owning services, with each resource's ARN
-/// published as a stack output — the value that service minted, which is what the
-/// expectations below are computed from.
+/// The template every stack below deploys: one Amazon SNS topic, one Amazon SQS
+/// queue and one Amazon EventBridge Scheduler schedule group — three resources of
+/// three different owning services, two of types Resource Groups supports and one of
+/// a type it does not — with each resource's ARN published as a stack output: the
+/// value that service minted, which is what the expectations below are computed
+/// from.
 fn template(suffix: &str) -> String {
     json!({
         "Resources": {
@@ -203,13 +217,19 @@ fn template(suffix: &str) -> String {
             "Queue": {
                 "Type": QUEUE_TYPE,
                 "Properties": { "QueueName": format!("rg-stack-queue-{suffix}") }
+            },
+            "Schedules": {
+                "Type": SCHEDULE_GROUP_TYPE,
+                "Properties": { "Name": format!("rg-stack-schedules-{suffix}") }
             }
         },
         "Outputs": {
             // "Ref returns the topic ARN" for an `AWS::SNS::Topic`, and
-            // `Fn::GetAtt "Arn"` is the queue's ARN for an `AWS::SQS::Queue`.
+            // `Fn::GetAtt "Arn"` is the queue's ARN for an `AWS::SQS::Queue` and the
+            // schedule group's for an `AWS::Scheduler::ScheduleGroup`.
             "TopicArn": { "Value": { "Ref": "Topic" } },
-            "QueueArn": { "Value": { "Fn::GetAtt": ["Queue", "Arn"] } }
+            "QueueArn": { "Value": { "Fn::GetAtt": ["Queue", "Arn"] } },
+            "ScheduleGroupArn": { "Value": { "Fn::GetAtt": ["Schedules", "Arn"] } }
         }
     })
     .to_string()
@@ -226,6 +246,9 @@ struct Stack {
     topic_arn: String,
     /// The ARN Amazon SQS minted for the stack's queue.
     queue_arn: String,
+    /// The ARN Amazon EventBridge Scheduler minted for the stack's schedule group —
+    /// a resource the stack holds and no group ever lists.
+    schedule_group_arn: String,
 }
 
 /// Deploy [`template`] as the stack `name` and read back what the services that own
@@ -256,6 +279,7 @@ async fn deploy(router: &MultiServiceRouter, name: &str) -> Stack {
             .unwrap_or_else(|| panic!("case {name}: expected a StackId in {described}")),
         topic_arn: published("TopicArn"),
         queue_arn: published("QueueArn"),
+        schedule_group_arn: published("ScheduleGroupArn"),
     }
 }
 
@@ -328,7 +352,9 @@ fn member(arn: &str, resource_type: &str) -> (String, Option<String>) {
     (arn.to_string(), Some(resource_type.to_string()))
 }
 
-/// Both of the stack's resources, in the ARN order a membership is reported in.
+/// Both of the stack's SUPPORTED resources, in the ARN order a membership is
+/// reported in. The stack's third resource is of a type Resource Groups does not
+/// support, so no listing of it is a member.
 fn both(stack: &Stack) -> Vec<(String, Option<String>)> {
     let mut members = vec![
         member(&stack.topic_arn, TOPIC_TYPE),
@@ -395,6 +421,26 @@ fn rows(stack: &Stack) -> Vec<Row> {
             errors: Vec::new(),
         },
         Row {
+            // The stack holds one of these, and Resource Groups supports the type
+            // nowhere, so naming it selects nothing rather than that resource.
+            case: "a type the stack holds a resource of that Resource Groups does not support",
+            document: json!({
+                "ResourceTypeFilters": [SCHEDULE_GROUP_TYPE],
+                "StackIdentifier": stack.name.clone()
+            }),
+            expected: Vec::new(),
+            errors: Vec::new(),
+        },
+        Row {
+            case: "an unsupported type named beside the supported ones",
+            document: json!({
+                "ResourceTypeFilters": [SCHEDULE_GROUP_TYPE, QUEUE_TYPE, TOPIC_TYPE],
+                "StackIdentifier": stack.name.clone()
+            }),
+            expected: both(stack),
+            errors: Vec::new(),
+        },
+        Row {
             case: "the stack named by its id",
             document: json!({
                 "ResourceTypeFilters": [ALL_SUPPORTED],
@@ -427,6 +473,26 @@ async fn a_stack_query_resolves_the_stacks_own_resources() {
     let router = router();
     let stack = deploy(&router, "rg-stack-membership").await;
 
+    // The stack really holds all three resources, the schedule group among them, so
+    // what the rows below leave out of a membership is the TYPE being unsupported and
+    // not a resource the stack never installed: CloudFormation's own listing reports
+    // every type, which is the view a group resolves its membership out of.
+    let resources =
+        cloudformation_ok(&router, "DescribeStackResources", &[("StackName", &stack.name)]).await;
+    let declared = pairs_of(&resources, "LogicalResourceId", "ResourceType");
+    assert_eq!(
+        declared.get("Schedules").map(String::as_str),
+        Some(SCHEDULE_GROUP_TYPE),
+        "case deployed: expected the stack to report its schedule group as a \
+         {SCHEDULE_GROUP_TYPE}, got {declared:?}"
+    );
+    assert!(
+        stack.schedule_group_arn.starts_with("arn:aws:scheduler:"),
+        "case deployed: expected EventBridge Scheduler to have minted the schedule \
+         group's ARN, got {:?}",
+        stack.schedule_group_arn
+    );
+
     for (index, row) in rows(&stack).into_iter().enumerate() {
         let group = format!("stack-derived-{index}");
         stack_query_group(&router, &group, &row.document).await;
@@ -437,6 +503,14 @@ async fn a_stack_query_resolves_the_stacks_own_resources() {
             reported, row.expected,
             "case {}: expected the stack's membership {:?}, got {reported:?}",
             row.case, row.expected
+        );
+        assert!(
+            !reported
+                .iter()
+                .any(|(arn, _)| *arn == stack.schedule_group_arn),
+            "case {}: expected the schedule group to be no member of a group, got \
+             {reported:?}",
+            row.case
         );
         let reported = query_errors(row.case, &listed);
         assert_eq!(

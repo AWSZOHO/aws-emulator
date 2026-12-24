@@ -635,7 +635,29 @@ pub fn supports_query_resource_type(resource_type: &str) -> bool {
     resource_type == ALL_SUPPORTED_RESOURCE_TYPES
         || RESOURCE_TYPES
             .iter()
-            .any(|(_, _, supported)| *supported == resource_type)
+            .any(|(_, _, named, _)| *named == resource_type)
+}
+
+/// Whether a STACK-BASED group holds the resources a stack installed of
+/// `resource_type`.
+///
+/// A [`STACK_QUERY_TYPE`] group is resolved over the resource types Resource
+/// Groups supports for such a group, which are fewer than the types a tag query
+/// reaches through the account's tagging view, so a stack resource of a type
+/// outside them is a member of no group even though the stack reports it
+/// ([`RESOURCE_TYPES`], whose fourth column records which types those are).
+///
+/// A type that table does not name at all is one this service has no judgement
+/// for rather than one it knows to be outside them, so the stack's own resource
+/// of it is still reported: the fix for a type the table cannot judge is a row
+/// there rather than a listing that drops it.
+///
+/// Type names are compared exactly, for the reason
+/// [`supports_query_resource_type`] states.
+pub fn supports_stack_membership_type(resource_type: &str) -> bool {
+    !RESOURCE_TYPES
+        .iter()
+        .any(|(_, _, named, in_stack_group)| *named == resource_type && !*in_stack_group)
 }
 
 /// The resource types `document` names that this service does not support, in the
@@ -745,7 +767,9 @@ pub const STACK_NOT_EXISTING_QUERY_ERROR: &str = "CLOUDFORMATION_STACK_NOT_EXIST
 ///   [`inventory::tagged_resources`] before this store was locked — is resolved
 ///   against beside this store's own records;
 /// * a [`STACK_QUERY_TYPE`] query names ONE CloudFormation stack, and selects the
-///   resources THAT stack holds whose type its [`RESOURCE_TYPE_FILTERS_ELEMENT`]
+///   resources THAT stack holds whose type a stack-based group holds
+///   ([`supports_stack_membership_type`]) and whose type its
+///   [`RESOURCE_TYPE_FILTERS_ELEMENT`]
 ///   admits, each under the ARN the service that owns it minted (`stacks`, the
 ///   account's stacks read through [`stacks::stacks_in`] before this store was
 ///   locked). An identifier the account holds no stack under is the condition
@@ -783,14 +807,18 @@ pub fn run_resource_query(
 
 /// The membership the stack `identifier` names defines, beside the modelled
 /// `QueryError` entries resolving it produced: the resources that stack holds whose
-/// type `limit` admits, in ARN order, and no error — or no resource and
-/// [`STACK_NOT_EXISTING_QUERY_ERROR`] when the account holds no stack under that
-/// identifier.
+/// type a stack-based group holds and `limit` admits, in ARN order, and no error —
+/// or no resource and [`STACK_NOT_EXISTING_QUERY_ERROR`] when the account holds no
+/// stack under that identifier.
 ///
 /// A stack's resources are reported under the type the STACK records for each of
 /// them, which is the vocabulary a `ResourceIdentifier$ResourceType` is written in,
 /// so a type limit is judged against the same names a tag query's matches are
-/// ([`query_admits_type`]).
+/// ([`query_admits_type`]) — and so is the narrower question this resolution asks
+/// first: whether a stack-based group holds that type at all
+/// ([`supports_stack_membership_type`]), which is what `AWS::AllSupported` expands
+/// to here and what keeps a resource the stack reports and Resource Groups does not
+/// group out of every membership.
 fn stack_membership(
     stacks: &[StackRecord],
     identifier: &str,
@@ -809,7 +837,8 @@ fn stack_membership(
         .resources
         .iter()
         .filter(|resource| {
-            query_admits_type(Some(resource.resource_type.as_str()), limit.as_deref())
+            supports_stack_membership_type(&resource.resource_type)
+                && query_admits_type(Some(resource.resource_type.as_str()), limit.as_deref())
         })
         .map(|resource| MemberRecord {
             resource_arn: resource.resource_arn.clone(),
@@ -824,6 +853,14 @@ fn stack_membership(
     // code the model declares is about a stack that could not be resolved.
     (members, Vec::new())
 }
+
+/// Whether a resource of `resource_type` is one a query whose type limit is
+/// `limit` selects.
+///
+/// A query that names a limit selects a resource of one of those types, and one
+/// that names none ([`ResourceQueryRecord::resource_type_limit`] answers `None`
+/// for [`ALL_SUPPORTED_RESOURCE_TYPES`] and for a document with no type element)
+/// selects a resource of any type.
 ///
 /// [`RESOURCE_TYPE_FILTERS_ELEMENT`] values are compared exactly: the modelled
 /// `ResourceType` pattern `^AWS::[a-zA-Z0-9]+::\w+$` admits one spelling of each
@@ -2487,53 +2524,72 @@ pub fn decode_page_token(region: &str, listing: &str, token: &str) -> Option<Str
 /// than with a guessed one (the member is optional in `ResourceIdentifier`).
 ///
 /// The table's keys are the ARN formats in the AWS "Actions, resources, and
-/// condition keys" service reference; its values are the type names from the AWS
-/// CloudFormation resource and property types reference
+/// condition keys" service reference; its third column holds the type names from
+/// the AWS CloudFormation resource and property types reference
 /// (<https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-template-resource-type-ref.html>),
 /// which is the vocabulary `ResourceIdentifier$ResourceType` is documented in
 /// ("such as AWS::EC2::Instance") and whose shape its `^AWS::[a-zA-Z0-9]+::\w+$`
 /// pattern requires. An empty resource-type key is an ARN whose resource part is
 /// a bare id (`arn:aws:sqs:<region>:<account>:<queue-name>`).
 ///
-/// The values are also the CATALOG of types a resource query may name
-/// ([`supports_query_resource_type`]): a type this table does not name is one no
-/// resource of the account can be, so a query naming it is refused rather than
-/// stored. A resource type of a service whose OTHER types are named is left out
-/// deliberately where this service supports none of its resources — an EventBridge
-/// Scheduler schedule group is a row, and an individual schedule
-/// (`arn:aws:scheduler:<region>:<account>:schedule/<group>/<name>`) is not.
-const RESOURCE_TYPES: &[(&str, &str, &str)] = &[
-    ("cloudformation", "stack", "AWS::CloudFormation::Stack"),
-    ("cloudwatch", "alarm", "AWS::CloudWatch::Alarm"),
-    ("dynamodb", "table", "AWS::DynamoDB::Table"),
-    ("ec2", "capacity-reservation", "AWS::EC2::CapacityReservation"),
-    ("ec2", "dedicated-host", "AWS::EC2::Host"),
-    ("ec2", "instance", "AWS::EC2::Instance"),
-    ("ec2", "security-group", "AWS::EC2::SecurityGroup"),
-    ("ec2", "snapshot", "AWS::EC2::Snapshot"),
-    ("ec2", "subnet", "AWS::EC2::Subnet"),
-    ("ec2", "volume", "AWS::EC2::Volume"),
-    ("ec2", "vpc", "AWS::EC2::VPC"),
-    ("ecs", "cluster", "AWS::ECS::Cluster"),
-    ("ecs", "service", "AWS::ECS::Service"),
-    ("iam", "role", "AWS::IAM::Role"),
-    ("iam", "user", "AWS::IAM::User"),
-    ("kms", "key", "AWS::KMS::Key"),
-    ("lambda", "function", "AWS::Lambda::Function"),
-    ("logs", "log-group", "AWS::Logs::LogGroup"),
-    ("rds", "cluster", "AWS::RDS::DBCluster"),
-    ("rds", "db", "AWS::RDS::DBInstance"),
-    ("resource-groups", "group", "AWS::ResourceGroups::Group"),
-    ("s3", "", "AWS::S3::Bucket"),
+/// The fourth column says whether a STACK-BASED group holds resources of that
+/// type: a `CLOUDFORMATION_STACK_1_0` group is resolved over the resource types
+/// Resource Groups supports for such a group — which is what `AWS::AllSupported`
+/// expands to there, and fewer than the types a tag query reaches through the
+/// account's tagging view — per the list of supported resources in the Resource
+/// Groups and Tag Editor user guide
+/// (<https://docs.aws.amazon.com/ARG/latest/userguide/supported-resources.html>).
+/// So a stack resource of a type marked `false` is a member of no group
+/// ([`supports_stack_membership_type`]) even though CloudFormation reports it for
+/// that stack, while a TAG query still reaches the account's resources of that
+/// type. An Amazon EventBridge Scheduler schedule group is the worked example: a
+/// tag query selects a tagged one, and the stack that installed one lists it
+/// nowhere. A type this table does not name at all is one this service resolves
+/// no ARN for — an individual schedule
+/// (`arn:aws:scheduler:<region>:<account>:schedule/<group>/<name>`) is no row.
+const RESOURCE_TYPES: &[(&str, &str, &str, bool)] = &[
+    ("cloudformation", "stack", "AWS::CloudFormation::Stack", true),
+    ("cloudwatch", "alarm", "AWS::CloudWatch::Alarm", true),
+    ("dynamodb", "table", "AWS::DynamoDB::Table", true),
+    (
+        "ec2",
+        "capacity-reservation",
+        "AWS::EC2::CapacityReservation",
+        true,
+    ),
+    ("ec2", "dedicated-host", "AWS::EC2::Host", true),
+    ("ec2", "instance", "AWS::EC2::Instance", true),
+    ("ec2", "security-group", "AWS::EC2::SecurityGroup", true),
+    ("ec2", "snapshot", "AWS::EC2::Snapshot", true),
+    ("ec2", "subnet", "AWS::EC2::Subnet", true),
+    ("ec2", "volume", "AWS::EC2::Volume", true),
+    ("ec2", "vpc", "AWS::EC2::VPC", true),
+    ("ecs", "cluster", "AWS::ECS::Cluster", true),
+    ("ecs", "service", "AWS::ECS::Service", true),
+    ("iam", "role", "AWS::IAM::Role", true),
+    ("iam", "user", "AWS::IAM::User", true),
+    ("kms", "key", "AWS::KMS::Key", true),
+    ("lambda", "function", "AWS::Lambda::Function", true),
+    ("logs", "log-group", "AWS::Logs::LogGroup", true),
+    ("rds", "cluster", "AWS::RDS::DBCluster", true),
+    ("rds", "db", "AWS::RDS::DBInstance", true),
+    ("resource-groups", "group", "AWS::ResourceGroups::Group", true),
+    ("s3", "", "AWS::S3::Bucket", true),
     (
         "scheduler",
         "schedule-group",
         "AWS::Scheduler::ScheduleGroup",
+        false,
     ),
-    ("sns", "", "AWS::SNS::Topic"),
-    ("sqs", "", "AWS::SQS::Queue"),
-    ("ssm", "document", "AWS::SSM::Document"),
-    ("states", "stateMachine", "AWS::StepFunctions::StateMachine"),
+    ("sns", "", "AWS::SNS::Topic", true),
+    ("sqs", "", "AWS::SQS::Queue", true),
+    ("ssm", "document", "AWS::SSM::Document", true),
+    (
+        "states",
+        "stateMachine",
+        "AWS::StepFunctions::StateMachine",
+        true,
+    ),
 ];
 
 /// The CloudFormation-style type name for `arn`, per [`RESOURCE_TYPES`].
@@ -2546,8 +2602,8 @@ pub fn resource_type_of_arn(arn: &str) -> Option<&'static str> {
         .map_or("", |split| &resource[..split]);
     RESOURCE_TYPES
         .iter()
-        .find(|(s, t, _)| *s == service && *t == resource_type)
-        .map(|(_, _, cfn)| *cfn)
+        .find(|(s, t, _, _)| *s == service && *t == resource_type)
+        .map(|(_, _, cfn, _)| *cfn)
 }
 
 /// Whether `arn` is shaped like the modelled `ResourceArn`
