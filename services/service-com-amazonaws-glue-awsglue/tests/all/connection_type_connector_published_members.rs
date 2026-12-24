@@ -83,7 +83,10 @@ const PUBLISHED_ROWS: &[PublishedRow] = &[
     PublishedRow {
         case: "an identity provider reached either way, defining its own API token",
         connection_type: "OKTA",
-        connection_properties: &["SUBDOMAIN", "DOMAIN_URL"],
+        // The provider names its own keys, so this connector's create properties are the
+        // provider's own names rather than the keyed names the catalog addresses a tenant by
+        // elsewhere.
+        connection_properties: &["yourOktaSubdomain", "oktaDomain"],
         credentials: &["OktaApiToken"],
     },
     PublishedRow {
@@ -249,9 +252,21 @@ pub fn published_wording(authentication_type: &str) -> &'static str {
     match authentication_type {
         "CUSTOM" => "Custom Authentication",
         "OAUTH2" => "OAUTH2 Authentication",
-        "BASIC" => "BASIC Authentication",
+        // An account's own user name and password are published as the WORD the kind is named
+        // by rather than as the value's own spelling, which is also the label the value is
+        // published under.
+        "BASIC" => "Basic Authentication",
         "IAM" => "IAM Authentication",
         other => panic!("the catalog publishes no other authentication type, got {other}"),
+    }
+}
+
+/// The label the catalog publishes one authentication type under: the word an account's own
+/// credentials are named by, and the value as written for every other kind.
+pub fn published_label(authentication_type: &str) -> String {
+    match authentication_type {
+        "BASIC" => "Basic".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -290,6 +305,11 @@ async fn the_published_authentication_types_are_the_connectors_own() {
                 value.get("Description").and_then(Value::as_str),
                 Some(published_wording(published)),
                 "case {case:?}: {published} describes itself as the catalog words it, got {value}"
+            );
+            assert_eq!(
+                value.get("DisplayName").and_then(Value::as_str),
+                Some(published_label(published).as_str()),
+                "case {case:?}: {published} is labelled as the catalog publishes it, got {value}"
             );
         }
         assert_eq!(

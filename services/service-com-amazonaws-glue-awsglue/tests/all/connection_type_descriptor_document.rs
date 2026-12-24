@@ -150,7 +150,10 @@ const ROWS: &[Row] = &[
         vendor: CONNECTOR_VENDOR_SELF,
         category: "DATABASE",
         logo_asset: DEFAULT_LOGO_ASSET,
-        catalog_federation: false,
+        // The catalog publishes this engine as one a federated catalog can query beside the
+        // Spark runtime, which is its own recorded row and not a value composed from the way
+        // it reaches its source.
+        catalog_federation: true,
         service_managed_authorization: false,
         stores_credentials: true,
     },
@@ -616,7 +619,7 @@ const LABEL_ROWS: &[LabelRow] = &[
     },
     LabelRow {
         case: "a property whose values are the boolean literals",
-        connection_type: "MYSQL",
+        connection_type: "JDBC",
         member: "ConnectionProperties",
         key: "JDBC_ENFORCE_SSL",
         display_name: "Jdbc Enforce SSL",

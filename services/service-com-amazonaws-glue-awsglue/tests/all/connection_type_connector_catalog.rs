@@ -593,8 +593,13 @@ const RUNTIME_KEY_ROWS: &[RuntimeKeyRow] = &[
         renamed: &[("CONNECTION_URL", "connection.uri")],
     },
     RuntimeKeyRow {
-        case: "a relational engine whose driver names its encryption setting",
+        case: "a relational engine reached through this service's own JDBC driver",
         connection_type: "MYSQL",
+        renamed: &[("HOST", "JDBC_CONNECTION_URL"), ("ENFORCE_SSL", "JDBC_ENFORCE_SSL")],
+    },
+    RuntimeKeyRow {
+        case: "a relational engine whose driver names its encryption setting",
+        connection_type: "SQLSERVER",
         renamed: &[("JDBC_ENFORCE_SSL", "ssl")],
     },
     RuntimeKeyRow {
@@ -716,7 +721,7 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     let secret = &read["AuthenticationConfiguration"]["SecretArn"];
     assert_eq!(
         secret.get("DisplayName").and_then(Value::as_str),
-        Some("AWS Secret"),
+        Some("AWS Secret Manager ARN"),
         "case the stored secret: the label names what the value is, got {secret}"
     );
     assert_eq!(

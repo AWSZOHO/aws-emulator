@@ -988,14 +988,18 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the engines the catalog publishes BOTH as a Spark connector and as ones a
+        // federated catalog can query, whose own compute-environment rows configure each
+        // runtime ([`FEDERATED_JDBC_ENVIRONMENTS`]).
         "MYSQL",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         // Recorded: the identity provider is reached either through its own authorization
         // server or with an API token the organization issues, whichever the caller holds.
@@ -1008,14 +1012,18 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the search engine is published as a STORE this service reaches with
+        // connectors of its own — one the Spark runtime loads and one a federated catalog
+        // queries it through — which a job both reads and writes.
         "OPENSEARCH",
         ConnectionFamily::RestSource,
         "OPENSEARCH",
-        SAAS,
+        DATABASE,
         BASIC_ONLY,
-        READ_ONLY,
-        SPARK,
-    ),
+        READ_AND_WRITE,
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "ORACLE",
         ConnectionFamily::Relational,
@@ -1023,8 +1031,9 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "PIPEDRIVE",
         ConnectionFamily::RestSource,
@@ -1041,8 +1050,9 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "SAPHANA",
         ConnectionFamily::Relational,
@@ -1264,8 +1274,9 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         DATABASE,
         BASIC_OR_IAM,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "WORKDAYLDQ",

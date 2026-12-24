@@ -437,18 +437,20 @@ struct FamilyRow {
 const FAMILY_ROWS: &[FamilyRow] = &[
     FamilyRow {
         connection_type: "MYSQL",
-        required_properties: &["HOST", "PORT"],
+        // The address of the engine and the database a job reads or writes, which are the
+        // three keys this CONNECTOR's own catalog publishes as due of every create.
+        required_properties: &["HOST", "PORT", "DATABASE"],
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        compute_environments: &["SPARK", "ATHENA"],
         placement_required: false,
     },
     FamilyRow {
         connection_type: "POSTGRESQL",
-        required_properties: &["HOST", "PORT"],
+        required_properties: &["HOST", "PORT", "DATABASE"],
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        compute_environments: &["SPARK", "ATHENA"],
         placement_required: false,
     },
     FamilyRow {

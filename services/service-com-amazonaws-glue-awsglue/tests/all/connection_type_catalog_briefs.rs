@@ -164,7 +164,9 @@ const ROWS: &[Row] = &[
         description: PublishedText::CatalogEntry,
         authentication_types: &["BASIC"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        // The catalog ships a federated-catalog connector for this engine beside the Spark
+        // one, which is the pair of environments its own row records.
+        compute_environments: &["SPARK", "ATHENA"],
     },
     Row {
         case: "a record stream reached by its bootstrap servers",
