@@ -16457,6 +16457,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "percent-encoding",
+ "proptest",
  "rand 0.9.5",
  "regex",
  "rquickjs",
