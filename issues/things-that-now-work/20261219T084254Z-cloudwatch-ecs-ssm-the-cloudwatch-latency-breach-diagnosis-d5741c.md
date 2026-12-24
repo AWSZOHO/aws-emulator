@@ -9,6 +9,43 @@ Issue-Commit: 7c08729e3dca9dde43489c6d64b6509d8ab77f7e
 
 # cloudwatch__ecs__ssm: the CloudWatch latency-breach diagnosis lifecycle still reaches no verdict — the whole 60 s budget is consumed with nothing graded
 
+## Resolution (cause 1 of 1 DECLINED as a per-run value: the lifecycle's residual span is the two window boundaries its own declarations ask for)
+
+Every leg of this lifecycle is served by this checkout, and the one thing left is wall clock that the
+declared windows own. Measured against a faithful reconstruction of the recording's publisher — one
+frame a second, the dependency's wait drawn from 18000–19999 ms while the latency-mode flag reads
+`degraded` and from 2000–4499 ms while it reads `healthy`, every component of a frame published under
+one shared time stamp, which is the publisher the resolved report
+`20261205T080139Z-cloudwatch-ecs-ssm-a-p90-period-30-evaluationperiods.md` describes — the container
+publishes its first frame 1.0 s after it is launched, the newest minute of the alarmed series stands
+over the threshold 4.0 s after the flag is written `degraded` when that minute has just opened, and
+the newest 30 s p90 falls back under the threshold 20.9 s after the flag is written `healthy`, which
+is one window of the period the alarm declared.
+
+The two legs that cost more than a second cost exactly one boundary of a declared window, because a
+window reports the observations stamped INSIDE it: a minute that already holds a run of healthy
+frames cannot average over the threshold at all until the next clock minute opens, and a window that
+holds degraded frames keeps its percentile until the next one does. The lifecycle crosses the
+threshold and comes back, so two such boundary waits stand in it — together about 50 s of the 60 s
+budget, before the stack deploy (0.8 s), the service reaching 1/1 (1.0 s), the backfill becoming
+readable (1.8 s), the teardown (0.8 s) and the check's own poll granularity. AWS pays the same two
+waits, which is why this scenario's own round deadline is 600 s, and this report states that the
+60 s figure is the harness budget and a per-run value rather than a requirement. Compressing a
+`Period` the caller declared, or running a workload's frames faster than its own program asks, would
+make a correct answer wrong, so the cause is declined rather than implemented.
+
+What the resolution ADDS is the data plane this scenario family rests on, asserted as rules over a
+table rather than over one pass:
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/flag_driven_frame_components.rs`
+drives a container program that composes each frame as end-to-end = internal + dependency and
+publishes every component under one shared stamp, and asserts that the flag's value decides which
+band each frame's dependency wait is drawn from in BOTH directions, that the breach is the
+dependency's and never the pipeline's, that over the frame the three aligned series share the
+end-to-end reading minus the internal one equals the dependency's, and that the same verdict comes
+back at every sub-minute `Period` a high-resolution series may be read at and at the minute above
+them.
+
+
 > _Note: this issue was identified against the code base at commit `7c08729e3dca9dde43489c6d64b6509d8ab77f7e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
