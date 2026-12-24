@@ -85,10 +85,11 @@ pub mod request_network;
 /// refused scope-down is stated with. One concern, one file.
 pub mod scoped_session;
 
-// An assume this service will not perform is stated in ONE sentence and nothing after it
-// (`ops::assume_role`), so this service files no authorization detail and hands out no id for
-// one: the module that did is withdrawn, and `src/state/authorization_details.rs` carries only
-// the note saying so.
+/// WHICH refusal of an assume hands its caller a pointer at the authorization detail of the
+/// decision, and how that detail is filed. One concern, one file — almost every assume this
+/// service will not perform is stated in one sentence and nothing after it (`ops::assume_role`),
+/// so what tells the one class that publishes an id from all the others lives in one place.
+pub mod authorization_details;
 
 /// `AssumeRole`'s default session length: "By default, the value is set to `3600`
 /// seconds." (`AssumeRoleRequest$DurationSeconds`, this service's model).

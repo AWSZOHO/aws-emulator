@@ -10,6 +10,13 @@
 //! holds nothing for — and the refusal hands the caller no authorization id, console address or
 //! any other pointer at the decision behind it.
 //!
+//! The one class on the other side of that line is a grant narrowed by a `Condition` over the
+//! calling credential's MULTI-FACTOR claim, refused to a request that answers no value for that
+//! claim: no grant about the action is in force for such a credential at all, so AWS hands its
+//! caller the pointer at the decision's authorization detail. It is one row of this table, to
+//! keep both sides of the line in one place; the table for that class is
+//! `tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs`.
+//!
 //! The rows differ along what the rule generalises over: WHICH condition key the trust policy's
 //! grant was narrowed by (the global multi-factor key, the external id, the session name, the
 //! calling principal's ARN, a tag the mint would set), WHICH operator wrote the clause (an
@@ -26,8 +33,8 @@
 //! what those calls stored.
 
 use super::sts_sessions::{
-    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, member,
-    LONG_TERM_KEY,
+    authorization_id, call, denial_sentence_alone, element, emulator_account, emulator_with_iam,
+    member, AUTHORIZATION_DETAILS_API, AUTHORIZATION_DETAILS_CONSOLE, LONG_TERM_KEY,
 };
 
 /// The access key id the setup calls are made with: the account's own credential, which no
@@ -144,6 +151,9 @@ enum Expect {
     Minted,
     /// Refused, naming `action`, with the message stopping at the sentence.
     SentenceAlone(&'static str),
+    /// Refused, naming `action`, with the message closing with the pointer at the
+    /// authorization detail of the decision.
+    PointsAtItsDetail(&'static str),
 }
 
 /// One row: the trust policy the role carries, what the assume carries, who signs it and what
@@ -275,7 +285,7 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
             )])),
             extra: Vec::new(),
             signer: Signer::LongTermKey,
-            expect: Expect::SentenceAlone(ASSUME),
+            expect: Expect::PointsAtItsDetail(ASSUME),
         },
         // The same shape over the external id, under an equality: the request carries a value,
         // and it is not the one the clause names.
@@ -545,11 +555,26 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
         let head = format!(
             "User: {principal} is not authorized to perform: {action} on resource: {role_arn}"
         );
-        let expected = denial_sentence_alone(&head, &message);
+        let expected = match expect {
+            // The id is minted per refused request, so it is read back OUT of the message and
+            // the whole message compared against the sentence closed by the pointer naming it.
+            Expect::PointsAtItsDetail(_) => {
+                let id = authorization_id(&message).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the refusal to close with the pointer at its \
+                         authorization detail, got {message:?}"
+                    )
+                });
+                format!(
+                    "{head}{AUTHORIZATION_DETAILS_CONSOLE}{id}{AUTHORIZATION_DETAILS_API}{id}"
+                )
+            }
+            _ => denial_sentence_alone(&head, &message),
+        };
         assert_eq!(
             message, expected,
             "case {case:?}: expected the refusal to name the principal, the action and the role, \
-             and to stop there, got {message:?}"
+             and to say exactly what its class says after that, got {message:?}"
         );
         assert!(
             element(&body, "AccessKeyId").is_none(),
@@ -597,6 +622,6 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
 fn refused_action(expect: Expect) -> Option<&'static str> {
     match expect {
         Expect::Minted => None,
-        Expect::SentenceAlone(action) => Some(action),
+        Expect::SentenceAlone(action) | Expect::PointsAtItsDetail(action) => Some(action),
     }
 }
