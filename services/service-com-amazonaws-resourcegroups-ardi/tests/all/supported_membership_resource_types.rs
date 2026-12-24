@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which of a STACK's resource types a stack-based group holds.
+//! Which of a STACK's resource types a stack-based group holds, and which stack
+//! statuses hold a membership at all.
 //!
-//! The rule under test: a `CLOUDFORMATION_STACK_1_0` group is resolved over the
+//! The rules under test: a `CLOUDFORMATION_STACK_1_0` group is resolved over the
 //! resource types Resource Groups supports for a stack-based group, which
 //! `AWS::AllSupported` expands to there — so a resource the stack installed of a
 //! type outside them is a member of no group, even though CloudFormation reports it
-//! for that stack, while the stack's other resources are members as before.
+//! for that stack, while the stack's other resources are members as before; and a
+//! stack the account holds that rests in a status holding nothing resolves no
+//! resource and reports exactly one inactive-stack query error instead of an empty
+//! membership.
 //!
 //! This drives the one resolution both membership-reporting operations run
 //! (`crate::state::run_resource_query`, which `ListGroupResources` and
@@ -17,15 +21,18 @@
 //!
 //! The rows differ along what the rule generalises over: the resource type and the
 //! service that owns it, whether a stack-based group holds that type, a type this
-//! emulator has no judgement for, and how the query states its type limit (the
+//! emulator has no judgement for, how the query states its type limit (the
 //! wildcard, no element at all, one supported type, the unsupported type on its own
-//! and beside a supported one).
+//! and beside a supported one), and the status the stack rests in — each of the
+//! three that hold nothing and three that hold their resources, addressed by the
+//! stack's id and by its name.
 
 use serde_json::{json, Value};
 
 use service_com_amazonaws_resourcegroups_ardi::state::stacks::StackResource;
 use service_com_amazonaws_resourcegroups_ardi::state::{
-    run_resource_query, ResourceQueryRecord, StackRecord,
+    run_resource_query, stack_inactive_message, ResourceQueryRecord, StackRecord,
+    STACK_INACTIVE_QUERY_ERROR,
 };
 use service_com_amazonaws_resourcegroups_ardi::ComAmazonawsResourcegroupsArdiState;
 
@@ -107,8 +114,8 @@ const HELD: [Held; 6] = [
 ];
 
 /// The account's stacks as a stack query addresses them: the one fixture stack,
-/// holding [`HELD`] in the ARN order the view keeps them in.
-fn stacks() -> Vec<StackRecord> {
+/// holding [`HELD`] in the ARN order the view keeps them in, under `status`.
+fn stacks_in_status(status: &str) -> Vec<StackRecord> {
     let mut resources: Vec<StackResource> = HELD
         .iter()
         .map(|held| StackResource {
@@ -120,10 +127,21 @@ fn stacks() -> Vec<StackRecord> {
     vec![StackRecord {
         stack_id: STACK_ID.to_string(),
         stack_name: STACK_NAME.to_string(),
-        live: true,
+        status: status.to_string(),
         resources,
     }]
 }
+
+/// The account's stacks with the fixture stack deployed, which is what every
+/// membership row below is resolved over.
+fn stacks() -> Vec<StackRecord> {
+    stacks_in_status(ACTIVE_STATUS)
+}
+
+/// A `StackStatus` of a stack that HOLDS what it installed, which is what the
+/// membership rows are resolved over (CloudFormation's own terminal status for a
+/// completed create).
+const ACTIVE_STATUS: &str = "CREATE_COMPLETE";
 
 /// One member of a resolved membership, as these tests read it: the ARN the stack
 /// reports and the `ResourceType` reported beside it.
@@ -139,6 +157,15 @@ type Case = (&'static str, Value, Vec<Member>);
 /// The membership the stack query `document` resolves to, as `(ARN, ResourceType)`
 /// pairs in ARN order, beside the `(ErrorCode, Message)` pairs resolving it reported.
 fn resolved(case: &str, document: &Value) -> (Vec<Member>, Vec<ReportedError>) {
+    resolved_over(case, document, &stacks())
+}
+
+/// [`resolved`], over the stacks the account holds in `stacks`.
+fn resolved_over(
+    case: &str,
+    document: &Value,
+    stacks: &[StackRecord],
+) -> (Vec<Member>, Vec<ReportedError>) {
     // The store a listing resolves over: no group of its own is needed, since a
     // stack query's membership is the STACK's resources.
     let store = ComAmazonawsResourcegroupsArdiState::default();
@@ -146,7 +173,7 @@ fn resolved(case: &str, document: &Value) -> (Vec<Member>, Vec<ReportedError>) {
         query_type: STACK_QUERY.to_string(),
         query: document.to_string(),
     };
-    let (members, errors) = run_resource_query(&store, REGION, &query, &[], &stacks())
+    let (members, errors) = run_resource_query(&store, REGION, &query, &[], stacks)
         .unwrap_or_else(|refusal| panic!("case {case:?}: expected the query to resolve: {refusal}"));
     let mut reported: Vec<Member> = members
         .iter()
@@ -291,4 +318,139 @@ fn the_stack_itself_holds_every_resource_the_fixture_names() {
         )],
         "case absent: expected the modelled query error, got {errors:?}",
     );
+}
+
+/// One row of the stack-status table: the `StackStatus` the stack rests in, and
+/// whether a query naming it resolves the stack's membership or reports it as
+/// holding none.
+struct StatusCase {
+    status: &'static str,
+    /// Whether the stack holds a membership in this status.
+    holds: bool,
+}
+
+/// The statuses a stack a query names can rest in, spanning both sides of the rule:
+/// the three a stack holds nothing in — the ones the refusal itself lists — and the
+/// completed create, update and update rollback, which a stack does hold its
+/// resources in.
+///
+/// The names are the model's own `StackStatus` values
+/// (`smithy_query(query="shape",shape="StackStatus",
+/// model_path="services/service-com-amazonaws-cloudformation-cloudformation/smithy-model/com-amazonaws-cloudformation-cloudformation.json")`).
+const STATUS_CASES: [StatusCase; 6] = [
+    StatusCase {
+        status: "CREATE_COMPLETE",
+        holds: true,
+    },
+    StatusCase {
+        status: "UPDATE_COMPLETE",
+        holds: true,
+    },
+    StatusCase {
+        status: "UPDATE_ROLLBACK_COMPLETE",
+        holds: true,
+    },
+    StatusCase {
+        status: "DELETE_COMPLETE",
+        holds: false,
+    },
+    StatusCase {
+        status: "ROLLBACK_COMPLETE",
+        holds: false,
+    },
+    StatusCase {
+        status: "CREATE_FAILED",
+        holds: false,
+    },
+];
+
+/// A query naming a stack the account HOLDS but that rests in a status holding no
+/// membership resolves no resource and reports exactly one inactive-stack query
+/// error, while the same query over a stack in a status that holds its resources
+/// resolves the membership and reports nothing.
+#[test]
+fn a_stack_resting_in_an_inactive_status_reports_one_query_error() {
+    for case in STATUS_CASES {
+        let status = case.status;
+        // The stack addressed by its ID, which addresses it in every status.
+        let (reported, errors) = resolved_over(
+            status,
+            &json!({ "ResourceTypeFilters": [ALL_SUPPORTED], "StackIdentifier": STACK_ID }),
+            &stacks_in_status(status),
+        );
+        let expected_members = if case.holds { members(|_| true) } else { Vec::new() };
+        let expected_errors: Vec<ReportedError> = if case.holds {
+            Vec::new()
+        } else {
+            vec![(
+                STACK_INACTIVE_QUERY_ERROR.to_string(),
+                stack_inactive_message(),
+            )]
+        };
+        assert_eq!(
+            reported, expected_members,
+            "case {status:?}: expected the membership {expected_members:?}, got {reported:?}",
+        );
+        assert_eq!(
+            errors, expected_errors,
+            "case {status:?}: expected the query errors {expected_errors:?}, got {errors:?}",
+        );
+    }
+}
+
+/// The message reported beside the inactive-stack code is the fixed sentence,
+/// listing the three statuses the rule itself judges against.
+#[test]
+fn the_inactive_stack_message_lists_the_statuses_that_hold_nothing() {
+    let message = stack_inactive_message();
+    assert_eq!(
+        message,
+        "The specified CloudFormation stack cannot have the following statuses: \
+         DELETE_COMPLETE, ROLLBACK_COMPLETE, CREATE_FAILED.",
+        "expected the fixed inactive-stack sentence, got {message:?}",
+    );
+    for case in STATUS_CASES {
+        assert_eq!(
+            message.contains(case.status),
+            !case.holds,
+            "case {:?}: the sentence must name exactly the statuses that hold nothing, \
+             got {message:?}",
+            case.status,
+        );
+    }
+}
+
+/// A stack NAME addresses only a stack whose deletion has NOT completed, so a group
+/// naming a deleted stack by name resolves no stack at all — the account holds none
+/// under that name — while one naming a stack that rolled back or failed by name
+/// resolves it and reports it as holding nothing.
+#[test]
+fn a_name_addresses_a_stack_in_every_status_but_a_completed_deletion() {
+    for case in STATUS_CASES.iter().filter(|case| !case.holds) {
+        let status = case.status;
+        let (reported, errors) = resolved_over(
+            status,
+            &json!({ "ResourceTypeFilters": [ALL_SUPPORTED], "StackIdentifier": STACK_NAME }),
+            &stacks_in_status(status),
+        );
+        let expected: Vec<ReportedError> = if status == "DELETE_COMPLETE" {
+            vec![(
+                "CLOUDFORMATION_STACK_NOT_EXISTING".to_string(),
+                format!("Stack with id {STACK_NAME} does not exist"),
+            )]
+        } else {
+            vec![(
+                STACK_INACTIVE_QUERY_ERROR.to_string(),
+                stack_inactive_message(),
+            )]
+        };
+        assert!(
+            reported.is_empty(),
+            "case {status:?} by name: expected no member, got {reported:?}",
+        );
+        assert_eq!(
+            errors, expected,
+            "case {status:?} by name: expected the query errors {expected:?}, got {errors:?}",
+        );
+    }
 }

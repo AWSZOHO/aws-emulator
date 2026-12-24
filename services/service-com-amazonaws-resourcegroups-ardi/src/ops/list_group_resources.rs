@@ -18,7 +18,8 @@
 //! ([`crate::state::supports_stack_membership_type`] — `AWS::AllSupported` expands to
 //! those there, so a stack resource of another type is no member even though the
 //! stack reports it), and reports an identifier the account holds
-//! no stack under in `QueryErrors` beside no resource. A group created without a query
+//! no stack under, or a stack resting in a status that holds no membership, in
+//! `QueryErrors` beside no resource. A group created without a query
 //! holds the memberships `GroupResources` recorded against it, minus any removed.
 //!
 //! A `resource-type` filter is judged against the resource types the addressed

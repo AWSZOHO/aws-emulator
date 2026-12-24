@@ -15,7 +15,9 @@
 //! unsupported type is no member even though the stack holding it reports it) —
 //! and the modelled
 //! `CLOUDFORMATION_STACK_NOT_EXISTING` query error is reported only for an
-//! identifier the account holds no stack under. `ListGroupResources` and
+//! identifier the account holds no stack under, while
+//! `CLOUDFORMATION_STACK_INACTIVE` is reported for one it holds a stack under that
+//! rests in a status holding no membership. `ListGroupResources` and
 //! `SearchResources` both name the stack reads among their required permissions
 //! ("cloudformation:DescribeStacks cloudformation:ListStackResources"), which is
 //! that view.
@@ -48,10 +50,11 @@ use crate::query_wire::{form_encode, opt_element, outputs_of, pairs_of, physical
 const REGION: &str = "us-west-2";
 
 /// The URIs the model binds the operations this suite drives to
-/// (`smithy_query(query="operation",operation="CreateGroup,ListGroupResources,SearchResources")`).
+/// (`smithy_query(query="operation",operation="CreateGroup,ListGroupResources,SearchResources,GetGroupQuery")`).
 const CREATE_GROUP: &str = "/groups";
 const LIST: &str = "/list-group-resources";
 const SEARCH: &str = "/resources/search";
+const GET_GROUP_QUERY: &str = "/get-group-query";
 
 /// The CloudFormation API version an awsQuery request names beside its action, from
 /// that service's own model.
@@ -90,6 +93,13 @@ const ALL_SUPPORTED: &str = "AWS::AllSupported";
 /// The modelled `QueryErrorCode` for a stack the account holds none of
 /// (`smithy_query(query="shape",shape="QueryErrorCode")`).
 const STACK_NOT_EXISTING: &str = "CLOUDFORMATION_STACK_NOT_EXISTING";
+
+/// The modelled `QueryErrorCode` for a stack the account holds that rests in a
+/// status holding no membership, and the fixed sentence reported beside it
+/// (`smithy_query(query="shape",shape="QueryErrorCode")`).
+const STACK_INACTIVE: &str = "CLOUDFORMATION_STACK_INACTIVE";
+const STACK_INACTIVE_MESSAGE: &str = "The specified CloudFormation stack cannot have the \
+     following statuses: DELETE_COMPLETE, ROLLBACK_COMPLETE, CREATE_FAILED.";
 
 /// The whole emulator over one engine, exactly as the binary assembles it, so which
 /// service claims each call is decided by the production mount.
@@ -564,7 +574,8 @@ async fn a_stack_query_resolves_the_stacks_own_resources() {
 /// The membership is DERIVED from the stack every time it is read, so it follows
 /// what CloudFormation holds: a resource the stack installed is listed under the
 /// physical id CloudFormation records for it, and once the stack is deleted the
-/// group that names it by NAME resolves no stack at all.
+/// group that names it by NAME resolves no stack at all, while the group that names
+/// it by ID resolves a stack that holds nothing and says so.
 #[tokio::test]
 async fn a_stack_query_membership_follows_the_stack() {
     let router = router();
@@ -579,6 +590,14 @@ async fn a_stack_query_membership_follows_the_stack() {
         }),
     )
     .await;
+    // The same stack addressed by its own id, which keeps addressing it after the
+    // deletion a NAME no longer resolves.
+    let by_id = "stack-following-by-id";
+    let by_id_document = json!({
+        "ResourceTypeFilters": [ALL_SUPPORTED],
+        "StackIdentifier": stack.id.clone()
+    });
+    stack_query_group(&router, by_id, &by_id_document).await;
 
     // What the stack itself reports is what the membership is reported under: the
     // ARNs the owning services minted, which for an `AWS::SNS::Topic` is the very
@@ -628,5 +647,43 @@ async fn a_stack_query_membership_follows_the_stack() {
             format!("Stack with id {} does not exist", stack.name)
         )],
         "case deleted: expected the stack to resolve to nothing, got {errors:?}"
+    );
+
+    // The group whose query names the stack by ID still resolves THAT stack, which
+    // now rests in a status holding nothing: no member, and the one modelled
+    // inactive-stack query error beside it.
+    let listed = resource_groups_ok(&router, "deleted by id", LIST, &json!({ "Group": by_id })).await;
+    let members = identifiers("deleted by id", &listed);
+    assert!(
+        members.is_empty(),
+        "case deleted by id: expected no member once the stack is gone, got {members:?}"
+    );
+    let errors = query_errors("deleted by id", &listed);
+    assert_eq!(
+        errors,
+        vec![(STACK_INACTIVE.to_string(), STACK_INACTIVE_MESSAGE.to_string())],
+        "case deleted by id: expected the inactive-stack query error, got {errors:?}"
+    );
+    // The group itself survives the stack: its stored query still reports the
+    // identifier of the stack that is gone.
+    let stored = resource_groups_ok(
+        &router,
+        "deleted by id",
+        GET_GROUP_QUERY,
+        &json!({ "Group": by_id }),
+    )
+    .await;
+    let document: Value = serde_json::from_str(
+        stored["GroupQuery"]["ResourceQuery"]["Query"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case deleted by id: expected a stored Query, got {stored}")),
+    )
+    .unwrap_or_else(|error| {
+        panic!("case deleted by id: expected the stored Query to parse: {error}")
+    });
+    assert_eq!(
+        document, by_id_document,
+        "case deleted by id: expected the group to keep its stored query {by_id_document}, \
+         got {document}"
     );
 }
