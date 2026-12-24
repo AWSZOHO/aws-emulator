@@ -1485,21 +1485,22 @@ const fn row(
 /// SHARED catalog of that engine
 /// ([`::service_common::docdb_engine_catalog::published_row`]).
 ///
-/// The version string, its major line, that line's parameter-group family and which default
-/// the release is designated all come from there, so this view and the DocumentDB view of
-/// the same front door publish one version list rather than two — and cannot disagree about
-/// which release a request naming no version, or only a line, provisions. What stays here is
-/// what this report adds: whether AWS still offers the version for a new cluster. The row is
-/// keyed by the VERSION rather than by a position in that catalog, so a version added there
-/// cannot silently re-assign another version's status.
-const fn docdb_row(version: &'static str, status: &'static str) -> CatalogVersion {
+/// The version string, its major line, that line's parameter-group family, which default the
+/// release is designated and whether this front door still offers it
+/// ([`::service_common::docdb_engine_catalog::VERSION_STATUS`]) all come from there, so this
+/// view and the DocumentDB view of the same front door publish one version list rather than
+/// two — and cannot disagree about which release a request naming no version, or only a line,
+/// provisions, nor about the status of one. What stays here is the capability PROFILE this
+/// report projects a row through. The row is keyed by the VERSION rather than by a position in
+/// that catalog, so a version added there cannot silently re-assign another version's status.
+const fn docdb_row(version: &'static str) -> CatalogVersion {
     let published = ::service_common::docdb_engine_catalog::published_row(version);
     row(
         ::service_common::docdb_engine_catalog::ENGINE,
         published.version,
         published.major,
         published.family,
-        status,
+        ::service_common::docdb_engine_catalog::VERSION_STATUS,
         docdb_default_level(published.default_of),
         &DOCDB,
     )
@@ -2180,7 +2181,7 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     // gets is the designation the shared catalog carries per version
     // (`docdb_engine_catalog::VersionDefault`), which `docdb_row` reads, so this view
     // provisions and reports the same default as the DocumentDB view. The 8.0 family is
-    // published because the recorded report of the 3.6 entry names 8.0.x among its
+    // published because the recorded report of the 3.6 entry names an 8.0 release among its
     // major-version upgrade targets, which is evidence the family is SERVED; it is not
     // evidence of which version a cluster created without an `EngineVersion` gets.
     //
@@ -2194,14 +2195,15 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     // still be created with that line and a client enumerating versions to pick one, or
     // reading its upgrade path, sees it. A line this front door no longer offers is the one
     // `deprecated` is for.
-    docdb_row("3.6.0", STATUS_AVAILABLE),
-    docdb_row("4.0.0", STATUS_AVAILABLE),
-    docdb_row("4.0.1", STATUS_AVAILABLE),
-    docdb_row("5.0.0", STATUS_AVAILABLE),
-    docdb_row("5.0.1", STATUS_AVAILABLE),
-    docdb_row("5.0.2", STATUS_AVAILABLE),
-    docdb_row("8.0.0", STATUS_AVAILABLE),
-    docdb_row("8.0.1", STATUS_AVAILABLE),
+    docdb_row("3.6.0"),
+    docdb_row("4.0.0"),
+    docdb_row("4.0.1"),
+    docdb_row("4.0.2"),
+    docdb_row("4.0.3"),
+    docdb_row("5.0.0"),
+    docdb_row("5.0.1"),
+    docdb_row("5.0.2"),
+    docdb_row("8.0.0"),
     // --- MariaDB ----------------------------------------------------------
     row(
         "mariadb",
