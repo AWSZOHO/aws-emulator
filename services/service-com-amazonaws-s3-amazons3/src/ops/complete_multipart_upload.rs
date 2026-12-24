@@ -733,6 +733,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // in the order the list named them: the floor one part is exempt from is the LAST
         // one's, so the sizes are judged once the whole list has been walked.
         let mut part_sizes: Vec<(i32, &str, usize)> = Vec::with_capacity(named_parts.len());
+        // The refusal of the FIRST part the list named that this upload cannot resolve — a
+        // number it holds no part under, or a tag that is not that part's — noted rather than
+        // answered where the walk meets it, because the floor the parts it DID resolve are
+        // judged against is answered ahead of it (below).
+        let mut unresolved_part = None;
+        // One part's refusal for being under the floor: the code, the status and the fixed
+        // sentence, over the number and tag the list named it by and the two sizes the caller
+        // has to reconcile — the part's own and the floor it was judged against, which the
+        // message states neither of.
+        let entity_too_small = |number: i32, named_etag: &str, size: usize| {
+            crate::scaffolded::Scaffolded::unmodeled(
+                ENTITY_TOO_SMALL_CODE,
+                ENTITY_TOO_SMALL_STATUS,
+                ENTITY_TOO_SMALL_MESSAGE,
+            )
+            .naming_part_size(
+                number,
+                named_etag,
+                i64::try_from(size).unwrap_or(i64::MAX),
+                i64::try_from(crate::state::MIN_MULTIPART_PART_BYTES).unwrap_or(i64::MAX),
+            )
+        };
         for (position, named) in named_parts.iter().enumerate() {
             let number = named.part_number.unwrap_or_default();
             let named_etag = crate::state::etag_value(named.e_tag.as_deref().unwrap_or_default());
@@ -745,10 +767,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                 .naming_part(&input.upload_id, number, named_etag)
             };
             let Some(held) = upload.part(number) else {
-                return Err(invalid_part());
+                unresolved_part = Some(invalid_part());
+                break;
             };
             if named_etag != crate::state::etag_value(&held.etag) {
-                return Err(invalid_part());
+                unresolved_part = Some(invalid_part());
+                break;
             }
             // Every checksum this list states for the part has to BE a digest before any of
             // them says anything about the bytes: a value that is not Base64 of the width the
@@ -840,6 +864,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             assembled.push(&held.body);
         }
 
+        // A part the list named that this upload cannot resolve is answered AFTER the floor the
+        // parts it DID resolve are judged against. Every part the walk reached stands AHEAD of
+        // the unresolved one in the list, so none of them is the last part — the one the floor
+        // exempts — and a part under the floor is what such a completion is refused for: a
+        // recorded completion naming a part below the floor and, behind it, a part the upload
+        // holds nothing for is answered about the FIRST, so a part it cannot resolve does not
+        // mask one the caller has to resize. Nothing is assembled or written for either.
+        if let Some(refusal) = unresolved_part {
+            if let Some((number, named_etag, size)) = part_sizes
+                .iter()
+                .find(|(_, _, size)| *size < crate::state::MIN_MULTIPART_PART_BYTES)
+            {
+                return Err(entity_too_small(*number, named_etag, *size));
+            }
+            return Err(refusal);
+        }
+
         // What the assembly comes to, against the size ONE stored object may be: every byte of
         // it is digested by the tag and the checksum below, and a read of the whole of it would
         // have to carry it, so the completion is refused here — before any of those bytes are
@@ -926,17 +967,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         for (position, (number, named_etag, size)) in part_sizes.iter().enumerate() {
             let last = position + 1 == part_sizes.len();
             if !last && *size < crate::state::MIN_MULTIPART_PART_BYTES {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    ENTITY_TOO_SMALL_CODE,
-                    ENTITY_TOO_SMALL_STATUS,
-                    ENTITY_TOO_SMALL_MESSAGE,
-                )
-                .naming_part_size(
-                    *number,
-                    named_etag,
-                    i64::try_from(*size).unwrap_or(i64::MAX),
-                    i64::try_from(crate::state::MIN_MULTIPART_PART_BYTES).unwrap_or(i64::MAX),
-                ));
+                return Err(entity_too_small(*number, named_etag, *size));
             }
         }
         // The object's bytes, its entity tag, its checksum and the record of how it was

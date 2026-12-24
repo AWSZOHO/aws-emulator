@@ -31,7 +31,7 @@ use super::*;
 /// eight digits of a calendar date, and the build of a later release is never older than
 /// the build of an earlier one ([`upgrade_rank`]'s order), so a drift report comparing two
 /// domains orders them the way their engine versions are ordered.
-pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 36] = [
+pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 37] = [
     ("Elasticsearch_1.5", "R20210727"),
     ("Elasticsearch_2.3", "R20210928"),
     ("Elasticsearch_5.1", "R20211123"),
@@ -68,6 +68,7 @@ pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 36] = [
     ("OpenSearch_3.3", "R20270126"),
     ("OpenSearch_3.5", "R20270323"),
     ("OpenSearch_3.7", "R20270525"),
+    ("OpenSearch_3.9", "R20270727"),
 ];
 
 /// The `R<YYYYMMDD>` build label of the service software the service currently provisions

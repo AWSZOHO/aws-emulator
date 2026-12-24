@@ -1503,15 +1503,14 @@ pub const VOLUME_IDS_PARAMETER: &str = "volumes";
 /// [`invalid_id_parameter_value`].
 ///
 /// It is the printed form and NOTHING beyond it that this reader asks, which is what the
-/// recorded refusals of the operations that RESOLVE a volume of this Region carry: a `vol-` id
+/// recorded refusals of most operations that RESOLVE a volume of this Region carry: a `vol-` id
 /// of the printed long form the account holds no volume under is answered
 /// `InvalidVolume.NotFound` with `The volume '<id>' does not exist.` — by the snapshot a volume
-/// is taken into, by the delete of one and by the COPY of one alike — whether or not this
-/// process's own mint ever handed that identifier out. No operation of this kind adds the
-/// decode clause a kind whose recorded refusal of a documentation-shaped long id is the
-/// malformed class carries
-/// ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]): every volume resolver
-/// reads this one.
+/// is taken into and by the delete of one alike — whether or not this process's own mint ever
+/// handed that identifier out. An operation whose OWN recorded refusal of a fabricated
+/// long-form id is the malformed class reads the decode clause
+/// ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]) on top of this reader,
+/// the way `CopyVolumes` does; the printed form itself has one definition either way.
 ///
 /// The rule itself is [`issued_id_is_well_formed`] — the reading `DescribeVolumes` already
 /// holds its `VolumeIds` entries to, and the one every resource kind recorded refusing a

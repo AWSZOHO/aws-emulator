@@ -3382,9 +3382,10 @@ const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
 /// member set is stated in a different order by another operation.
 ///
 /// The single-item WRITE states its `Item`'s clause before its table name's, and the
-/// single-item DELETE states the RETURNED-VALUES member's clause first, then the capacity
+/// single-item DELETE states the CAPACITY member's clause first, then the returned-values
 /// member's, then the item-collection member's, and then the key it addresses and its table
-/// name — where the keyed UPDATE states the SAME members with the capacity member first
+/// name — where the keyed UPDATE states the SAME members with the table name between the
+/// capacity member and the returned-values one
 /// ([`STATED_MEMBER_ORDERS`]'s item-request entry) and the keyed READ states them in the order
 /// the model declares them ([`OPERATIONS_IN_DECLARED_ORDER`]) — one member set, four
 /// operations, three orders. Nothing about the model distinguishes them, so the operation is
@@ -3396,8 +3397,8 @@ const OPERATION_STATED_ORDERS: &[(&str, &[&str])] = &[
     (
         "DeleteItem",
         &[
-            "returnValues",
             "returnConsumedCapacity",
+            "returnValues",
             "returnItemCollectionMetrics",
             "key",
             "tableName",
