@@ -20,6 +20,12 @@
 //! The rows differ along what the rule generalises over: which value of `AssignPublicIp` a
 //! target states, the ORDER the two values are delivered in, whether they arrive as twin
 //! targets of ONE rule or as a rule each, and how many tasks one target launches.
+//!
+//! The helpers that read the TWO views of a launched task's interface — the task's own
+//! attachment and Amazon EC2's record of the interface it names — are `pub(crate)` so the
+//! sibling suite [`crate::ecs_target_public_address_under_a_handed_task_role`], which drives the
+//! same addressing over a run that HANDS Amazon ECS the roles its revision declares, reads them
+//! through one implementation rather than a copy.
 
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
@@ -350,7 +356,11 @@ async fn assert_row(row: Row) {
 
 /// The `TaskOverride` document a target's `Input` carries: the marker that says which target a
 /// run was made from, as an environment pair of the revision's one container.
-fn marker_overrides(marker: &str) -> Value {
+///
+/// `pub(crate)` for the reason [`given_routed_network`] is: the sibling suite
+/// [`crate::ecs_target_public_address_under_a_handed_task_role`] tells one target's task from
+/// another's by exactly this marker, and one way of carrying it is enough.
+pub(crate) fn marker_overrides(marker: &str) -> Value {
     json!({
         "containerOverrides": [{
             "name": CONTAINER_NAME,
@@ -360,7 +370,7 @@ fn marker_overrides(marker: &str) -> Value {
 }
 
 /// The marker the overrides `task` runs under carry, which says which target launched it.
-fn marker_of(task: &Value) -> Option<String> {
+pub(crate) fn marker_of(task: &Value) -> Option<String> {
     task["overrides"]["containerOverrides"]
         .as_array()?
         .iter()
@@ -373,7 +383,8 @@ fn marker_of(task: &Value) -> Option<String> {
 /// carries none.
 ///
 /// `pub(crate)` because every suite that reads a launched task's interface back asks this one
-/// question of `Task$attachments` ([`crate::ecs_target_multi_subnet_launch_addressing`]).
+/// question of `Task$attachments` ([`crate::ecs_target_multi_subnet_launch_addressing`],
+/// [`crate::ecs_target_public_address_under_a_handed_task_role`]).
 pub(crate) fn eni_attachment(task: &Value) -> Value {
     task["attachments"]
         .as_array()
@@ -388,7 +399,12 @@ pub(crate) fn eni_attachment(task: &Value) -> Value {
 /// settled — `ATTACHED`, or one of the statuses of a RELEASE, which is where the wait ends with
 /// whatever it found: the attachment of a task that was placed has to pass through `ATTACHED`
 /// first, so a release observed instead is the answer the caller asserts on.
-async fn awaited_task(emulator: &Emulator, case: &str, cluster: &str, arn: &str) -> Value {
+pub(crate) async fn awaited_task(
+    emulator: &Emulator,
+    case: &str,
+    cluster: &str,
+    arn: &str,
+) -> Value {
     let deadline = Instant::now() + ATTACHMENT_BUDGET;
     loop {
         let task = described(emulator, case, cluster, &[arn.to_string()])
