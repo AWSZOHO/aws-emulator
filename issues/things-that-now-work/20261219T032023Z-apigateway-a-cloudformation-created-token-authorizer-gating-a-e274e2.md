@@ -44,6 +44,44 @@ Expected (real AWS, after the CFN stack create and the redeploy):
 
 Actual (emulator): none of the five. The check process is killed at the 60 s budget; the stage-invoke helper returns only on 200, 401 or 403, so the emulator served none of those within that window. 1438 of 1571 checks in the same run completed inside their budgets, so the budget itself is not the limitation — this path produces no terminal answer.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and fixed before this report was worked, which the report's own drift note
+anticipates. A method whose `authorizationType` is `CUSTOM` is gated by the `Authorizer` its
+`authorizerId` names, whatever created that authorizer and however late the method itself was
+attached, and every call on it is answered TERMINALLY: through the deployed stage, `401`
+`{"message":"Unauthorized"}` for a request carrying nothing at a source the authorizer declares
+(the function is not invoked), `403` with the explicit-deny sentence under the capitalised
+`Message` member for a request whose returned document denies the addressed method, and `200` with
+the integration response's own content for one it allows; `TestInvokeMethod` addresses the method
+directly rather than through a stage, so it bypasses that gate and answers its modelled envelope
+with `status` 200 and the integration body whatever the call presents. The gate is
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/src/service/invoke.rs`
+(`authorization_refusal` -> `invoke/method_authorization.rs` -> `invoke/custom_authorizer.rs` ->
+`invoke/lambda_proxy.rs`), and the authorizer a CloudFormation stack creates is the same
+`AuthorizerEntry` a `CreateAuthorizer` call writes, because that type's provider
+(`services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioning/apigateway_rest_api/access_control.rs`)
+makes that call. Replaying this report's recorded unit
+(`apigateway.deploy-authorizer-cfn-enforces-identity-source`) passes.
+
+The recorded trajectory itself — a stack creating the api, the `/echo` resource, the `TOKEN`
+authorizer and the `AWS::Lambda::Permission` scoped to `<apiId>/authorizers/<authorizerId>`, then
+`PutMethod` attaching the `CUSTOM` method afterwards, a `MOCK` integration and a redeploy — is
+driven by `core/router/tests/all/apigateway_stack_authorizer_gates_a_later_added_method.rs` and, on
+a started emulator over a real TLS connection, by
+`core/router/tests/all/apigateway_started_stack_authorizer_gates_a_later_added_method.rs`.
+
+What this change adds is the one axis of the rule none of those suites reached: WHICH parts of a
+request the authorizer is asked about.
+`services/service-com-amazonaws-apigateway-backplanecontrolservice/tests/all/stage_authorizer_declared_identity_sources.rs`
+spans the `identitySource` declaration itself — the `location` each declared source binds to (a
+request header, a query-string parameter), how many sources are declared (one, or two bound to two
+different locations), the authorizer `type` reading them (`TOKEN`, `REQUEST`), and what the request
+carries at each of them (a value the function allows, one it denies, nothing at all, a value present
+but empty, and a value the function WOULD allow carried at a source the authorizer declares nothing
+about) — asserting the `401`/`403`/`200` the stage owes each, and the `TestInvokeMethod` bypass for
+each gated method. It runs in about 2.2 s.
+
 ## Steps to Reproduce
 1. CreateStack (Capabilities=CAPABILITY_IAM) with a template containing: an IAM role trusting lambda.amazonaws.com with AWSLambdaBasicExecutionRole; a python3.12 Lambda whose handler returns an IAM policy document with Effect=Allow when event['authorizationToken'] equals the accepted token and Effect=Deny otherwise, Resource=event['methodArn']; AWS::ApiGateway::RestApi; AWS::ApiGateway::Resource PathPart=echo under the root resource; AWS::ApiGateway::Authorizer Type=TOKEN, IdentitySource=method.request.header.Authorization, AuthorizerUri=arn:aws:apigateway:<region>:lambda:path/2015-03-31/functions/<fnArn>/invocations, AuthorizerResultTtlInSeconds=0; AWS::Lambda::Permission Action=lambda:InvokeFunction Principal=apigateway.amazonaws.com scoped to <apiId>/authorizers/<authorizerId>; a placeholder root GET MOCK method with AuthorizationType=NONE; AWS::ApiGateway::Deployment; AWS::ApiGateway::Stage. Wait for CREATE_COMPLETE and read the RestApiId/ResourceId/AuthorizerId/StageName outputs.
 2. PutMethod restApiId=<api> resourceId=<echo> httpMethod=GET authorizationType=CUSTOM authorizerId=<authorizerId>.
