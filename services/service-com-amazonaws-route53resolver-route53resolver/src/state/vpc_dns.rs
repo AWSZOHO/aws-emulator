@@ -494,6 +494,7 @@ impl VpcDnsView {
             .or_else(|| self.published_endpoint_answer(asked, record_type))
             .or_else(|| standard_public_answer(asked, record_type))
             .or_else(|| self.recursed(asked, record_type))
+            .or_else(|| served_endpoint_answer(asked, record_type))
             .unwrap_or_else(|| Answer {
                 code: if established_not_to_exist(asked) {
                     ResponseCode::NxDomain
@@ -910,6 +911,42 @@ fn enclosers<'a>(zone: &'a ViewZone, owner: &'a str) -> impl Iterator<Item = &'a
 fn parent_of(name: &str) -> Option<&str> {
     let (_label, parent) = name.split_once('.')?;
     (!parent.is_empty()).then_some(parent)
+}
+
+/// The answer for a query about a host this emulator SERVES one of its own endpoints at: the
+/// address that host resolves to, and `None` for every other name.
+///
+/// What a control plane of this emulator publishes for a resource of its own is the `host[:port]`
+/// of a listener this process answers at, and that host is the LOOPBACK interface of the machine
+/// it runs on rather than a name of AWS's own naming — so a client handed such an endpoint
+/// resolves a host naming that interface, and a resolver that answered nothing for it would leave
+/// an address this process really answers at unreachable by name. Which hosts those are and what
+/// each resolves to is the tree's one reading of that interface
+/// (`service_common::data_plane_addressing::loopback_address_of`, which answers an address
+/// literal with the address it names and every other spelling with the address this emulator
+/// serves on), shared with the name service of an execution environment, so two resolvers of
+/// this emulator cannot disagree about what such a host stands for.
+///
+/// The answer carries no record for a type such a host holds none of — an endpoint of this
+/// emulator stands at an IPv4 address and nothing else — rather than reporting a name that is not
+/// there. NOT authoritative: this resolver holds no zone of those hosts, and what it answers for
+/// one is what a recursion for it comes to in this process.
+fn served_endpoint_answer(asked: &str, record_type: &str) -> Option<Answer> {
+    let address = ::service_common::data_plane_addressing::loopback_address_of(asked)?;
+    Some(Answer {
+        code: ResponseCode::NoError,
+        authoritative: false,
+        records: if record_type == TYPE_A {
+            vec![AnsweredRecord {
+                name: asked.to_string(),
+                ttl: DEFAULT_TTL,
+                record_type: TYPE_A.to_string(),
+                value: address.to_string(),
+            }]
+        } else {
+            Vec::new()
+        },
+    })
 }
 
 /// The records a query for a name whose addresses a DNS STANDARD fixes is answered with, and
@@ -1989,6 +2026,98 @@ mod tests {
             assert!(
                 !answer.authoritative,
                 "case {case:?}: a recursed answer is not this resolver's own, got {answer:?}"
+            );
+            let rendered: Vec<&str> = answer
+                .records
+                .iter()
+                .map(|record| record.value.as_str())
+                .collect();
+            assert_eq!(
+                rendered, *values,
+                "case {case:?}: expected the values {values:?}, got {answer:?}"
+            );
+        }
+    }
+
+    /// RULE: a host this emulator serves one of its own endpoints at resolves, through this
+    /// resolver too, to the address that host stands for — never to a server failure.
+    ///
+    /// The rows span what the rule generalises over: the loopback address written as a literal
+    /// and another address of the same interface, each answering the address it names; the name
+    /// the `localhost` zone reserves for that interface and a name under it, each answering the
+    /// address this emulator serves on; a type such a host holds no record of; and the
+    /// addresses and names OUTSIDE the class, which stay what they were — a public address
+    /// nothing of this process answers at, and an ordinary public name.
+    #[test]
+    fn a_host_this_emulator_serves_its_endpoints_at_resolves_to_that_address() {
+        let view = view();
+        let link_local = Ipv4Addr::from(VPC_RESOLVER_LINK_LOCAL_OCTETS).to_string();
+        let served =
+            ::service_common::data_plane_addressing::SERVED_LOOPBACK_ADDRESS.to_string();
+        // (case, the name asked for, the type, the response code, the values answered)
+        let rows: &[(&str, &str, &str, ResponseCode, &[&str])] = &[
+            (
+                "the served address written as a literal",
+                "127.0.0.1",
+                TYPE_A,
+                ResponseCode::NoError,
+                &[served.as_str()],
+            ),
+            (
+                "another address of the same interface",
+                "127.0.0.2",
+                TYPE_A,
+                ResponseCode::NoError,
+                &["127.0.0.2"],
+            ),
+            (
+                "the name the standard reserves for that interface",
+                "localhost",
+                TYPE_A,
+                ResponseCode::NoError,
+                &[served.as_str()],
+            ),
+            (
+                "a name under that zone",
+                "endpoint.localhost",
+                TYPE_A,
+                ResponseCode::NoError,
+                &[served.as_str()],
+            ),
+            (
+                "a type such a host holds no record of",
+                "127.0.0.1",
+                TYPE_AAAA,
+                ResponseCode::NoError,
+                &[],
+            ),
+            (
+                "an address nothing of this process answers at",
+                "203.0.113.7",
+                TYPE_A,
+                ResponseCode::ServFail,
+                &[],
+            ),
+            (
+                "an ordinary public name",
+                "aws.amazon.com",
+                TYPE_A,
+                ResponseCode::ServFail,
+                &[],
+            ),
+        ];
+        for (case, name, record_type, code, values) in rows {
+            let answered = view.answer(&link_local, name, record_type, PROTOCOL_UDP);
+            let Resolution::Answered(answer) = answered else {
+                panic!("case {case:?}: expected an answer, got {answered:?}");
+            };
+            assert_eq!(
+                answer.code, *code,
+                "case {case:?}: expected {code:?}, got {answer:?}"
+            );
+            assert!(
+                !answer.authoritative,
+                "case {case:?}: this resolver holds no zone of those hosts, got {answer:?}"
             );
             let rendered: Vec<&str> = answer
                 .records

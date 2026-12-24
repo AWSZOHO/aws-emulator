@@ -634,7 +634,7 @@ fn violations_echoed(
 
 /// [`violations_echoed`] for an entry point that answers the collections a clause can quote
 /// beside those pairs ([`echoed_with_collections`]).
-fn violations_echoed_with_collections(
+pub(crate) fn violations_echoed_with_collections(
     read: ReadInput,
     schema: &'static Schema,
     protocol: &dyn ServerHttpProtocol,

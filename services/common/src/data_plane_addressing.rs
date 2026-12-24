@@ -457,6 +457,41 @@ pub fn emulator_endpoint_authority(
 /// reached at names no zone ([`announced_zone_of_authority`]).
 pub const LOOPBACK_ZONE: &str = "localhost";
 
+/// The address every plane this emulator opens is SERVED at: this machine's loopback, which is
+/// where the core binds its listeners unless the operator names another address.
+///
+/// THE address half of [`names_the_loopback_interface`], whose predicate half says which hosts
+/// name that interface: a host naming it resolves here, and what a control plane publishes for
+/// a resource of its own is an authority of this interface. Held once so the name service of an
+/// execution environment and the resolvers of a VPC cannot disagree about which address that is
+/// ([`loopback_address_of`], the one reading of what such a host resolves to).
+pub const SERVED_LOOPBACK_ADDRESS: ::std::net::Ipv4Addr = ::std::net::Ipv4Addr::LOCALHOST;
+
+/// The address a host naming this machine's loopback interface resolves to, and `None` for
+/// every other host.
+///
+/// Which hosts those are is [`names_the_loopback_interface`]'s reading. What each resolves to
+/// is this one: a host that IS an IPv4 address of that interface resolves to the address it
+/// names — resolving an address literal is a conversion rather than a lookup — and every other
+/// spelling of the interface to the address this emulator serves on
+/// ([`SERVED_LOOPBACK_ADDRESS`]).
+///
+/// THE reading for a resolver of this emulator, so a client that resolves an endpoint's host
+/// through its language's own calls and one that asks the resolver of its VPC for it are
+/// answered the same address.
+#[must_use]
+pub fn loopback_address_of(host: &str) -> Option<::std::net::Ipv4Addr> {
+    if !names_the_loopback_interface(host) {
+        return None;
+    }
+    let named = host_only(host.trim()).trim_end_matches('.');
+    Some(
+        named
+            .parse::<::std::net::Ipv4Addr>()
+            .unwrap_or(SERVED_LOOPBACK_ADDRESS),
+    )
+}
+
 /// The most octets ONE DNS label may hold (RFC 1035).
 pub const MAX_DNS_LABEL_LENGTH: usize = 63;
 
@@ -2075,6 +2110,42 @@ mod tests {
                 stated.as_deref(),
                 *expected,
                 "case {url:?}: expected the stated authority {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a host naming this machine's loopback interface resolves to the address it names
+    /// where it IS one of that interface's addresses, and to the address this emulator serves
+    /// on for every other spelling of it; every other host resolves to nothing here.
+    ///
+    /// The rows span what the rule generalises over: the served address itself, another
+    /// address of the interface, a literal carrying a port and a rooted one, the reserved name
+    /// and names under its zone, and the hosts outside the class — a routable address and a
+    /// name of another zone.
+    #[test]
+    fn a_host_of_the_loopback_interface_resolves_to_the_address_it_stands_for() {
+        // (the host, the address it resolves to)
+        let cases: &[(&str, Option<::std::net::Ipv4Addr>)] = &[
+            ("127.0.0.1", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("127.0.0.2", Some(::std::net::Ipv4Addr::new(127, 0, 0, 2))),
+            (
+                "127.0.0.53:9297",
+                Some(::std::net::Ipv4Addr::new(127, 0, 0, 53)),
+            ),
+            ("127.0.0.9.", Some(::std::net::Ipv4Addr::new(127, 0, 0, 9))),
+            ("localhost", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("LOCALHOST:8443", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("db.localhost", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("::1", Some(SERVED_LOOPBACK_ADDRESS)),
+            ("10.0.0.1", None),
+            ("rds.us-west-2.amazonaws.com", None),
+            ("", None),
+        ];
+        for (host, expected) in cases {
+            let answered = loopback_address_of(host);
+            assert_eq!(
+                answered, *expected,
+                "case {host:?}: expected {expected:?}, got {answered:?}"
             );
         }
     }

@@ -776,11 +776,21 @@ impl VpcAttachment {
         Some(Answered::of(records, RESPONSE_NO_ERROR, false))
     }
 
-    /// The answer for a question about a host naming the ENDPOINT of a service of this emulator:
+    /// The answer for a question about a host this emulator SERVES one of its own endpoints at:
     /// the address that endpoint is really served at, which is this machine's own
     /// ([`super::guest_service_endpoint`], the one reading of which hosts those are — shared with
     /// the name service of the environment, so a client that resolves an endpoint through its
     /// language's own calls and one that asks the VPC's resolver for it cannot disagree).
+    ///
+    /// Two namings, because this emulator publishes an endpoint under either: a host of AWS's own
+    /// endpoint naming ([`super::guest_service_endpoint::names_a_service_endpoint`]), answered
+    /// with the address this emulator serves its endpoints at; and the loopback interface this
+    /// process serves every plane it opens on written as a host itself, which is the authority a
+    /// control plane publishes for a resource of its own when the core reports one, answered
+    /// through the tree's one reading of that interface
+    /// (`service_common::data_plane_addressing::loopback_address_of`). A client handed such an
+    /// endpoint resolves its host, so a resolver of this emulator that answered nothing for it
+    /// would leave an address this process really answers at unreachable by name.
     ///
     /// `None` for every other host, and for a question about a type such a host carries no record
     /// of — an endpoint of this emulator stands at an IPv4 address and nothing else, so a question
@@ -790,9 +800,11 @@ impl VpcAttachment {
     /// answers for one is what a recursion for it comes to in this process.
     fn served_endpoint(&self, question: &Question<'_>) -> Option<Answered> {
         let name = normalized_name(&question.qname.to_string());
-        if !super::guest_service_endpoint::names_a_service_endpoint(&name) {
-            return None;
-        }
+        let address = if super::guest_service_endpoint::names_a_service_endpoint(&name) {
+            super::guest_service_endpoint::ENDPOINT_ADDRESS
+        } else {
+            ::service_common::data_plane_addressing::loopback_address_of(&name)?
+        };
         if question.qtype != QTYPE::TYPE(TYPE::A) {
             return Some(Answered::of(Vec::new(), RESPONSE_NO_ERROR, false));
         }
@@ -802,7 +814,7 @@ impl VpcAttachment {
                 CLASS::IN,
                 ANSWER_TTL_SECONDS,
                 RData::A(A {
-                    address: u32::from(super::guest_service_endpoint::ENDPOINT_ADDRESS),
+                    address: u32::from(address),
                 }),
             )],
             RESPONSE_NO_ERROR,
