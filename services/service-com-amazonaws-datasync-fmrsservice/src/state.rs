@@ -26,6 +26,9 @@
 //! * whether the Amazon EFS file system a location names is one that service HOLDS
 //!   ([`efs_file_system`]), resolved before an Amazon EFS location is stored, so a
 //!   location is never minted on a reference no transfer could reach.
+//! * the same question about an Amazon FSx file system ([`fsx_file_system`]), which every
+//!   `CreateLocationFsx*` operation taking an `FsxFilesystemArn` resolves before it stores
+//!   a location.
 //! * the modelled defaults ([`default_options`]) and the per-execution overlay
 //!   ([`overlay_options`]) that `CreateTask`, `StartTaskExecution` and the two
 //!   `Describe*` operations must agree on.
@@ -46,6 +49,7 @@
 pub mod agents;
 pub mod bucket_access_role;
 pub mod efs_file_system;
+pub mod fsx_file_system;
 pub mod listing;
 pub mod pagination_token;
 pub mod tagging;

@@ -46,6 +46,12 @@ uuid = { version = "1", features = ["v5"] }
 # the generated client is needed — the emulator supplies the transport, so the SDK's own
 # HTTPS stack and runtime are left out.
 aws-sdk-efs = { version = "1", default-features = false }
+# The AWS SDK for Amazon FSx, driven over the same in-process callback: the file system an
+# Amazon FSx location references is a resource of THAT service, so the create resolves it
+# with `DescribeFileSystems` before it stores the location (`state::fsx_file_system`). Only
+# the generated client is needed — the emulator supplies the transport, so the SDK's own
+# HTTPS stack and runtime are left out.
+aws-sdk-fsx = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -77,6 +83,15 @@ service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
 # location read answers with, so the suite asserts the modelled constraint itself rather
 # than a hand-written copy of it.
 regex = "1.13"
+# The file system an Amazon FSx location references is a resource of Amazon FSx, and a file
+# system is placed in subnets Amazon EC2 owns, so the suite that drives the create's
+# file-system resolution mounts those two services beside this one on ONE engine: every file
+# system a case names is one Amazon FSx really minted, in a subnet EC2 really reports.
+service-com-amazonaws-fsx-awssimbaapiservice-v20180301 = { workspace = true }
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# The AWS SDK for EC2, driven over the same in-process callback: that suite asks EC2 which
+# subnets the account has rather than naming one of its own.
+aws-sdk-ec2 = { version = "1", default-features = false }
 
 [lints]
 workspace = true

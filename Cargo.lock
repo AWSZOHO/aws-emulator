@@ -2073,6 +2073,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-fsx"
+version = "1.141.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0beeebe0c1d84c49241fb125d33d1d665c6aca9fa3530ab19a6e17224b04c170"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.2",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.3.1",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-globalaccelerator"
 version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15724,7 +15747,9 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-ec2",
  "aws-sdk-efs",
+ "aws-sdk-fsx",
  "aws-sdk-iam",
  "aws-sdk-s3",
  "aws-smithy-cbor 0.62.2",
@@ -15737,7 +15762,9 @@ dependencies = [
  "percent-encoding",
  "regex",
  "serde_json",
+ "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-efs-magnolioapiservice-v20150201",
+ "service-com-amazonaws-fsx-awssimbaapiservice-v20180301",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
