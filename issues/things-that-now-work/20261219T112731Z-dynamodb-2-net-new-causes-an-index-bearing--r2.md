@@ -12,6 +12,28 @@ Issue-Commit: 264aab65c582d0e3d8f420ce4cad2c075876eb5a
 
 # dynamodb: 2 net-new causes — an index-bearing table still never settles ACTIVE, and a consistent read on an idle 1-RCU table is refused ProvisionedThroughputExceededException
 
+> _Resolution. Cause 2 is FIXED and its check replays green: a strongly-consistent `GetItem`
+> of a several-hundred-KB item on a `PROVISIONED` table that has served no read is served out
+> of the read bucket's accrued credit, which accrues separately from the write bucket
+> (`state::capacity`).
+> Cause 1 is DECLINED as not a defect of this emulator, for the sixth time, and the measurement
+> was repeated on the STARTED binary rather than taken on trust: a `CreateTable` that declares
+> `GlobalSecondaryIndexes` (with or without `LocalSecondaryIndexes`) answers 200 with the table
+> `CREATING` in ~60 ms, and a signed client polling `DescribeTable` over the emulator's own
+> HTTPS front door reads `TableStatus` `ACTIVE` with every `GlobalSecondaryIndexes[].IndexStatus`
+> `ACTIVE` ~2 s later, in `us-east-1` and in `us-west-2` alike — the exact table shape this
+> report cites. The rule is pinned in-process by `tests/all/index_bearing_table_capacity_arms.rs`,
+> `tests/all/secondary_index_first_poll.rs` and `tests/all/new_table_polling.rs`, and now also
+> across the one dimension that scales — the NUMBER of indexes, up to both documented maxima
+> (20 global, 5 local) — by `tests/all/index_count_does_not_delay_the_settlement.rs`.
+> What these two checks fail on is not an answer this emulator gives: the attempt recorded on
+> `issues/things-that-now-work/20261205T000000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-checks-wait-and-the-paced-hot-key-load.md`
+> logged their COMPLETE request stream at the router's claim hook and found `CreateTable` (200,
+> `CREATING`) and, 8–9 ms later, the cleanup `DeleteTable` — no `DescribeTable` at all, so
+> `_wait_active` raises before one poll of its loop. Its deadline is the check's remaining
+> budget minus 60 s against a 60 s per-check cap, so the loop is entered with the deadline
+> already behind it whatever this emulator answers._
+
 > _Note: this issue was identified against the code base at commit `264aab65c582d0e3d8f420ce4cad2c075876eb5a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
