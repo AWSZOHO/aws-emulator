@@ -9,9 +9,9 @@
 //! carried quoted as the value (`{<key>=<value>, …}`, the entries in the order the request
 //! wrote them) and the requirements a value of that map has to satisfy nested inside `Map
 //! value must satisfy constraint: [ … ]`: the value shape's WHOLE declared set, not just the
-//! constraint that happened to fail, closed by the presence requirement an entry of a map that
-//! is not `@sparse` carries. So one offending map is ONE validation error however many of its
-//! entries, or of one value's constraints, were broken.
+//! constraint that happened to fail, and nothing beyond what the shape declares. So one
+//! offending map is ONE validation error however many of its entries, or of one value's
+//! constraints, were broken.
 //!
 //! The rows differ along what the rule generalises over: the operation carrying the map
 //! (three of them share `versionRevisions`), which constraint of the value shape the entry
@@ -42,15 +42,23 @@ const REVISION_MAP: &str = "versionRevisions";
 /// it writes out elsewhere in the same model (`PackageGroupPattern`,
 /// `^[^\p{C}\p{IsWhitespace}]+$`). The KEY shape `PackageVersion` declares bounds of its own
 /// (@length 1..255, @pattern `^[^#/\s]+$`) which no clause about a VALUE states.
-const REVISION_VALUE_REQUIREMENTS: [&str; 4] = [
+const REVISION_VALUE_REQUIREMENTS: [&str; 3] = [
     "Member must have length less than or equal to 50",
     "Member must have length greater than or equal to 1",
     r"Member must satisfy regular expression pattern: [^\p{C}\p{IsWhitespace}]+",
-    VALUE_NOT_NULL,
 ];
 
-/// The requirement every value of a map that is not `@sparse` carries beyond the constraints
-/// its shape declares, stated last in the nested set.
+/// Every requirement a VALUE of `PackageGroupOriginRestrictionTypeRestrictionsMap` has to
+/// satisfy: the one constraint its value shape declares, an enumerated type's value set.
+/// Source: `smithy_query(query="shape", shape="PackageGroupOriginRestrictionMode")` — declared
+/// ALLOW, ALLOW_SPECIFIC_REPOSITORIES, BLOCK, INHERIT, listed below in the order this service
+/// lists an enumerated set in (the one `tests/all/constraint_message_rules.rs` pins).
+const RESTRICTION_VALUE_REQUIREMENTS: [&str; 1] =
+    ["Member must satisfy enum value set: [ALLOW, BLOCK, INHERIT, ALLOW_SPECIFIC_REPOSITORIES]"];
+
+/// A requirement no clause of this service nests: the presence requirement an entry of a map
+/// that is not `@sparse` carries is NOT one of the constraints the value shape declares, so
+/// the nested set never closes with it.
 const VALUE_NOT_NULL: &str = "Member must not be null";
 
 /// The longest revision `PackageVersionRevision` admits, from the same shape.
@@ -352,11 +360,7 @@ async fn a_map_of_enum_values_is_reported_at_the_map_member_too() {
     let expected = envelope(&[clause(
         &rendered(&entries),
         "restrictions",
-        &map_value_requirement(&[
-            "Member must satisfy enum value set: [ALLOW, BLOCK, INHERIT, \
-             ALLOW_SPECIFIC_REPOSITORIES]",
-            VALUE_NOT_NULL,
-        ]),
+        &map_value_requirement(&RESTRICTION_VALUE_REQUIREMENTS),
     )]);
     assert_eq!(
         answer.message(),
@@ -364,4 +368,98 @@ async fn a_map_of_enum_values_is_reported_at_the_map_member_too() {
         "expected {expected:?}, got {:?}",
         answer.message()
     );
+}
+
+/// One row of [`a_grouped_clause_nests_the_declared_set_alone`]: a request whose map member
+/// `member` carries an offending entry, and the requirements the clause about it must nest.
+struct SetCase {
+    label: &'static str,
+    method: &'static str,
+    uri: String,
+    /// The members the operation requires beside the map, as its body carries them.
+    body: Value,
+    /// The map member the offending entry belongs to, and the member the clause names.
+    member: &'static str,
+    /// The map's entries, in the order the request writes them.
+    entries: Vec<(&'static str, String)>,
+    /// The value shape's declared requirements, in the order a clause states them.
+    requirements: &'static [&'static str],
+}
+
+/// THE NESTED SET: a grouped clause lists exactly the requirements the map's VALUE SHAPE
+/// declares, and nothing beyond them — the presence requirement an entry of a map that is not
+/// `@sparse` carries is not one of them, so no clause of this service closes the set with it.
+///
+/// The rows are every map member this model declares a constrained value shape for, so they
+/// differ along the value shape's CLASS (a bounded string carrying an expression against an
+/// enumerated type), the number of requirements the set therefore holds (three against one),
+/// the operation and its HTTP method, and the number of entries the offending map carries.
+#[tokio::test]
+async fn a_grouped_clause_nests_the_declared_set_alone() {
+    let router = emulator();
+    let coordinate = "domain=ok-domain&format=generic&package=artifact";
+    let rows = vec![
+        SetCase {
+            label: "versionRevisions, a bounded string carrying an expression",
+            method: "POST",
+            uri: format!("/v1/package/versions/dispose?{coordinate}&repository=ok-repo"),
+            body: json!({ "versions": ["2.1.0", "3.1.4"] }),
+            member: REVISION_MAP,
+            entries: vec![
+                ("2.1.0", "rev one".to_string()),
+                ("3.1.4", "Zm9vYmFyCg".to_string()),
+            ],
+            requirements: &REVISION_VALUE_REQUIREMENTS,
+        },
+        SetCase {
+            label: "restrictions, an enumerated type",
+            method: "PUT",
+            uri: "/v1/package-group-origin-configuration?domain=ok-domain\
+                  &package-group=%2Fnpm%2F*"
+                .to_string(),
+            body: json!({}),
+            member: "restrictions",
+            entries: vec![("PUBLISH", "DENY".to_string())],
+            requirements: &RESTRICTION_VALUE_REQUIREMENTS,
+        },
+    ];
+    for row in rows {
+        let SetCase {
+            label,
+            method,
+            uri,
+            body,
+            member,
+            entries,
+            requirements,
+        } = &row;
+        let mut sent = body.clone();
+        let mut map = serde_json::Map::new();
+        for (key, value) in entries {
+            map.insert((*key).to_string(), Value::String(value.clone()));
+        }
+        sent[*member] = Value::Object(map);
+        let answer = call(&router, method, uri, Some(sent)).await;
+        assert_eq!(
+            (answer.status, answer.code()),
+            (INVALID.0, INVALID.1.to_string()),
+            "case {label:?}: expected {INVALID:?}, got {answer:?}"
+        );
+        let expected = envelope(&[clause(
+            &rendered(entries),
+            member,
+            &map_value_requirement(requirements),
+        )]);
+        assert_eq!(
+            answer.message(),
+            expected,
+            "case {label:?}: expected {expected:?}, got {:?}",
+            answer.message()
+        );
+        assert!(
+            !answer.message().contains(VALUE_NOT_NULL),
+            "case {label:?}: the nested set carries no presence requirement, got {:?}",
+            answer.message()
+        );
+    }
 }

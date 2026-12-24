@@ -45,11 +45,12 @@
 //! ([`::service_common::submitted_collections::in_submitted_order`]), which is the order a
 //! front door holding them in a map that keeps its insertion order states them in. The nested
 //! SET is stated as this service states one
-//! ([`::service_common::submitted_collections::StatedValueSet`]): an enumerated value shape's
-//! admissible values in the order this service lists one everywhere else (rule 5 of
-//! [`super::request_validation`]), and the whole set closed by the presence requirement an
-//! entry of a map that is not `@sparse` carries — so a set nested in a grouped clause reads
-//! exactly like one stated at a member the walk reported.
+//! ([`::service_common::submitted_collections::StatedValueSet`]): the constraints the value
+//! shape DECLARES and nothing besides them — an enumerated value shape's admissible values in
+//! the order this service lists one everywhere else (rule 5 of
+//! [`super::request_validation`]), with no presence requirement closing the set, since this
+//! service states a map value's requirements exactly as the model declares them — so a set
+//! nested in a grouped clause reads exactly like one stated at a member the walk reported.
 //!
 //! The wrapper is ONE type rather than one per operation — the operation is held ERASED and
 //! the two per-operation readings as function POINTERS — because a body compiled once for
@@ -127,8 +128,7 @@ fn grouped_map_clauses<O: Operation>(
         super::request_validation::published_map_value_expression,
         ::service_common::submitted_collections::in_submitted_order,
         ::service_common::submitted_collections::StatedValueSet::declared()
-            .listing(::service_common::submitted_collections::in_hashed_value_order)
-            .stating_presence(),
+            .listing(::service_common::submitted_collections::in_hashed_value_order),
     )
 }
 

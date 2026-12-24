@@ -487,7 +487,7 @@ mod tests {
         let grouped: HashMap<String, String> = HashMap::from([(
             "versionRevisions.2.1.0".to_string(),
             "Value '{2.1.0=r}' at 'versionRevisions' failed to satisfy constraint: Map value \
-             must satisfy constraint: [Member must not be null]"
+             must satisfy constraint: [Member must have length less than or equal to 50]"
                 .to_string(),
         )]);
         let violations = vec![
@@ -503,7 +503,8 @@ mod tests {
         assert_eq!(
             refused.message,
             "3 validation errors detected: Value '{2.1.0=r}' at 'versionRevisions' failed to \
-             satisfy constraint: Map value must satisfy constraint: [Member must not be null]; \
+             satisfy constraint: Map value must satisfy constraint: [Member must have length \
+             less than or equal to 50]; \
              Value '/' at 'packageGroup' failed to satisfy constraint: Pattern must specify a \
              package format or * to match all package formats.; Value '/' at 'packageGroup' \
              failed to satisfy constraint: Member must have length greater than or equal to 2",
