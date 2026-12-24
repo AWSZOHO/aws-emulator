@@ -26,6 +26,9 @@
 
 pub mod acm_certificate_issuance;
 pub mod authorizer_cache;
+// Which `AuthorizerPayloadFormatVersion` an authorizer may carry, and the sentence each refusal
+// of that member carries — one rule for every writer of an authorizer.
+pub mod authorizer_payload_format;
 // Which `AuthorizerType` an api of each `ProtocolType` admits, and the sentence a request
 // naming another is refused with — one rule for both writers of an authorizer.
 pub mod authorizer_type;
@@ -856,13 +859,12 @@ pub const AUTHORIZER_TYPE_JWT: &str = "JWT";
 /// incoming request parameters."
 pub const AUTHORIZER_TYPE_REQUEST: &str = "REQUEST";
 
-/// The `AuthorizerPayloadFormatVersion` values the service accepts.
-///
-/// `StringWithLengthBetween1And64` carries no pattern, so the catalog is the member's
-/// own documentation rather than a modelled constraint
-/// (`CreateAuthorizer$AuthorizerPayloadFormatVersion`: "Supported values are 1.0 and
-/// 2.0").
-pub const AUTHORIZER_PAYLOAD_FORMAT_VERSIONS: &[&str] = &["1.0", "2.0"];
+/// Which `AuthorizerPayloadFormatVersion` an authorizer may carry, and the sentence each
+/// refusal of that member carries — see [`authorizer_payload_format`].
+pub use authorizer_payload_format::{
+    unsupported_payload_format_version_message, validate_authorizer_payload_format_version,
+    AUTHORIZER_PAYLOAD_FORMAT_VERSIONS,
+};
 
 /// The most deployments one api may hold, after which CreateDeployment is refused.
 ///
@@ -2202,7 +2204,8 @@ pub const AUTHORIZER_URI_REQUIRED_MESSAGE: &str =
 ///   function URI": the Lambda to invoke, so that type cannot authorize without it.
 /// * `AuthorizerPayloadFormatVersion` — "Specifies the format of the payload sent to an
 ///   HTTP API Lambda authorizer. Required for HTTP API Lambda authorizers. Supported
-///   values are 1.0 and 2.0."
+///   values are 1.0 and 2.0" ([`authorizer_payload_format`], which owns both clauses and
+///   words each refusal).
 /// * `AuthorizerResultTtlInSeconds` — "The time to live (TTL) for cached authorizer results,
 ///   in seconds. If it equals 0, authorization caching is disabled. If it is greater than 0,
 ///   API Gateway caches authorizer responses … Supported only for HTTP API Lambda
@@ -2256,25 +2259,18 @@ pub fn validate_authorizer_config(
         // [`jwt_identity_source`] owns and words the refusal of.
         jwt_identity_source::validate_jwt_identity_source(identity_source)?;
     }
-    if authorizer_type == AUTHORIZER_TYPE_REQUEST {
-        if authorizer_uri.is_none_or(str::is_empty) {
-            return Err(AUTHORIZER_URI_REQUIRED_MESSAGE.to_string());
-        }
-        if !is_websocket && payload_format_version.is_none_or(str::is_empty) {
-            return Err(format!(
-                "AuthorizerPayloadFormatVersion is required for an authorizer of type \
-                 {AUTHORIZER_TYPE_REQUEST} on an API whose ProtocolType is {protocol_type}"
-            ));
-        }
+    if authorizer_type == AUTHORIZER_TYPE_REQUEST && authorizer_uri.is_none_or(str::is_empty) {
+        return Err(AUTHORIZER_URI_REQUIRED_MESSAGE.to_string());
     }
-    if let Some(version) = payload_format_version {
-        if !AUTHORIZER_PAYLOAD_FORMAT_VERSIONS.contains(&version) {
-            return Err(format!(
-                "AuthorizerPayloadFormatVersion must be one of {}, got {version}",
-                AUTHORIZER_PAYLOAD_FORMAT_VERSIONS.join(", ")
-            ));
-        }
-    }
+    // And the PAYLOAD FORMAT that type's authorizer is invoked under on an api of the one
+    // protocol whose Lambda authorizers take a payload format at all, beside the catalog every
+    // stated value has to name ([`authorizer_payload_format`] owns both and words each
+    // refusal).
+    validate_authorizer_payload_format_version(
+        protocol_type,
+        authorizer_type,
+        payload_format_version,
+    )?;
     Ok(())
 }
 
