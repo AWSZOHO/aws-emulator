@@ -6,6 +6,44 @@ Issue-Finder-Service: com.amazonaws.s3#AmazonS3
 Issue-Trace-Services: com.amazonaws.rds#AmazonRDSv19 com.amazonaws.s3#AmazonS3
 Issue-Commit: 5e5e19ef37206b4258273ca124c670336974f1f7
 
+## Fix record
+
+- Cause 1 of 1: DECLINED — the reported behaviour is not this emulator's, measured against the
+  ASSEMBLED emulator (`aws_emulator_router::build_router`, every service on one engine) at this
+  commit. A `CreateStack` for the estate an RDS snapshot export needs — an `AWS::S3::Bucket`, an
+  `AWS::IAM::Role` trusted by the export service principal, an `AWS::KMS::Key` and an
+  `AWS::RDS::DBInstance`, each declared `DependsOn` the one before it — reaches the TERMINAL
+  `CREATE_COMPLETE` and publishes every declared output, and a client polling on an interval of
+  its own finds it settled on its FIRST read, both in process and on the BINARY a client starts
+  (`core/router/tests/all/cloudformation_rds_stack_settles_without_being_read.rs`, both tests
+  pass). The rest of the chain this check exercises — Amazon RDS reporting the declared instance
+  `available`, a manual snapshot leaving `creating` for `available` within two client reads,
+  `StartExportTask` against a destination the object store holds nothing under refused
+  `InvalidS3BucketFault` (HTTP 400) with no task recorded, and the export to the bucket the stack
+  created accepted and reaching a terminal `ExportTask$Status` within two reads — passes end to
+  end in 16 s of a suite that reads on a 5 s interval
+  (`core/router/tests/all/cloudformation_rds_s3_export_estate_chain.rs`).
+- The terminal status the report says is never produced for a REFUSED RDS snapshot resource is
+  produced: that half of the rule had no suite, and this change adds it —
+  `services/service-com-amazonaws-cloudformation-cloudformation/tests/all/rds_snapshot_absent_source_refusals.rs`
+  deploys an `AWS::RDS::DBSnapshot` and an `AWS::RDS::ClusterSnapshot` over a source Amazon RDS
+  does not hold, and holds the deployment to `ROLLBACK_COMPLETE` with that service's own refusal
+  quoted on the resource's `CREATE_FAILED` event and no snapshot left in Amazon RDS.
+- What exhausts the check's 60 s process budget is its own poll sleeps, as the fix records of
+  `20261125T121533Z-rds-s3-2-net-new-causes-startexporttask-refuses.md`,
+  `20261220T042132Z-rds-s3-a-cloudformation-stack-containing-an-aws.md` and
+  `20261222T223826Z-rds-s3-a-cloudformation-stack-carrying-an-rds.md` already measured: it waits
+  on statuses AWS itself reports non-terminal on a caller's first read — the stack's
+  `CREATE_IN_PROGRESS`, the manual snapshot's `creating` and the export task's `STARTING` — and
+  each costs the client one interval of its own (5 s for the deploy helper, 20–30 s for the status
+  polls). Every span behind those statuses is already the shortest this emulator can give one and
+  still have a caller acting straight after the call observe it (CloudFormation 500 ms, Amazon RDS
+  300 ms, a whole export progression 500 ms), so each costs exactly ONE of the client's intervals;
+  reporting any of them terminal on the client's first read would announce an outcome before the
+  work it stands for was due, which both the recording and the suites pinning those transitions
+  rule out.
+
+
 # rds__s3: a CloudFormation stack whose RDS snapshot-export destination bucket is missing never reaches a terminal status, so the negative export deployment gets no verdict
 
 > _Note: this issue was identified against the code base at commit `5e5e19ef37206b4258273ca124c670336974f1f7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
