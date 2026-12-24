@@ -1421,7 +1421,7 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// resource under that ARN.
     ///
     /// The ONE resolution both tag accessors derive from, so the tag read
-    /// ([`Self::tags_of`]) and the tag writes ([`Self::tags_of_mut`]) cannot address
+    /// ([`Self::tags_of`]) and the tag writes ([`Self::write_tags_of`]) cannot address
     /// different records: a tagging request carries a bare `Arn` bound to no resource, so
     /// the taggable stores — the three resources whose create takes `Tags` — are walked in
     /// turn and the ARN is matched against the stored one in FULL, exactly as
@@ -1455,7 +1455,7 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// an event integration or a data integration — so the tagging operations and every
     /// `Get`/`List` that reports `Tags` read the one copy. Which record that is comes
     /// from [`Self::taggable_record`], the single resolution this and
-    /// [`Self::tags_of_mut`] share.
+    /// [`Self::write_tags_of`] share.
     pub fn tags_of(&self, arn: &str) -> Option<&BTreeMap<String, String>> {
         match self.taggable_record(arn)? {
             (TaggableStore::Applications, key) => {
@@ -1470,27 +1470,70 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
         }
     }
 
-    /// [`Self::tags_of`] for a caller that changes the set: the tag set `TagResource`
-    /// merges into and `UntagResource` removes keys from, on the resource's own record,
-    /// so a later read of that resource reports the change.
+    /// [`Self::tags_of`] for a caller that changes the set: `write` is handed the tag set
+    /// `TagResource` merges into and `UntagResource` removes keys from, on the resource's
+    /// own record, so a later read of that resource reports the change. `None` when this
+    /// account holds no taggable resource under `arn`, and nothing is written.
     ///
     /// It resolves the ARN through the same [`Self::taggable_record`] the read does, so
     /// an ARN the tag writes accept is exactly one the tag read reports, and an ARN
     /// either refuses is refused by both.
-    pub fn tags_of_mut(&mut self, arn: &str) -> Option<&mut BTreeMap<String, String>> {
+    ///
+    /// The tag set is a member of the resource's own record, so a write that CHANGES it
+    /// changes the resource: the record's own clock moves to this call's instant, and — on
+    /// a record that keeps one — the region it was last modified in becomes `region`, the
+    /// region this call was made in. A write that leaves the set exactly as it was (a
+    /// re-sent tag, a key the resource does not carry) changed nothing, so it leaves both
+    /// alone, the one rule every update path of this service follows (see
+    /// [`ApplicationRecord::last_modified_region`]). Whether the set moved is decided by
+    /// comparing it with what was stored, a set bounded at [`MAX_TAGS_PER_RESOURCE`]
+    /// entries.
+    ///
+    /// Answers whether the write changed the stored set, so a caller can report what it
+    /// did without deciding that question a second time.
+    pub fn write_tags_of(
+        &mut self,
+        arn: &str,
+        region: &str,
+        write: impl FnOnce(&mut BTreeMap<String, String>),
+    ) -> Option<bool> {
+        /// Apply `write` to `tags` and report whether the stored set came out different.
+        fn apply(
+            tags: &mut BTreeMap<String, String>,
+            write: impl FnOnce(&mut BTreeMap<String, String>),
+        ) -> bool {
+            let before = tags.clone();
+            write(tags);
+            *tags != before
+        }
+
+        let now = SystemTime::now();
         match self.taggable_record(arn)? {
-            (TaggableStore::Applications, key) => self
-                .applications
-                .get_mut(&key)
-                .map(|record| &mut record.tags),
-            (TaggableStore::EventIntegrations, key) => self
-                .event_integrations
-                .get_mut(&key)
-                .map(|record| &mut record.tags),
-            (TaggableStore::DataIntegrations, key) => self
-                .data_integrations
-                .get_mut(&key)
-                .map(|record| &mut record.tags),
+            (TaggableStore::Applications, key) => {
+                let record = self.applications.get_mut(&key)?;
+                let changed = apply(&mut record.tags, write);
+                if changed {
+                    record.last_modified_time = now;
+                    record.last_modified_region = region.to_string();
+                }
+                Some(changed)
+            }
+            (TaggableStore::EventIntegrations, key) => {
+                let record = self.event_integrations.get_mut(&key)?;
+                let changed = apply(&mut record.tags, write);
+                if changed {
+                    record.last_modified_time = now;
+                }
+                Some(changed)
+            }
+            (TaggableStore::DataIntegrations, key) => {
+                let record = self.data_integrations.get_mut(&key)?;
+                let changed = apply(&mut record.tags, write);
+                if changed {
+                    record.last_modified_time = now;
+                }
+                Some(changed)
+            }
         }
     }
 }
