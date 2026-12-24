@@ -739,6 +739,29 @@ pub(crate) fn refusing_violations_with_echoes_read(
     echoed(violations_read(read, schema, protocol, req, Echoes::Renderings))
 }
 
+/// [`refusing_violations_with_echoes_quoting_up_to`] for a caller holding the operation's READ
+/// and input schema as VALUES, and the one body of that pairing.
+///
+/// Why it exists beside the generic entry point: a caller that wraps every operation of a
+/// service pays one copy of whatever body it calls PER OPERATION, and a body that takes the read
+/// as a value is compiled once for the whole fleet instead ([`MAX_VIOLATIONS`]'s note says why
+/// that matters). Everything else is the generic entry point's.
+pub(crate) fn refusing_violations_with_echoes_read_quoting_up_to(
+    read: ReadInput,
+    schema: &'static Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_echo: usize,
+) -> Vec<(Violation, SubmittedEcho)> {
+    violations_echoed(
+        read,
+        schema,
+        protocol,
+        req,
+        Echoes::RenderingsQuotingUpTo(max_echo),
+    )
+}
+
 /// As [`refusing_violations_with_echoes`], with the member POSITIONS the walk may visit
 /// stated by the SERVICE rather than taken from this module's own [`MAX_RECORDED_LEAVES`].
 ///
