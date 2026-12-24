@@ -3193,6 +3193,12 @@ pub fn resource_description(
 /// provider's list handler answers.
 const LISTED_IN_FULL: &[&str] = &[
     "AWS::ApiGateway::RestApi",
+    // A grant of Data Catalog permissions is enumerated by `lakeformation:ListPermissions`, which
+    // answers the whole record of every grant on the resource — the principal it is held by, the
+    // resource it is on and the two permission lists — so the type's list handler has nothing left
+    // to fetch and the listing carries what it got
+    // ([`owning_api::principal_permissions`]).
+    "AWS::LakeFormation::PrincipalPermissions",
     "AWS::Logs::LogGroup",
     "AWS::Scheduler::ScheduleGroup",
 ];

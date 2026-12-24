@@ -803,6 +803,10 @@ pub mod iam_attached_policy;
 pub mod iam_principal;
 pub mod iam_role;
 pub mod iam_trust_policy;
+/// The ONE rendering of what identifies a Lake Formation GRANT of Data Catalog permissions — the
+/// pair of the principal it was made to and the resource it is on — for every service that has to
+/// name one.
+pub mod lake_formation_grants;
 pub mod iot_commands;
 pub mod iot_job_executions;
 /// What becomes of an IoT job and of its remaining executions when one of them FAILS: the

@@ -253,25 +253,14 @@ async fn signed_get(
 
 /// The error SHAPE a rendered failure names, read from the two places a JSON failure carries
 /// it — the header a REST client resolves the shape from, and the body's own discriminator —
-/// through this crate's one reading of them ([`crate::error_type_locator`]).
+/// through this crate's one reading of them
+/// ([`crate::error_type_locator::answered_error_shape`]).
 ///
 /// The header may carry the shape followed by `:<url>`, and either place may carry it
 /// namespaced; neither the suffix nor the namespace is part of the shape's name, and no SDK
 /// reads them as one.
 fn named_error_shape(answer: &::aws_smithy_runtime_api::http::Response) -> Option<String> {
-    let raw = match answer
-        .headers()
-        .get(crate::error_type_locator::ERROR_TYPE_HEADER)
-    {
-        Some(header) => header.to_string(),
-        None => ::serde_json::from_slice::<::serde_json::Value>(answer.body().bytes()?)
-            .ok()?
-            .get(crate::error_type_locator::SHAPE_DISCRIMINATOR)?
-            .as_str()?
-            .to_string(),
-    };
-    let without_suffix = raw.split(':').next().unwrap_or(&raw);
-    Some(crate::error_type_locator::shape_named(without_suffix).to_string())
+    crate::error_type_locator::answered_error_shape(answer)
 }
 
 #[cfg(test)]

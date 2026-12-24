@@ -49,6 +49,10 @@ pub mod functions;
 /// carries through the stages its deployment strategy paces.
 pub mod deployments;
 
+/// `AWS::LakeFormation::PrincipalPermissions`, whose grants AWS Lake Formation holds and whose
+/// enumeration is that service's own `ListPermissions` of the resource the request names.
+pub mod principal_permissions;
+
 use ::std::time::SystemTime;
 
 use ::serde_json::Value;
@@ -340,6 +344,57 @@ pub async fn page(
             .map(|(_, properties)| resolved(type_name, identifier_property, properties))
             .collect(),
     )
+}
+
+/// Whether a LISTING of `type_name` is the owning service's own enumeration OF THE RESOURCE the
+/// request's `ResourceModel` names, rather than of the type's whole inventory.
+///
+/// A type whose resources are held ON something else — the Data Catalog resource a grant is on —
+/// has no inventory of its own to walk: the owning service enumerates what is held on a resource,
+/// which is why the type's provider declares that resource `required` in the input of its list
+/// handler ([`super::list_handler_input`]) and why the model a request carries is that handler's
+/// INPUT. Two things follow for such a type, and both are what this answers: the enumeration is
+/// called with the model ([`scoped_page`]), and the answer is not narrowed by it a second time —
+/// the model selected the scope, and matching each reported resource against it would report only
+/// the grants whose own resource the request happened to spell exactly as that service holds it.
+pub fn listing_is_scoped_by_the_model(type_name: &str) -> bool {
+    type_name == principal_permissions::TYPE_NAME
+}
+
+/// The page of `type_name`'s resources the OWNING service's enumeration OF THE RESOURCE `model`
+/// names answers — at most `limit` of them, and only those whose identifier sorts after `after` —
+/// or `None` for every type whose listing is not scoped that way
+/// ([`listing_is_scoped_by_the_model`]).
+///
+/// `Err` is the refusal that service itself worded for the handler's input, which a listing reports
+/// rather than answering an empty page: "this enumeration was refused" and "the resource carries no
+/// such grant" are different facts.
+pub async fn scoped_page(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    type_name: &str,
+    model: Option<&Value>,
+    after: Option<&str>,
+    limit: usize,
+) -> Option<Result<Vec<ResolvedResource>, String>> {
+    let (identifier_property, listed) = match type_name {
+        principal_permissions::TYPE_NAME => (
+            principal_permissions::IDENTIFIER_PROPERTY,
+            principal_permissions::list(ctx, region, model, after, limit).await,
+        ),
+        _ => return None,
+    };
+    Some(listed.map(|listed| {
+        listed
+            .into_iter()
+            .map(|(identifier, properties)| ResolvedResource {
+                type_name: type_name.to_string(),
+                identifier,
+                identifier_property: identifier_property.to_string(),
+                properties,
+            })
+            .collect()
+    }))
 }
 
 /// One resource of such a type, as every answer of this service reports one: under the
