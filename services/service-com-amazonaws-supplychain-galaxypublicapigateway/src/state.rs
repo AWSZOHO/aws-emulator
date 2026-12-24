@@ -313,6 +313,19 @@ impl InstanceRecord {
         self.state == INSTANCE_STATE_ACTIVE
     }
 
+    /// Whether this instance's removal is already OWED: a deletion of it has been accepted
+    /// ([`Self::begin_deletion`]) and the clock will take the record, and everything
+    /// addressed by it, out of the store at [`Self::deletion_due`].
+    ///
+    /// From that instant the instance no longer holds what a write would add or change, so
+    /// this is the predicate every write addressed to an instance is gated on
+    /// ([`crate::service::instance_authorization::instance_mutation_refusal`]) — while a
+    /// READ of the instance, and of the resources addressed by it, is served throughout the
+    /// window, which is what makes `Deleting` an observable state.
+    pub fn is_settling_deletion(&self) -> bool {
+        self.deletion_due.is_some()
+    }
+
     /// Accept a deletion of this instance at `now`: the record moves to `Deleting` and
     /// the clock owes its removal [`INSTANCE_DELETION_DELAY`] later. The record STAYS in
     /// the store until then, which is what makes `Deleting` an observable state.
