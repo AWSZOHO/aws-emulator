@@ -145,6 +145,27 @@ pub fn page_continuation_token(
     last_cursor.map(ToString::to_string)
 }
 
+/// Whether `token` has the FORM of a cursor a listing cut on an Automated Reasoning policy
+/// TEST id pages with: a bare `AutomatedReasoningPolicyTestCaseId` (`^[0-9A-Z]{12}$`), which
+/// carries no whitespace as `PaginationToken` (`^\S*$`) requires.
+///
+/// Stated once here because the tests of one policy and the runs of those tests against one
+/// of its build workflows are both ordered by that id, so both listings page with the same
+/// cursor and a token either hands back names a position in the same order. The form is all
+/// such a cursor's grammar can decide, and all it needs to: a well-formed token names a
+/// POSITION — the page resumes at the first row at or after it — so one carried over from
+/// another listing of the same order resumes at that position rather than being refused,
+/// exactly as a token whose own row has since been deleted does. What the check rules out is
+/// a token no such listing could have issued, which would otherwise be read as an empty or
+/// arbitrary page.
+#[must_use]
+pub fn test_case_cursor_belongs(token: &str) -> bool {
+    token.len() == 12
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+}
+
 /// The trailing half of the cursor of a PUBLISHED row of a listing: its position in the
 /// order the published catalogue is reported in.
 ///

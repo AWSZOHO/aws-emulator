@@ -450,6 +450,34 @@ pub fn automated_reasoning_policy_test_result(
     }
 }
 
+/// The `AutomatedReasoningPolicyTestResult` a stored test NO run of a build workflow has been
+/// scheduled for is reported as.
+///
+/// A listing of a build workflow's results reports one result per test the policy holds, so a
+/// test this build workflow has never run is reported as the run it has not had: the status
+/// `AutomatedReasoningPolicyTestRunStatus$NOT_STARTED`
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestRunStatus")`) and none of
+/// the three OPTIONAL members a run REACHES — there is no finding, no aggregate and no verdict
+/// until something has run. `updatedAt` is the instant the TEST was last written, which is when
+/// what this result reports last changed, and the test it reports is the one
+/// [`automated_reasoning_policy_test_case`] reports, so a listed test is the same object
+/// wherever it is read.
+#[must_use]
+pub fn automated_reasoning_policy_test_result_not_started(
+    policy_arn: &str,
+    test_case: &AutomatedReasoningPolicyTestCaseRecord,
+) -> AutomatedReasoningPolicyTestResult {
+    AutomatedReasoningPolicyTestResult {
+        test_case: automated_reasoning_policy_test_case(test_case),
+        policy_arn: policy_arn.to_string(),
+        test_run_status: TEST_RUN_STATUS_NOT_STARTED.to_string(),
+        test_findings: None,
+        test_run_result: None,
+        aggregated_test_findings_result: None,
+        updated_at: date_time(test_case.updated_at),
+    }
+}
+
 /// The `definitionHash` of an Automated Reasoning policy definition: 128 digits of
 /// `[0-9a-z]`, as `AutomatedReasoningPolicyHash` requires.
 ///
