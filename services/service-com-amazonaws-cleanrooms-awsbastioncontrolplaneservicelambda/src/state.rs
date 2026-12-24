@@ -159,6 +159,11 @@ pub use protected_job_run::*;
 mod protected_job_sql;
 pub use protected_job_sql::*;
 
+/// The analysis log exports a membership started: the export each one is addressed through,
+/// and the log object the clock owes it in the caller's own bucket.
+mod analysis_log_exports;
+pub use analysis_log_exports::*;
+
 /// The intermediate tables a membership holds: the relations a member with the CAN_QUERY
 /// ability creates in it, to populate from an analysis of the collaboration's data.
 mod intermediate_tables;
@@ -337,6 +342,11 @@ pub const MEMBERSHIP_STATUS_REMOVED: &str = "REMOVED";
 pub const ABILITY_CAN_QUERY: &str = "CAN_QUERY";
 /// See [`ABILITY_CAN_QUERY`].
 pub const ABILITY_CAN_RUN_JOB: &str = "CAN_RUN_JOB";
+/// See [`ABILITY_CAN_QUERY`]. The ability a member needs to export the Apache Spark logs of
+/// a protected query: "To use this operation, you must have the
+/// CAN_EXPORT_QUERY_ANALYSIS_LOG ability for your membership"
+/// (`StartAnalysisLogExport`).
+pub const ABILITY_CAN_EXPORT_QUERY_ANALYSIS_LOG: &str = "CAN_EXPORT_QUERY_ANALYSIS_LOG";
 
 /// `ChangeRequestStatus` values this slice produces (model shape `ChangeRequestStatus`:
 /// PENDING | APPROVED | CANCELLED | DENIED | COMMITTED).
@@ -1082,6 +1092,13 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// create under one name a conflict rather than a second resource. The display name
     /// identifies a table within its membership, so two of one membership cannot share one.
     pub intermediate_table_by_name: HashMap<(String, String), String>,
+    /// Analysis log exports by `AnalysisLogExport.analysisLogExportId`. The modelled shape is
+    /// stored as-is, with the write the clock owes it beside it, like every other membership
+    /// sub-resource here. See [`analysis_log_exports`].
+    pub analysis_log_exports: HashMap<String, AnalysisLogExportRecord>,
+    /// Analysis log export ids in creation order — the order a listing pages in, and the
+    /// order their owed writes are performed in.
+    pub analysis_log_export_order: Vec<String>,
 }
 
 /// Shorthand for this service's state struct.
