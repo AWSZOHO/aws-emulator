@@ -768,6 +768,11 @@ pub fn unmet_delete_precondition(
 /// §5.6.7), so an object stored within the same second as the date it is judged against
 /// counts as unmodified since it.
 ///
+/// The `If-Match` value is judged by the one rule every entity-tag precondition of this
+/// service is judged by ([`names_one_entity_tag`]): the tag's own value, sent with or without
+/// the quotes HTTP wraps it in, or the wildcard that "denote[s] a match of any ETag" — so a
+/// read conditioned on the object merely being there is served rather than refused.
+///
 /// ONE place for the rule, so a GET and a HEAD of the same object cannot disagree about
 /// whether its preconditions hold or about which header a refusal names.
 pub fn unmet_read_precondition(
@@ -777,7 +782,7 @@ pub fn unmet_read_precondition(
     if_unmodified_since: Option<SystemTime>,
 ) -> Option<&'static str> {
     if let Some(expected) = if_match {
-        return (etag_value(etag) != etag_value(expected)).then_some(IF_MATCH_CONDITION);
+        return (!names_one_entity_tag(expected, etag)).then_some(IF_MATCH_CONDITION);
     }
     if_unmodified_since
         .is_some_and(|since| whole_seconds(last_modified) > whole_seconds(since))

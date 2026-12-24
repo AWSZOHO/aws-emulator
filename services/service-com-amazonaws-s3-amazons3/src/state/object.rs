@@ -1886,6 +1886,20 @@ impl Object {
         None
     }
 
+    /// Whether a part-scoped read of `position` addresses this object's bytes AS A WHOLE.
+    ///
+    /// "An object stored by ONE write has a single part — the whole object"
+    /// ([`Self::part_span_at`]), so the one number such a read addresses names that object
+    /// entire. The distinction matters for an object holding NO bytes: its single part is
+    /// there to be read, but it spans no window a `Content-Range` can state, so the read is
+    /// served the whole (empty) representation rather than refused for a part the object does
+    /// have ([`crate::state::INVALID_PART_NUMBER_CODE`] states the number names no part at
+    /// all). Recorded behaviour: a part-scoped read of a zero-byte object is served with the
+    /// object's own headers and no `Content-Range`.
+    pub fn part_at_is_the_whole_object(&self, position: i32) -> bool {
+        self.parts.is_empty() && position == MIN_PART_NUMBER
+    }
+
     /// The checksum a response carrying `span` of this object reports — `None` for a span
     /// no checksum of this store's describes, and for an object written under no checksum
     /// algorithm at all.
