@@ -173,7 +173,8 @@ pub const EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE: &str =
 /// with. Which WRITES that state withholds is its own question and not this span's: the
 /// mapping being stood up by its create withholds an update
 /// ([`EventSourceMappingRecord::is_being_stood_up`]) and one applying a change it accepted
-/// withholds its teardown ([`EventSourceMappingRecord::is_settling`]), each because the
+/// withholds its teardown ([`EventSourceMappingRecord::is_applying_an_accepted_change`]),
+/// each because the
 /// model's own sentence pairs that call with that phase — not because the clock still owes
 /// the mapping a move. It is SECONDS and not a fraction of
 /// one for the same reason [`EVENT_SOURCE_MAPPING_DELETE_DELAY`] is: every observation of
@@ -1081,19 +1082,10 @@ impl EventSourceMappingRecord {
     /// window `Creating`, `Enabling`, `Disabling` and `Updating` name, which the clock
     /// closes at [`Self::settled_due`].
     ///
-    /// It is also the window the mapping is not available to be TORN DOWN in, which is the
-    /// half of `ResourceInUseException` the model pairs with the delete: "The operation
-    /// conflicts with the resource's availability. For example, you tried to update an event
-    /// source mapping in the CREATING state, or you tried to delete an event source mapping
-    /// currently UPDATING" — so a delete inside it is refused
-    /// ([`EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE`]) and the identical delete is accepted
-    /// once the clock has closed it. The state that sentence names for the delete is one a
-    /// change the clock still owes is outstanding in, and so are the two it leaves unnamed —
-    /// a mapping being resumed or paused is applying an accepted change exactly as one
-    /// taking a configuration change is — so the one window answers for all of them.
-    ///
-    /// It is NOT what withholds an UPDATE: the phase the same sentence pairs with that call
-    /// is the narrower [`Self::is_being_stood_up`].
+    /// It is the window a transitional state is REPORTED in, and nothing more: which write
+    /// a mapping withholds is decided per call by the phase the modelled sentence pairs with
+    /// that call — [`Self::is_being_stood_up`] for the update, and
+    /// [`Self::is_applying_an_accepted_change`] for the delete.
     ///
     /// Read it only after [`Self::materialize`], so a window the clock has already closed
     /// is not reported as still open.
@@ -1129,6 +1121,34 @@ impl EventSourceMappingRecord {
     #[must_use]
     pub fn is_being_stood_up(&self) -> bool {
         self.state == EVENT_SOURCE_MAPPING_STATE_CREATING
+    }
+
+    /// Whether this mapping is applying a change a caller already ACCEPTED on it — the
+    /// `Updating` state a configuration change reports and the `Enabling`/`Disabling` the
+    /// same call's pause and resume report, each of which the clock closes at
+    /// [`Self::settled_due`].
+    ///
+    /// That is the one phase a DELETE conflicts with: `ResourceInUseException` is "The
+    /// operation conflicts with the resource's availability. For example, you tried to update
+    /// an event source mapping in the CREATING state, or you tried to delete an event source
+    /// mapping currently UPDATING", and the delete half of that sentence names `Updating`
+    /// alone — the phase in which a change is being applied to a poller that is already
+    /// standing, so tearing it down would race that change
+    /// ([`EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE`]). A mapping being resumed or paused is
+    /// applying an accepted change exactly as one taking a configuration change is, so those
+    /// two states answer with it.
+    ///
+    /// A mapping still being STOOD UP by its own create is NOT in that phase: nothing has
+    /// been accepted on it beyond the create itself, so its teardown is taken — which is what
+    /// lets a client that created a mapping delete it again without first waiting a window
+    /// out. The `Creating` state stays observable ([`Self::is_settling`]); it just withholds
+    /// nothing.
+    ///
+    /// Read it only after [`Self::materialize`], so a window the clock has already closed is
+    /// not reported as still open.
+    #[must_use]
+    pub fn is_applying_an_accepted_change(&self) -> bool {
+        self.is_settling() && !self.is_being_stood_up()
     }
 
     /// Accept an `UpdateEventSourceMapping` of this mapping, which found it polling (or

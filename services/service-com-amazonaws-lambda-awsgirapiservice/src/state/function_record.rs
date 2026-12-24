@@ -1111,9 +1111,10 @@ impl FunctionRecord {
     /// ([`FunctionScalingConfigRecord::reported`]). A qualifier nobody has configured
     /// reports the configuration the SERVICE manages for it: a Managed Instances function
     /// is scaled by the service from the moment it exists, so the bounds in effect for it
-    /// are [`service_managed_function_scaling_config`] — the APPLIED configuration, "the
-    /// actual scaling settings in effect", with no outstanding request to report beside it,
-    /// because nobody has asked for anything the service is not already doing.
+    /// are [`service_managed_function_scaling_config`] — "the actual scaling settings in
+    /// effect" — and they are also the bounds that were asked for it, because the service
+    /// asked for its own: a read of such a qualifier reports the one configuration as both,
+    /// rather than withholding a member it has an answer for.
     ///
     /// Read it only after [`Self::materialize`], so bounds the clock has already applied
     /// are not reported as still only requested, and only through a qualifier
@@ -1131,7 +1132,7 @@ impl FunctionRecord {
         GetFunctionScalingConfigOutput {
             function_arn: Some(function_arn),
             applied_function_scaling_config: Some(service_managed_function_scaling_config()),
-            requested_function_scaling_config: None,
+            requested_function_scaling_config: Some(service_managed_function_scaling_config()),
         }
     }
 
