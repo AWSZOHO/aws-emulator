@@ -117,9 +117,17 @@ impl Transcribe {
     /// start names is resolved against it too, so a suite using this harness stages the
     /// media its rows name first ([`Self::given_media_objects`]).
     pub(crate) fn with_object_store() -> Self {
-        Self {
-            router: crate::media_object_resolution::emulator(),
-        }
+        Self::with_object_store_keeping_its_engine().0
+    }
+
+    /// The same emulator as [`Self::with_object_store`], with the engine both services
+    /// are mounted on handed back too — [`Self::new_keeping_its_engine`]'s counterpart
+    /// for the harness that has the object store beside the service, so a suite whose
+    /// premise is a job still being PROCESSED can hold that job's clock-owed completion
+    /// ([`hold_jobs_in_flight`]) instead of racing the span it runs for.
+    pub(crate) fn with_object_store_keeping_its_engine() -> (Self, Arc<engine::InMemoryEngine>) {
+        let (router, engine) = crate::media_object_resolution::emulator_keeping_its_engine();
+        (Self { router }, engine)
     }
 
     /// Call one operation in the service's own wire envelope (awsJson1_1: the
