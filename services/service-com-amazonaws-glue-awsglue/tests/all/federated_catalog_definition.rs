@@ -51,8 +51,9 @@ const FEDERATED: &str = "FEDERATED";
 /// prefix AWS reserves for its own resources — which is what makes the source one a create
 /// may federate to, and which is the TYPE of connection it is.
 ///
-/// One copy, shared with [`crate::catalog_update_federation_verdict_source`], so the suites
-/// that drive a federated catalog cannot drift apart on which integrations exist.
+/// One copy, shared with [`crate::catalog_update_federation_verdict_source`] and
+/// [`crate::catalog_id_miss_resolution`], so the suites that drive a federated catalog cannot
+/// drift apart on which integrations exist.
 pub const S3_TABLES_CONNECTION: &str = "aws:s3tables";
 
 /// Another of them, so no row depends on one integration's name.
@@ -116,8 +117,9 @@ fn is_assigned_id(id: &str) -> bool {
 
 /// Register the federated catalog `name`, reached through `connection`.
 ///
-/// One copy, shared with [`crate::catalog_update_federation_verdict_source`]: the request a
-/// federated create is driven with is maintained here.
+/// One copy, shared with [`crate::catalog_update_federation_verdict_source`] and
+/// [`crate::catalog_id_miss_resolution`]: the request a federated create is driven with is
+/// maintained here.
 pub async fn given_federated_catalog(router: &MultiServiceRouter, name: &str, connection: &str) {
     ok(
         router,
