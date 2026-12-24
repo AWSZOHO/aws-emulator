@@ -563,6 +563,24 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "Eks",
         SdkDiagnostic::Attempts,
     ),
+    // Amazon ElastiCache's SDK names it `ElastiCache` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model: `sdkId: "ElastiCache"`,
+    // `cloudFormationName: ElastiCache`), which is also the middle segment of the type names
+    // of its resources. The shape is the ATTEMPT-counting one, as the recorded
+    // `ResourceStatusReason` of an `AWS::ElastiCache::CacheCluster` declaring a snapshot
+    // setting its Memcached engine takes none of carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__elasticache.deploy-memcached-\
+    // cachecluster-configuration-endpoint-snapshot-retention-rejected`, whose reason reads
+    // `Resource handler returned message: "<the service's sentence> (Service: ElastiCache,
+    // Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)`). The four resource types this emulator provisions
+    // over this signing name are all that service's ([`provisioner::elasticache_caches`] and
+    // the arms beside it).
+    (
+        crate::state::provisioner::elasticache_caches::ELASTICACHE_SIGNING_NAME,
+        "ElastiCache",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS Elastic Beanstalk's SDK names it `ElasticBeanstalk` — that model's own
     // `awsService.cloudFormationName`, which is its `sdkId` (`Elastic Beanstalk`,
     // `smithy_query(query="service_info")` on that service's model) with the space closed up,
