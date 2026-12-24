@@ -439,6 +439,8 @@ pub(crate) const fn call_count(usage_service: &'static str, api: &'static str) -
 /// of these catalogs share ONE statement of each name rather than a copy per suite.
 pub(crate) const ACM_USAGE_SERVICE: &str = "Certificate Manager";
 pub(crate) const AGENT_REGISTRY_USAGE_SERVICE: &str = "Agent Registry";
+pub(crate) const TEXTRACT_USAGE_SERVICE: &str = "Textract";
+pub(crate) const TRUSTED_ADVISOR_USAGE_SERVICE: &str = "TrustedAdvisor";
 
 /// `word` with its first character in upper case, the rest as written.
 ///

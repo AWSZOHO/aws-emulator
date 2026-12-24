@@ -379,11 +379,14 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("ses", "SES"),
     ("sns", "SNS"),
     ("timestream", "Timestream"),
-    // No source available here states the display name `AWS/Usage` publishes AWS Trusted
-    // Advisor's call counts under, so the catalog publishes the service's own display name
-    // for it — a choice of the catalog rather than a published fact, which is why this entry
-    // names it rather than citing a recording.
-    ("trustedadvisor", "AWS Trusted Advisor"),
+    // `AWS/Usage` publishes Amazon Textract's call counts under the service's own name,
+    // which is the dimension value the recorded default-quota listing of `textract` carries
+    // on its metered throttle rows.
+    ("textract", "Textract"),
+    // AWS Trusted Advisor's call counts are published under the service's name with no space
+    // and no `AWS` prefix, which is the dimension value the recorded default-quota listing
+    // of `trustedadvisor` carries on its rate rows.
+    ("trustedadvisor", "TrustedAdvisor"),
     ("vpc", "EC2"),
     // `AWS/Usage` publishes AWS WAF's API call counts under the model's id and its
     // RESOURCE counts under the product's own name, which is what the recorded
