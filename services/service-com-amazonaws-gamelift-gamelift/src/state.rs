@@ -758,6 +758,8 @@ pub enum PageKind {
     Scripts,
     /// `ListBuilds`.
     Builds,
+    /// `ListGameServerGroups`.
+    GameServerGroups,
 }
 
 impl PageKind {
@@ -777,6 +779,7 @@ impl PageKind {
             Self::MatchmakingConfigurations => 'c',
             Self::Scripts => 's',
             Self::Builds => 'b',
+            Self::GameServerGroups => 'p',
         }
     }
 }
