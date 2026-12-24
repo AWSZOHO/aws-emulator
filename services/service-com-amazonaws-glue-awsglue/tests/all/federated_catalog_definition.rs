@@ -50,10 +50,13 @@ const FEDERATED: &str = "FEDERATED";
 /// The connection of one of AWS's own managed federation integrations, named under the
 /// prefix AWS reserves for its own resources — which is what makes the source one a create
 /// may federate to, and which is the TYPE of connection it is.
-const S3_TABLES_CONNECTION: &str = "aws:s3tables";
+///
+/// One copy, shared with [`crate::catalog_update_federation_verdict_source`], so the suites
+/// that drive a federated catalog cannot drift apart on which integrations exist.
+pub const S3_TABLES_CONNECTION: &str = "aws:s3tables";
 
 /// Another of them, so no row depends on one integration's name.
-const REDSHIFT_CONNECTION: &str = "aws:redshift";
+pub const REDSHIFT_CONNECTION: &str = "aws:redshift";
 
 /// How many hexadecimal characters an id this service ASSIGNS a resource of its own carries,
 /// and the predicate that measures one: one copy, in the suite that pins the form of every
@@ -86,7 +89,9 @@ fn the_federated_update_refusal_is_worded_as_glue_words_it() {
 }
 
 /// A `FederatedCatalog` pointing at the source `name` through the managed `connection`.
-fn federation(connection: &str, name: &str) -> Value {
+///
+/// One copy, shared with [`crate::catalog_update_federation_verdict_source`].
+pub fn federation(connection: &str, name: &str) -> Value {
     json!({
         "Identifier": format!("arn:aws:s3tables:{REGION}:{ACCOUNT_ID}:bucket/{name}"),
         "ConnectionName": connection,
@@ -94,7 +99,9 @@ fn federation(connection: &str, name: &str) -> Value {
 }
 
 /// The one grant the Lake Formation default-permission setting admits beside the empty list.
-fn iam_allowed_grant() -> Value {
+///
+/// One copy, shared with [`crate::catalog_update_federation_verdict_source`].
+pub fn iam_allowed_grant() -> Value {
     json!({
         "Principal": { "DataLakePrincipalIdentifier": "IAM_ALLOWED_PRINCIPALS" },
         "Permissions": ["ALL"],
@@ -108,7 +115,10 @@ fn is_assigned_id(id: &str) -> bool {
 }
 
 /// Register the federated catalog `name`, reached through `connection`.
-async fn given_federated_catalog(router: &MultiServiceRouter, name: &str, connection: &str) {
+///
+/// One copy, shared with [`crate::catalog_update_federation_verdict_source`]: the request a
+/// federated create is driven with is maintained here.
+pub async fn given_federated_catalog(router: &MultiServiceRouter, name: &str, connection: &str) {
     ok(
         router,
         "CreateCatalog",
