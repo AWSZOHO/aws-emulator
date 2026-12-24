@@ -2075,14 +2075,16 @@ pub fn results_unavailable(query: &Query) -> Option<ValidationException> {
 }
 
 /// The listing a page token belongs to, so a token minted by one list is not
-/// accepted by another: a `ListMonitors` token carries this tag.
+/// accepted by another: a `ListMonitors` token carries this tag. The filters that
+/// were in force are the rest of what it belongs to ([`page_scope`]).
 pub const MONITORS_PAGE_TAG: &str = "monitors/1:";
 
 /// The same, for `ListScopes`: its own tag, so a token one listing issued never
 /// resumes the other's walk.
 ///
-/// A tag names the listing a cursor belongs to; what makes a token one this store
-/// ISSUED is that this store's key opens the seal the tag travels inside
+/// A tag names the listing a cursor belongs to, and the filters in force name which
+/// of that listing's sequences it was taken in ([`page_scope`]); what makes a token
+/// one this store ISSUED is that this store's key opens the seal they travel inside
 /// ([`page_token`]).
 pub const SCOPES_PAGE_TAG: &str = "scopes/1:";
 
