@@ -1673,6 +1673,66 @@ pub fn insufficient_lake_formation_describe_table(table_name: &str) -> String {
     insufficient_lake_formation_describe(table_name)
 }
 
+/// A data quality evaluation configuration registered over a TABLE its `Role` holds no Lake
+/// Formation `DESCRIBE` on: the evaluations are performed AS that role, and a role Lake
+/// Formation does not let describe the table reads nothing of it, so the write is refused
+/// as unauthorized and nothing is stored.
+///
+/// RECORDED template. The fixed text is "Data quality evaluation configuration role ",
+/// " does not have the Lake Formation DESCRIBE permission on the table " and the colon
+/// before the Lake Formation sentence the refusal closes with
+/// ([`insufficient_lake_formation_describe`], the same sentence a metadata read's own
+/// refusal carries). The variable parts are the role the request named, as the ARN that
+/// addresses it, and the database and table the configuration applies to, taken from the
+/// request — the bare table name repeating in the closing sentence, which states the
+/// resource the missing `Describe` is required on.
+pub fn evaluation_config_role_lacks_describe_on_table(
+    role_arn: &str,
+    database_name: &str,
+    table_name: &str,
+) -> String {
+    evaluation_config_role_lacks_describe(
+        role_arn,
+        "table",
+        &format!("{database_name}.{table_name}"),
+        table_name,
+    )
+}
+
+/// The same refusal for a configuration registered over a DATABASE its `Role` holds no Lake
+/// Formation `DESCRIBE` on.
+///
+/// DERIVED from the table wording above by the resource the configuration applies to: which
+/// Data Catalog resource is decided on is what `Level` says, so the sentence names that
+/// resource — the database, by the one name that addresses it — and the closing Lake
+/// Formation sentence states the `Describe` required on it, exactly as the database-level
+/// refusal of a metadata read does ([`insufficient_lake_formation_describe`]).
+pub fn evaluation_config_role_lacks_describe_on_database(
+    role_arn: &str,
+    database_name: &str,
+) -> String {
+    evaluation_config_role_lacks_describe(role_arn, "database", database_name, database_name)
+}
+
+/// The ONE sentence both refusals above are worded with: WHICH role was judged, WHICH
+/// resource it was judged on (`resource_kind` naming what kind of Data Catalog resource
+/// that is, and `resource` addressing it), and the Lake Formation sentence stating the
+/// `Describe` it was missing on `required_on`.
+///
+/// Stated once so the two levels cannot drift apart in anything but the resource they name.
+fn evaluation_config_role_lacks_describe(
+    role_arn: &str,
+    resource_kind: &str,
+    resource: &str,
+    required_on: &str,
+) -> String {
+    format!(
+        "Data quality evaluation configuration role {role_arn} does not have the Lake \
+         Formation DESCRIBE permission on the {resource_kind} {resource}: {}",
+        insufficient_lake_formation_describe(required_on)
+    )
+}
+
 /// A read that addresses ONE catalog resource by its `CatalogId` (`GetCatalog`) for a
 /// name the addressed account's Data Catalog holds no catalog under. Recorded
 /// constant: the whole sentence is fixed text, and the id the request addressed is

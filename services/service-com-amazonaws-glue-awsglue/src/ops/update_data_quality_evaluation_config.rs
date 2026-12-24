@@ -264,6 +264,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The reads a configuration exists to make are performed as its `Role` on the Data
+        // Catalog resource its `DataSource` names, and a Data Catalog resource is governed by
+        // Lake Formation — so an update that repoints EITHER side of that pair is decided on
+        // what Lake Formation lets the role that WILL BE in force describe the resource that
+        // WILL BE in scope, exactly as the create is
+        // (`crate::state::evaluation_role_describe_refusal`). Otherwise a configuration the
+        // create refused could be registered over a readable table and then repointed at one
+        // its evaluations cannot read. The pair is read off the stored record under a SHORT
+        // guard, so the decision below is awaited with none held; a `Name` this account holds
+        // no configuration under decides nothing here and is reported as the miss it is
+        // further down.
+        let repointed = {
+            let store = state.lock();
+            store
+                .data_quality_evaluation_configs
+                .get(&input.name)
+                .map(|stored| {
+                    (
+                        stored.level.clone(),
+                        input
+                            .data_source
+                            .clone()
+                            .unwrap_or_else(|| stored.data_source.clone()),
+                        input.role.clone().unwrap_or_else(|| stored.role.clone()),
+                    )
+                })
+        };
+        if let Some((level, data_source, role)) = repointed {
+            // Boxed for the same reason as the role question above: the Lake Formation
+            // decision's own state machine is large.
+            if let Some(refusal) = Box::pin(crate::state::evaluation_role_describe_refusal(
+                ctx,
+                &region,
+                &level,
+                &data_source,
+                &role,
+            ))
+            .await
+            {
+                return Err(
+                    UpdateDataQualityEvaluationConfigErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(refusal),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // A ruleset the update repoints the configuration at has to be one this account
