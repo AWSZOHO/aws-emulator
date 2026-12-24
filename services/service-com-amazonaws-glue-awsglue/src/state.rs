@@ -319,6 +319,7 @@ mod job_run_logs;
 mod job_script;
 mod job_source_control;
 mod job_source_control_push;
+mod job_upgrade_analysis;
 mod jobs;
 mod lookups;
 mod materialized_views;
@@ -406,6 +407,7 @@ pub use job_run_logs::*;
 pub use job_script::*;
 pub use job_source_control::*;
 pub use job_source_control_push::*;
+pub use job_upgrade_analysis::*;
 pub use jobs::*;
 pub use lookups::*;
 pub use materialized_views::*;
@@ -3516,11 +3518,15 @@ impl ComAmazonawsGlueAwsglueState {
         name: &str,
         now: SystemTime,
     ) -> Option<JobEntry> {
-        let removed = self
+        let mut removed = self
             .jobs
             .get_mut(region)
             .and_then(|jobs| jobs.remove(name))?;
-        if !removed.runs.is_empty() {
+        // The auto-upgrade assessment is of a job on the automatic release channel, so the
+        // delete of the definition ENDS the one that was observing it: there is no job left
+        // for it to assess ([`JobEntry::end_upgrade_analyses`]).
+        removed.end_upgrade_analyses(now);
+        if !removed.runs.is_empty() || !removed.upgrade_analyses.is_empty() {
             self.retain_deleted_job_runs(region, &removed, now);
         }
         Some(removed)

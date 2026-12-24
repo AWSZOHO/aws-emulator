@@ -1448,6 +1448,131 @@ pub fn glue_version_invalid(glue_version: &str) -> String {
     format!("Glue version: {glue_version} is invalid")
 }
 
+/// A write that takes a JOB DEFINITION (`CreateJob`, `UpdateJob`) asking for the automatic
+/// release channel on a command that channel does not serve.
+///
+/// "Set `GlueVersion` to `auto` to turn on automatic version upgrades for the job … for the
+/// job requirements, see Before you start" (`Job$GlueVersion`): the channel upgrades a job's
+/// Spark ETL runtime between releases ([`super::SPARK_ETL_COMMAND`]), so a definition asking
+/// for it on any other command asks for an upgrade channel that command has none of.
+///
+/// RECORDED constant, and the whole message: it states which jobs the channel serves and
+/// echoes neither the command the definition asked for nor the job it named.
+pub const AUTO_GLUE_VERSION_REQUIRES_SPARK_ETL: &str =
+    "GlueVersion \"auto\" is only supported for Glue ETL jobs.";
+
+/// The same write asking for the automatic release channel on a job that cannot be RETRIED.
+///
+/// The channel runs a job on a release the service chooses, so a run that fails on the new
+/// release has to be retried on the service's own initiative — which is what
+/// `Job$MaxRetries` ("the maximum number of times to retry this job after a JobRun fails")
+/// budgets. A definition whose budget is zero gives it no retry to take, so the channel is
+/// refused rather than turned on for a job it cannot upgrade safely.
+///
+/// RECORDED constant, and the whole message: the sentence states the requirement over the two
+/// members it is about and names no job and no figure of its own.
+pub const AUTO_GLUE_VERSION_REQUIRES_RETRIES: &str =
+    "MaxRetries must be >= 1 when GlueVersion is \"auto\".";
+
+/// A `StartJobRun` whose run would use AUTO SCALING on a worker type that does not support it.
+///
+/// Auto scaling sizes a run's executors while it runs, which the `Standard` worker type — the
+/// pre-worker capacity model `MaxCapacity` sizes in whole DPUs — has no mechanism for, so a
+/// start that asks for both asks for a configuration no run has. The variable part is the
+/// worker type the run would use, read off the request and the job definition it names.
+///
+/// RECORDED template: fixed text around the worker type the run would use, read off the
+/// request and the job definition it names — the service's own words, naming the capability it
+/// is about as the job argument's own name does.
+pub fn auto_scaling_unsupported_for_worker_type(worker_type: &str) -> String {
+    format!("Worker type {worker_type} not supported for autoScaling feature.")
+}
+
+/// A call on a job's upgrade ANALYSIS (`GetJobUpgradeAnalysis`, `StopJobUpgradeAnalysis`,
+/// `StartJobUpgradeAnalysis` giving consent) for an `AnalysisId` the job it names holds no
+/// analysis under — including an analysis another job holds, which is no analysis of this one.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with `EntityNotFoundException`, the
+/// modelled miss ("a specified entity does not exist") — and the sentence names the analysis
+/// asked for and the job it was looked for under, both echoed from the request.
+pub fn job_upgrade_analysis_not_found(job_name: &str, analysis_id: &str) -> String {
+    format!("Job {job_name} has no upgrade analysis with id {analysis_id}")
+}
+
+/// A `StartJobUpgradeAnalysis` that states an `UpgradeConsent` and no `AnalysisId`.
+///
+/// Consent is given to ONE analysis — the one whose proposed upgrade the caller is answering —
+/// so a request that states consent names the analysis it is consenting to. `AnalysisId` is
+/// optional on the request because a call that starts a fresh analysis names none, which is
+/// why this is refused here rather than at the boundary.
+///
+/// RECORDED constant, and the whole message: it states which member the consent needs beside
+/// it and echoes nothing of the request.
+pub const UPGRADE_CONSENT_REQUIRES_ANALYSIS_ID: &str =
+    "AnalysisId is required when UpgradeConsent is provided.";
+
+/// A `StartJobUpgradeAnalysis` naming an analysis that is not waiting for a decision.
+///
+/// "Resumes an analysis that is waiting for upgrade consent", whose `AnalysisId` "must be in
+/// WAITING_FOR_CONSENT status" (`StartJobUpgradeAnalysisRequest$AnalysisId`): an analysis in
+/// any other status — one still observing the job, one whose upgrade is already under way, one
+/// that has ended — is one such a request could not be validated against.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 in the error the operation models for a
+/// value that could not be validated — and the sentence is the requirement the member states.
+pub const UPGRADE_ANALYSIS_NOT_WAITING_FOR_CONSENT: &str =
+    "The analysis must be in WAITING_FOR_CONSENT status.";
+
+/// A `StartJobUpgradeAnalysis` that names an `AnalysisId` and states no decision for it.
+///
+/// The operation "resumes an analysis that is waiting for upgrade consent", so the analysis it
+/// names and the decision it resumes that analysis with go together: a request carrying one
+/// without the other states half an answer. Both are optional members, so the requirement is
+/// stated here rather than at the boundary.
+///
+/// RECORDED constant, and the whole message: the mirror of the sibling above, stated over the
+/// member that is missing and echoing nothing of the request.
+pub const ANALYSIS_ID_REQUIRES_UPGRADE_CONSENT: &str =
+    "UpgradeConsent is required when AnalysisId is provided.";
+
+/// A `StartJobUpgradeAnalysis` that names NEITHER the analysis to resume nor a decision for it.
+///
+/// The operation "resumes an analysis that is waiting for upgrade consent", so a request that
+/// names neither has nothing to resume and no decision to resume it with. Both are optional
+/// members, so the requirement is stated here rather than at the boundary, and the sentence
+/// names both missing members rather than borrowing one of the two sentences above, each of
+/// which would state that a member the request did not carry was provided.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with `InvalidInputException`.
+pub const UPGRADE_ANALYSIS_AND_CONSENT_REQUIRED: &str =
+    "AnalysisId and UpgradeConsent are required.";
+
+/// A `StartJobUpgradeAnalysis` whose `UpgradeConsent` is no decision this service has a meaning
+/// for, for the case the boundary's own value-set check did not already refuse.
+///
+/// "The customer's decision on whether to proceed with the upgrade" is one of the two values
+/// `UpgradeConsent` declares; a third would be a decision nothing here could act on, so it is
+/// refused rather than answered with a success that did nothing.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 in the error the operation models for a
+/// value that could not be validated.
+pub const UPGRADE_CONSENT_NOT_A_DECISION: &str =
+    "UpgradeConsent must be APPROVE or DECLINE.";
+
+/// A call on the upgrade analysis of a job that is not on the automatic release channel.
+///
+/// "`AutoUpgradeMetadata` … is null when the job is not configured to auto"
+/// (`Job$AutoUpgradeMetadata`): there is no assessment of a job on a pinned release. The
+/// variable part is the job the request named.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with `InvalidInputException`.
+pub fn job_not_on_auto_glue_version(job_name: &str) -> String {
+    format!(
+        "Job {job_name} is not configured with GlueVersion {}, so it has no upgrade analysis",
+        super::AUTO_GLUE_VERSION
+    )
+}
+
 /// A tag write whose `ResourceArn` names a Region other than the one the endpoint
 /// serving the request is in (`TagResource`). Recorded constant: the refusal states
 /// only that the ARN belongs elsewhere and names neither the ARN nor either Region,
