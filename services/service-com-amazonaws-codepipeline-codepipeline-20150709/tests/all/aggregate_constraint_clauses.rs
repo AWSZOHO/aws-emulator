@@ -10,8 +10,8 @@
 //! member path and the requirement, with no value half at all, not even for a member the
 //! request carried no value for. Within one member the `@pattern` clause comes first,
 //! because the expression is the shape of the value and a `@length` bound is a measure of
-//! it; and a value carrying NO characters is reported against its length floor alone, the
-//! expression being a requirement of the characters a value carries.
+//! it; and a value carrying NO characters breaks the expression (which admits no empty
+//! value) as well as the floor, so both are stated and counted.
 //!
 //! The rows differ along what the rule generalises over: the operation, the member and its
 //! depth in the input (a top-level member, a member of a nested structure), which
@@ -81,10 +81,21 @@ fn envelope(clauses: &[String]) -> String {
     }
 }
 
-/// The one clause an EMPTY value for `member` earns: the floor it broke, the expression
-/// being a requirement of the characters a value carries.
+/// The two clauses an EMPTY value for `member` earns: the expression no empty value
+/// satisfies, then the floor it is under.
 fn empty_value_clauses(member: &str) -> Vec<String> {
-    vec![clause(member, &min_length_requirement(1))]
+    vec![
+        clause(member, &pattern_requirement(NAME_PATTERN)),
+        clause(member, &min_length_requirement(1)),
+    ]
+}
+
+/// The same two clauses for a member whose target declares the `Version` expression.
+fn empty_version_clauses(member: &str) -> Vec<String> {
+    vec![
+        clause(member, &pattern_requirement(VERSION_PATTERN)),
+        clause(member, &min_length_requirement(1)),
+    ]
 }
 
 /// An `ActionRevision` every constraint admits, so a row about `actionName` is reported
@@ -125,13 +136,13 @@ async fn one_refusal_states_every_constraint_each_member_broke() {
             "an empty version on another operation",
             "GetActionType",
             json!({"category": "Source", "owner": "AWS", "provider": "S3", "version": ""}),
-            empty_value_clauses("version"),
+            empty_version_clauses("version"),
         ),
         (
             "an empty provider, another member of that same operation",
             "GetActionType",
             json!({"category": "Source", "owner": "AWS", "provider": "", "version": "1"}),
-            empty_value_clauses("provider"),
+            empty_version_clauses("provider"),
         ),
         (
             "an empty stage name reached through a nested structure",

@@ -1,34 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a refusal states about a value that carries NO characters, driven end to end over
-//! the wire this service speaks (`awsJson1_1`, `POST /` with
+//! What a refusal states about a value that carries NO characters on the ONE member this
+//! service states the length floor for alone, driven end to end over the wire this service
+//! speaks (`awsJson1_1`, `POST /` with
 //! `X-Amz-Target: CodePipeline_20150709.<Operation>`).
 //!
-//! THE RULE: a member whose value carries no characters at all is reported against the
-//! LENGTH FLOOR alone — the expression such a member declares is a requirement of the
-//! characters its value carries, so a value carrying none is held to the floor that says it
-//! must carry something, and the refusal counts that one clause. A value that DOES carry
-//! characters is reported against every constraint it breaks, the expression among them.
+//! THE RULE a refusal follows everywhere else — every constraint the value broke, counted,
+//! with the expression clause ahead of the bound — is asserted in
+//! `tests/all/value_with_no_characters_states_every_constraint.rs`. `reason` is the member
+//! this service's refusals carve out of it: a value carrying no characters is reported
+//! against its floor and nothing else.
 //!
-//! The rows span what the rule generalises over: the operation and the member (a top-level
-//! member, a member reached through a nested structure, and a member whose floor the model
-//! leaves unstated and this service supplies), how many members of one request carry nothing,
-//! and — as the boundary of the rule — a value of ONE character inside the expression (served
-//! rather than refused), a value of one character OUTSIDE it (the expression clause alone),
-//! and a value past the member's ceiling that the expression also refuses (both clauses).
+//! The rows here are that member's BOUNDARY: a value of ONE character inside the expression
+//! (served rather than refused), a value of one character OUTSIDE it (the expression clause
+//! alone), a value past the member's ceiling, and one past the ceiling that the expression
+//! also refuses (both clauses).
 //!
 //! The harness comes from `tests/all/pipeline_lifecycle.rs`, so every assertion goes through
 //! the same router the production emulator builds.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_codepipeline_codepipeline_20150709::state::RESOURCE_ARN_MIN_LENGTH;
 
 use crate::pipeline_lifecycle::{declaration, Emulator};
 
 /// The pipeline every row addresses, created first so a refusal cannot be a lookup failing.
 const FIXTURE: &str = "floor-alone";
 
-/// The stage of [`declaration`] whose transition the `reason` rows disable.
+/// The stage of [`declaration`] whose transition these rows disable.
 const STAGE: &str = "Build";
 
 /// The `@pattern` `DisabledReason` declares, as a refusal quotes it: the expression without
@@ -86,81 +84,28 @@ async fn emulator_with_fixture() -> Emulator {
     emulator
 }
 
-/// RULE: a value carrying no characters is reported against the length floor alone, on every
-/// member that declares one, however the member is reached.
+/// RULE: on `reason`, a value carrying no characters is reported against the length floor
+/// alone.
 #[tokio::test]
-async fn a_value_carrying_no_characters_is_reported_against_the_floor_alone() {
+async fn a_reason_carrying_no_characters_is_reported_against_the_floor_alone() {
     let emulator = emulator_with_fixture().await;
 
-    // (case, operation, request, the clauses the refusal states)
-    let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
-        (
-            "a top-level member whose target declares a floor and an expression",
-            "DisableStageTransition",
-            disable(""),
-            vec![clause("reason", &floor_requirement(1))],
-        ),
-        (
-            "another operation's top-level member",
-            "GetPipeline",
-            json!({"name": ""}),
-            vec![clause("name", &floor_requirement(1))],
-        ),
-        (
-            "a member reached through a nested structure",
-            "ListPipelineExecutions",
-            json!({"pipelineName": FIXTURE,
-                   "filter": {"succeededInStage": {"stageName": ""}}}),
-            vec![clause(
-                "filter.succeededInStage.stageName",
-                &floor_requirement(1),
-            )],
-        ),
-        (
-            "a member whose floor the model leaves unstated",
-            "ListTagsForResource",
-            json!({"resourceArn": ""}),
-            vec![clause(
-                "resourceArn",
-                &format!(
-                    "Member must have length greater than or equal to \
-                     {RESOURCE_ARN_MIN_LENGTH}"
-                ),
-            )],
-        ),
-        (
-            "two members of one request carrying nothing",
-            "RetryStageExecution",
-            json!({"pipelineName": "", "stageName": "",
-                   "pipelineExecutionId": "00000000-0000-4000-8000-00000000000a",
-                   "retryMode": "FAILED_ACTIONS"}),
-            vec![
-                clause("pipelineName", &floor_requirement(1)),
-                clause("stageName", &floor_requirement(1)),
-            ],
-        ),
-    ];
-
-    for (case, operation, body, clauses) in rows {
-        let expected = envelope(&clauses);
-        let (status, code, message) = emulator.refusal(operation, &body).await;
-        assert_eq!(
-            (status, code.as_str(), message.as_str()),
-            (400, "ValidationException", expected.as_str()),
-            "case {case:?} on {operation}: expected the floor stated alone, got {status} \
-             {code} {message:?}"
-        );
-        assert!(
-            !message.contains("regular expression pattern"),
-            "case {case:?} on {operation}: a value carrying no characters is matched against \
-             no expression, got {message:?}"
-        );
-    }
+    let expected = envelope(&[clause("reason", &floor_requirement(1))]);
+    let (status, code, message) = emulator.refusal("DisableStageTransition", &disable("")).await;
+    assert_eq!(
+        (status, code.as_str(), message.as_str()),
+        (400, "ValidationException", expected.as_str()),
+        "an empty reason: expected the floor stated alone, got {status} {code} {message:?}"
+    );
+    assert!(
+        !message.contains("regular expression pattern"),
+        "an empty reason: the expression is not stated for it, got {message:?}"
+    );
 }
 
-/// The BOUNDARY of that rule: a value that carries characters is held to the expression —
-/// served where it matches, reported against the expression where it does not, and against
-/// the expression and the ceiling where it breaks both.
+/// The BOUNDARY of that carve-out: a value that carries characters is held to the
+/// expression — served where it matches, reported against the expression where it does not,
+/// and against the expression and the ceiling where it breaks both.
 #[tokio::test]
 async fn a_value_that_carries_characters_is_held_to_the_expression() {
     let emulator = emulator_with_fixture().await;
@@ -211,7 +156,9 @@ async fn a_value_that_carries_characters_is_held_to_the_expression() {
 
     for (case, reason, clauses) in rows {
         let expected = envelope(&clauses);
-        let (status, code, message) = emulator.refusal("DisableStageTransition", &disable(&reason)).await;
+        let (status, code, message) = emulator
+            .refusal("DisableStageTransition", &disable(&reason))
+            .await;
         assert_eq!(
             (status, code.as_str(), message.as_str()),
             (400, "ValidationException", expected.as_str()),

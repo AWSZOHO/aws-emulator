@@ -304,10 +304,11 @@ fn length_floor(path: &str) -> Option<&'static LengthFloor> {
 /// * a value below a length floor the model leaves unstated ([`LENGTH_FLOORS`]) is
 ///   reported for that too, so a value that breaks both the expression and that floor is
 ///   reported against both;
-/// * a member reported as under a length floor whose value carries NO characters at all is
-///   reported against that floor ALONE ([`stating_the_floor_alone`]): the expression a
-///   member's value must match is a requirement of the characters it carries, and a value
-///   carrying none is held to the floor that is exactly the rule it broke;
+/// * the one member whose refusal states its length floor ALONE for a value carrying no
+///   characters at all ([`FLOOR_STATED_ALONE`], applied by [`stating_the_floor_alone`])
+///   keeps that floor clause and no other; every other member is held to the aggregate
+///   rule below, so a value carrying no characters is reported against the expression it
+///   does not satisfy as well as the floor it is under;
 /// * EVERY other constraint one member's value breaks is reported, and within that member the
 ///   expression it must match is stated before any bound on it
 ///   ([`::service_common::validation_message::in_pattern_first_order`], the tree's one home
@@ -355,16 +356,43 @@ fn stated_violations(violations: &[Violation]) -> Vec<Violation> {
         .collect()
 }
 
-/// The violations left once a member whose value carries NO characters is reported against
-/// its length FLOOR alone: the expression such a member's value must match is dropped.
+/// Every member whose refusal states its length FLOOR alone for a value carrying no
+/// characters at all, instead of stating the expression such a value also fails.
 ///
-/// The expression a member declares is a requirement of the CHARACTERS the value carries —
-/// it names the character class each one has to come from — so a value carrying none breaks
-/// the floor that states the value must carry something, and that floor is the rule the
-/// refusal names. The clause is dropped only where the same member IS reported as under a
-/// floor ([`LENGTH_FLOORS`] and the model's own `@length` minimum), so a member that
-/// declares an expression and no minimum at all keeps the one clause its value earns and no
-/// refusal is left with nothing to state.
+/// The rule for every OTHER member is the aggregate one: each constraint the value broke is
+/// stated, so a value carrying no characters — which satisfies neither its member's
+/// expression (every one this input surface declares needs at least one character) nor the
+/// member's length minimum — is reported against both, the expression first. `reason` is
+/// `DisabledReason` (`smithy_query query="shape" shape="DisabledReason"` reports
+/// `length 1..300`, pattern `^[a-zA-Z0-9!@ \(\)\.\*\?\-]+$`), the one member this
+/// service's refusals state the floor for alone.
+///
+/// Hand-maintained for the reason [`LENGTH_FLOORS`] is: nothing the model says separates
+/// this member from the others — they are all `@required` strings with a `@length` minimum
+/// of 1 and an expression no empty value matches — so the table is the only place that
+/// knows, and a member it does not name states the aggregate.
+const FLOOR_STATED_ALONE: &[&str] = &["reason"];
+
+/// Whether the member a violation path names is one [`FLOOR_STATED_ALONE`] lists, at any
+/// depth in the input.
+///
+/// The path is REQUEST-derived text, so it is only ever compared and matched by suffix: a
+/// path this table does not name yields `false`, which states every constraint the value
+/// broke.
+fn states_the_floor_alone(path: &str) -> bool {
+    FLOOR_STATED_ALONE
+        .iter()
+        .any(|member| path == *member || path.ends_with(&format!(".{member}")))
+}
+
+/// The violations left once each member [`FLOOR_STATED_ALONE`] names whose value carries NO
+/// characters is reported against its length FLOOR alone: the expression such a member's
+/// value must match is dropped.
+///
+/// The clause is dropped only where the same member IS reported as under a floor
+/// ([`LENGTH_FLOORS`] and the model's own `@length` minimum), so a member that declares an
+/// expression and no minimum at all keeps the one clause its value earns and no refusal is
+/// left with nothing to state.
 fn stating_the_floor_alone(stated: Vec<Violation>) -> Vec<Violation> {
     let floored: std::collections::BTreeSet<String> = stated
         .iter()
@@ -377,6 +405,7 @@ fn stating_the_floor_alone(stated: Vec<Violation>) -> Vec<Violation> {
             let empty_value = violation.value.as_deref() == Some("");
             !(empty_value
                 && matches!(violation.kind, ViolationKind::Pattern(_))
+                && states_the_floor_alone(&violation.path)
                 && floored.contains(&violation.path))
         })
         .collect()
