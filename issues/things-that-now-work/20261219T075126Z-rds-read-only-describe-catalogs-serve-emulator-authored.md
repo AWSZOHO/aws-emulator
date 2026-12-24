@@ -128,3 +128,35 @@ Cause 9 — rds-option-group-mutation-envelopes#task#4, DescribeOptionGroupOptio
 5. Replay fixture rds-catalog-describe-serverless-v2-platform-versions, step task#1: call DescribeServerlessV2PlatformVersions with Engine=aurora-postgresql and check the rows' Engine, descriptions and version-4 MaxCapacity.
 6. Replay fixture rds-db-parameter-group-immediate-parameters-modified-reset-by-name-and-all-read-back-by-source, step task#7: read the group back with DescribeDBParameters and look for the collation parameter row at index 2.
 7. Replay fixture rds-option-group-mutation-envelopes, step task#4: call DescribeOptionGroupOptions for the recorded EngineName/MajorEngineVersion and compare each option's settings sequence, descriptions, AllowedValues, ApplyType, IsModifiable, RebootType and MinimumRequiredMinorEngineVersion, and the second option's full 14-setting list.
+
+## Resolution
+
+Not every cause of this bundle is served. What was fixed, and why the rest cannot be:
+
+* Cause 7 (DescribeServerlessV2PlatformVersions) — FIXED. A platform release is now described by
+  what the release publishes: the capacity ceiling the version scales a cluster up to, plus the
+  performance improvement it published over the release before it, where it published one; and the
+  current release carries the raised ceiling the platform published past the one an Aurora engine
+  version carries. The first reported entry now matches the recording.
+* Cause 9 (DescribeOptionGroupOptions) — the truncated setting list is FIXED: the memcached option
+  now publishes every setting its published option table defines, the eight memcached daemon
+  options included, so the option's settings no longer stop short. The per-field divergences the
+  report also names are not served: `OptionGroupOption` declares no `RebootType` member at all in
+  this service's model, and the MariaDB audit plugin's setting ORDER and its published
+  `MinimumRequiredMinorEngineVersion` are the published table's own content, which the model does
+  not state and the replay withholds.
+* Cause 8 (DescribeDBParameters) — FIXED; that fixture replays clean.
+* Cause 3 (DescribeEngineDefaultParameters pagination) — the marker half is served: a truncated
+  page carries `EngineDefaults.Marker`, and the replay no longer reports that member as divergent.
+* Causes 4, 5 and 6 (DescribeOrderableDBInstanceOptions) — the omission they report no longer
+  exists: every capability member they name, and the provisioned-IOPS bounds, are populated per
+  engine, class and storage type. The recorded element additionally carries
+  `SupportsOptimizedReads`, `SupportsOptimizedWrites` and `RequiresCustomProcessorFeatures`, which
+  `OrderableDBInstanceOption` does not declare in this service's model, so the element cannot be
+  reproduced on the wire as recorded.
+* Causes 1 and 2 (DescribeDBMajorEngineVersions, DescribeEngineDefaultParameters rows) — STILL
+  OPEN. Each is the membership, the order or the literal text of a published table that the model
+  does not state: a per-engine major-version list and a 300-plus-row per-family default-parameter
+  set whose descriptions, defaults and allowed values are published nowhere this emulator can
+  read, and whose recorded values the replay withholds. Writing in the handful of rows this report
+  quotes, and nothing else, would fit the report's example rather than the table.
