@@ -532,6 +532,11 @@ pub trait AuditedService: Send + Sync + 'static {
     /// which resource a parameter names can be the OPERATION's fact rather than the
     /// member's: one member name (`Name`) addresses a different kind of resource on each
     /// of the creates that carry it.
+    ///
+    /// Asked only for a call that was DISPATCHED: a call the serving API stopped before
+    /// dispatch ([`Self::stopped_before_dispatch`]) reached no operation and so referenced no
+    /// resource, and its record names none — the same condition that leaves its
+    /// `requestParameters` null.
     fn resources(
         &self,
         operation: &str,
@@ -1334,12 +1339,21 @@ impl ServedCall<'_> {
             // protocol version and the cipher suite its connection settled on, and the host
             // the client itself addressed.
             transport: crate::recorded_transport::recorded_transport(ctx.parts()),
-            resources: self.service.resources_answered(
-                self.operation,
-                request_parameters,
-                response_elements.as_ref(),
-                &region,
-            ),
+            // The resources the call acted on — NONE for a call the serving API stopped
+            // before it was dispatched, exactly as a refusal recorded by [`hold_refused`]
+            // names none: such a call reached no operation, so it referenced, read and
+            // touched no resource, and a record that names one would contradict the very
+            // parameters it reports as absent. Every call the operation DID reach names
+            // what it addressed, a refusal the operation answered of its own included.
+            resources: match stopped_before_dispatch {
+                true => Vec::new(),
+                false => self.service.resources_answered(
+                    self.operation,
+                    request_parameters,
+                    response_elements.as_ref(),
+                    &region,
+                ),
+            },
             aws_region: region,
             // The parameters the call was DISPATCHED with, and none for a call the serving
             // API stopped before it was dispatched at all (see
