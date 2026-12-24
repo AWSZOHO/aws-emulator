@@ -311,10 +311,18 @@ pub mod rds_event_source_types;
 /// published ids, and one mint for a pair none is cited for, for both front doors that
 /// report the member.
 pub mod rds_family_hosted_zones;
+/// Comparing two string literals in a CONST context, for the published catalogs a const table
+/// of another view reads by name.
+pub mod const_str;
 /// The RELEASE the graph engine runs for a published engine version — the version plus its
 /// published build — for the control plane that describes a version and the data plane that
 /// reports the engine serving one.
 pub mod neptune_engine_releases;
+/// The engine versions the graph engine of the one `rds` front door publishes — each
+/// release's line, its DB parameter group family, its default designation and the upgrade
+/// chain, log types and capabilities that follow from it — shared by the two views of that
+/// door which answer for this engine.
+pub mod neptune_engine_catalog;
 
 /// The directory of which resources of the other services reference an ACM certificate,
 /// written by the service that owns the referencing resource and read by ACM.
