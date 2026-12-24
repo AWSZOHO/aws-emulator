@@ -238,11 +238,11 @@ fn shaped_like_a_queue_name(value: &str) -> bool {
 }
 
 /// Whether `segment` is shaped like the account id a queue address carries: an Amazon Web
-/// Services account number ([`super::ACCOUNT_NUMBER_DIGITS`] digits), which is the only
-/// thing the segment ahead of the queue name can be.
+/// Services account number, which is the only thing the segment ahead of the queue name can
+/// be — read through the one reading of that form this service has
+/// ([`super::names_an_account`]).
 fn addresses_an_account(segment: &str) -> bool {
-    segment.len() == super::ACCOUNT_NUMBER_DIGITS
-        && segment.chars().all(|character| character.is_ascii_digit())
+    super::names_an_account(segment)
 }
 
 /// The region this emulator HOLDS the queue `queue_url` addresses in, for a CALLER that

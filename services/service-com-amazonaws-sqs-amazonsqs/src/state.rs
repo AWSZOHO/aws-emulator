@@ -2522,16 +2522,16 @@ impl Queue {
     ///
     /// The statement is added to whatever the queue's policy already carries, so a
     /// policy a caller uploaded keeps every statement it had and a second grant does not
-    /// displace the first.
+    /// displace the first. `label` becomes that statement's `Sid` exactly as the request
+    /// wrote it — the member publishes a documented form and carries no constraint, so a
+    /// label outside that form is stored rather than refused
+    /// ([`MAX_PERMISSION_LABEL_LENGTH`]) and `RemovePermission` matches it byte for byte.
     pub fn granted_policy(
         &self,
         label: &str,
         account_numbers: &[String],
         actions: &[String],
     ) -> Result<String, PermissionRefusal> {
-        if let Some(reason) = permission_label_refusal(label) {
-            return Err(PermissionRefusal::Parameter(reason));
-        }
         if let Some(reason) = principals_refusal(account_numbers) {
             return Err(reason);
         }
@@ -2540,9 +2540,8 @@ impl Queue {
         }
         let labels = self.permission_labels();
         if labels.iter().any(|existing| existing == label) {
-            return Err(PermissionRefusal::Parameter(invalid_parameter_message(
+            return Err(PermissionRefusal::Parameter(permission_label_message(
                 label,
-                PERMISSION_LABEL_PARAMETER,
                 LABEL_ALREADY_EXISTS,
             )));
         }

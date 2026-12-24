@@ -46,6 +46,20 @@ pub fn invalid_parameter_message(value: &str, parameter: &str, reason: &str) -> 
     format!("Value {value} for parameter {parameter} is invalid. Reason: {reason}")
 }
 
+/// The same template with the offending value in SQUARE BRACKETS: the form Amazon SQS words
+/// a refusal in where the value it names is one it looked up rather than one it parsed, so a
+/// value holding spaces or punctuation is still legible as one value.
+///
+/// RECORDED: a grant whose principal is no account number is refused "Value [<the principal>]
+/// for parameter PrincipalId is invalid. Reason: Unable to verify." The value is always
+/// interpolated here, so a refusal of one value among several still says which one
+/// ([`super::unverifiable_principal_message`]).
+///
+/// `reason` is a whole sentence and carries its own terminal period.
+pub fn bracketed_invalid_parameter_message(value: &str, parameter: &str, reason: &str) -> String {
+    format!("Value [{value}] for parameter {parameter} is invalid. Reason: {reason}")
+}
+
 /// The same fault as one ENTRY of a batch states it: the rule the entry's value broke,
 /// and nothing else.
 ///

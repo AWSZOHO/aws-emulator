@@ -919,7 +919,9 @@ fn prepare(
     // "Currently, the only supported message system attribute is AWSTraceHeader", judged
     // by the same rule `SendMessage` applies to the member: a name this API does not
     // publish fails the entry, and a value the service cannot read as that attribute's
-    // content is accepted and dropped from the entry.
+    // content — one declared with a type the content is not read from among them — is
+    // accepted and dropped from the entry, after `md5_of_system_attributes` has already
+    // covered everything the entry supplied.
     if let Some(reason) = system_attributes
         .iter()
         .find_map(|(name, value)| sqs::message_system_attribute_refusal(name, value))
