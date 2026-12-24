@@ -349,6 +349,17 @@ pub use family_members::{
     SCHEME_MEMBER,
 };
 
+/// The ALPN policy a TLS listener is configured with: how many a listener names, which names
+/// the service publishes, and the refusal each clause answers.
+pub mod alpn_policy_names;
+
+pub use alpn_policy_names::{
+    alpn_policy_count_message, alpn_policy_not_found_message, check_alpn_policy,
+    publishes_alpn_policy, AlpnPolicyRefusal, ALPN_POLICIES_PER_LISTENER, ALPN_POLICY_HTTP1_ONLY,
+    ALPN_POLICY_HTTP2_ONLY, ALPN_POLICY_HTTP2_OPTIONAL, ALPN_POLICY_HTTP2_PREFERRED,
+    ALPN_POLICY_NAMES, ALPN_POLICY_NONE,
+};
+
 /// The CLIENT CERTIFICATE IDENTITY FILTERS a listener admits a connection by, and which
 /// requests may state one at all.
 pub mod client_certificate_identity_filters;
