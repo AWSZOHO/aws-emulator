@@ -36,13 +36,13 @@ use crate::remote_source_action_parameter_prefix::MANAGED_PREFIX;
 /// The published bounds of the model's `RemoteSourceActionTimeoutSeconds`
 /// (`smithy_query(query="shape",shape="com.amazonaws.mgn#RemoteSourceActionTimeoutSeconds")`:
 /// `@range` min 60, max 5400).
-const TIMEOUT_MIN: i64 = 60;
-const TIMEOUT_MAX: i64 = 5400;
+pub(crate) const TIMEOUT_MIN: i64 = 60;
+pub(crate) const TIMEOUT_MAX: i64 = 5400;
 
 /// The class a create's `timeoutSeconds` spans: each published bound of the range, one
 /// step inside each bound, a time between them, and a request naming no time at all —
 /// which holds the service's default.
-fn timeout_rows() -> Vec<(&'static str, Option<i64>)> {
+pub(crate) fn timeout_rows() -> Vec<(&'static str, Option<i64>)> {
     vec![
         ("the published minimum", Some(TIMEOUT_MIN)),
         ("one second inside the minimum", Some(TIMEOUT_MIN + 1)),
@@ -54,14 +54,14 @@ fn timeout_rows() -> Vec<(&'static str, Option<i64>)> {
 }
 
 /// The time a create or update naming `requested` leaves on the action.
-fn held_timeout(requested: Option<i64>) -> i64 {
+pub(crate) fn held_timeout(requested: Option<i64>) -> i64 {
     requested.unwrap_or(i64::from(DEFAULT_REMOTE_SOURCE_ACTION_TIMEOUT_SECONDS))
 }
 
 /// A `CreateRemoteSourceAction` body for row `ordinal`, naming `requested` only when the
 /// row names a time. Every name and parameter is distinct, so the account holds one action
 /// per row.
-fn create_request(ordinal: usize, requested: Option<i64>) -> Value {
+pub(crate) fn create_request(ordinal: usize, requested: Option<i64>) -> Value {
     let mut body = json!({
         "name": format!("timeout-row-{ordinal}"),
         "ssmParameterName": format!("{MANAGED_PREFIX}timeout-row-{ordinal}"),
@@ -73,7 +73,7 @@ fn create_request(ordinal: usize, requested: Option<i64>) -> Value {
 }
 
 /// The `timeoutSeconds` an answered record reports.
-fn reported_timeout(case: &str, answered_by: &str, record: &Value) -> i64 {
+pub(crate) fn reported_timeout(case: &str, answered_by: &str, record: &Value) -> i64 {
     record["timeoutSeconds"].as_i64().unwrap_or_else(|| {
         panic!("case {case:?}: {answered_by} reported no timeoutSeconds: {record:?}")
     })
