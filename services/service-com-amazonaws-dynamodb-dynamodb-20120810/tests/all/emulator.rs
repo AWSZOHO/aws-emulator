@@ -640,6 +640,42 @@ pub async fn table_once_created(
     panic!("case {case:?}: no table {name} was ever created in {region}, last answer {last}")
 }
 
+/// Poll `DescribeTable` in `region` until nothing stands under the name `name` any more —
+/// the `ResourceNotFoundException` a COMPLETED delete is observed by — and answer the body
+/// that refusal arrived in.
+///
+/// The teardown half of [`table_when`]: "the specified table is in the DELETING state until
+/// DynamoDB completes the deletion" (the `DeleteTable` doc) and the status enum has no
+/// terminal deleted value, so the reader reports `DELETING` for as long as the clock owes
+/// the removal and the refusal IS the completed delete. A client confirms a table is gone by
+/// polling until it gets that refusal, which is the loop this is. Bounded by
+/// [`ACTIVE_DEADLINE`], and a table that never goes panics naming the last answer rather
+/// than hanging.
+pub async fn table_when_gone_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    name: &str,
+) -> Value {
+    let started = std::time::Instant::now();
+    let mut last = Value::Null;
+    while started.elapsed() < ACTIVE_DEADLINE {
+        let (status, body) =
+            call_in(router, region, "DescribeTable", json!({"TableName": name})).await;
+        if status != 200 {
+            return body;
+        }
+        last = body;
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("case {case:?}: the table {name} in {region} never went, last answer {last}")
+}
+
+/// [`table_when_gone_in`] in [`REGION`], for a suite that is not about regions.
+pub async fn table_when_gone(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+    table_when_gone_in(router, case, REGION, name).await
+}
+
 /// The attribute names the `SearchVectors` result at `at` carries, sorted — the reading every
 /// vector suite does of `SearchResultItem$Item`, shared so two suites cannot disagree about
 /// what "the attributes a result carries" means.

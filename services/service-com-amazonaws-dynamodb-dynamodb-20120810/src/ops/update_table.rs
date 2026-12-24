@@ -514,22 +514,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owes: a second act on the group conflicts with the group change already running
         // rather than with the table at large ("You tried to update a resource that was
         // already being updated" — the `ResourceInUseException` doc), so the loser of a race
-        // between two replica updates is told which replica update is still running and the
-        // Region it is running on
-        // ([`crate::state::Table::replication_change_in_flight`]) — the context a client
-        // keyed on a retryable replica-update race reads, which the table-wide busy sentence
-        // below carries nothing of. Only a request that ACTS on the group earns it.
-        if !replica_actions.is_empty() || !witness_actions.is_empty() {
-            if let Some(member) = stored.replication_change_in_flight(now) {
-                return Err(UpdateTableErrorModeled::ResourceInUseException(
-                    ResourceInUseException {
-                        message: Some(crate::state::replica_update_in_flight_message(
-                            &name, member,
-                        )),
-                    },
-                )
-                .into());
-            }
+        // between two replica updates is refused with AWS's wholly fixed sentence for a
+        // resource a change is already running on
+        // ([`crate::state::REPLICATION_GROUP_IN_USE_MESSAGE`]), which reports nothing of the
+        // request — the table-wide busy sentence below is the one that names the aspect the
+        // table is busy with. Only a request that ACTS on the group earns it.
+        if (!replica_actions.is_empty() || !witness_actions.is_empty())
+            && stored.replication_change_in_flight(now).is_some()
+        {
+            return Err(UpdateTableErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::REPLICATION_GROUP_IN_USE_MESSAGE.to_string()),
+                },
+            )
+            .into());
         }
         // What this request asks of an index that is still being BUILT, and of a table
         // whose own update has not settled: "While it's UPDATING, you can't issue another
