@@ -1332,6 +1332,11 @@ pub use inference_router::*;
 pub mod model_monitor;
 pub use model_monitor::*;
 
+/// The EXECUTION slice of a model monitor configuration: the runs its schedule makes due, as
+/// `ListModelMonitorExecutions` reports them. See `state/model_monitor_execution.rs`.
+pub mod model_monitor_execution;
+pub use model_monitor_execution::*;
+
 /// The compute-allocation slice: see `state/compute_quota.rs`.
 pub mod compute_quota;
 pub use compute_quota::*;
