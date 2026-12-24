@@ -1110,3 +1110,169 @@ async fn a_tag_removal_takes_only_the_keys_it_names() {
         "case \"an ARN naming no resource\": the refusal must name the ARN, got {missing:?}"
     );
 }
+
+/// One step of a tagging lifecycle: what the caller asks for next.
+#[derive(Debug)]
+enum Written {
+    /// A `TagResource` call carrying these pairs.
+    Pairs(Value),
+    /// An `UntagResource` call naming these keys.
+    Removed(Vec<String>),
+}
+
+/// RULE: a tagging write is PERSISTED on the one record its `resourceArn` names, so
+/// from the moment it is served every later read of that resource reports the value
+/// the write left for every key it named — a key it added as well as one it
+/// overwrote — and a later removal of OTHER keys leaves those values standing.
+///
+/// This walks a whole lifecycle rather than a single write, because the defect it pins
+/// was a write that answered 200 and changed nothing a read could see: each step's
+/// effect is checked through `ListTagsForResource`, which is the only way a caller can
+/// tell a stored write from a discarded one.
+///
+/// The steps differ along what the rule generalises over: whether a key is new or
+/// already present, how many pairs one call carries (one, several, as many as the
+/// model's `TagMap` admits), how long a key is (short, and at the published `TagKey`
+/// bound), and whether a read is taken straight after a write or after a removal of
+/// other keys. The whole lifecycle runs against each KIND of taggable resource the
+/// `ResourceArn` pattern admits.
+#[tokio::test]
+async fn a_tagging_write_is_reported_by_every_later_read() {
+    let broker = Broker::new();
+    let created_with = json!({"stage": "alpha"});
+    let pool_id = broker.tagged_pool("persisted-pool", &created_with).await;
+    let provider_id = broker
+        .tagged_provider(&pool_id, "persisted-provider", &created_with)
+        .await;
+    broker.settle_now();
+
+    // A key at the published `TagKey` length bound is opaque like any other: it is
+    // written, read back and survives the removal of a different key.
+    let longest_key = "k".repeat(TAG_KEY_MAX);
+
+    // One call carrying as many pairs as the model's `TagMap` admits: the two keys the
+    // resource carries by then, overwritten, plus enough new ones to fill the set to
+    // the ceiling exactly.
+    let mut whole_map = Map::new();
+    whole_map.insert("stage".to_string(), json!("gamma"));
+    whole_map.insert(longest_key.clone(), json!("still-kept"));
+    for index in 0..(TAG_CEILING - 2) {
+        whole_map.insert(format!("bulk-{index:02}"), json!(format!("value-{index:02}")));
+    }
+    let after_whole_map = whole_map.clone();
+    let mut after_bulk_removal = after_whole_map.clone();
+    after_bulk_removal.remove("bulk-00");
+
+    let steps: Vec<(&str, Written, Value)> = vec![
+        (
+            "a write that adds a key and overwrites the one the resource was created with",
+            Written::Pairs(json!({"owner": "platform", "stage": "beta"})),
+            json!({"owner": "platform", "stage": "beta"}),
+        ),
+        (
+            "a removal of the added key leaves the overwritten value standing",
+            Written::Removed(vec!["owner".to_string()]),
+            json!({"stage": "beta"}),
+        ),
+        (
+            "a write of a key at the published key-length bound beside a short one",
+            Written::Pairs(Value::Object(Map::from_iter([
+                (longest_key.clone(), json!("kept")),
+                ("temp".to_string(), json!("x")),
+            ]))),
+            Value::Object(Map::from_iter([
+                ("stage".to_string(), json!("beta")),
+                (longest_key.clone(), json!("kept")),
+                ("temp".to_string(), json!("x")),
+            ])),
+        ),
+        (
+            "a removal of a different key leaves the longest key standing",
+            Written::Removed(vec!["temp".to_string()]),
+            Value::Object(Map::from_iter([
+                ("stage".to_string(), json!("beta")),
+                (longest_key.clone(), json!("kept")),
+            ])),
+        ),
+        (
+            "a write carrying as many pairs as the model's TagMap admits",
+            Written::Pairs(Value::Object(whole_map)),
+            Value::Object(after_whole_map),
+        ),
+        (
+            "a removal after that write takes only the key it names",
+            Written::Removed(vec!["bulk-00".to_string()]),
+            Value::Object(after_bulk_removal),
+        ),
+    ];
+
+    for (resource, arn) in [
+        ("a credential provider pool", pool_arn(&pool_id)),
+        (
+            "a credential provider",
+            provider_arn(&pool_id, &provider_id),
+        ),
+    ] {
+        // The set the create stored is what the resource carries before any write.
+        let created = broker.list_tags(&arn).await;
+        assert_eq!(
+            created.tags(),
+            created_with,
+            "case {resource:?}: the create-time set must be what the first read reports, got \
+             {created:?}"
+        );
+
+        for (step, written, expected) in &steps {
+            let case = format!("{resource}: {step}");
+            let answered = match written {
+                Written::Pairs(pairs) => {
+                    let tagged = broker.tag(&arn, pairs).await;
+                    assert_eq!(
+                        tagged.body,
+                        json!({}),
+                        "case {case:?}: a served write carries no members, got {tagged:?}"
+                    );
+                    tagged
+                }
+                Written::Removed(keys) => {
+                    let names: Vec<&str> = keys.iter().map(String::as_str).collect();
+                    broker.untag(&arn, &names).await
+                }
+            };
+            assert_eq!(
+                answered.status, 200,
+                "case {case:?}: the call must be served with 200, got {answered:?}"
+            );
+
+            // "Takes effect immediately": the very next read already reports it, and so
+            // does one taken again afterwards — a write that changed nothing a read can
+            // see is exactly the defect this pins.
+            for (nth, read) in ["the next read", "a later read"].iter().enumerate() {
+                let listed = broker.list_tags(&arn).await;
+                assert_eq!(
+                    listed.status, 200,
+                    "case {case:?}: {read} must be served with 200, got {listed:?}"
+                );
+                assert_eq!(
+                    listed.tags(),
+                    *expected,
+                    "case {case:?}: {read} (number {nth}) must report the set the write left, got \
+                     {listed:?}"
+                );
+            }
+        }
+    }
+
+    // The two resources carry their own sets: the lifecycle above ran twice, and each
+    // read answered from the record its own ARN names.
+    let pool_tags = broker.list_tags(&pool_arn(&pool_id)).await;
+    let provider_tags = broker
+        .list_tags(&provider_arn(&pool_id, &provider_id))
+        .await;
+    assert_eq!(
+        pool_tags.tags(),
+        provider_tags.tags(),
+        "case \"both resource kinds\": the same lifecycle must leave the same set on each, got \
+         {pool_tags:?} and {provider_tags:?}"
+    );
+}
