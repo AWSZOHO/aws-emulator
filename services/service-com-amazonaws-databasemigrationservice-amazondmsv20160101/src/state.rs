@@ -182,9 +182,9 @@ pub use migration_projects::{
 };
 pub use orderable_instances::{
     orderable_replication_instance_classes, orderable_replication_instances,
-    OfferedEngineVersion, OrderableInstanceRecord, DEFAULT_ORDERABLE_STORAGE, ENGINE_VERSIONS,
-    GENERALLY_AVAILABLE, MAX_ORDERABLE_STORAGE, MIN_ORDERABLE_STORAGE, ORDERABLE_STORAGE_TYPES,
-    RELEASE_STATUS_BETA,
+    orderable_storage_allowance, OfferedEngineVersion, OrderableInstanceRecord,
+    BURSTABLE_ORDERABLE_STORAGE, DEFAULT_ORDERABLE_STORAGE, ENGINE_VERSIONS, GENERALLY_AVAILABLE,
+    MAX_ORDERABLE_STORAGE, MIN_ORDERABLE_STORAGE, ORDERABLE_STORAGE_TYPES, RELEASE_STATUS_BETA,
 };
 pub use replication_configs::{
     compute_config_refusal, replication_config_not_found_message, resolve_compute_config,
@@ -284,11 +284,13 @@ pub const TRANSITION_DELAY: Duration = Duration::from_millis(400);
 /// no SigV4 credential scope to read one from.
 pub const DEFAULT_REGION: &str = "us-east-1";
 
-/// The storage a replication instance gets when the request names no
-/// `AllocatedStorage`: the storage the orderable catalog publishes as an entry's
+/// The storage a replication instance of `class` gets when the request names no
+/// `AllocatedStorage`: the storage the orderable catalog publishes as that class's
 /// `DefaultAllocatedStorage`, so what the catalog says an order without storage allocates
 /// is what a create without storage allocates.
-pub const DEFAULT_ALLOCATED_STORAGE: i32 = DEFAULT_ORDERABLE_STORAGE;
+pub fn default_allocated_storage(class: &str) -> i32 {
+    orderable_storage_allowance(class)
+}
 
 /// The engine version a replication instance gets when the request names none.
 /// `CreateReplicationInstance`'s `EngineVersion` doc says "If an engine version
@@ -515,6 +517,13 @@ const REPLICATION_INSTANCE_CLASS_FAMILIES: &[(&str, &[&str])] = &[
             "32xlarge",
         ],
     ),
+    (
+        "r7i",
+        &[
+            "large", "xlarge", "2xlarge", "4xlarge", "8xlarge", "12xlarge", "16xlarge", "24xlarge",
+            "48xlarge",
+        ],
+    ),
 ];
 
 /// The instance class families DMS currently OFFERS, which is what the orderable report
@@ -525,7 +534,23 @@ const REPLICATION_INSTANCE_CLASS_FAMILIES: &[(&str, &[&str])] = &[
 /// `ReplicationInstanceClass` doc's own example, `dms.c4.large`, is one — but no longer
 /// offers it for a new replication instance, so the catalog of what can be ordered leaves it
 /// out.
-pub const CURRENT_CLASS_FAMILIES: &[&str] = &["t3", "c5", "c6i", "c7i", "r5", "r6i"];
+pub const CURRENT_CLASS_FAMILIES: &[&str] = &["t3", "c5", "c6i", "c7i", "r5", "r6i", "r7i"];
+
+/// The instance class families whose capacity BURSTS: a baseline of processor capacity with
+/// credits to burst above it, the generations of which DMS names `t<n>`.
+///
+/// A burstable replication instance is offered less included storage than an optimized one
+/// ([`orderable_storage_allowance`]), which is the one place the distinction is published.
+pub const BURSTABLE_CLASS_FAMILIES: &[&str] = &["t2", "t3"];
+
+/// The classes of a CURRENT family DMS no longer offers for a new replication instance, so
+/// the orderable report leaves them out even though their family is still offered.
+///
+/// A class here is still one a create accepts ([`is_known_replication_instance_class`]) and
+/// still one an existing instance runs on; it is simply not offered any more, the same way a
+/// previous-generation family is not. The smallest burstable size is the one such class:
+/// the current replication engine versions are not offered on it.
+pub const UNOFFERED_CURRENT_CLASSES: &[&str] = &["dms.t3.micro"];
 
 /// Whether `class` names a replication instance class DMS offers.
 ///
