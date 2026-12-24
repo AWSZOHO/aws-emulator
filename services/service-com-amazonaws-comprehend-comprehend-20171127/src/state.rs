@@ -71,6 +71,13 @@
 //!   selection `ListFlywheelIterationHistory` performs.
 //! * `flywheel_iteration_idempotency_tokens` — an entry is dropped together with the
 //!   iteration it points at, so this index cannot outgrow `flywheel_iterations`.
+//! * `datasets` — [`MAX_DATASET_RECORDS`], enforced by the ONE insertion path,
+//!   [`ComAmazonawsComprehendComprehend20171127State::insert_dataset`], with
+//!   oldest-first eviction; a record also leaves with the flywheel whose data it
+//!   belongs to. The bound caps the lock-held `settle` sweep and the selection
+//!   `ListDatasets` performs.
+//! * `dataset_idempotency_tokens` — an entry is dropped together with the dataset it
+//!   points at, so this index cannot outgrow `datasets`.
 //!
 //! Every analysis-job `List*DetectionJobs` bounds the RESPONSE the same way, with
 //! [`DEFAULT_JOB_PAGE_SIZE`] and the modelled [`MAX_JOB_PAGE_SIZE`] ceiling, and
@@ -137,9 +144,11 @@ use regex::Regex;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
+mod datasets;
 mod flywheel_iterations;
 mod flywheels;
 
+pub use datasets::*;
 pub use flywheel_iterations::*;
 pub use flywheels::*;
 
@@ -1732,7 +1741,7 @@ pub fn documents_in<'a>(
 /// An input URI that names ONE file — "if the prefix is a single file, Amazon
 /// Comprehend uses that file as input" (`InputDataConfig$S3Uri`) — leaves nothing
 /// under the prefix, so the entry names that object.
-fn output_entry_file<'a>(input: &S3Location, key: &'a str) -> &'a str {
+pub fn output_entry_file<'a>(input: &S3Location, key: &'a str) -> &'a str {
     let relative = key
         .strip_prefix(input.key.as_str())
         .unwrap_or(key)
@@ -3310,22 +3319,33 @@ pub struct ComAmazonawsComprehendComprehend20171127State {
     /// Monotonic start counter, the source of an iteration's `seq` — the stable order
     /// `ListFlywheelIterationHistory` pages on.
     pub flywheel_iteration_seq: u64,
+    /// Every persisted dataset, keyed by its `DatasetArn`. Bounded by
+    /// [`MAX_DATASET_RECORDS`]: insert through [`Self::insert_dataset`], never
+    /// directly.
+    pub datasets: BTreeMap<String, Dataset>,
+    /// The first dataset ARN minted for a `ClientRequestToken`, so a retried
+    /// `CreateDataset` resolves to the dataset it already created rather than
+    /// colliding with it. An entry is dropped with the dataset it points at.
+    pub dataset_idempotency_tokens: HashMap<String, String>,
+    /// Monotonic creation counter, the source of a dataset's `seq` — the stable order
+    /// `ListDatasets` pages on.
+    pub dataset_seq: u64,
 }
 
 impl ComAmazonawsComprehendComprehend20171127State {
     /// The tag set of the resource `resource_arn` names, for every kind of resource
-    /// this service persists: a custom document classifier, keyed by the ARN its
-    /// creation minted, and an asynchronous analysis job, found by the `JobArn` its
-    /// submission minted.
+    /// this service persists: a custom document classifier, a flywheel and a dataset,
+    /// each keyed by the ARN its creation minted, and an asynchronous analysis job,
+    /// found by the `JobArn` its submission minted.
     ///
     /// The ONE ARN lookup every tagging operation uses, so `TagResource`,
     /// `UntagResource` and `ListTagsForResource` cannot disagree about which ARNs
     /// name a resource, and so a tag associated through one of them is the tag the
     /// others see. The job scan is bounded by [`MAX_ANALYSIS_JOB_RECORDS`].
     ///
-    /// A resource kind whose creating operation is still a scaffold stub (a dataset,
-    /// an entity recognizer) has no records here, so its ARN resolves to nothing —
-    /// which is what a store holding no such resource means, and what the modelled
+    /// A resource kind whose creating operation is still a scaffold stub (an entity
+    /// recognizer) has no records here, so its ARN resolves to nothing — which is what
+    /// a store holding no such resource means, and what the modelled
     /// `ResourceNotFoundException` reports.
     /// Callers settle the clock-owed changes first, so an ARN whose record a due
     /// deletion has already removed is not found either.
@@ -3345,6 +3365,12 @@ impl ComAmazonawsComprehendComprehend20171127State {
                 .flywheels
                 .get_mut(resource_arn)
                 .map(|flywheel| &mut flywheel.tags);
+        }
+        if self.datasets.contains_key(resource_arn) {
+            return self
+                .datasets
+                .get_mut(resource_arn)
+                .map(|dataset| &mut dataset.tags);
         }
         self.analysis_jobs
             .values_mut()

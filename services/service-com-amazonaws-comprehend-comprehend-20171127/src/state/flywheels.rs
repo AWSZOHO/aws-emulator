@@ -16,7 +16,7 @@
 //! [`super::ComAmazonawsComprehendComprehend20171127State::settle_flywheels`] the ONE
 //! place that sweep is applied to the store — including the removal a completed
 //! deletion owes, which takes the flywheel's iteration history
-//! ([`super::FlywheelIteration`]) with it.
+//! ([`super::FlywheelIteration`]) and its datasets ([`super::Dataset`]) with it.
 //!
 //! The record set is bounded by [`MAX_FLYWHEEL_RECORDS`], enforced by the ONE
 //! insertion path,
@@ -244,7 +244,9 @@ impl Flywheel {
 impl ComAmazonawsComprehendComprehend20171127State {
     /// Materialise every flywheel change the clock already owed at `now`: each
     /// record's own status transition, and the removal of a record whose `DELETING`
-    /// span has elapsed, together with the iteration history that belonged to it.
+    /// span has elapsed, together with the iteration history
+    /// ([`super::FlywheelIteration`]) and the datasets ([`super::Dataset`]) that
+    /// belonged to it.
     ///
     /// The ONE place a flywheel's clock-owed change is applied to the STORE, so every
     /// reporting and mutating operation calls it first. The sweep is bounded by
@@ -263,6 +265,7 @@ impl ComAmazonawsComprehendComprehend20171127State {
             let dropped = self.flywheels.remove(&arn);
             self.forget_flywheel_token(&arn, dropped);
             self.forget_flywheel_iterations(&arn);
+            self.forget_datasets(&arn);
         }
     }
 
@@ -318,6 +321,7 @@ impl ComAmazonawsComprehendComprehend20171127State {
             let evicted = self.flywheels.remove(&oldest);
             self.forget_flywheel_token(&oldest, evicted);
             self.forget_flywheel_iterations(&oldest);
+            self.forget_datasets(&oldest);
         }
     }
 }
