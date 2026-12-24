@@ -707,10 +707,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .len();
             if asked > crate::state::MAX_TAGS_PER_RESOURCE {
-                return Err(Scaffolded::tag_limit_exceeded(format!(
-                    "The request carries {asked} tags, above the maximum of {max} per resource",
-                    max = crate::state::MAX_TAGS_PER_RESOURCE,
-                )));
+                return Err(Scaffolded::tag_limit_exceeded(
+                    crate::state::tag_limit_exceeded_message(),
+                ));
             }
         }
         // Each member below is CLONED into every instance the request mints, so a
