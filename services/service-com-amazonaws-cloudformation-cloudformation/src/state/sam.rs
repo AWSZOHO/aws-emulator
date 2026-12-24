@@ -23,7 +23,12 @@
 //!   one resource per event the function is triggered by — an `AWS::Lambda::Permission` for
 //!   each API event, an `AWS::Lambda::EventSourceMapping` for each stream or queue event,
 //!   an `AWS::Events::Rule` for each schedule or event-pattern event, an
-//!   `AWS::SNS::Subscription` for each topic event.
+//!   `AWS::SNS::Subscription` for each topic event — plus an
+//!   `AWS::Lambda::EventInvokeConfig` (`<Function>EventInvokeConfig`) where the declaration
+//!   states an `EventInvokeConfig`. Every ASYNCHRONOUS-INVOCATION target such a declaration
+//!   names — the `DeadLetterQueue` and each of those destinations — is also GRANTED on the
+//!   generated role, because Lambda delivers to one acting as the function's execution role
+//!   ([`async_targets`]).
 //! * An `Api` event that names no `RestApiId` is an IMPLICIT API: the transform synthesizes
 //!   ONE `AWS::ApiGateway::RestApi` (`ServerlessRestApi`) whose OpenAPI body carries the
 //!   path and method of every such event in the template, and deploys it — an
@@ -147,6 +152,11 @@ mod connector;
 
 /// The AWS AppSync estate an `AWS::Serverless::GraphQLApi` declaration becomes.
 mod graphql_api;
+
+/// The ASYNCHRONOUS-INVOCATION targets a function declares — its dead-letter target and its
+/// `EventInvokeConfig` destinations — the resources they expand into and the grants the
+/// execution role generated for the function needs to write them.
+mod async_targets;
 
 /// `Some(reason)` for a template body whose declared Serverless transform cannot be applied
 /// to it, worded as the failure the operation that submitted it records; `None` for a body
@@ -991,8 +1001,11 @@ fn expand_function(
         function.insert("TracingConfig".to_string(), json!({ "Mode": mode }));
     }
     // "DeadLetterQueue: … TargetArn: the ARN of the queue or topic", which Lambda spells as
-    // a `DeadLetterConfig$TargetArn`.
-    if let Some(target) = properties.get("DeadLetterQueue").and_then(|queue| queue.get("TargetArn"))
+    // a `DeadLetterConfig$TargetArn`. The grant that target takes on the generated role is
+    // added beside it ([`async_targets`]).
+    if let Some(target) = properties
+        .get(async_targets::DEAD_LETTER_QUEUE_PROPERTY)
+        .and_then(|queue| queue.get("TargetArn"))
     {
         function.insert(
             "DeadLetterConfig".to_string(),
@@ -1050,6 +1063,14 @@ fn expand_function(
         published_code.as_ref(),
         parameters,
     );
+    // The asynchronous-invocation configuration the declaration states is a resource of its
+    // own, held against the alias the expansion publishes or against the unpublished version
+    // ([`async_targets`]).
+    if let Some((configuration_id, configuration)) =
+        async_targets::event_invoke_config(logical_id, properties)
+    {
+        added.insert(configuration_id, conditioned(configuration, condition));
+    }
 
     for event in events.iter().filter(|event| &event.function == logical_id) {
         added.insert(
@@ -1169,10 +1190,7 @@ fn auto_published_version(
     parameters: &BTreeMap<String, String>,
 ) {
     let (logical_id, condition, properties) = declared;
-    let Some(alias) = properties
-        .get(AUTO_PUBLISH_ALIAS_PROPERTY)
-        .filter(|alias| !alias.is_null())
-    else {
+    let Some(alias) = auto_published_alias(properties) else {
         return;
     };
     let hash = stated_code_sha(properties, parameters).unwrap_or_else(|| {
@@ -1216,11 +1234,31 @@ fn auto_published_version(
     if let Some(config) = properties.get(PROVISIONED_CONCURRENCY_PROPERTY) {
         generated.insert(PROVISIONED_CONCURRENCY_PROPERTY.to_string(), config.clone());
     }
-    let named = alias.as_str().map(logical_fragment).unwrap_or_default();
     added.insert(
-        format!("{logical_id}{ALIAS_ID_INFIX}{named}"),
+        auto_published_alias_id(logical_id, alias),
         conditioned(resource("AWS::Lambda::Alias", generated), condition),
     );
+}
+
+/// The `AutoPublishAlias` a declaration states, where it states one at all: the alias the
+/// transform publishes a version for and points at it.
+///
+/// A property written as `null` states nothing, so it reads as one the declaration left out.
+fn auto_published_alias(properties: &Value) -> Option<&Value> {
+    properties
+        .get(AUTO_PUBLISH_ALIAS_PROPERTY)
+        .filter(|alias| !alias.is_null())
+}
+
+/// The logical id of the alias generated for `alias`: "AWS SAM generates … a
+/// `<function-logical-id>Alias<alias-name>`".
+///
+/// The ONE place that id is composed, so the resource the expansion adds and every reference
+/// the expansion makes to it ([`async_targets`], whose configuration is held against that
+/// alias) can never name two different resources.
+fn auto_published_alias_id(logical_id: &str, alias: &Value) -> String {
+    let named = alias.as_str().map(logical_fragment).unwrap_or_default();
+    format!("{logical_id}{ALIAS_ID_INFIX}{named}")
 }
 
 /// `value` with every reference to a template PARAMETER replaced by a FINGERPRINT of the
@@ -1357,9 +1395,7 @@ const PARAMETER_DIGEST_SALT: &str = "sam-parameter";
 /// asks for the automatic publication at all — the property has meaning only beside
 /// `AutoPublishAlias`, which is what publishes a version.
 fn auto_published_sha(properties: &Value) -> Option<&Value> {
-    properties
-        .get(AUTO_PUBLISH_ALIAS_PROPERTY)
-        .filter(|alias| !alias.is_null())?;
+    auto_published_alias(properties)?;
     properties
         .get(AUTO_PUBLISH_SHA_PROPERTY)
         .filter(|sha| !sha.is_null())
@@ -1399,10 +1435,14 @@ fn function_code(properties: &Value) -> Option<Value> {
 
 /// The execution role the transform creates for a function that names none: the role Lambda
 /// assumes, carrying the basic execution managed policy, the managed policies the
-/// declaration names, the one each of its event sources needs and one inline policy per
-/// other `Policies` entry.
+/// declaration names, the one each of its event sources needs, one inline policy per
+/// other `Policies` entry and one per ASYNCHRONOUS-INVOCATION target the declaration names
+/// ([`async_targets`]).
 fn execution_role(logical_id: &str, properties: &Value) -> Value {
-    let (declared_managed, inline) = role_policies(logical_id, properties);
+    let (declared_managed, mut inline) = role_policies(logical_id, properties);
+    // Lambda writes a failed event's payload, and an invocation record, ACTING AS this role,
+    // so a target the declaration names is a target this role is granted the write of.
+    inline.extend(async_targets::target_grants(logical_id, properties));
     let mut managed = vec![json!(arn(BASIC_EXECUTION_POLICY))];
     managed.extend(declared_managed);
     for policy in event_source_policies(properties) {

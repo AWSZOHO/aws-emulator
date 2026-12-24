@@ -71,6 +71,14 @@ const STATE_MEMBER: &str = "State";
 /// The member the create answers the id Lambda assigned the mapping under.
 const UUID_MEMBER: &str = "UUID";
 
+/// The member every call about a mapping answers its own ARN under
+/// (`EventSourceMappingConfiguration$EventSourceMappingArn`,
+/// `smithy_query(query="operation",operation="CreateEventSourceMapping")`), which is the ARN
+/// this type publishes as its `EventSourceMappingArn` attribute: AWS Lambda builds it around
+/// the UUID it assigned, so no naming rule could have computed it and it is read off the
+/// answer.
+const MAPPING_ARN_MEMBER: &str = "EventSourceMappingArn";
+
 /// The property naming the function the mapping invokes, which `CreateEventSourceMapping`
 /// requires.
 const FUNCTION_NAME_PROPERTY: &str = "FunctionName";
@@ -309,8 +317,26 @@ pub(super) async fn create(
     })?;
     Ok(Created {
         physical_resource_id: Some(uuid),
-        attributes: ::std::collections::BTreeMap::new(),
+        attributes: mapping_attributes(&answered),
     })
+}
+
+/// The attributes a mapping publishes: the ARN AWS Lambda minted for it, under the
+/// `EventSourceMappingArn` the type names and the `Arn`/`<Type>Arn` spellings every type
+/// answers ([`crate::state::template::arn_attributes`], which is where that set is built, so
+/// one resource's several ARN names can never hold different strings).
+///
+/// Read off the answer rather than composed here: the ARN carries the UUID that service
+/// assigned, so `Fn::GetAtt` over it reports exactly what `GetEventSourceMapping` reports for
+/// the mapping. An answer carrying none publishes none, rather than an ARN nothing minted.
+fn mapping_attributes(answered: &Value) -> ::std::collections::BTreeMap<String, String> {
+    reported_text(answered, MAPPING_ARN_MEMBER)
+        .map(|arn| {
+            crate::state::template::arn_attributes(LAMBDA_EVENT_SOURCE_MAPPING, &arn)
+                .into_iter()
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The two `State` values a mapping SETTLES in, from `Enabled`'s own sentence: "When true, the
