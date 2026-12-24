@@ -52,6 +52,10 @@ pub mod data_migrations;
 /// or writes, which `CreateDataProvider` persists and `DescribeDataProviders` reports.
 pub mod data_providers;
 
+/// The settings each engine publishes for an endpoint created for it — the catalog
+/// `DescribeEndpointSettings` reports, read off the model's own settings structures.
+pub mod endpoint_setting_catalog;
+
 /// Folding the engine settings a `ModifyEndpoint` request supplied onto the ones an
 /// endpoint already holds, which is what `ExactSettings` selects between.
 pub mod endpoint_settings;
@@ -148,6 +152,12 @@ pub use data_providers::{
     data_provider_settings_with_defaults, DataProviderRecord, DATA_PROVIDER_ENGINES,
     DATA_PROVIDER_NOT_FOUND_MESSAGE, DATA_PROVIDER_RESOURCE_TYPE, MAX_DATA_PROVIDERS,
     NO_DATA_PROVIDER_MATCHES_MESSAGE,
+};
+pub use endpoint_setting_catalog::{
+    endpoint_setting_catalog, endpoint_setting_page_size, endpoint_settings_schema,
+    EndpointSettingRecord, EngineSettingsFamily, APPLICABILITY_BOTH, APPLICABILITY_SOURCE_ONLY,
+    APPLICABILITY_TARGET_ONLY, SETTING_TYPE_BOOLEAN, SETTING_TYPE_ENUM, SETTING_TYPE_INTEGER,
+    SETTING_TYPE_STRING,
 };
 pub use endpoint_types::{
     endpoint_type_catalog, matches_endpoint_type_filters, EndpointEngine,
