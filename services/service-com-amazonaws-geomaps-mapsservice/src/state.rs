@@ -499,14 +499,23 @@ pub struct FontRecord {
 /// headers — `x-amz-version-id` for the object version it came from and
 /// `x-amz-server-side-encryption: AES256` for how that object is stored — while
 /// the responses this service computes from the request — a style descriptor, a
-/// tile, a static map — carry none of that. The MEDIA TYPE is not part of this
-/// record: each asset reports the type of the document it is (the glyph
-/// protobuf, the PNG sheet, the JSON index), which is what the recorded
-/// responses for those assets show.
+/// tile, a static map — carry none of that.
+///
+/// The MEDIA TYPE belongs to this record too: a stored asset is handed back as
+/// an opaque object of that bucket, so every one of them is delivered with the
+/// bucket's stored media type rather than with the media type of the document
+/// inside it — the glyph protobuf, the PNG sheet and the JSON index all come
+/// back under one type, and the format is carried by the body. The bodies this
+/// service builds from the request keep their own record's media type, which is
+/// the same rule read from the other side.
 #[derive(Debug, Clone)]
 pub struct AssetDeliveryRecord {
     /// The server-side-encryption algorithm the asset bucket reports.
     pub server_side_encryption: String,
+    /// The media type a stored object of the asset bucket is delivered with:
+    /// the object store's own type for content stored without one, which is
+    /// what a glyph range and a sprite file are served as.
+    pub content_type: String,
 }
 
 /// What `GetStaticMap` reports around the image it renders.
@@ -621,6 +630,7 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
         fallback_font: font_record("Standard Regular", 24, 18, 20),
         asset_delivery: AssetDeliveryRecord {
             server_side_encryption: "AES256".to_string(),
+            content_type: "binary/octet-stream".to_string(),
         },
         static_maps: StaticMapRecord {
             // `GetStaticMapResponse$Blob` documents the body as a jpeg.

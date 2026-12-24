@@ -1716,30 +1716,6 @@ pub enum SpriteFileKind {
     Index,
 }
 
-/// The media type the PNG sheet is served with.
-///
-/// `GetSpritesResponse$Blob` is documented as "The body of the sprite sheet or
-/// JSON offset file (image/png or application/json, depending on input)"
-/// (`smithy_query(query="doc",shape="GetSpritesResponse",member="Blob", …)`), so
-/// which of the two a response carries follows from the file the request named
-/// and from nothing else.
-pub const SPRITE_SHEET_CONTENT_TYPE: &str = "image/png";
-
-/// The media type the JSON index is served with — the second of the two the
-/// `Blob` member documents.
-pub const SPRITE_INDEX_CONTENT_TYPE: &str = "application/json";
-
-impl SpriteFileKind {
-    /// The media type this file is served with: the type of the document it IS,
-    /// which the modeled `FileName` extension is what selects between.
-    pub fn content_type(self) -> &'static str {
-        match self {
-            Self::Sheet => SPRITE_SHEET_CONTENT_TYPE,
-            Self::Index => SPRITE_INDEX_CONTENT_TYPE,
-        }
-    }
-}
-
 /// A sprite file the model's `FileName` admits: which of the sheet's two paired
 /// files it is, and the pixel ratio it is served at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1753,9 +1729,10 @@ pub struct SpriteFile {
 /// Matched against the exact set the modeled
 /// `GetSpritesRequest$FileName` pattern (`^sprites(@2x)?\.(png|json)$`) admits,
 /// rather than by looking at the extension alone, so a name the model refuses
-/// is refused here too. The name is also what decides the MEDIA TYPE
-/// ([`SpriteFileKind::content_type`]): the two files of a sheet are a PNG and a
-/// JSON document, and the extension is what says which of them was asked for.
+/// is refused here too. The name does NOT decide the media type: both files are
+/// served as objects of the asset bucket, under the stored media type that
+/// bucket reports for every object of it
+/// ([`crate::state::AssetDeliveryRecord::content_type`]).
 pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
     let (kind, pixel_ratio) = match file_name {
         "sprites.png" => (SpriteFileKind::Sheet, 1),
@@ -1771,15 +1748,12 @@ pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
 // GetGlyphs
 // ---------------------------------------------------------------------------
 
-/// The media type a glyph range is served with.
-///
-/// `GetGlyphs` serves exactly one kind of document — the glyph-range protobuf
-/// the modeled `FontUnicodeRange` pattern (`^[0-9]+-[0-9]+\.pbf$`) addresses —
-/// so this is the one media type the operation answers with, whatever font
-/// stack or range was asked for.
-pub const GLYPH_CONTENT_TYPE: &str = "application/protobuf";
-
 /// The `.pbf` bytes of one glyph range of one font stack.
+///
+/// A range is handed back as an object of the asset bucket, so the media type it
+/// is delivered with is that bucket's stored one
+/// ([`crate::state::AssetDeliveryRecord::content_type`]) and not the protobuf's:
+/// the format is carried by these bytes.
 pub fn glyph_range_bytes(font: &FontRecord, stack: &str, start: u32, end: u32) -> Vec<u8> {
     super::glyph_pbf::glyph_range(font, stack, start, end).encode_to_vec()
 }
