@@ -111,39 +111,51 @@ fn is_arn_region(candidate: &str) -> bool {
         && ordinal.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// The Region this service roots a request and its minted ARNs in, given the region text
+/// it was handed: `candidate` itself while that is a Region this service's own ARNs can
+/// carry ([`is_arn_region`]), and [`DEFAULT_REGION`] otherwise — for text that is no
+/// Region label, and for the empty text a request carrying no credential scope leaves.
+///
+/// The ONE place that decision is made, read by [`request_region`] for the region a
+/// request's records resolve in and by [`campaign_arn`] for the region a minted ARN is
+/// rooted in, so the two cannot drift apart: a campaign's ARN is addressed back to this
+/// service by its tag operations, whose `arn` the model binds to a shape admitting only a
+/// Region of that grammar, so a record filed under one region whose ARN named another
+/// would be a campaign whose whole tag plane no caller could reach.
+fn arn_region(candidate: &str) -> &str {
+    if is_arn_region(candidate) {
+        candidate
+    } else {
+        DEFAULT_REGION
+    }
+}
+
 /// The region this service serves this request in: the SigV4 credential scope's region
-/// when that value names a Region at all ([`is_arn_region`]), and [`DEFAULT_REGION`]
+/// when that value names a Region at all, and [`DEFAULT_REGION`]
 /// otherwise — for a request carrying no credential scope, and for one whose scope
 /// carries text that is no Region label.
 ///
 /// ONE value for both things a region decides here, so the two cannot disagree: which
 /// region's records the request resolves in, and which region the ARNs minted while
-/// serving it are rooted in. A campaign's ARN is addressed back to this service by its
-/// tag operations, whose `arn` the model binds to a shape admitting only a Region of
-/// that grammar, so a campaign served under a scope outside it would be a record whose
-/// whole tag plane no caller could reach; such a request is served in the default region
-/// instead, the one region whose ARNs resolve.
+/// serving it are rooted in. Both read [`arn_region`], which is where that decision is
+/// written; a request carrying no scope carries no region text either, and the empty text
+/// it leaves is no Region label, so the same decision serves it.
 pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
-    ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
+    let scope_region = ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
         .map(|scope| scope.region)
-        .filter(|region| is_arn_region(region))
-        .unwrap_or_else(|| DEFAULT_REGION.to_string())
+        .unwrap_or_default();
+    arn_region(&scope_region).to_string()
 }
 
 /// The ARN of a campaign: `arn:aws:connect-campaigns:<region>:<account>:campaign/<id>`.
 ///
 /// Built through [`emulator_server::emulator_arn`] so the account segment is the
-/// emulator's canonical placeholder account rather than a literal, and rooted in
-/// `region` only when that is a Region this service's own ARNs can carry
-/// ([`is_arn_region`]) — otherwise in [`DEFAULT_REGION`], so every ARN this service
-/// mints is one its own ARN-addressed operations can be given back.
+/// emulator's canonical placeholder account rather than a literal, and rooted in the
+/// Region [`arn_region`] resolves `region` to — the same decision [`request_region`]
+/// files the record under, so every ARN this service mints is one its own ARN-addressed
+/// operations can be given back, in the region that holds the record it names.
 pub fn campaign_arn(region: &str, id: &str) -> String {
-    let region = if is_arn_region(region) {
-        region
-    } else {
-        DEFAULT_REGION
-    };
-    ::emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("campaign/{id}"))
+    ::emulator_server::emulator_arn(ARN_NAMESPACE, arn_region(region), &format!("campaign/{id}"))
 }
 
 /// The resource-type segment of the only ARN family this service's tag operations
