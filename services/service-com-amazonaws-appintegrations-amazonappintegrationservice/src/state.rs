@@ -318,6 +318,45 @@ pub fn assigned_application_type(is_service: bool) -> &'static str {
 pub const APPLICATION_TYPE_STANDARD: &str = "STANDARD";
 pub const APPLICATION_TYPE_SERVICE: &str = "SERVICE";
 
+/// Whether this `ApplicationType` is one [`assigned_application_type`] derives from the
+/// service flag, rather than one only a caller can have named: `STANDARD` and `SERVICE`
+/// are the two the service assigns itself, so they are the service's to keep in step
+/// with the flag, while `MCP_SERVER` and `A2A_SERVER` are never derived from it and stay
+/// as stored until a request names a type itself.
+pub fn is_assigned_application_type(application_type: &str) -> bool {
+    application_type == APPLICATION_TYPE_STANDARD || application_type == APPLICATION_TYPE_SERVICE
+}
+
+/// The `ApplicationType` an application carries once an update's members are applied.
+///
+/// `IsService` and `ApplicationType` name ONE fact about an application — the model
+/// deprecates the flag "in favor of ApplicationType" — and the type is the half this
+/// SERVICE derives from it ([`assigned_application_type`]), so a write that MOVES the
+/// flag and names no type of its own re-derives the type from the new flag instead of
+/// leaving the two halves pointing opposite ways. A type the request names is stored as
+/// sent, exactly as the create prefers a named type over the derived one; a flag that is
+/// re-sent unchanged derives nothing, and neither does one sent to an application whose
+/// stored type is one only a caller can have named
+/// ([`is_assigned_application_type`]), because that type was never derived from the flag.
+pub fn updated_application_type<'a>(
+    requested_type: Option<&'a str>,
+    requested_is_service: Option<bool>,
+    stored_is_service: bool,
+    stored_type: &'a str,
+) -> &'a str {
+    if let Some(requested_type) = requested_type {
+        return requested_type;
+    }
+    match requested_is_service {
+        Some(is_service)
+            if is_service != stored_is_service && is_assigned_application_type(stored_type) =>
+        {
+            assigned_application_type(is_service)
+        }
+        _ => stored_type,
+    }
+}
+
 /// The `IntegrationType` this service assigns an integration that `CreateDataIntegration`
 /// minted: that operation creates an integration which PULLS data from an external
 /// source into the service ("the URI of the data source", "the configuration for what

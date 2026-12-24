@@ -10,6 +10,13 @@
 //! never touched; `LastModifiedTime` and `LastModifiedRegion` move only when a member
 //! actually changed — the region to the one this call was made in.
 //!
+//! One member is not stored straight from the request: `IsService` and `ApplicationType`
+//! name ONE fact about an application, of which the type is the half this service derives
+//! from the flag, so a request that MOVES the flag without naming a type leaves the
+//! application with the type re-derived from the new flag
+//! ([`crate::state::updated_application_type`]) rather than with the two halves pointing
+//! opposite ways.
+//!
 //! An update that would leave the application in a state the model forbids is refused as
 //! an invalid request (HTTP 400 `InvalidRequestException`) and writes nothing: the
 //! authentication rules `CreateApplication` applies are applied here too, to the
@@ -255,15 +262,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // application of a type that must authenticate to its endpoint without an
         // authentication type. Checked before any member is written, so a refused update
         // leaves the record, timestamp included, as it was.
-        {
+        //
+        // The type that pair is judged on is the one this update LEAVES the application
+        // with ([`crate::state::updated_application_type`]), which is not always the one
+        // the request sent: `IsService` and `ApplicationType` name one fact about an
+        // application and the type is the half the service derives from the flag, so a
+        // request that moves the flag and names no type re-derives it. It is resolved
+        // once, here, and the write below stores exactly this value.
+        let resulting_type = {
             let stored = state.applications.get(&id).ok_or_else(not_found)?;
-            let resulting_type = input
-                .application_type
-                .as_deref()
-                .unwrap_or(stored.application_type.as_str());
+            let resulting_type = crate::state::updated_application_type(
+                input.application_type.as_deref(),
+                input.is_service,
+                stored.is_service,
+                stored.application_type.as_str(),
+            )
+            .to_string();
             let resulting_auth_config = input.auth_config.as_ref().or(stored.auth_config.as_ref());
             if let Some(problem) =
-                crate::state::application_auth_problem(resulting_type, resulting_auth_config)
+                crate::state::application_auth_problem(&resulting_type, resulting_auth_config)
             {
                 return Err(UpdateApplicationErrorModeled::InvalidRequestException(
                     InvalidRequestException {
@@ -272,7 +289,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-        }
+            resulting_type
+        };
 
         let record = state.applications.get_mut(&id).ok_or_else(not_found)?;
 
@@ -336,10 +354,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed |= !record.iframe_config.same_value(&iframe_config);
             record.iframe_config = iframe_config;
         }
-        if let Some(application_type) = input.application_type {
+        // The type is the one the request NAMED, counted as an applied member only when
+        // the request named it...
+        if input.application_type.is_some() {
             applied += 1;
-            changed |= record.application_type != application_type;
-            record.application_type = application_type;
+        }
+        // ...while the value STORED is the one the application carries once the request's
+        // members are applied (resolved above): a request that moves `IsService` without
+        // naming a type re-derives the type from the new flag, so no update leaves the
+        // two halves of that one fact pointing opposite ways.
+        if record.application_type != resulting_type {
+            changed = true;
+            record.application_type = resulting_type;
         }
         if let Some(auth_config) = input.auth_config {
             applied += 1;
