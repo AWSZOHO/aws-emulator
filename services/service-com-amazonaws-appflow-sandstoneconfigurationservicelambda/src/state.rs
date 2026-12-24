@@ -37,6 +37,9 @@ mod registered_connectors;
 /// The Lambda a custom connector is deployed as: whether a registration names a function at
 /// all, and whether that function is there to be called.
 mod custom_connector_lambda;
+/// What a custom connector PUBLISHES about itself: the configuration its own Lambda answers
+/// AppFlow with while the connector is being registered.
+mod connector_publication;
 /// Which URL properties of a connector profile's configuration AppFlow accepts, asked before
 /// either operation that stores one writes anything.
 mod connector_profile_urls;
@@ -69,6 +72,7 @@ pub use caller_identity::*;
 pub use connector_profiles::*;
 pub use registered_connectors::*;
 pub use custom_connector_lambda::*;
+pub use connector_publication::*;
 pub use connector_profile_urls::*;
 pub use managed_credentials_secret::*;
 pub use service_principal_call::*;
@@ -2001,6 +2005,14 @@ pub fn registered_connector_configuration(
                 .collect()
         }),
         supported_data_transfer_types: detail.supported_data_transfer_types.clone(),
+        // What the CONNECTOR published that no listing of the registration reports, so only
+        // this projection carries it (`PublishedConnectorContract`): the API versions it
+        // publishes — which is also what `isSupportedApiVersionsRequired` follows from
+        // ([`with_derived_members`]) — the credentials it takes and the runtime settings it
+        // needs.
+        supported_api_versions: registration.published.supported_api_versions.clone(),
+        authentication_config: registration.published.authentication_config.clone(),
+        connector_runtime_settings: registration.published.connector_runtime_settings.clone(),
         ..capability_configuration(
             can_use_as_source,
             can_use_as_destination,

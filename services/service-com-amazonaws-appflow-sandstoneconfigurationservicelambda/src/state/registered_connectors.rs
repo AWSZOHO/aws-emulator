@@ -16,11 +16,12 @@
 //! * what the REGISTER call stated and AppFlow recorded — the label, the description, the
 //!   provisioning type and configuration, the instant the registration was made and the
 //!   principal that made it — which is held here;
-//! * what the CONNECTOR publishes about itself — its name, its owner, its version, its
-//!   application type, the connection modes it supports and the data transfer types it moves
-//!   — which AppFlow learns by calling the connector's own Lambda. This emulator makes no
-//!   call into a caller's Lambda, so those members are left UNSET on a registration it
-//!   stores rather than filled with values nothing published.
+//! * what the CONNECTOR publishes about itself — its name, its owner, its version, the
+//!   connection modes it supports and the data transfer types it moves — which AppFlow learns
+//!   by calling the connector's own Lambda while registering it
+//!   ([`super::published_connector_configuration`]) and RETAINS here, so every read of the
+//!   registration reports it. A connector that published nothing leaves those members unset
+//!   rather than filled with values nothing published.
 
 use crate::ops::types::{ConnectorDetail, ConnectorProvisioningConfig};
 
@@ -53,6 +54,12 @@ pub struct ConnectorRegistration {
     /// retried register carrying the same `@idempotencyToken` the same request only when it
     /// names the same Lambda ([`connector_registration_descriptor`]).
     pub connector_provisioning_config: Option<ConnectorProvisioningConfig>,
+    /// What the connector PUBLISHED about itself that only the configuration a read projects
+    /// reports, so the detail above has no member for it: the API versions it publishes, the
+    /// credentials it takes and the runtime settings it needs
+    /// ([`super::PublishedConnectorContract`]). Everything else the connector published is in
+    /// the detail, because every listing of the registration reports it too.
+    pub published: super::PublishedConnectorContract,
     /// The `@idempotencyToken` of the `RegisterConnector` that stored this registration, when
     /// it carried one. Held HERE rather than in a store-wide map, so the token is reclaimed by
     /// `UnregisterConnector` with the registration it identifies — the same reading a connector
