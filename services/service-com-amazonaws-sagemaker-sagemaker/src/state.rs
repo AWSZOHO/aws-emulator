@@ -358,6 +358,12 @@ pub use project_product::*;
 pub mod project_repository;
 pub use project_repository::*;
 
+/// The LEADERBOARD slice: the [`Leaderboard`] record `CreateLeaderboard` writes and
+/// `GetLeaderboard` replays, with its ARN kind, its bound and its refusal wording.
+/// Re-exported below, so a handler names them as `crate::state::…` like every other slice.
+pub mod leaderboard;
+pub use leaderboard::*;
+
 /// The ARN service namespace (`arnNamespace` in the model's `aws.api#service` trait,
 /// also SageMaker's sigv4 signing name).
 pub const ARN_SERVICE: &str = "sagemaker";
@@ -1820,6 +1826,7 @@ tag_accessors!(
     inference_components,
     inference_experiments,
     inference_recommendations_jobs,
+    leaderboards,
     mlflow_apps,
     mlflow_tracking_servers,
     model_cards,
@@ -3245,6 +3252,11 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     pub spaces: BTreeMap<(String, String), Space>,
     /// Keyed by `ModelPackageGroupName`.
     pub model_package_groups: BTreeMap<String, ModelPackageGroup>,
+    /// Leaderboards, keyed by `LeaderboardArn` — the identifier every operation of the
+    /// family addresses one by, which carries the Region and the account beside the name
+    /// the create holds unique within them. See [`Leaderboard`], whose slice lives in
+    /// [`leaderboard`].
+    pub leaderboards: BTreeMap<String, Leaderboard>,
     /// Keyed by `RecommendationJobName`, which AWS documents unique to the account in a
     /// Region. See [`InferenceRecommendationsJob`], with the rest of the Inference
     /// Recommender slice.
