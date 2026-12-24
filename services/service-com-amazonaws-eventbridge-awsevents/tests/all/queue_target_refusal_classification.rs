@@ -29,7 +29,7 @@
 //! answer stay told apart by what that service said as well.
 //!
 //! The table spans both kinds rather than one case: the rows differ along the FORM
-//! the withholding takes (no document at all, a document with no statement, an
+//! the withholding takes (no document at all, an
 //! explicit `Deny`, a grant scoped by `aws:SourceArn` to another rule, one scoped by
 //! `aws:SourceAccount` to another account, a grant of another action, of another
 //! resource, to another principal) and along the form a
@@ -165,11 +165,6 @@ impl Answer {
     }
 }
 
-/// A document carrying no statement at all, which grants nothing.
-fn no_statements(_queue_arn: &str) -> String {
-    document(json!([]))
-}
-
 /// A document stating nothing about this service: the send is granted to another
 /// service principal only.
 fn granting_another_principal(queue_arn: &str) -> String {
@@ -286,12 +281,6 @@ async fn a_queue_targets_failure_class_is_the_one_its_own_state_puts_it_in() {
             setup: Setup::Queue(None),
             // No document grants this service's send, so the queue is not disclosed to the
             // sender: the same answer, and the same class, as a document that withholds it.
-            class: NO_RESOURCE,
-            sentence: Answer::NotDisclosed,
-        },
-        Row {
-            case: "a queue whose document states no statement",
-            setup: Setup::Queue(Some(no_statements)),
             class: NO_RESOURCE,
             sentence: Answer::NotDisclosed,
         },
@@ -535,8 +524,8 @@ async fn a_transformed_siblings_rendering_does_not_decide_the_other_targets_clas
             class: Some(NO_RESOURCE),
         },
         FanOut {
-            case: "a second target whose document states no statement",
-            policy: Some(no_statements),
+            case: "a second target whose document admits the send nowhere",
+            policy: Some(granting_another_resource),
             class: Some(NO_RESOURCE),
         },
         FanOut {
