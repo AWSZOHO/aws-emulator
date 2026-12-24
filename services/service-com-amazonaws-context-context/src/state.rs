@@ -29,6 +29,18 @@ mod curation_policies;
 
 pub use curation_policies::*;
 
+/// The change-set resource: the record a write to an agent context is applied
+/// through, and the lifecycle its status walks.
+mod change_sets;
+
+pub use change_sets::*;
+
+/// The task resource: the asynchronous import an agent context runs, the change sets
+/// it creates, and the derivations every read of one projects.
+mod tasks;
+
+pub use tasks::*;
+
 /// The region a resource is recorded in when the request carries no SigV4
 /// credential scope to read one from (an unsigned, in-process call).
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -279,6 +291,16 @@ impl StoredAgentContext {
         self.settles_at = Some(now + STATUS_SETTLE_AFTER);
     }
 
+    /// Whether the agent context reads ACTIVE at the instant `at`: the stored status,
+    /// or a pending one whose transition the clock had already made due by then.
+    ///
+    /// A question rather than a materialisation, so asking it about a PAST instant —
+    /// which is what a transition that fell due before this request does — leaves the
+    /// record for its own reader to settle.
+    pub fn is_active_at(&self, at: SystemTime) -> bool {
+        self.status == STATUS_ACTIVE || self.settles_at.is_some_and(|due| at >= due)
+    }
+
     /// Whether workforce sign-in reads ENABLED: `WorkforceSignInConfig.status`
     /// "Reads ENABLED while a `signInUrl` is stored, DISABLED otherwise."
     pub fn workforce_sign_in_enabled(&self) -> bool {
@@ -365,6 +387,10 @@ pub struct ComAmazonawsContextContextState {
     pub agent_contexts: HashMap<String, StoredAgentContext>,
     /// Every curation policy this account holds, by `curationPolicyId`.
     pub curation_policies: HashMap<String, StoredCurationPolicy>,
+    /// Every task this account holds, by `taskId`.
+    pub tasks: HashMap<String, StoredTask>,
+    /// Every change set this account holds, by `changeSetId`.
+    pub change_sets: HashMap<String, StoredChangeSet>,
     /// What a `clientToken` already produced, keyed by `<operation>#<token>`.
     pub idempotency: HashMap<String, RememberedCreate>,
     /// The order those tokens were remembered in, so the oldest is evicted first.
