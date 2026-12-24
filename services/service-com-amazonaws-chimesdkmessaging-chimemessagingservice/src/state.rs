@@ -1764,8 +1764,8 @@ impl ChannelRecord {
             .and_then(|membership| membership.sub_channel_id.as_deref())
     }
 
-    /// The SUB-CHANNEL a MESSAGE operation by `caller` that names `sub_channel_id` addresses
-    /// on this channel, and why it addresses none when it addresses none.
+    /// The SUB-CHANNEL a MESSAGE operation that names `sub_channel_id` addresses on this
+    /// channel, and why it addresses none when it addresses none.
     ///
     /// A channel created with an `ElasticChannelConfiguration` keeps its messages in its
     /// SUB-CHANNELS rather than on the channel itself — the same fact that leaves such a
@@ -1777,20 +1777,26 @@ impl ChannelRecord {
     /// ([`Self::member_sub_channel`]). A channel with no such configuration has no
     /// sub-channels, so its messages belong to the channel itself and the scope is `None`.
     ///
+    /// `caller` is the identity whose own membership supplies that fallback, and `None` for
+    /// an operation that is made by no member of the channel — a channel flow processor's
+    /// callback, which carries no `x-amz-chime-bearer` and so has no placement of its own to
+    /// fall back on — which therefore addresses only the sub-channel it NAMES.
+    ///
     /// One function, so every operation over a channel's messages — the send that appends
-    /// one, the readers that report them and the writes that edit, redact or delete one —
-    /// decides from the same place which messages its request is about.
+    /// one, the readers that report them and the writes that edit, redact, delete or settle
+    /// one — decides from the same place which messages its request is about.
     pub fn message_sub_channel(
         &self,
         sub_channel_id: Option<&str>,
-        caller: &str,
+        caller: Option<&str>,
     ) -> Result<Option<String>, MessageScopeRefusal> {
         self.sub_channel_admission(sub_channel_id)
             .map_err(MessageScopeRefusal::from)?;
         if !self.is_elastic() {
             return Ok(None);
         }
-        self.member_sub_channel(caller)
+        caller
+            .and_then(|caller| self.member_sub_channel(caller))
             .map(|placed_in| Some(placed_in.to_string()))
             .ok_or(MessageScopeRefusal::SubChannelRequired)
     }
@@ -3019,9 +3025,10 @@ pub enum MessageScopeRefusal {
     /// The request named a `SubChannelId` of an elastic channel, which nothing here serves —
     /// [`SubChannelRefusal::SubChannelsUnserved`].
     SubChannelsUnserved,
-    /// The channel IS elastic and the request names no `SubChannelId`, while the caller's own
-    /// membership was placed in no sub-channel: the modelled `BadRequestException` with
-    /// [`ELASTIC_SUB_CHANNEL_REQUIRED_MESSAGE`].
+    /// The channel IS elastic and the request names no `SubChannelId`, while it has no
+    /// placement of its own to fall back on — a caller whose membership the channel placed in
+    /// no sub-channel, or an operation made by no member of the channel at all: the modelled
+    /// `BadRequestException` with [`ELASTIC_SUB_CHANNEL_REQUIRED_MESSAGE`].
     SubChannelRequired,
 }
 

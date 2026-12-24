@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sub-channels holds its messages itself
         // ([`crate::state::ChannelRecord::message_sub_channel`]).
         let sub_channel_id = channel
-            .message_sub_channel(input.sub_channel_id.as_deref(), &input.chime_bearer)
+            .message_sub_channel(input.sub_channel_id.as_deref(), Some(&input.chime_bearer))
             .map_err(|refusal| message_scope_refused(refusal, Self::NAME))?;
         // Editing a message is a write to the CHANNEL's messages, so the caller has to
         // still belong to the channel at all: an identity BANNED from it is out of it
