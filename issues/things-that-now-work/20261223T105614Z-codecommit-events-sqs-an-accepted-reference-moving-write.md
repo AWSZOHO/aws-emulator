@@ -46,3 +46,51 @@ for codecommit__events__sqs.a-commit-refused-for-a-stale-parent-moves-no-referen
 7. cc.put_file(... filePath="one.txt", parentCommitId=C1) -> C2; poll again -> expect a referenceUpdated envelope naming C2; observe none.
 8. cc.put_file(... filePath="refused.txt", parentCommitId=C1) -> expect HTTP 400 ParentCommitIdOutdatedException with the message quoted in Evidence, GetBranch still at C2, and no further message on the queue.
 9. Re-replay the check id in trace_ids.
+
+## Resolution
+
+Cause 1 is DECLINED: the publication the cause says is missing is made, and every observable
+the check asserts is served by this checkout. The difference the replay reports is the WALL
+CLOCK the check's own long polls consume against the harness's cap, not a value, status,
+message or delivery.
+
+What was measured, by driving the recorded wiring by hand against the binary a client STARTS
+(request authentication on, signed calls, the rule pattern on `source`/`detail-type`/the
+repository ARN, the queue grant for `events.amazonaws.com` conditioned `ArnLike` on
+`arn:*:events:<region>:<account>:rule/*`):
+
+- the branch-creating `PutFile`'s envelope was on the queue 24 ms after the call answered,
+  carrying `referenceCreated`, the bare `referenceName` and the full `referenceFullName` as
+  distinct members, the repository ARN as the single `resources` entry and the commit id the
+  write's own answer reported;
+- the fast-forward write's envelope arrived the same way with `referenceUpdated` and the
+  previous tip as `oldCommitId`;
+- the write naming the parent the branch had moved past answered HTTP 400
+  `ParentCommitIdOutdatedException` with the fixed sentence group, `GetBranch` still reported
+  the previous tip, and `GetFile` on the path only that commit would have added answered
+  `FileDoesNotExistException` with `Could not find path <filePath>`;
+- a 15-second quiet hold over the queue handed over nothing;
+- a receive already in flight when the write was made was handed the envelope 25 ms later,
+  rather than waiting out its `WaitTimeSeconds`;
+- a `PutEvents` entry claiming `aws.codecommit` as its own `Source` is refused per entry with
+  `NotAuthorizedForSourceException`, as the model's own `PutEventsResultEntry$ErrorCode`
+  describes, so no client-published probe can stand in for the service's own publication.
+
+And decisively: with the only change being that a long-polling `ReceiveMessage` returned
+early from an EMPTY queue, the replayed check PASSES end to end — every assertion in its
+body, including the refusal's wording, the frozen tip, the held quiet window and the
+retried write's `referenceUpdated` envelope. So nothing the check reads is wrong; what the
+check runs out of is time, and that time is spent inside its own `WaitTimeSeconds=5` waits
+on an empty queue. Honouring that wait is the modelled behaviour — "the duration (in
+seconds) for which the call waits for a message to arrive in the queue before returning.
+If a message is available, the call returns sooner than `WaitTimeSeconds`"
+(`ReceiveMessageRequest$WaitTimeSeconds`) — so returning early from an empty queue would be
+a fidelity regression rather than a fix: a wait a caller asked for keeps its value. The
+`60.0s` cutoff is the replay harness's cap, not an answer this emulator gave.
+
+What this change adds is the one face of the recorded consumer wiring nothing pinned: the
+consumer position the check reads from — a receive ALREADY long-polling the rule's target
+queue when the write is made, which must be handed that write's envelope by the call it
+already has in flight.
+`core/router/tests/all/codecommit_reference_write_publishes_a_repository_state_change.rs`
+now carries it as a leg of its own.
