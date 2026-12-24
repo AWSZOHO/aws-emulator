@@ -61,7 +61,7 @@ pub const SQS_QUEUE_RESOURCE_TYPE: &str = "AWS::SQS::Queue";
 /// group names, so a recording group of `allSupported` records exactly these — less the
 /// GLOBAL types, which such a group covers only when it asks for them
 /// ([`super::observed_iam::is_global_resource_type`]).
-pub const OBSERVABLE_RESOURCE_TYPES: [&str; 12] = [
+pub const OBSERVABLE_RESOURCE_TYPES: [&str; 13] = [
     S3_BUCKET_RESOURCE_TYPE,
     SQS_QUEUE_RESOURCE_TYPE,
     super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE,
@@ -70,6 +70,7 @@ pub const OBSERVABLE_RESOURCE_TYPES: [&str; 12] = [
     super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE,
     super::observed_iam::IAM_ROLE_RESOURCE_TYPE,
     super::observed_iam::IAM_POLICY_RESOURCE_TYPE,
+    super::observed_lambda::LAMBDA_FUNCTION_RESOURCE_TYPE,
     super::observed_lightsail::LIGHTSAIL_STATIC_IP_RESOURCE_TYPE,
     super::observed_lightsail::LIGHTSAIL_BUCKET_RESOURCE_TYPE,
     super::observed_lightsail::LIGHTSAIL_DISK_RESOURCE_TYPE,
@@ -221,7 +222,11 @@ const PASS_ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// still running and let a second one start beside it. Many observations' worth of time,
 /// so one that is merely slow — a host running every test of this workspace at once —
 /// still finishes.
-const INLINE_PASS_ANSWERS_WITHIN: Duration = Duration::from_secs(12);
+///
+/// It bounds the evaluator invocations a request performs for the same reason
+/// (`super::custom_lambda_rule::materialise_delivered_evaluations`): one owed piece of
+/// Config's own work, performed for the request whose answer is read from it.
+pub(super) const INLINE_PASS_ANSWERS_WITHIN: Duration = Duration::from_secs(12);
 
 /// The most verdict CHANGES one pass records and publishes.
 ///
@@ -1312,6 +1317,14 @@ async fn observed_resources(
                 super::observed_iam::observed_iam_policies(callback, region, now, only).await
             {
                 observed.push((resource_type, policies));
+            }
+        }
+        if resource_type == super::observed_lambda::LAMBDA_FUNCTION_RESOURCE_TYPE {
+            if let Some(functions) =
+                super::observed_lambda::observed_lambda_functions(callback, region, now, only)
+                    .await
+            {
+                observed.push((resource_type, ObservedResources::read_in_full(functions)));
             }
         }
         if resource_type == super::observed_lightsail::LIGHTSAIL_STATIC_IP_RESOURCE_TYPE {

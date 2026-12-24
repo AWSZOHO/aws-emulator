@@ -373,6 +373,17 @@ async fn deleting_a_rules_results_discards_every_verdict_recorded_against_that_r
 
         delete_results(case, &emulator, UNDER_TEST).await;
 
+        // The rule and the record of Config invoking it are not what was deleted — read
+        // straight after the delete, because the invocation Config owes a rule whose
+        // evaluator delivers its own verdicts is work of Config's own that goes on being
+        // made whatever else is read in between.
+        let invocations_after = evaluation_status(case, &emulator, UNDER_TEST).await;
+        assert_eq!(
+            invocations_after, invocations_before,
+            "case {case:?}: expected the rule's invocation history to be untouched, got \
+             {invocations_after:?} after {invocations_before:?}"
+        );
+
         let after = reported(case, &emulator, UNDER_TEST).await;
         assert!(
             after.is_empty(),
@@ -386,17 +397,10 @@ async fn deleting_a_rules_results_discards_every_verdict_recorded_against_that_r
              result places it, got {rolls_up_to:?}"
         );
 
-        // The rule and the record of Config invoking it are not what was deleted.
         let held = rule_names(case, &emulator).await;
         assert!(
             held.contains(UNDER_TEST) && held.contains(OTHER),
             "case {case:?}: expected both rules to survive the delete, got {held:?}"
-        );
-        let invocations_after = evaluation_status(case, &emulator, UNDER_TEST).await;
-        assert_eq!(
-            invocations_after, invocations_before,
-            "case {case:?}: expected the rule's invocation history to be untouched, got \
-             {invocations_after:?} after {invocations_before:?}"
         );
 
         // Nothing but the named rule's results was discarded.
