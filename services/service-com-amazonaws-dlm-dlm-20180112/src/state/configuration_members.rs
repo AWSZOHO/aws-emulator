@@ -21,11 +21,25 @@
 //! snapshot policies that target volumes only]", which is one member of two
 //! tables — and the two refusals read the same way.
 //!
+//! A sentence is attached either to a MEMBER or to one documented VALUE of a
+//! member, and both narrow the same fact in the same way: where a member's own
+//! documentation gives one of its values a bracket of its own — a value bullet
+//! reading "[Custom snapshot policies only]" under a member the bracket above it
+//! admits more widely — the sentence admits THAT VALUE for the policies it names
+//! and the member for the wider set, so a request stating the value for a policy
+//! outside the narrower set states a configuration the service cannot apply just
+//! as one stating the member itself does. A [`RestrictedMember`] whose
+//! [`stated`](RestrictedMember::stated) predicate reads one value of a member is
+//! how such a sentence is judged: the entry carries the admitted values of that
+//! bullet and names the MEMBER, which is the parameter the caller has to correct.
+//!
 //! A refused member is NAMED as this refusal names a parameter: the model's own
 //! member name and nothing else — no structure that carries it and no position
 //! of the collection it was stated in — so a schedule's creation rule stating
 //! `Scripts` is refused for `Scripts`, and a member several places of one
-//! request state is one parameter to correct, named once.
+//! request state is one parameter to correct, named once. A member judged by a
+//! member-level entry AND by a value-level one is the same one parameter, so it
+//! too is named once.
 
 use super::*;
 use crate::ops::types::{CreateRule, CrossRegionCopyRule, Parameters, Schedule};
@@ -110,6 +124,12 @@ pub(super) struct RestrictedMember {
     /// occurrence is enough to refuse the member, and several are still the one
     /// parameter the refusal names, so the places are read as a predicate rather
     /// than collected.
+    ///
+    /// For an entry judging one documented VALUE of a member rather than the
+    /// member itself, this reads whether the request states THAT value, so the
+    /// entry's [`admitted`](Self::admitted) set is the one that value's own
+    /// bullet names and the member is judged against it only where the request
+    /// really states it.
     pub(super) stated: fn(&WrittenConfiguration<'_>) -> bool,
 }
 
@@ -173,14 +193,20 @@ impl WrittenConfiguration<'_> {
     /// whichever structure of the configuration carries it and whichever element
     /// of a list that structure is, so a member several places state is named
     /// ONCE and no containing structure and no index is spelled into the name.
+    ///
+    /// A member several ENTRIES refuse — the member itself by one sentence and
+    /// one of its values by that value's own bullet — is the same one parameter,
+    /// so it is named once here as well.
     pub(super) fn refused(&self, table: &[RestrictedMember], stated: &[&str]) -> Vec<String> {
-        table
-            .iter()
-            .filter(|member| {
-                (member.stated)(self) && self.judged(table, member, stated) && !member.admits(stated)
-            })
-            .map(|member| member.name.to_string())
-            .collect()
+        let mut refused: Vec<String> = Vec::new();
+        for member in table.iter().filter(|member| {
+            (member.stated)(self) && self.judged(table, member, stated) && !member.admits(stated)
+        }) {
+            if !refused.iter().any(|named| named == member.name) {
+                refused.push(member.name.to_string());
+            }
+        }
+        refused
     }
 
     /// Whether `member` is judged at all: a member nested in a container the
@@ -342,6 +368,26 @@ pub(super) fn resource_types_stated(configuration: &WrittenConfiguration<'_>) ->
 /// Whether the configuration states where the resources it backs up live.
 pub(super) fn resource_locations_stated(configuration: &WrittenConfiguration<'_>) -> bool {
     configuration.in_details(|details| details.resource_locations.is_some())
+}
+
+/// Whether the configuration says the resources it backs up live in a LOCAL
+/// ZONE: the one value of that member whose own bullet carries a bracket of its
+/// own, which is judged as this module's documentation describes.
+///
+/// The list is read for the value it names rather than by position
+/// (`ResourceLocationList` is `@length(min: 1, max: 1)`, so a configuration
+/// states one), exactly as the pairing beside it reads the same member
+/// ([`super::creation_destination`]).
+pub(super) fn local_zone_resource_location_stated(
+    configuration: &WrittenConfiguration<'_>,
+) -> bool {
+    configuration.in_details(|details| {
+        details
+            .resource_locations
+            .iter()
+            .flatten()
+            .any(|location| location == LOCAL_ZONE_RESOURCE_LOCATION)
+    })
 }
 
 /// Whether the configuration states the tag that identifies its targets.

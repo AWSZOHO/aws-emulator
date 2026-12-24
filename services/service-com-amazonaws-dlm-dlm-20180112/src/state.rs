@@ -86,7 +86,9 @@ pub use cross_region_copy_location::cross_region_copy_location_violation;
 /// the location they materialize off through [`materialized_resource_location`].
 mod creation_destination;
 
-pub use creation_destination::{creation_destination_violation, materialized_resource_location};
+pub use creation_destination::{
+    creation_destination_violation, materialized_resource_location, LOCAL_ZONE_RESOURCE_LOCATION,
+};
 
 /// Which Regions a MultiAvailabilityZone policy may copy its snapshots to — the
 /// two sentences `CrossRegionCopyConfiguration$Destinations` states about the
