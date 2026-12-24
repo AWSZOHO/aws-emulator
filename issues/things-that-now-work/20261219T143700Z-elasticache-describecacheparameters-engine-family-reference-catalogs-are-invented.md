@@ -123,3 +123,42 @@ Expected vs actual, summarised: EXPECTED a non-empty CacheNodeTypeSpecificParame
 4. For each: assert that DescribeCacheParametersResult.CacheNodeTypeSpecificParameters is NON-EMPTY and that each CacheNodeTypeSpecificParameter carries that family's MinimumEngineVersion, AllowedValues and a CacheNodeTypeSpecificValues entry per supported cache node type - today the list is empty and every expected index reports `missing`.
 5. For each: compare DescribeCacheParametersResult.Parameters[*].ParameterName / Description / DataType / AllowedValues / IsModifiable / MinimumEngineVersion / ParameterValue index by index against AWS's published catalog for that family - today the entries are paraphrased, shifted and in places a different parameter.
 6. A fix must close all ten: re-replay every step listed in 3 (they are carried as this issue's trace_ids) before submitting.
+
+## Resolution
+
+The premise that `CacheNodeTypeSpecificParameters` is served EMPTY no longer holds: every family
+already reports the node-type-scoped rows the issue's own counts expect (two for the Memcached
+family, three for the Redis OSS 2.6 through 6.0.5 lines, four for the 7.0.0 and the Valkey lines),
+each with the family's `MinimumEngineVersion`, the published `AllowedValues` and one
+`CacheNodeTypeSpecificValue` per cache node type the line runs — that part was fixed by the earlier
+issues this one lists as resolved.
+
+Fixed here, in the one per-family catalog both parameter reads project
+(`src/state/parameters.rs`):
+
+- The Redis OSS-compatible catalog published NO row at all for the command-rename setting, so every
+  row that follows its place in the published order sat one ordinal early for every line from the
+  release that introduced it onward — the tail divergence each of causes 5 to 10 reports. The row is
+  published now, with the engine's own command surface as its `AllowedValues` and the command /
+  new-name pairs it takes held to that set.
+- The write-quorum COUNT row stated its condition in this crate's own wording ("A value of 0 means
+  …") where the published row reads "Setting this to 0 means …"; the published sentence is
+  transcribed now, under both of the spellings the replica rename gave the row.
+- The node-type-scoped rows reported an interpolated capacity for the Graviton 8xlarge sizes (the M5
+  family they are read against has no 8xlarge); they carry the published figure for that size now.
+
+Declined residuals, so they are not lost:
+
+- The recorded value tables additionally carry node types this service publishes none of —
+  `cache.c7gn.*`, `cache.caspianr1g.*`, `cache.c8gn.*` and `cache.i8ge.*`. `CacheNodeType`'s own
+  catalogue in this service's model (`CreateCacheClusterMessage$CacheNodeType`) names M7g, M6g, M5,
+  M4, T4g, T3, T2, T1, M1, M3, C1, R7g, R6g, R5, R4, M2 and R3 and no others, so a value for one of
+  those names would mean inventing a node-type family and a capacity per size to fit one recording.
+  The element-level replay key therefore still reports a difference on that account.
+- The per-row CONTENT of the plain `Parameters` list beyond the rows named above — the published
+  description, value set and default of each remaining row, and the one row the Memcached family's
+  recorded list carries that this crate has not identified — needs the published columns for those
+  rows, which the replay withholds and the model states nothing about; writing them would be
+  authoring the catalog this issue is about. Those keys are shared with
+  `20261223T104954Z-elasticache-reference-catalogs-serve-invented-content-for-engine.md`, which is
+  open and carries them.
