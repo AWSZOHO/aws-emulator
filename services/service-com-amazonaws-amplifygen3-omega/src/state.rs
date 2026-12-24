@@ -287,6 +287,29 @@ impl ComAmazonawsAmplifygen3OmegaState {
     pub fn page_token_key(&self) -> PageTokenKey {
         self.page_tokens
     }
+
+    /// The tags carried by the resource `resource_arn` addresses, or `None` when this
+    /// store holds no resource under that ARN.
+    ///
+    /// The tagging surface addresses a resource by the ARN it was MINTED with
+    /// (`ListTagsForResource`, `TagResource` and `UntagResource` all bind
+    /// `resourceArn`), so the lookup matches the ARN each stored resource reports —
+    /// [`App::app_arn`] and [`Environment::environment_arn`], the two resource classes
+    /// this service stores tags on — rather than taking a name apart from the ARN's
+    /// text. An ARN of another service, another region or another account therefore
+    /// resolves to nothing, exactly as one naming a resource that was never created or
+    /// has been deleted does.
+    pub fn resource_tags(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
+        self.apps.values().find_map(|app| {
+            if app.app_arn == resource_arn {
+                return Some(&app.tags);
+            }
+            app.environments
+                .values()
+                .find(|environment| environment.environment_arn == resource_arn)
+                .map(|environment| &environment.tags)
+        })
+    }
 }
 
 /// One app, as the operations that read it report it.
@@ -990,6 +1013,17 @@ pub fn app_not_found_message(app_name: &str) -> String {
 /// looked for in; the two names are its only variable parts.
 pub fn environment_not_found_message(app_name: &str, environment_name: &str) -> String {
     format!("Environment with name '{environment_name}' not found in app '{app_name}'")
+}
+
+/// The `ResourceNotFoundException` message for an ARN this service holds no resource
+/// under — of another service, region or account, never created, or deleted since.
+///
+/// The tagging surface addresses its resource by ARN rather than by name, so the
+/// sentence names the resource class the request reached, quotes the ARN it carried and
+/// ends with the state it reports, like the name-addressed refusals beside it; the ARN
+/// is its only variable part.
+pub fn resource_not_found_message(resource_arn: &str) -> String {
+    format!("Resource with ARN '{resource_arn}' not found")
 }
 
 /// The `ResourceNotFoundException` message for an environment that has no access control
