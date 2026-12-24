@@ -823,10 +823,11 @@ impl Provisioner {
             Self::RdsDbProxyTargetGroup => {
                 create_db_proxy_target_group(ctx, region, resource).await
             }
-            // `AWS::Events::Rule` publishes `Description`, `EventBusName`, `EventPattern`,
-            // `Name`, `RoleArn`, `ScheduleExpression`, `State` and `Targets` and no
-            // `Tags`: the type is not taggable, so no tags are propagated to it.
-            Self::EventsRule => put_rule(ctx, region, resource).await,
+            // `AWS::Events::Rule` publishes `Tags` as the `[{Key, Value}]` list most types
+            // do, which is the shape `PutRule`'s own `Tags` member takes, so a rule a stack
+            // creates carries the tags CloudFormation gives it beside the ones the
+            // declaration asks for.
+            Self::EventsRule => put_rule(ctx, region, resource, propagated).await,
             // `AWS::Events::EventBus` publishes `Tags` as the `[{Key, Value}]` list most
             // types do, which is the shape `CreateEventBus`'s own `Tags` member takes, so a
             // bus a stack creates carries the tags CloudFormation gives it beside the ones
@@ -2450,8 +2451,10 @@ impl Provisioner {
                 // Amazon EventBridge refuses a tag key in the reserved namespace on every
                 // call that takes tags — `CreateEventBus`'s `Tags` list and `TagResource`
                 // alike, in the one check its own crate's tag merge makes — so a bus carries
-                // the stack's own tags without the three.
+                // the stack's own tags without the three. A RULE is in exactly that position:
+                // the same merge guards `PutRule`'s own `Tags` list.
                 | Self::EventsEventBus
+                | Self::EventsRule
                 // Amazon Redshift refuses a tag key in the reserved namespace on
                 // `CreateSnapshotCopyGrant`'s own `Tags` member and on `CreateTags` alike, in
                 // the one check its own crate's tag validation makes — so a grant carries the
