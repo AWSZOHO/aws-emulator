@@ -944,9 +944,13 @@ impl Domain {
             self.advanced_options.extend(advanced_options);
             // The nodes now run the service software built for the version they were
             // upgraded onto, so the release the domain reports follows its engine
-            // ([`service_software_release`]) rather than naming the engine it left.
+            // ([`service_software_release`]) rather than naming the engine it left — and so
+            // does the release it can be moved onto next, which is a property of the line it
+            // now runs ([`available_service_software_release`]).
             self.service_software.current_version =
                 service_software_release(&self.engine_version);
+            self.service_software.available_version =
+                available_service_software_release(&self.engine_version);
         }
         let Some(due) = self.processing_until else {
             return;
