@@ -72,3 +72,47 @@ Per-run values that are NOT requirements: the generated cluster/instance identif
 7. Read DBCluster.Endpoint and DBCluster.Port from DescribeDBClusters(DBClusterIdentifier=c1) and point a neptunedata client at https://<Endpoint>:<Port>.
 8. Confirm the gated assertions are then reachable and correct: GetGremlinQueryStatus(queryId=00000000-0000-4000-8000-000000000001) answers HTTP 400 InvalidParameterException "Supplied queryId 00000000-0000-4000-8000-000000000001 is invalid"; ListMLModelTransformJobs(maxItems=1024) answers HTTP 200 with an ids list while maxItems=1025 answers HTTP 400 InvalidParameterException "Max allowed value of maxItems is 1024"; CancelMLModelTransformJob with an unknown id answers HTTP 404 MLResourceNotFoundException; ExecuteOpenCypherExplainQuery on an update query answers HTTP 400 UnsupportedOperationException "EXPLAIN is not supported for update queries" and leaves the graph unchanged.
 9. Re-replay the four check ids in trace_ids to confirm the fix — each must get past the provisioning wait and then be graded on its actual neptunedata assertions.
+
+## Resolution: the lifecycle is pinned by the READ COUNT a client needs; cause 1 is DECLINED as the recorded run's own poll budget
+
+Measured over the wire against the emulator booted from this checkout, driving exactly the
+sequence of steps 3-5 (EC2 `CreateVpc`, two `CreateSubnet`, `CreateSecurityGroup`,
+`AuthorizeSecurityGroupIngress` on 8182, `CreateDBSubnetGroup`, `CreateDBCluster` with
+`StorageEncrypted`/`EnableIAMDatabaseAuthentication`, `CreateDBInstance` of `db.t4g.medium` with
+`PubliclyAccessible=false`, then `DescribeDBInstances` every 2 s and nothing else):
+
+* every call answers 200, and the whole provisioning sequence costs 0.14 s end to end, of which
+  `CreateDBInstance` is 19 ms — the create path spends no part of a caller's provisioning budget;
+* the create answers `DBInstanceStatus` `creating`;
+* the first read, 5 ms later, answers `creating`; the second, 2.0 s later, answers `available`.
+
+So the writer reaches `available` about 0.6 s after its create — inside the FIRST attempt of an
+SDK `DBInstanceAvailable` waiter (30 s delay, 60 attempts) and inside a 2 s-cadence client's
+second read, which is the "bounded number of polls" this report states the requirement as.
+
+What the four checks do is not that: their poll window is `min(1500, ctx.time_left() - 400)`
+(`- 120` for the fourth), and `ctx.time_left()` is about 121 where they reach the wait. The
+window is therefore non-positive for three of them — they issue NO `DescribeDBInstances` at all,
+which is why `state` is `None`, an outcome no answer of the emulator's can change — and about a
+second for the fourth, whose single read lands inside the span a provisioning instance is owed.
+Both the window and that read's instant are per-run values this report itself excludes.
+
+The only emulator change that would put `available` in a client's FIRST read is a transient span
+shorter than the ~20 ms between the create's answer and the next request. That contradicts this
+report's own rule ("reads back `creating`"), contradicts Amazon RDS (a DB instance reports
+`creating` for minutes, which is why the waiter exists), and contradicts what this crate pins
+(`tests/all/db_instances.rs`: "a caller reading straight after the create must still see
+`creating`", plus every state-error suite that reads a `creating` resource). The behaviour
+therefore stays as it is, and what this change adds is the pin the report found missing: the
+previous pin bounds the WALL CLOCK a transition settles inside (25 ms looks under a 120 s
+deadline), which says nothing about how many reads it costs a client.
+`services/service-com-amazonaws-rds-amazonrdsv19/tests/all/available_within_a_clients_first_reads.rs`
+bounds the READ COUNT instead: a create is answered in `creating` and the resource reports
+`available` within three reads of a reporting operation spaced 2 s apart, over a table spanning a
+cluster member and a standalone instance, the graph and an Aurora engine, both orders the two
+creates arrive in, and one and two members joining a cluster.
+
+The step-8 behaviours behind the gate are served and pinned in the neptunedata crate:
+`tests/all/ml_model_transform_jobs.rs` (the `maxItems` ceiling), `tests/all/open_cypher_explain.rs`
+(the refusal of an explain of an update query), `tests/all/refusal_paths.rs` (the unknown
+`queryId` sentence) and the unknown model-transform job's 404.
