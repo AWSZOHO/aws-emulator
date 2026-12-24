@@ -242,11 +242,14 @@ pub use refusals::{
     STORAGE_CONFIG_NOT_FOUND_MESSAGE,
 };
 
-/// The dates the hours-of-operation plane reads its date parameters as: one concern of its own,
-/// so its own file, re-exported so a handler reaches it through `crate::state` like everything
-/// else here.
+/// The dates the hours-of-operation plane reads its date parameters as, and the schedule it
+/// reports them against: one concern of its own, so its own file, re-exported so a handler
+/// reaches it through `crate::state` like everything else here.
 mod hours_of_operation_dates;
-pub use hours_of_operation_dates::{is_year_month_day, year_month_day_refusal};
+pub use hours_of_operation_dates::{
+    day_of_week, effective_hours_of_operations, is_year_month_day, written, year_month_day,
+    year_month_day_refusal, REPORTED_DAYS_MAXIMUM,
+};
 
 /// The rules a metric request's own members are held to — how many dimensions it may aggregate
 /// by, and the filter keys it may name — shared by the real-time and historical metric
