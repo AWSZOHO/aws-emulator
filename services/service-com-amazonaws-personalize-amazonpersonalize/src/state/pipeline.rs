@@ -33,9 +33,9 @@ use std::time::SystemTime;
 use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state as runtime;
 
 use crate::ops::types::{
-    Campaign, CampaignConfig, DataSource, DatasetImportJob, DatasetImportJobSummary, Filter, Recipe,
-    RecipeSummary, Solution, SolutionConfig, SolutionSummary, SolutionUpdateConfig,
-    SolutionUpdateSummary, SolutionVersion, SolutionVersionSummary, Tag,
+    Campaign, CampaignConfig, DataSource, DatasetImportJob, DatasetImportJobSummary, Filter,
+    FilterSummary, Recipe, RecipeSummary, Solution, SolutionConfig, SolutionSummary,
+    SolutionUpdateConfig, SolutionUpdateSummary, SolutionVersion, SolutionVersionSummary, Tag,
 };
 use crate::state::{
     active_at, creation_status, terminal_status, timestamp_of, STATUS_ACTIVE,
@@ -1108,6 +1108,26 @@ pub fn filter_of(record: &FilterRecord) -> Filter {
         failure_reason: None,
         filter_expression: Some(record.filter_expression.clone()),
         status: Some(creation_status(record.active_at).to_string()),
+    }
+}
+
+/// The `FilterSummary` `ListFilters` returns for a stored record.
+///
+/// "A short summary of a filter's attributes" (`smithy_query(query="shape",
+/// shape="FilterSummary")`), so every member it carries reports exactly what the full
+/// [`filter_of`] reports for the same record — the summary is a projection of the filter,
+/// never a second account of it, and it carries no `filterExpression` because the shape
+/// declares none.
+pub fn filter_summary_of(record: &FilterRecord) -> FilterSummary {
+    let filter = filter_of(record);
+    FilterSummary {
+        name: filter.name,
+        filter_arn: filter.filter_arn,
+        creation_date_time: filter.creation_date_time,
+        last_updated_date_time: filter.last_updated_date_time,
+        dataset_group_arn: filter.dataset_group_arn,
+        failure_reason: filter.failure_reason,
+        status: filter.status,
     }
 }
 
