@@ -307,13 +307,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // writes to is borrowed mutably. WHOSE configuration the name collides
         // with is what the refusal reports: a name the pool this request names
         // already holds is its own duplicate
-        // ([`crate::state::DOMAIN_EXISTS_MESSAGE`]), and a name another pool
-        // holds is [`crate::state::DOMAIN_OF_ANOTHER_POOL_EXISTS_MESSAGE`],
+        // ([`crate::state::POOL_ALREADY_HAS_DOMAIN_MESSAGE`]), and a name another
+        // pool holds is [`crate::state::DOMAIN_OF_ANOTHER_POOL_EXISTS_MESSAGE`],
         // which discloses nothing about a pool the caller may not own.
         if let Some(stored) = guard.domain(&input.domain) {
             return Err(invalid_parameter(
                 if stored.user_pool_id == input.user_pool_id {
-                    crate::state::DOMAIN_EXISTS_MESSAGE
+                    crate::state::POOL_ALREADY_HAS_DOMAIN_MESSAGE
                 } else {
                     crate::state::DOMAIN_OF_ANOTHER_POOL_EXISTS_MESSAGE
                 }
@@ -358,9 +358,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `UserPoolType.Domain` and `UserPoolType.CustomDomain` are single
         // values, so a pool holds at most one prefix domain and at most one
         // custom domain, and a second of either kind is refused. The pool's own
-        // configuration is what the name collides with, so this carries the same
+        // configuration is what the refusal reports, so this carries the same
         // sentence as the same name asked for twice
-        // ([`crate::state::DOMAIN_EXISTS_MESSAGE`]).
+        // ([`crate::state::POOL_ALREADY_HAS_DOMAIN_MESSAGE`]).
         let occupied = if custom {
             pool.custom_domain.as_ref()
         } else {
@@ -368,7 +368,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if occupied.is_some() {
             return Err(invalid_parameter(
-                crate::state::DOMAIN_EXISTS_MESSAGE.to_string(),
+                crate::state::POOL_ALREADY_HAS_DOMAIN_MESSAGE.to_string(),
+            ));
+        }
+
+        // Server-side session tracking is part of the managed login stack, so a
+        // pool that tracks its users' sessions serves sign-in on managed login
+        // alone: the domain this request would give it has to serve that stack
+        // ([`crate::state::UserPool::domain_branding_breaks_session_tracking`]),
+        // which is the same coupling `SetUserPoolSessionConfiguration` asks of
+        // the pool's stored domains when tracking is switched on. Asked once the
+        // pool's existing domain configuration has been judged, so a pool that
+        // already has a domain of this kind reports THAT rather than the branding
+        // of the one it was asked for.
+        if pool.domain_branding_breaks_session_tracking(managed_login_version) {
+            return Err(invalid_parameter(
+                crate::state::domain_needs_managed_login_message(),
             ));
         }
 

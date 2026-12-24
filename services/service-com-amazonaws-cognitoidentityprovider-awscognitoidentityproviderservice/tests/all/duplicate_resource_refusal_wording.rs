@@ -717,8 +717,10 @@ async fn a_schema_attribute_name_already_declared_is_refused_with_the_structured
 const DOMAIN_OF_ANOTHER_POOL: &str = "Domain already associated with another user pool.";
 
 /// The one sentence the refusal of a domain the pool the request NAMES already
-/// has carries — the same name again, or a second domain of the same kind.
-const DOMAIN_ALREADY_EXISTS: &str = "Domain already exists.";
+/// has carries — the same name again, or a second domain of the same kind. It
+/// reports the STATE OF THE POOL rather than a name that is taken, which is what
+/// distinguishes it from the sentence another pool's domain earns.
+const POOL_ALREADY_HAS_A_DOMAIN: &str = "User pool already has a domain configured.";
 
 #[tokio::test]
 async fn a_taken_domain_is_refused_with_the_sentence_for_whose_configuration_it_is() {
@@ -762,13 +764,13 @@ async fn a_taken_domain_is_refused_with_the_sentence_for_whose_configuration_it_
                 "the holding pool asking for the same name again",
                 holder.as_str(),
                 domain.as_str(),
-                DOMAIN_ALREADY_EXISTS,
+                POOL_ALREADY_HAS_A_DOMAIN,
             ),
             (
                 "the holding pool asking for a second prefix domain",
                 holder.as_str(),
                 second.as_str(),
-                DOMAIN_ALREADY_EXISTS,
+                POOL_ALREADY_HAS_A_DOMAIN,
             ),
         ];
 

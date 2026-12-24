@@ -1436,9 +1436,14 @@ pub const DOMAIN_OF_OTHER_POOL_MESSAGE: &str = "The domain is not configured for
 /// request would add is one the pool it NAMES already has — the same domain
 /// string again, or a second domain of the same kind.
 ///
-/// Fixed text in full, with no variable part: the request already carries the
-/// `UserPoolId` and the `Domain` that collided, so the refusal repeats neither.
-pub const DOMAIN_EXISTS_MESSAGE: &str = "Domain already exists.";
+/// What the refusal reports is the STATE OF THE POOL — it is already configured
+/// with a domain of that kind — rather than a name that is taken, which is the
+/// other pool's ([`DOMAIN_OF_ANOTHER_POOL_EXISTS_MESSAGE`]): the two are
+/// different conditions and a caller that retries with another prefix can only
+/// get past the second. Fixed text in full, with no variable part: the request
+/// already carries the `UserPoolId` and the `Domain` that collided, so the
+/// refusal repeats neither.
+pub const POOL_ALREADY_HAS_DOMAIN_MESSAGE: &str = "User pool already has a domain configured.";
 
 /// The message `CreateUserPoolDomain` carries when the `Domain` the request asks
 /// for is one ANOTHER user pool already holds.

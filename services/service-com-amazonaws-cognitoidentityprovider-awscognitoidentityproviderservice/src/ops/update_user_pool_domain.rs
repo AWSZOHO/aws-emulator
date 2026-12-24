@@ -272,6 +272,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(feature_unavailable_in_tier(message));
                 }
             }
+
+            // Server-side session tracking is part of the managed login stack, so
+            // a pool that tracks its users' sessions serves sign-in on managed
+            // login alone: an update that would leave this pool's domain on
+            // hosted UI (classic) asks for a configuration the pool cannot hold
+            // ([`crate::state::UserPool::domain_branding_breaks_session_tracking`]),
+            // the same coupling `SetUserPoolSessionConfiguration` asks of the
+            // pool's stored domains when tracking is switched on. An update that
+            // carries no branding version asks for no such move, so it is not
+            // held to this.
+            if pool.domain_branding_breaks_session_tracking(version) {
+                return Err(invalid_parameter(
+                    crate::state::DOMAIN_CANNOT_LEAVE_MANAGED_LOGIN_MESSAGE.to_string(),
+                ));
+            }
         }
 
         // A submitted `Routing` names the Region its `Failover` would send
