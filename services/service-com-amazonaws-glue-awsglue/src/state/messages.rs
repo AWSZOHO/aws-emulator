@@ -4065,16 +4065,14 @@ pub fn session_already_exists(id: &str) -> String {
 }
 
 /// A session create whose `GlueVersion` fails the restriction the model states for it
-/// ([`super::session_glue_version_defect`]). NOT recorded: what is pinned is the
-/// behaviour — 400 with the create's modelled `InvalidInputException` — and a sentence
-/// carrying the value the request sent plus the bound it has to clear, as
-/// [`malformed_identity_center_instance_arn`] does for its own member.
+/// ([`super::session_glue_version_defect`]).
+///
+/// RECORDED template: the fixed text `Glue version ` and ` is not supported.` around ONE
+/// variable part, the `GlueVersion` the request sent, taken verbatim (the sentence ends in a
+/// full stop). The refusal names the version that was ASKED FOR and not the bound it had to
+/// clear, so a create at the floor and one below it read alike.
 pub fn session_glue_version_too_low(glue_version: &str) -> String {
-    let minimum = super::MIN_SESSION_GLUE_VERSION;
-    format!(
-        "GlueVersion {glue_version} is not supported for sessions, whose GlueVersion \
-             must be greater than {minimum:.1}"
-    )
+    format!("Glue version {glue_version} is not supported.")
 }
 
 /// A session create this endpoint cannot take another session for. Its own capacity,

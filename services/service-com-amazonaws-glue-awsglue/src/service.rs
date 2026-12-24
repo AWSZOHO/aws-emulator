@@ -120,6 +120,15 @@ pub mod declared_patterns;
 /// than any one operation's.
 pub mod served_request_id;
 
+/// The value half of a constraint refusal's clause: the bytes the caller submitted, however
+/// long they were — restored for every operation this service does not word its own input
+/// validation for, whose wrapper restores it itself.
+///
+/// It sits in front of EVERY modelled operation (read in [`Service::override_operation`]),
+/// because a clause quoting the value the request carried is a property of the constraint
+/// envelope rather than of any one operation.
+pub mod quoted_values;
+
 /// This service's request-DESERIALIZATION layer: how a value whose JSON class the modelled
 /// member it is bound to cannot be read from is refused — the protocol's own
 /// `SerializationException` rather than the constraint validator's `ValidationException`,
@@ -216,6 +225,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// above are; it is zero-sized, so this is a marker rather than a second set of
     /// operations.
     declared_patterns: ServedOperation<declared_patterns::DeclaredPatterns<Eng>>,
+    /// Answers a request one of whose constraint clauses would otherwise carry the framework's
+    /// own elision of the value it was sent ([`quoted_values`]). Held, not built per request, and
+    /// composed inside the shared request-id report exactly as the wrappers above are; it is
+    /// zero-sized, so this is a marker rather than a second set of operations.
+    quoted_values: ServedOperation<quoted_values::QuotedValues<Eng>>,
     /// Serves the operations this service answers in the REST/JSON MEDIA TYPE
     /// ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]) exactly as the generated routing table would,
     /// and reports the request id on the answer the same way [`Self::request_id`] does —
@@ -235,6 +249,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             )),
             input_refusals: glue_input_validation_table::<Eng>(),
             declared_patterns: ServedOperation::header(declared_patterns::DeclaredPatterns::new()),
+            quoted_values: ServedOperation::header(quoted_values::QuotedValues::new()),
             request_id: ServedTableOperation::header(),
             rest_json_media_type: ServedTableOperation::new(with_stated_rest_json_media_type),
             session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
@@ -345,6 +360,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         if let Some(wrapper) = self.input_refusals.get(key) {
             return Some(&**wrapper);
+        }
+        // A clause whose value half the framework's own walk ELIDED — an AWS constraint clause
+        // quotes the value the request carried, however long it was, and the wording seam is
+        // handed the violations with that value already gone ([`quoted_values`]). Read for every
+        // OTHER modelled operation: the operations above restore it inside their own wrapper, and
+        // which members can carry such a value is the model's own fact rather than one
+        // operation's. A request whose clauses already quote what was sent is not claimed, so it
+        // is answered exactly as it was before.
+        if quoted_values::refuses::<Eng>(key, self.entry.protocol(), req) {
+            return Some(&self.quoted_values as &dyn ErasedOperation);
         }
         // The operations served by the front end that answers in the REST/JSON media type
         // ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]): the same service, through the same
@@ -505,8 +530,11 @@ fn in_rest_json_media_type(
 /// surfaces that answer one in Glue's own error class
 /// ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) — carries the clause there. Only the wrapper
 /// can do any of that: the refusal seam is handed the violations and neither the request nor
-/// the operation, so a clause stated through `override_refusal` carries the framework's own
-/// elision of a value past its echo ceiling and the shared renderer's own code.
+/// the operation, so a clause stated through `override_refusal` carries the shared renderer's
+/// own code and whatever value half the violations reached it with. The VALUE a clause of this
+/// path quotes is restored before the seam is asked, by the layer that holds the request
+/// ([`quoted_values`]), so no refusal of this service quotes the framework's own elision of a
+/// value past its echo ceiling.
 fn glue_constraint_refusal(refusal: &Refusal) -> Option<Refused> {
     ::service_common::validation_message::aws_validation_refusal_with(
         &as_glue_states_it(refusal),
@@ -2004,11 +2032,22 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
 /// echo for a collection is how many entries it held, which no caller sent. The LISTS that walk
 /// also offers are read where they are needed instead ([`submitted_lists_of`]), so this hands
 /// back only the echoed violations and the two walks stay one function pointer each.
+///
+/// One LEAF value is collected up to the ceiling this service states for the longest member its
+/// own model declares ([`quoted_values::MAX_QUOTED_VALUE`]) rather than up to the shared crate's
+/// own, so a clause about a value past a bound this model declares above that crate's ceiling
+/// still quotes the value whole. Every other bound on what a clause may quote stays the shared
+/// walk's.
 fn refusing_violations_of<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    ::service_common::validation::refusing_violations_with_mapped_echoes::<Op>(protocol, req).0
+    ::service_common::validation::refusing_violations_with_mapped_echoes_quoting_up_to::<Op>(
+        protocol,
+        req,
+        quoted_values::MAX_QUOTED_VALUE,
+    )
+    .0
 }
 
 /// The LISTS one operation's request carried, as the same kind of function
