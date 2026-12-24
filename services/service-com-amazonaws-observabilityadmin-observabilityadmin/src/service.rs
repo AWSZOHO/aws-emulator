@@ -140,8 +140,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. This endpoint words that class itself — every clause states the
-        // member's position alone and the clauses are ordered by member path — through the
+        // service reword it. This endpoint words that class itself — a clause about a member
+        // of the operation's own input shape states that member's position alone, one about a
+        // member nested inside the body that input carried quotes the value it held, and the
+        // clauses are ordered by member path — through the
         // ONE renderer behind every operation ([`constraint_refusal`]), which the door in
         // front of each operation words its own refusals with too, so the two cannot differ.
         //
