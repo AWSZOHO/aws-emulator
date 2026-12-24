@@ -15721,6 +15721,7 @@ dependencies = [
  "hex",
  "html-escape",
  "http",
+ "quick-xml",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
