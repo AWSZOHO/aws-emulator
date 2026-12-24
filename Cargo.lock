@@ -16815,6 +16815,7 @@ dependencies = [
  "http",
  "regex",
  "serde_json",
+ "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-opensearch-amazonopensearchservice",
  "service-common",
  "sha2 0.10.9",
