@@ -138,6 +138,15 @@ fn collaboration_calls() -> Vec<CollaborationCall> {
             body: |_| None,
             resource_scoped: true,
         },
+        CollaborationCall {
+            // The relations of a collaboration are reportable only to its parties, so a
+            // LISTING of them is refused exactly as a read of one is.
+            operation: "ListSchemas",
+            method: "GET",
+            path: |id| format!("/collaborations/{id}/schemas"),
+            body: |_| None,
+            resource_scoped: true,
+        },
     ]
 }
 
