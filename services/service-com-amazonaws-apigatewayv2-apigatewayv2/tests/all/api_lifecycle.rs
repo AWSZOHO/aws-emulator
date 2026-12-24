@@ -302,6 +302,66 @@ pub(crate) async fn deployable_route(
     route_key.to_string()
 }
 
+/// Give the api `api_id` one route for every key of the `routeSettings` map the stage write
+/// `request` carries, so that write is one AWS accepts.
+///
+/// A stage's route settings are "Route settings for the stage, by routeKey"
+/// (`CreateStage$RouteSettings`), so every key of the map names a route of the api being
+/// staged and a write keyed by a route the api does not hold is refused — the rule
+/// `crate::stage_route_settings_resolve_to_routes` asserts. A fixture that stages such a map
+/// therefore states the routes it means first. Keys the api already holds a route for are
+/// left alone, so a suite may stage the same map on several stages of one api — including a
+/// key whose method half is written in another case, which names the same route of an HTTP
+/// api and is stored with that half upper-cased
+/// (`service_..._apigatewayv2::state::normalized_route_key`), so the comparison is made in the
+/// form `GetRoutes` reports.
+pub(crate) async fn routes_for_staged_route_settings(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    api_id: &str,
+    request: &Value,
+) {
+    let Some(settings) = request.get("routeSettings").and_then(Value::as_object) else {
+        return;
+    };
+    let (status, api) = call(emulator, "GET", &format!("/v2/apis/{api_id}"), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from GetApi, got {status} {api}"
+    );
+    let protocol_type = as_str(&api, "protocolType");
+    let (status, listed) = call(emulator, "GET", &format!("/v2/apis/{api_id}/routes"), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from GetRoutes, got {status} {listed}"
+    );
+    let held: BTreeSet<String> = listed["items"]
+        .as_array()
+        .map(|items| items.iter().map(|item| as_str(item, "routeKey")).collect())
+        .unwrap_or_default();
+    for route_key in settings.keys() {
+        let stored = service_com_amazonaws_apigatewayv2_apigatewayv2::state::normalized_route_key(
+            &protocol_type,
+            route_key,
+        );
+        if held.contains(&stored) {
+            continue;
+        }
+        let (status, created) = call(
+            emulator,
+            "POST",
+            &format!("/v2/apis/{api_id}/routes"),
+            Some(json!({ "routeKey": route_key })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected 201 from CreateRoute for {route_key:?}, got {status} \
+             {created}"
+        );
+    }
+}
+
 /// Send one request, signed for [`REGION`], and return `(status, parsed body)`. An
 /// empty body parses to `Value::Null`, which is how a 204 is asserted.
 pub(crate) async fn call(
