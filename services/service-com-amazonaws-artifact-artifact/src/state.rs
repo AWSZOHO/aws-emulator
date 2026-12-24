@@ -165,9 +165,12 @@ pub const REPORT_RESOURCE_TYPE: &str = "Report";
 /// text covers both planes.
 pub const INVALID_TOKEN_MESSAGE: &str = "The provided token is invalid.";
 
-/// The largest page every paginated operation of this service serves, and the page size
-/// used when a request names no `maxResults`: every one of them takes its `maxResults`
-/// from `MaxResultsAttribute`, modelled `@range(min: 1, max: 300)`.
+/// The largest page a REQUEST of this service may ask for: every paginated operation here
+/// takes its `maxResults` from `MaxResultsAttribute`, modelled `@range(min: 1, max: 300)`
+/// (`smithy_query(query="shape",shape="MaxResultsAttribute")`).
+///
+/// A bound on the request member only. It is NOT the size of a page nobody asked to cut —
+/// see [`page_size`], where that case is decided.
 pub const REPORT_PAGE_LIMIT: i32 = 300;
 
 /// `CustomerAgreementState`'s value for an agreement that is in force. The one state
@@ -3144,15 +3147,37 @@ pub fn request_set<Value: Ord>(mut values: Vec<Value>) -> Vec<Value> {
     values
 }
 
+/// The page size that cuts nothing, so [`walk_page`] reports the whole collection and
+/// mints no cursor: no collection this service holds can reach it.
+const WHOLE_COLLECTION: usize = usize::MAX;
+
 /// The page size a paginated operation of this service serves for `max_results`.
 ///
-/// `MaxResultsAttribute` is modelled `@range(min: 1, max: 300)` and the boundary
-/// validator refused anything outside it before a handler ran, so the only case left is
-/// an absent value: serve the largest page the model allows. The `clamp` states that
-/// invariant rather than correcting a caller — a value reaching here outside the range is
-/// a validator bug, which the debug assertion surfaces instead of silently repairing.
+/// `@paginated(pageSize: maxResults)` makes the page size the thing the CALLER names, so a
+/// request that names none asked for no page at all and is answered with the whole
+/// collection in one response, with no `nextToken` to follow. `MaxResultsAttribute`'s
+/// `@range(min: 1, max: 300)` bounds what that member may carry
+/// (`smithy_query(query="shape",shape="MaxResultsAttribute")`); it is not a ceiling on a
+/// collection, and applying it to an unpaged call would cut a listing the caller asked to
+/// receive whole — a client reading the first response would see a fraction of the
+/// collection, which is the defect this decides away for every paginated operation here at
+/// once.
+///
+/// A value that IS named is served as named: the boundary validator refused anything
+/// outside the modelled range before a handler ran, so the `clamp` states that invariant
+/// rather than correcting a caller — a value reaching here outside the range is a
+/// validator bug, which the debug assertion surfaces instead of silently repairing.
+///
+/// What such an answer can hold is bounded by the STORE, not by the request: every
+/// collection paged here is finite and capped where a caller can grow it — the report
+/// catalog and the agreements are service-owned and fixed, the account's inquiries are
+/// capped at [`INQUIRY_CAPACITY`] and one inquiry's queries at
+/// [`QUERIES_PER_INQUIRY_CEILING`] — so no request can enlarge the collection an uncut
+/// page carries beyond those bounds.
 pub fn page_size(max_results: Option<i32>) -> usize {
-    let requested = max_results.unwrap_or(REPORT_PAGE_LIMIT);
+    let Some(requested) = max_results else {
+        return WHOLE_COLLECTION;
+    };
     debug_assert!(
         (1..=REPORT_PAGE_LIMIT).contains(&requested),
         "maxResults {requested} should have been refused at the boundary"
@@ -3207,10 +3232,12 @@ pub fn walk_page<Entry, Projected>(
 ) -> (Vec<Projected>, Option<String>) {
     let entries = entries.into_iter();
     // The page holds at most what the collection still carries, and at most a page: the
-    // reservation comes from the iterator's own bound and from [`page_size`], which is
-    // already clamped into the modelled range, never from a number a request carried.
+    // reservation comes from the iterator's OWN bound, narrowed by `page_size`, never from
+    // a number a request carried. An iterator that states no bound reserves nothing and the
+    // vector grows — an uncut page ([`page_size`] with no `maxResults`) names no length to
+    // reserve.
     let (_, remaining) = entries.size_hint();
-    let mut items = Vec::with_capacity(remaining.map_or(page_size, |len| page_size.min(len)));
+    let mut items = Vec::with_capacity(remaining.map_or(0, |len| page_size.min(len)));
     let mut next_token = None;
     let mut position = 0usize;
     for entry in entries {
