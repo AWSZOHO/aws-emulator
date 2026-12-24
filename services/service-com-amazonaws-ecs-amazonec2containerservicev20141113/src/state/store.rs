@@ -2735,13 +2735,23 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // What the deployment circuit breaker has counted for this rollout, whether or not
         // one is watching it: `Deployment$failedTasks` is "the number of consecutively
         // failed tasks in the deployment", which is the same count
-        // ([`Self::deployment_launch_failures`]).
-        let failures = Self::launch_failures_of(
-            &service_tasks,
+        // ([`Self::deployment_launch_failures`]) — the tasks the rollout lost, and the
+        // launches its scheduler could not place at all
+        // ([`Self::with_unplaceable_launches`]).
+        let failures = Self::with_unplaceable_launches(
+            service,
             &service.deployment_id,
-            circuit_breaker_resets_on_healthy_task(&service.deployment_configuration),
-            &|task| self.task_reached_healthy_state_at(task),
+            Self::launch_failures_of(
+                &service_tasks,
+                &service.deployment_id,
+                circuit_breaker_resets_on_healthy_task(&service.deployment_configuration),
+                &|task| self.task_reached_healthy_state_at(task),
+            ),
         );
+        // Of those launches, the ones the scheduler could not place: a launch that was never
+        // made never reached `RUNNING`, so it counts both as a task the deployment failed and
+        // as one it failed to LAUNCH.
+        let unplaceable = service.unplaceable_launches.count;
         let deployment = Deployment {
             id: Some(service.deployment_id.clone()),
             status: Some(DEPLOYMENT_PRIMARY.to_string()),
@@ -2759,9 +2769,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // lost rather than asserted.
             failed_tasks: failures.count,
             healthy_task_count: counters.healthy,
-            failed_launch_task_count: counters.failed_launch,
+            failed_launch_task_count: counters.failed_launch.saturating_add(unplaceable),
             replaced_task_count: counters.replaced,
-            total_failed_tasks: counters.total_failed,
+            total_failed_tasks: counters.total_failed.saturating_add(unplaceable),
             // The share of the service's desired count this deployment is scaled to: the
             // whole of it once the rollout has taken the service over, and none of it
             // while the rollout is still under way.

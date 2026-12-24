@@ -1462,6 +1462,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deployment_rollback_due_at: None,
             // A created service replaces no task set, so it has nothing to retire.
             retirement_due_at: None,
+            // And its scheduler has not tried to place anything yet: the attempts it cannot
+            // place are counted by the pass that makes them
+            // ([`crate::state::UnplaceableLaunches`]).
+            unplaceable_launches: crate::state::UnplaceableLaunches::default(),
             // The rollout this create starts has not taken the service over yet, and the
             // service has reached no steady state: it is the create that starts the work.
             deployment_rollout_completed: false,

@@ -191,6 +191,17 @@ pub struct ServiceRecord {
     /// above its desired count while the two overlap ([`super::rolling_update`]). A span the
     /// CLOCK settles ([`ROLLOUT_OVERLAP_SPAN`]), stored rather than slept on.
     pub retirement_due_at: Option<SystemTime>,
+    /// The launch attempts of the CURRENT deployment that its scheduler could not place at
+    /// all, and when the latest of them was made
+    /// ([`super::UnplaceableLaunches`]).
+    ///
+    /// `Deployment$failedTasks` counts a task "if the service scheduler can't launch the
+    /// task", and an attempt that found nowhere to put the task leaves NO task record to read
+    /// that off: "a placement the cluster cannot satisfy places nothing"
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::scale_service`]). So the
+    /// attempts themselves are what the scheduler counts, beside the tasks it placed and lost
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::launch_failures_of`]).
+    pub unplaceable_launches: super::UnplaceableLaunches,
     /// Whether the current deployment's rollout has reached its steady state at least
     /// once, and so whether that deployment has TAKEN OVER the service: the share of the
     /// service's desired count it is scaled to (`Deployment$scale`) follows from it.
@@ -542,6 +553,12 @@ impl ServiceRecord {
         // The rollback the circuit breaker owed the superseded rollout is not owed to the
         // new one: whatever starts a new rollout decides where the service goes from here.
         self.deployment_rollback_due_at = None;
+        // And the launches the scheduler could not place are the SUPERSEDED rollout's: the
+        // count is per deployment ("the number of consecutively failed tasks in the
+        // deployment"), so the new one starts from none — which is what lets a repair of the
+        // placement the previous rollout could not make be observable as a rollout that is
+        // no longer failing.
+        self.unplaceable_launches = super::UnplaceableLaunches::default();
     }
 }
 
