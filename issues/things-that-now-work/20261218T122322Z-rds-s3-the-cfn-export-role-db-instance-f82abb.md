@@ -6,6 +6,39 @@ Issue-Finder-Service: com.amazonaws.s3#AmazonS3
 Issue-Trace-Services: com.amazonaws.rds#AmazonRDSv19 com.amazonaws.s3#AmazonS3
 Issue-Commit: 64ad23ce675d5bcdcecb9d27bdf2de2d2b3492a4
 
+## Fix record
+
+- Cause 1 of 1: DECLINED — the reported behaviour is not this emulator's. The chain this check
+  drives settles and is decided on the call: a `CreateStack` whose template declares an
+  `AWS::S3::Bucket`, an `AWS::IAM::Role` trusted by `export.rds.amazonaws.com`, an `AWS::KMS::Key`
+  and an `AWS::RDS::DBInstance` reaches `CREATE_COMPLETE` with every resource created in the
+  service that owns it, Amazon RDS reports the declared instance `available`, a manual snapshot of
+  it leaves `creating` for `available`, `StartExportTask` against a destination the object store
+  holds nothing under is refused with `InvalidS3BucketFault` (HTTP 400) carrying
+  "The S3 bucket &lt;name&gt; isn't valid. Either it isn't located in the current AWS Region or it
+  doesn't exist." and records no task, and the same export to the bucket the stack created is
+  accepted and settles at a status that is not `FAILED`. Measured against the ASSEMBLED emulator,
+  in process (`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/rds_s3_export_estate_stack.rs`,
+  `core/router/tests/all/cloudformation_rds_s3_export_estate_chain.rs`) and against the BINARY a
+  customer starts, out of process, over TLS, with every call signed and verified
+  (`core/router/tests/all/cfn_rds_export_estate_on_a_started_emulator.rs`): the whole chain is
+  about one and a half seconds of emulator work.
+- What exhausts the check's 60 s process budget is its own poll sleeps, as the fix records of
+  `20261220T042132Z-rds-s3-a-cloudformation-stack-containing-an-aws.md` and
+  `20261222T223826Z-rds-s3-a-cloudformation-stack-carrying-an-rds.md` already measured: it waits on
+  statuses AWS itself reports non-terminal on a caller's first read — the stack's
+  `CREATE_IN_PROGRESS`, the manual snapshot's `creating` and the export task's `STARTING` — and each
+  costs the client one poll interval of its own. Reporting any of them terminal on the first read
+  would announce an outcome before the work it stands for was due, which both the recording and the
+  suites pinning those transitions rule out.
+- What this change adds is the one axis none of the existing suites covered: the Region the estate
+  is deployed in. Every service the chain spans is Regional and the destination fault is worded
+  about "the current AWS Region", so the estate is now deployed, settled and exported from in
+  `us-east-1` (where a stack's bucket carries no `CreateBucketConfiguration$LocationConstraint`),
+  `us-west-2` and `eu-central-1`, with the same decisions asserted in each. See
+  `a_deployed_export_estate_is_decided_the_same_way_in_whatever_region_it_was_deployed_in` in
+  `services/service-com-amazonaws-cloudformation-cloudformation/tests/all/rds_s3_export_estate_stack.rs`.
+
 # rds__s3: the CFN export-role + DB-instance + snapshot chain never settles, so StartExportTask's InvalidS3BucketFault for a nonexistent bucket is never graded
 
 > _Note: this issue was identified against the code base at commit `64ad23ce675d5bcdcecb9d27bdf2de2d2b3492a4`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
