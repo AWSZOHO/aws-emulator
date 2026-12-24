@@ -235,24 +235,51 @@ pub const RESPONSE_QUALITY_DIFFERENCE_STEP: f64 = 5.0;
 /// server-side bound no matter how many creates a caller issues.
 pub const MAX_PROMPT_ROUTERS_PER_ACCOUNT: usize = 500;
 
+/// What this service answers as its `ValidationException` message for a `CreatePromptRouter`
+/// asking for a router of its own under a `promptRouterName` another router of this account
+/// and region already holds.
+///
+/// A message built from THE REQUEST: the fixed text is `Failed to create the resource because
+/// the prompt router with name ` and ` already exists.`, and the ONE variable part is the name
+/// the request asked for, quoted verbatim. No id, no ARN, no instant and no count appears in
+/// it — the sentence reports the name the caller submitted and nothing of the state it
+/// collided with.
+///
+/// RECORDED behaviour, both for the wording and for the CLASS: the name "must be unique within
+/// your Amazon Web Services account in the current region"
+/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
+/// and Amazon Bedrock reports a create that asks for a router the name cannot be given to as a
+/// fault of the submitted `promptRouterName` — `ValidationException` (HTTP 400,
+/// `smithy_query(query="operation",operation="CreatePromptRouter")`), the class a client's
+/// "that name is taken, pick another" path matches on. A create that instead re-submits the
+/// router the name already names is the resource-state conflict with it
+/// ([`prompt_router_already_exists_message`]).
+#[must_use]
+pub fn duplicate_prompt_router_message(prompt_router_name: &str) -> String {
+    format!(
+        "Failed to create the resource because the prompt router with name \
+         {prompt_router_name} already exists."
+    )
+}
+
 /// What this service answers as its `ConflictException` message for a `CreatePromptRouter`
-/// whose `promptRouterName` another router of this account and region already holds.
+/// that asks for the router another `promptRouterName` of this account and region ALREADY is
+/// — a create re-submitting a router that exists, rather than one asking for a different
+/// router under a name already taken ([`duplicate_prompt_router_message`]).
 ///
 /// A message built from THE REQUEST and from the STATE it collided with: the fixed text is
 /// `A router named `, ` already exists: ` and a closing `.`, the first variable part is the
 /// name the request asked for, and the second is the id of the router that already holds it
-/// — the resource half of that router's ARN ([`super::prompt_router_id_of`]), so a caller is
-/// told which router to read or delete rather than only that the name is taken. No instant
-/// and no ARN of this account's own appears in it.
+/// — the resource half of that router's ARN ([`super::prompt_router_id_of`]), so a caller
+/// re-submitting a router it already has is told which one to read or adopt. No instant and
+/// no ARN of this account's own appears in it.
 ///
-/// The name "must be unique within your Amazon Web Services account in the current region"
-/// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-/// which is the rule this refusal reports: a create that would duplicate a name collides with
-/// a router that already exists, which is the resource-state conflict
-/// `ConflictException` (HTTP 400) is modelled for
-/// (`smithy_query(query="operation",operation="CreatePromptRouter")`).
+/// RECORDED behaviour: a create whose every other member is the one the holding router was
+/// created with is the resource-state conflict `ConflictException` (HTTP 400) is modelled for
+/// (`smithy_query(query="operation",operation="CreatePromptRouter")`), while a create asking
+/// for a different router under a taken name is reported against the name it submitted.
 #[must_use]
-pub fn duplicate_prompt_router_message(prompt_router_name: &str, held_by_id: &str) -> String {
+pub fn prompt_router_already_exists_message(prompt_router_name: &str, held_by_id: &str) -> String {
     format!("A router named {prompt_router_name} already exists: {held_by_id}.")
 }
 
