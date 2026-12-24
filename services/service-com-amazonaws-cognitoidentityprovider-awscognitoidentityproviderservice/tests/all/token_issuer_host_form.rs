@@ -29,12 +29,12 @@
 //! primary Amazon Web Services Region of your user pool" — and the `iss` claim itself is
 //! recorded behaviour. That documented string is the pool's provider name, which
 //! `CognitoIdentityProvider$ProviderName` and `AWS::Cognito::UserPool`'s `ProviderName` carry
-//! too, so the claim and those members cannot disagree about which provider minted a token;
-//! a zone AWS serves its endpoints in resolves nowhere near this process, so the DOCUMENTS
-//! under that issuer are published on the address a client already dialled.
+//! too, so a client keying a `Logins` map by it and a verifier holding a token's `iss` resolve
+//! one pool; a zone AWS serves its endpoints in resolves nowhere near this process, so the
+//! issuer a pool PUBLISHES, and the documents under it, carry the address a client already
+//! dialled.
 //!
-//! The rows span what the rule generalises over: the ADDRESS the documents are published at
-//! (an
+//! The rows span what the rule generalises over: the ADDRESS the pool is published at (an
 //! emulator reached at a loopback address, at a loopback name, at a bracketed IPv6
 //! literal, at a name an operator serves it under, at such a name on no port at all, and an
 //! emulator served on no port, reached by a client that resolves AWS's own hostnames), the
@@ -279,7 +279,7 @@ async fn signed_in(router: &MultiServiceRouter, row: &Row, index: usize) -> (Str
 /// the authority this emulator answers on for the endpoint the create reached, with the
 /// pool's id as the whole path — and the documents under that issuer are answered there.
 #[tokio::test]
-async fn a_token_names_its_pools_provider_name_whatever_endpoint_serves_the_documents() {
+async fn a_token_names_the_issuer_its_pool_publishes_and_the_documents_are_served_under_it() {
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let (router, _engine) = router(row);
@@ -407,6 +407,11 @@ async fn the_pools_issuer_names_its_pool_whichever_zone_it_is_spelled_in() {
             (
                 "the address this emulator serves the pool's documents at",
                 served,
+                true,
+            ),
+            (
+                "the pool's documented provider name",
+                documented_issuer(row.region, row.issuer_type, &user_pool_id),
                 true,
             ),
             (

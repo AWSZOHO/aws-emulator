@@ -474,12 +474,6 @@ async fn one_pool_states_each_address_it_is_read_at_and_keeps_its_token_issuer()
     // documents under, which is the endpoint the create reached and stays that base whatever
     // address a later caller reads the pool at.
     let published = format!("https://{created_at}/{user_pool_id}");
-    // The pool's documented PROVIDER NAME names the pool too, whatever address its documents
-    // are read at.
-    assert!(
-        publishes_issuer(&engine, &user_pool_id, &documented_issuer(REGION, None, &user_pool_id)),
-        "case {case:?}: the pool's provider name must name the pool {user_pool_id}"
-    );
     for token_member in TOKEN_MEMBERS {
         let token = member(case, &result, token_member);
         let announced = member(case, &header_and_claims(case, &token).1, "iss");
@@ -488,6 +482,14 @@ async fn one_pool_states_each_address_it_is_read_at_and_keeps_its_token_issuer()
             "case {case:?}: {token_member} must name iss {published:?}, got {announced:?}"
         );
     }
+
+    // The pool's documented PROVIDER NAME names the pool too, whatever address its documents
+    // are read at.
+    let provider_name = documented_issuer(REGION, None, &user_pool_id);
+    assert!(
+        publishes_issuer(&engine, &user_pool_id, &provider_name),
+        "case {case:?}: the provider name {provider_name:?} must name the pool {user_pool_id}"
+    );
 
     // The addresses a later caller reaches this emulator at, with the first one read again at
     // the end: a read states the address of its own fetch and moves nothing, so the same

@@ -650,11 +650,12 @@ const UPDATED_ISSUER_HOST_LABEL_PREFIX: &str = "issuer-";
 ///
 /// This is the form AWS's OWN endpoint host carries, which is what a verifier configured
 /// from the documentation holds ([`is_pool_issuer`] reads it in whichever zone it is
-/// spelled), and the form a pool's PROVIDER NAME and its tokens' `iss` claim carry
-/// ([`UserPool::documented_issuer`], [`UserPool::issuer`]): such a name names the pool
-/// rather than an address of this process. A host of this form resolves nowhere near this
-/// process, so the DOCUMENTS under a pool's issuer are published at an address this
-/// emulator answers on instead ([`UserPool::served_document_base`]).
+/// spelled), and the form a pool's PROVIDER NAME carries
+/// ([`UserPool::documented_issuer`]): such a name identifies the pool rather than locating
+/// a document. A host of this form resolves nowhere near this process, so the issuer a
+/// pool's tokens announce, and the DOCUMENTS under it, are published at an address this
+/// emulator answers on instead ([`UserPool::issuer`],
+/// [`UserPool::served_document_base`]).
 ///
 /// An issuer is hosted in the POOL's own Region and names this service: "the
 /// issuer URL is hosted in the user pool's region and provides OIDC endpoints

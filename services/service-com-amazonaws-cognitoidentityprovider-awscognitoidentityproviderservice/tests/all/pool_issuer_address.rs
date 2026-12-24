@@ -382,7 +382,8 @@ async fn signed_in(router: &MultiServiceRouter, row: &Row, index: usize) -> (Str
 /// Every token a pool mints names the base its documents are served under as its issuer, and
 /// those documents are served on the endpoint the pool was created through.
 #[tokio::test]
-async fn a_pool_mints_its_provider_name_as_iss_and_serves_its_documents_where_it_was_created() {
+async fn a_pool_mints_its_published_issuer_as_iss_and_serves_its_documents_where_it_was_created()
+{
     let router = router();
 
     for (index, row) in rows().iter().enumerate() {
@@ -471,7 +472,7 @@ async fn a_pool_mints_its_provider_name_as_iss_and_serves_its_documents_where_it
 /// the issuer is wrong: the scheme, the authority being the endpoint the create reached, the
 /// whole path being the pool's id, and the key set being served under it.
 #[tokio::test]
-async fn a_locally_created_pool_still_mints_its_provider_name_as_iss() {
+async fn a_locally_created_pool_mints_the_endpoint_it_was_created_through_as_iss() {
     let router = router();
 
     for (index, row) in rows()

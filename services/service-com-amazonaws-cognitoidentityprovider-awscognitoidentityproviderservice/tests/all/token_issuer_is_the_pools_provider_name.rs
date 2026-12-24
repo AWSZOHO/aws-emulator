@@ -33,13 +33,14 @@
 //! served is `pool_issuer_address`'s subject.
 //!
 //! The rows span what the rule generalises over: the Region the pool lives in, the issuer
-//! configuration it holds (none, `ORIGINAL`, `UPDATED` — which moves the host's first label)
-//! and the endpoint the caller dialled (a loopback literal with a port, the loopback name on
-//! another port, a bracketed IPv6 literal, and this service's own published regional host).
-//! Each row drives EVERY path that mints a token — the admin sign-in, the refresh of that
-//! sign-in, and the machine-to-machine client-credentials grant — because the rule is about
-//! the token-issuance component the three share, and asserts for each minted token that its
-//! `iss` is the pool's provider name and that this value resolves to that pool.
+//! configuration it holds (none, `ORIGINAL`, `UPDATED` — which moves the documented host's
+//! first label) and the endpoint the caller dialled (a loopback literal with a port, the
+//! loopback name on another port, a bracketed IPv6 literal, and this service's own published
+//! regional host, which is a caller resolving nothing of this emulator). Each row drives EVERY
+//! path that mints a token — the admin sign-in, the refresh of that sign-in, and the
+//! machine-to-machine client-credentials grant — because the rule is about the token-issuance
+//! component the three share, and asserts for each minted token that its `iss` is the pool's
+//! published issuer and that this value resolves to that pool.
 
 use std::sync::Arc;
 
@@ -112,8 +113,7 @@ const ROWS: &[Row] = &[
         issuer_host: "cognito-idp.eu-central-1.amazonaws.com",
     },
     Row {
-        case: "the UPDATED issuer type, which carries the issuer- label, on a bracketed IPv6 \
-               literal",
+        case: "the UPDATED issuer type on a bracketed IPv6 literal",
         region: "ap-northeast-1",
         issuer_type: Some("UPDATED"),
         dialled_host: "[::1]:8443",
@@ -292,7 +292,7 @@ async fn fixture(router: &MultiServiceRouter, row: &Row, index: usize) -> Fixtur
 /// under as its `iss`, and that value — like the pool's provider name — resolves to the pool
 /// it was minted by.
 #[tokio::test]
-async fn every_minted_token_names_the_pools_provider_name_as_its_issuer() {
+async fn every_minted_token_names_the_pools_published_issuer() {
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let (router, _engine) = router_and_engine();

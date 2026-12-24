@@ -44,8 +44,9 @@ use super::web_identity_verification::{
 const REGIONAL_COGNITO_HOST: &str = "cognito-idp.us-east-1.amazonaws.com";
 
 /// This emulator's own address, which names no service: a client pointed at a locally served
-/// emulator creates its pools through it, and a pool created through it serves the documents
-/// under its issuer there — the address a holder of its tokens fetches the key set from.
+/// emulator creates its pools through it, and a pool created through it names it in the issuer
+/// of its tokens and serves the documents under that issuer there — the address a holder of its
+/// tokens fetches the key set from.
 const EMULATOR_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// The same emulator bound on another port, so nothing is keyed to one of them.

@@ -63,7 +63,9 @@ fn issuer_authority() -> String {
 }
 
 /// This service's published endpoint host in [`REGION`] — the address a client that resolves
-/// AWS's own hostnames reaches a pool at.
+/// AWS's own hostnames reaches a pool at. A pool created through it on an emulator that IS
+/// served on a port publishes that served address, since that is the address this process has
+/// of its own.
 fn published_host() -> String {
     format!("cognito-idp.{REGION}.amazonaws.com")
 }

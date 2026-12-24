@@ -23,8 +23,8 @@
 //! model states an issuer at all, and it states the regional form a verifier is configured
 //! with — "the issuer URL is hosted in the user pool's region … Original issuers have the
 //! format of `https://cognito-idp.[region].amazonaws.com/[userPoolId]`". That form names the
-//! pool and resolves nowhere near this process, so a pool served on a port hands out its own
-//! address for the documents a client FETCHES, and only for those.
+//! pool and resolves nowhere near this process, so a pool served on a port publishes its own
+//! address as the issuer its tokens announce and its documents are fetched under.
 //!
 //! The rows span what the rule generalises over: WHICH host the creating request addressed
 //! (an address of this emulator — the served data port, another local port, a bracketed IPv6
@@ -354,11 +354,11 @@ async fn a_served_pool_publishes_its_documents_where_this_emulator_answers() {
 /// step against this emulator, for each token a sign-in returns.
 ///
 /// That procedure is what an ID or access token exists for (Amazon Cognito Developer Guide,
-/// "Verifying a JSON web token", and OpenID Connect Discovery 1.0 §4). The `iss` claim names
-/// the POOL rather than an address of this process, so what a client of this emulator
-/// dereferences is the base this emulator serves those documents at, and the claim is
-/// resolved to the pool through the reading every verifier of a user-pool token shares
-/// (`UserPool::publishes_issuer`, reached here as `state::is_pool_issuer`).
+/// "Verifying a JSON web token", and OpenID Connect Discovery 1.0 §4). The `iss` claim is the
+/// base this emulator serves those documents at, which is what a client of this emulator
+/// dereferences, and the claim is resolved to the pool through the reading every verifier of a
+/// user-pool token shares (`UserPool::publishes_issuer`, reached here as
+/// `state::is_pool_issuer`).
 #[tokio::test]
 async fn a_verifier_bootstrapping_from_the_published_documents_verifies_every_token() {
     let router = router();

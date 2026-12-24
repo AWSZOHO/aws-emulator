@@ -14,20 +14,20 @@
 //! > nothing here publishes, is still `401` `{"message":"Unauthorized"}` with the route's
 //! > integration never invoked.
 //!
-//! Why the rows exist: a user pool mints its tokens under its PROVIDER NAME
+//! Why the rows exist: a user pool mints its tokens under the address this emulator publishes
+//! it at — the endpoint of this emulator the pool was created through, which is where its OIDC
+//! documents are SERVED and the only address a client on this machine resolves — while a
+//! relying party may instead record the provider name AWS documents
 //! (`JWTConfiguration$Issuer`: "an Amazon Cognito user pool has the following format:
-//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`"), while a relying party on this
-//! machine may instead record the address it dialled the pool at — the endpoint of this
-//! emulator the pool was created through, which is where its OIDC documents are SERVED and the
-//! only address such a client resolves — so the two names of one pool differ by an authority
-//! and nothing else. An
+//! `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`"), so the two names of one pool
+//! differ by an authority and nothing else. An
 //! authorizer configured from either name has to accept that pool's tokens, or an api fronted
 //! by a pool of this emulator can never be invoked at all.
 //!
 //! The rows span what the rule generalises over: how the authorizer's `Issuer` addresses the
-//! provider (the documented AWS form, which is the one the pool mints under, that form with the
-//! trailing separator an issuer URL carries or omits, and the emulator address the pool was
-//! created through), which pool the presented token was
+//! provider (the documented AWS form, that form with the trailing separator an issuer URL
+//! carries or omits, and the emulator address the pool was created through, which is the one
+//! the pool mints under), which pool the presented token was
 //! minted for (the authorizer's own pool,
 //! a SECOND pool of this same emulator), and an `Issuer` naming a provider this emulator does
 //! not serve at all.
