@@ -10,7 +10,8 @@
 //! harness mounts CloudWatch and Amazon ECS on one engine beside it: the one record a movement
 //! appends, its `Description`, `Cause` and `StartTime`, and the terminal status and `EndTime` it
 //! settles with once the owning service holds the capacity, at
-//! `services/service-com-amazonaws-applicationautoscaling-anyscalefrontendservice/tests/all/movement_fulfilment.rs`
-//! and `.../tests/all/step_scaling_execution.rs`; the record that names the trigger instead of a
-//! capacity, which belongs to an activity that moved nothing, at
+//! `services/service-com-amazonaws-applicationautoscaling-anyscalefrontendservice/tests/all/movement_fulfilment.rs`,
+//! `.../tests/all/step_scaling_execution.rs` and
+//! `.../tests/all/ecs_step_scaling_activity_record.rs`; the record that names the trigger instead
+//! of a capacity, which belongs to an activity that moved nothing, at
 //! `.../tests/all/not_scaled_activities.rs`.
