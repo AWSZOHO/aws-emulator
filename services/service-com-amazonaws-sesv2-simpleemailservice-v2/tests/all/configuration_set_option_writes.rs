@@ -12,8 +12,9 @@
 //!
 //! * a read of a configuration set reports an option object ONLY where a write
 //!   configured it, and once a write configures it the read reports exactly the members
-//!   that write carried — a set nobody configured delivery for reporting no
-//!   `DeliveryOptions` member at all, and never the policy a send would fall back to;
+//!   that write carried — with the `DeliveryOptions` structure reported for every existing
+//!   set, EMPTY for a set nobody configured delivery for, and never carrying the policy a
+//!   send would fall back to;
 //! * each per-option write persists what it carried under the set it names, is refused
 //!   with the modelled `NotFoundException` for a name the account holds no set under (and
 //!   for a dedicated IP pool the account does not hold), and leaves every option it does
@@ -136,9 +137,8 @@ async fn read_set(ses: &Ses, name: &str) -> Reply {
 }
 
 /// One row of the delivery-options table: the body the write carries, and the
-/// `DeliveryOptions` a read must report afterwards — the members the write carried, plus
-/// the members that write carried, and no member at all for a set no write configured
-/// delivery for.
+/// `DeliveryOptions` a read must report afterwards — exactly the members that write
+/// carried, and the empty structure for a set no write configured delivery for.
 struct DeliveryCase {
     case: &'static str,
     set: &'static str,
@@ -193,21 +193,21 @@ fn delivery_cases() -> Vec<DeliveryCase> {
 }
 
 #[tokio::test]
-async fn delivery_options_are_reported_only_where_a_write_configured_them() {
+async fn delivery_options_are_reported_as_the_members_a_write_configured() {
     let ses = Ses::new();
 
     for case in delivery_cases() {
         create_set(&ses, case.set).await;
 
         // Before any write of the delivery configuration the set carries nothing of its
-        // own, so the read reports NO member — not the policy a send would fall back to,
-        // and not an empty structure either.
+        // own, so the read reports the structure EMPTY — never the policy a send would fall
+        // back to.
         let before = read_set(&ses, case.set).await;
         assert_eq!(
             before.member("DeliveryOptions"),
-            Value::Null,
-            "case {:?}: a set nobody configured delivery for must report no DeliveryOptions \
-             member at all, got {:?}",
+            json!({}),
+            "case {:?}: a set nobody configured delivery for must report an empty \
+             DeliveryOptions structure, got {:?}",
             case.case,
             before.member("DeliveryOptions")
         );
@@ -276,7 +276,7 @@ async fn a_delivery_bound_outside_the_published_range_is_refused_and_stores_noth
         let read = read_set(&ses, set).await;
         assert_eq!(
             read.member("DeliveryOptions"),
-            Value::Null,
+            json!({}),
             "case {case:?}: a refused write must store nothing, got {:?}",
             read.member("DeliveryOptions")
         );
@@ -310,7 +310,7 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
 
     // The members are the whole state this write owns, so a write that states none of
     // them RESETS the ones an earlier write stored, leaving the set configured with no
-    // delivery options at all — which a read reports by carrying no such member.
+    // delivery options at all — which a read reports as the empty structure.
     let cleared = ses.put_delivery_options(set, json!({})).await;
     assert_eq!(
         cleared.status,
@@ -321,7 +321,7 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
     );
     assert_eq!(
         read_set(&ses, set).await.member("DeliveryOptions"),
-        Value::Null,
+        json!({}),
         "a write carrying no members must leave the set with no delivery options"
     );
 
@@ -339,8 +339,9 @@ async fn a_delivery_write_carrying_no_members_resets_the_ones_it_stored() {
     );
     assert_eq!(
         read_set(&ses, "delivery-empty").await.member("DeliveryOptions"),
-        Value::Null,
-        "a create whose delivery object configures nothing must report no DeliveryOptions"
+        json!({}),
+        "a create whose delivery object configures nothing must report an empty \
+         DeliveryOptions structure"
     );
 }
 
@@ -372,7 +373,7 @@ async fn the_sending_pool_a_write_names_must_be_one_the_account_holds() {
     let read = read_set(&ses, set).await;
     assert_eq!(
         read.member("DeliveryOptions"),
-        Value::Null,
+        json!({}),
         "a refused association must store nothing, got {:?}",
         read.member("DeliveryOptions")
     );
@@ -637,7 +638,7 @@ async fn a_vdm_write_carrying_no_options_leaves_the_set_with_none() {
     );
     assert_eq!(
         read.member("DeliveryOptions"),
-        Value::Null,
+        json!({}),
         "the VDM write must configure no delivery options, got {:?}",
         read.member("DeliveryOptions")
     );
@@ -858,7 +859,7 @@ async fn a_write_to_a_name_the_account_does_not_hold_is_refused_as_not_found() {
         let read = read_set(&ses, "present-set").await;
         assert_eq!(
             read.member("DeliveryOptions"),
-            Value::Null,
+            json!({}),
             "a refused write must not configure another set, got {:?}",
             read.member("DeliveryOptions")
         );

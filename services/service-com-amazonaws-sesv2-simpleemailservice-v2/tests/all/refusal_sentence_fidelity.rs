@@ -648,8 +648,8 @@ async fn a_second_custom_verification_template_under_one_name_is_refused_without
 }
 
 /// One row of the delivery read-back table: the members a write carries, and the
-/// `DeliveryOptions` a read must report afterwards — those members, and no member at all for a
-/// write that configured none.
+/// `DeliveryOptions` a read must report afterwards — those members, and the empty structure
+/// for a write that configured none.
 struct DeliveryCase {
     case: &'static str,
     set: &'static str,
@@ -690,7 +690,7 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             case: "no member at all",
             set: "delivery-none",
             written: json!({}),
-            reported: Value::Null,
+            reported: json!({}),
         },
     ];
 
@@ -703,11 +703,11 @@ async fn a_delivery_write_is_read_back_and_a_later_write_resets_it() {
             case.case
         );
         // Before any write of the delivery configuration the set carries nothing of its
-        // own, so the read reports NO such member.
+        // own, so the read reports the structure EMPTY.
         assert_eq!(
             ses.get_set(case.set).await.member("DeliveryOptions"),
-            Value::Null,
-            "case {:?}: a set nobody configured delivery for must report no member at all, \
+            json!({}),
+            "case {:?}: a set nobody configured delivery for must report an empty structure, \
              got {:?}",
             case.case,
             ses.get_set(case.set).await.member("DeliveryOptions")

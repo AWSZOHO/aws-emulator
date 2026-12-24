@@ -9,13 +9,12 @@
 //!
 //! The rules these cases pin:
 //!
-//! * A set's delivery configuration is reported ONLY where a write configured it: a set no
-//!   create and no `PutConfigurationSetDeliveryOptions` gave one carries no `DeliveryOptions`
-//!   member at all, as a set that configures no tracking, suppression, VDM or archiving
-//!   options carries none of those (recorded response), and once a write configures it the
-//!   read reports the members that write carried — `SharedPoolDeliveryMode` included, whose
-//!   `ACCOUNT` value a caller states to say the set is delivered under the account's own mode.
-//!   A write that states no member leaves the set with no delivery configuration again.
+//! * A set's delivery configuration is reported for every existing set — a set no create and
+//!   no `PutConfigurationSetDeliveryOptions` gave one reads back as an EMPTY `DeliveryOptions`
+//!   structure (recorded response) — carrying exactly the members a write configured and
+//!   nothing else, `SharedPoolDeliveryMode` included, whose `ACCOUNT` value a caller states to
+//!   say the set is delivered under the account's own mode. A write that states no member
+//!   leaves the structure empty again.
 //! * `ReputationOptions$LastFreshStart` states WHEN the set's reputation metrics were last
 //!   given a fresh start, which disabling sending for the set and later re-enabling it is
 //!   what does, so a set that has had none reports none and the member appears on the
@@ -88,7 +87,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             set: "delivery-absent".to_string(),
             created_with: json!({"ConfigurationSetName": "delivery-absent"}),
             written: None,
-            reported: Value::Null,
+            reported: json!({}),
         },
         DeliveryCase {
             case: "a create whose delivery structure states nothing".to_string(),
@@ -98,7 +97,7 @@ fn delivery_cases() -> Vec<DeliveryCase> {
                 "DeliveryOptions": {},
             }),
             written: None,
-            reported: Value::Null,
+            reported: json!({}),
         },
         DeliveryCase {
             case: "another member configured, the mode left to the account".to_string(),
@@ -121,14 +120,14 @@ fn delivery_cases() -> Vec<DeliveryCase> {
             reported: json!({"MaxDeliverySeconds": 300}),
         },
         DeliveryCase {
-            case: "a later write that states no member leaves the set with none".to_string(),
+            case: "a later write that states no member leaves the structure empty".to_string(),
             set: "delivery-reset".to_string(),
             created_with: json!({
                 "ConfigurationSetName": "delivery-reset",
                 "DeliveryOptions": {"SharedPoolDeliveryMode": "REGIONAL", "TlsPolicy": "REQUIRE"},
             }),
             written: Some(json!({})),
-            reported: Value::Null,
+            reported: json!({}),
         },
     ];
     // One row per value the member's own enum declares
