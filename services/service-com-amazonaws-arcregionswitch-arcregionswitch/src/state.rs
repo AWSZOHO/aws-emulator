@@ -1356,6 +1356,15 @@ pub struct StoredExecution {
     pub execution_id: String,
     /// The plan `version` this execution was started against.
     pub plan_version: String,
+    /// The plan AS IT STOOD at that version, captured when the execution started, with its
+    /// `version` member carrying [`Self::plan_version`].
+    ///
+    /// An execution runs ONE version of a plan: the version is pinned above and the steps
+    /// below are captured with it, so what this service reports about the run describes that
+    /// one version however often the plan is written afterwards. Reading the plan record
+    /// live instead would report a configuration the run never had beside the version it
+    /// did, and `stepStates` built from a workflow the reported `plan` no longer carries.
+    pub plan: Plan,
     pub comment: Option<String>,
     pub mode: String,
     pub action: String,
@@ -2768,15 +2777,17 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         self.queue_execution_report(key);
     }
 
-    /// Queue the report the END of `key` owes, if its plan configures one and it has not
-    /// been queued already.
+    /// Queue the report the END of `key` owes, if the plan version it ran configures one and
+    /// it has not been queued already.
     ///
     /// The document is built from the FINISHED record, so every caller reaches here with the
-    /// execution's state, timestamps and events already recorded.
+    /// execution's state, timestamps and events already recorded — and from the plan the
+    /// record pinned ([`StoredExecution::plan`]), so the report of a run describes the
+    /// configuration that run had.
     fn queue_execution_report(&mut self, key: &(String, String)) {
-        let pending = match (self.plans.get(&key.0), self.executions.get(key)) {
-            (Some(plan), Some(execution)) if !execution.report_requested => {
-                execution_reports::PendingReport::of(plan, execution)
+        let pending = match self.executions.get(key) {
+            Some(execution) if !execution.report_requested => {
+                execution_reports::PendingReport::of(execution)
             }
             _ => None,
         };
