@@ -421,14 +421,20 @@ pub fn create_memory_fingerprint(
 pub const MEMORY_NOT_FOUND_READ_MESSAGE: &str = "No memory with the requested id exists in the space.";
 
 /// The sentence a memory-plane WRITE that resolves no record answers with: the same class
-/// of refusal as [`MEMORY_NOT_FOUND_READ_MESSAGE`], in the wording the write side uses,
-/// and just as free of anything the request supplied.
+/// of refusal as [`MEMORY_NOT_FOUND_READ_MESSAGE`], but worded for a caller that is
+/// changing records rather than probing for them.
 ///
-/// The write side's own sentence opens `No memory record `; the rest of it follows the
-/// read sentence word for word, because the two differ only in what they call the thing
-/// that did not resolve.
-pub const MEMORY_NOT_FOUND_WRITE_MESSAGE: &str =
-    "No memory record with the requested id exists in the space.";
+/// `No memory record <memoryId> in <spaceId>` — the fixed text is `No memory record ` and
+/// ` in `, and the two variable parts are the request's own `memoryId` and `spaceId`,
+/// interpolated verbatim and in that order, so a caller writing many records in a loop can
+/// tell from the refusal alone WHICH record of WHICH space did not resolve. Unlike the
+/// read sentence it names the ids the request already supplied, and like it, it names
+/// nothing else of the request: a scope the record is outside of (`actorId`,
+/// `strategyName`) is never disclosed, so the wording cannot tell "exists but not yours"
+/// from "does not exist".
+pub fn memory_record_not_found_message(memory_id: &str, space_id: &str) -> String {
+    format!("No memory record {memory_id} in {space_id}")
+}
 
 /// The refusal a READ of a memory the space serves no record for earns — also the answer
 /// when a supplied `actorId` or `strategyName` does not match the stored memory, which the
@@ -442,9 +448,14 @@ pub fn memory_not_found(memory_id: &str) -> ResourceNotFoundException {
 
 /// The refusal a memory-plane WRITE that resolves no record earns: every reason the record
 /// cannot be reached (never minted, outside the request's actor or strategy, still being
-/// indexed, carried past its expiry, already deleted) answers this one sentence.
-pub fn memory_record_not_found(memory_id: &str) -> ResourceNotFoundException {
-    memory_refusal(MEMORY_NOT_FOUND_WRITE_MESSAGE, memory_id)
+/// indexed, carried past its expiry, already deleted) answers this one sentence, naming
+/// the record and the space the request asked about
+/// ([`memory_record_not_found_message`]).
+pub fn memory_record_not_found(space_id: &str, memory_id: &str) -> ResourceNotFoundException {
+    memory_refusal(
+        &memory_record_not_found_message(memory_id, space_id),
+        memory_id,
+    )
 }
 
 /// One memory not-found payload: a fixed sentence, plus the modelled identity of the
