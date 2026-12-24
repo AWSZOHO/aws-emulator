@@ -52,3 +52,29 @@ The emulator's own data listener accepts on port 42391 (replay summary: "/__admi
 3. Replay fixture `sns-sqs-subscription-defaults-envelope-then-raw-delivery-queue-policy-cleared-and-not-found` up to step `task#9`: the fixture creates an SNS topic, subscribes an SQS queue with default (envelope) delivery, publishes a message, then calls SQS ReceiveMessage.
 4. Inspect `$.Messages[0].Body` of the ReceiveMessage response and parse the Notification JSON.
 5. Observe that `SigningCertURL` and `UnsubscribeURL` are rendered on the authority `127.0.0.1:34197` instead of the SNS endpoint authority the emulator serves on (its data listener accepts on :42391), so neither URL is fetchable by the subscriber.
+
+## Resolution
+
+The single cause is DECLINED as a per-run value, and the rule it states — every URL member of a
+delivered document names the authority its READER reaches this process at, and that authority
+answers what the member leads to — is applied where it was still broken.
+
+- The address claim does not hold for the cited path. Both members of the envelope delivered into
+  a subscribed queue are announced from the base this process is SERVED at, which the core records
+  from the post-bind address of the one socket it accepts on, so the envelope names that socket.
+  The two ports the report compares are two unrelated ephemeral loopback ports, which is two boots
+  of the emulator; a loopback data port is a per-run value of the environment.
+- Announcing Amazon SNS's own regional endpoint host instead is not available: the project's
+  addressing rule builds an unsigned address a caller is handed from the endpoint this process is
+  served at and never from `<service>.<region>.amazonaws.com`, and nothing on the machine the
+  emulator runs on resolves such a host — the opposite of the dereferenceability this report asks
+  for. What then remains in that body is the `Timestamp` and the `Signature`, which this report
+  itself excludes as per-run values.
+- What the same rule DID still get wrong: the copy of a notification that an undeliverable
+  `http`/`https` or `lambda` subscription parks in its dead-letter queue was rendered for the
+  ENDPOINT that never took it, so it announced the signing certificate on the loopback host's
+  default `https` port — an address nothing of this process listens on — while the consumer that
+  reads a held copy polls a QUEUE and dials what it reads. Both paths now render the parked copy
+  through one definition addressed to that consumer, and
+  `tests/all/parked_links_on_a_bound_socket.rs` dereferences both announced members of a held copy
+  on a socket the operating system assigned.
