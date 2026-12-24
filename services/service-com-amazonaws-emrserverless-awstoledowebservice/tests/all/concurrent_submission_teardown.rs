@@ -13,9 +13,12 @@
 //! The rows differ along what the rule generalises over: HOW MANY submissions are in flight
 //! at once (one, a pair, six, and more than the number of owed executions one call takes on),
 //! whether the application was already `STARTED` or is started BY the concurrent submits
-//! through `autoStartConfiguration`, and how long the caller asked the cancellations to
-//! take — a shutdown grace far longer than the whole suite, so a row that is admitted is
-//! admitted on the ACCEPTED cancel and not on a terminal state that happened to fall due.
+//! through `autoStartConfiguration`, how long the caller asked the cancellations to take — a
+//! shutdown grace far longer than the whole suite, so a row that is admitted is admitted on the
+//! ACCEPTED cancel and not on a terminal state that happened to fall due — and whether the
+//! application's idle auto-stop is configured OFF, which is what tells the two routes to
+//! `STOPPED` apart: every row reads the stopped application back and requires that the state its
+//! client polled for is the ACCEPTED STOP's and not an idle auto-stop's.
 //!
 //! Every call goes through the real router (restJson1, SigV4 signing name `emr-serverless`),
 //! each burst of calls really is in flight together (one task per call on a multi-threaded
@@ -43,6 +46,13 @@ const BUDGET: Duration = Duration::from_secs(60);
 /// How often a case looks again while it polls.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// The `stateDetails` an application the service stopped ITSELF — for sitting idle past the idle
+/// timeout its `autoStopConfiguration` names — reports. Written out here rather than read from
+/// `crate::state`, so this suite tells the two routes to `STOPPED` apart whatever `src/` says:
+/// the `STOPPED` the teardown converges on must be the accepted stop's.
+const AUTO_STOPPED_STATE_DETAILS: &str =
+    "Application stopped automatically after being idle past its configured idle timeout.";
+
 /// One row: how many submissions are in flight together, whether the application is started
 /// by them, and the query string every cancel of the row carries.
 struct Row {
@@ -51,6 +61,9 @@ struct Row {
     /// Whether the application is left at `CREATED` for the submits to start it.
     started_by_the_submits: bool,
     grace: &'static str,
+    /// Whether the application is created with its idle auto-stop configured OFF, so the only
+    /// route to `STOPPED` the row leaves open is the stop the teardown asks for.
+    auto_stop_disabled: bool,
 }
 
 /// The rows, spanning the number of concurrent submissions, who starts the application, and
@@ -61,18 +74,21 @@ const ROWS: &[Row] = &[
         runs: 1,
         started_by_the_submits: false,
         grace: "",
+        auto_stop_disabled: false,
     },
     Row {
         case: "two submissions in flight at once",
         runs: 2,
         started_by_the_submits: false,
         grace: "",
+        auto_stop_disabled: false,
     },
     Row {
         case: "six submissions in flight at once, started by the submits themselves",
         runs: 6,
         started_by_the_submits: true,
         grace: "",
+        auto_stop_disabled: false,
     },
     Row {
         // More submissions at once than the number of owed executions any one call takes on,
@@ -82,18 +98,33 @@ const ROWS: &[Row] = &[
         runs: 9,
         started_by_the_submits: true,
         grace: "?shutdownGracePeriodInSeconds=1800",
+        auto_stop_disabled: false,
+    },
+    Row {
+        // Nothing but the accepted stop can take this application to `STOPPED`: its idle
+        // auto-stop is configured off and every run is cancelled with a grace that outlasts the
+        // case, so a row that converges here converges on the stop the client asked for.
+        case: "three submissions on an application whose idle auto-stop is configured off",
+        runs: 3,
+        started_by_the_submits: true,
+        grace: "?shutdownGracePeriodInSeconds=1800",
+        auto_stop_disabled: true,
     },
 ];
 
 /// A `CreateApplication` body whose `autoStartConfiguration` is enabled, which is what lets a
-/// submit start the application it reaches.
-fn auto_starting_create(token: &str) -> serde_json::Value {
-    json!({
+/// submit start the application it reaches, and whose `autoStopConfiguration` the row decides.
+fn auto_starting_create(token: &str, row: &Row) -> serde_json::Value {
+    let mut body = json!({
         "clientToken": token,
         "releaseLabel": "emr-7.0.0",
         "type": "SPARK",
         "autoStartConfiguration": { "enabled": true },
-    })
+    });
+    if row.auto_stop_disabled {
+        body["autoStopConfiguration"] = json!({ "enabled": false });
+    }
+    body
 }
 
 /// A `StartJobRun` body whose entry point names an object no bucket of this emulator holds:
@@ -231,7 +262,7 @@ async fn concurrent_submissions_are_each_their_own_run_and_the_teardown_resolves
         let case = row.case;
         let router = Arc::new(emulator());
 
-        let created = create_application(&router, auto_starting_create("tok-racer")).await;
+        let created = create_application(&router, auto_starting_create("tok-racer", row)).await;
         assert_eq!(
             created.status, 200,
             "case {case:?}: CreateApplication expected 200, got {} with {:?}",
@@ -346,9 +377,23 @@ async fn concurrent_submissions_are_each_their_own_run_and_the_teardown_resolves
             stopped.body
         );
 
-        // The accepted stop carries the application to STOPPED on its own, and the
-        // application is then deletable.
+        // The accepted stop carries the application to STOPPED on its own — and it is THAT stop
+        // the application reports reaching it by, not an idle auto-stop (which the row with no
+        // auto-stop at all could not have taken anyway).
         poll_until_state(&router, case, &application_id, "STOPPED").await;
+        let details = get_application(&router, &application_id)
+            .await
+            .at("/application/stateDetails")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_ne!(
+            details, AUTO_STOPPED_STATE_DETAILS,
+            "case {case:?}: the application must report reaching STOPPED by the stop the client \
+             asked for, got {details:?}"
+        );
+
+        // ... and the stopped application is then deletable.
         let deleted = delete_application(&router, &application_id).await;
         assert_eq!(
             deleted.status, 200,
