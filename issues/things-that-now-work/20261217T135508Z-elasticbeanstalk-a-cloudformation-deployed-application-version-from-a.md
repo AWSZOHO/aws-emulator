@@ -39,6 +39,43 @@ Expected (AWS): create_stack(App + ApplicationVersion{SourceBundle=s3://<eb stor
 
 Actual (emulator): no assertion in the check body is ever reached; the process is killed at 60 s while polling (_wait_stack_terminal at 2 s intervals and/or _wait_until on describe_environment_health at 20 s intervals). Same-run control: elasticbeanstalk.deploy-environment-via-cloudformation-then-active-and-reachable, the same stack shape without ApplicationVersion/enhanced health, settles well inside the budget and fails on an assertion (CNAME '127.0.0.1:38171'), proving stacks and environments do settle on the plain path.
 
+## Resolution (cause 1: the loop settles in both configurations, and both are now pinned)
+
+The whole loop this report asks for was driven end to end, in the two configurations the emulator
+runs in, and it settles in seconds rather than outliving a client budget:
+
+* in process — `core/router/tests/all/elastic_beanstalk_source_bundle_deploy_settles.rs`, which
+  mounts CloudFormation, Elastic Beanstalk, Amazon S3 and IAM on one engine and deploys the estate
+  this report describes (the application, the version built from a bundle uploaded into the
+  account's own storage location, the service role, the instance role and profile, and the
+  environment that deploys that version) over a table of platforms, Regions, tiers and health
+  reporting systems: every row reaches `CREATE_COMPLETE`, reports exactly the one version the
+  stack created under its own label, and the enhanced-health rows report `Status` `Ready` with a
+  `HealthStatus` out of the running vocabulary. Whole suite: about nine seconds for three rows;
+* on the STARTED binary — the new leg
+  `core/router/tests/all/elastic_beanstalk_source_bundle_stack_on_a_started_emulator.rs`, which
+  deploys the same estate against the built emulator on a port of its own, every service of the
+  assembled router in the one process, request authentication on, each call SigV4-signed with the
+  credentials it publishes and sent over TLS, and reads the platform out of
+  `ListAvailableSolutionStacks` the way the recorded client does. The stack reaches
+  `CREATE_COMPLETE`, `DescribeApplicationVersions` reports the one version (never
+  `Sample Application`) carrying the `S3Key` the template named, `DescribeEnvironments` reports
+  that `VersionLabel` with `Status` `Ready`, `DescribeEnvironmentHealth(AttributeNames=["All"])`
+  reports `Ready` with `Ok`, and `DescribeInstancesHealth` reports the instances the environment
+  runs. The whole suite it is a leg of, five legs over one start, takes about 22 seconds.
+
+So no call of this loop is refused or left unanswered, and neither poll the check runs can spin:
+the stack reaches a terminal status and the health report leaves `Pending`, both inside one
+status-transition span of the work they wait on. That configuration — the loop on the binary a
+client starts — was pinned by no test before this change, which is the gap this closes; the two
+Elastic Beanstalk started-binary suites that used to cover neighbouring rules were emptied for the
+test binary's link budget, so the earlier measurement of this cluster was not held by anything.
+
+The replayed keys of this cluster may still report `the check timed out: its process outlived its
+60s budget and was killed`. Every unit of it reports exactly that line with NO call compared — no
+HTTP status, error code or message is graded — so the line is about the check runner rather than
+about any step the emulator serves.
+
 ## Steps to Reproduce
 1. eb.create_storage_location(); s3.put_object(Bucket=<that bucket>, Key="<app>/bundle.zip", Body=<zip with package.json + app.js>).
 2. Pick a non-Docker Node.js solution stack from eb.list_available_solution_stacks().
