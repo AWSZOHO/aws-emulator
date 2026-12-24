@@ -69,6 +69,9 @@ pub mod parameterized_types;
 pub mod prepared_statement_sql;
 /// The objects a statement WRITES, and the format and layout they are written in.
 pub mod query_output;
+/// Whether a table definition writes the rows of the query it states them as, or only the
+/// schema of that query.
+pub mod schema_only_table;
 /// The SESSION IDENTIFIERS a statement reads: the catalog and the schema it is running in.
 pub mod session_identifiers;
 /// What one submitted statement is, and the plan for running it.
@@ -1422,6 +1425,13 @@ pub fn execute<Eng: Send + Sync + 'static>(
                     );
                     completion.planning_time = planning_time;
                     classify_unresolvable_name(&mut completion, sql, &prepared.hidden_columns);
+                    // A statement that defines a table from its query's SCHEMA alone writes
+                    // none of the rows that query produced, and queries none of the data
+                    // behind them: what it leaves is the table the query describes
+                    // ([`statement::WriteDestination::writes_rows`]).
+                    if !destination.writes_rows() {
+                        completion = schema_only(completion);
+                    }
                     // A run that produced no rows to write is left exactly as the engine
                     // reported it, so the destination of such a statement is never resolved.
                     if !matches!(completion.outcome, Outcome::Succeeded { .. }) {
@@ -1500,6 +1510,47 @@ fn refused(failure: Failure, started: Instant) -> Completion {
         outcome: failure.outcome(),
         engine_time: Duration::ZERO,
         planning_time: started.elapsed(),
+    }
+}
+
+/// One run read for its SCHEMA alone: the columns the query projects, with none of its rows
+/// and none of the data behind them.
+///
+/// What a table definition that states it writes no data leaves is the table its query
+/// DESCRIBES: the columns stay, so the entry the statement registers declares them, and the
+/// rows go, so nothing is written under the table's location. Nothing of the data was queried
+/// into that answer either, which is what `DataScannedInBytes` ("the number of bytes in the
+/// data that was queried") and the rows the run processed then report.
+fn schema_only(completion: Completion) -> Completion {
+    let Completion {
+        outcome,
+        engine_time,
+        planning_time,
+    } = completion;
+    let outcome = match outcome {
+        Outcome::Succeeded {
+            result,
+            update_count,
+            written_objects,
+            ..
+        } => Outcome::Succeeded {
+            result: StoredResultSet {
+                column_info: result.column_info,
+                rows: Vec::new(),
+            },
+            update_count,
+            data_scanned_bytes: 0,
+            input_rows: 0,
+            written_objects,
+        },
+        // A run the engine reported in error produced no schema to define a table from, so
+        // it is left exactly as it reported.
+        outcome => outcome,
+    };
+    Completion {
+        outcome,
+        engine_time,
+        planning_time,
     }
 }
 
@@ -2880,6 +2931,12 @@ fn defines_a_table_of_the_engines_own<Eng: Send + Sync + 'static>(
     let WriteDestination::Table(table) = &writing.destination else {
         return false;
     };
+    // A definition that writes only the SCHEMA of its query is not one of these either: the
+    // clause saying so belongs to Athena's own grammar and not to the engine's dialect, so
+    // such a statement is performed where every other table definition is.
+    if !writing.destination.writes_rows() {
+        return false;
+    }
     if table
         .external_location
         .as_deref()

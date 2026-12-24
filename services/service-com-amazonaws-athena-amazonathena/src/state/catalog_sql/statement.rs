@@ -367,6 +367,19 @@ impl WriteDestination {
             Self::Insert(..) => false,
         }
     }
+
+    /// Whether the ROWS the statement's query produced are written where it writes.
+    ///
+    /// Every one of these statements writes them except a table definition whose closing
+    /// clause says it defines the table from the query's SCHEMA alone
+    /// ([`TableAsSelect::writes_rows`]).
+    #[must_use]
+    pub fn writes_rows(&self) -> bool {
+        match self {
+            Self::Table(table) => table.writes_rows,
+            Self::Unload(..) | Self::Insert(..) => true,
+        }
+    }
 }
 
 /// An `INSERT INTO <table> <query>` statement, as its target and its column list state it.
@@ -396,6 +409,11 @@ pub struct TableAsSelect {
     /// The `partitioned_by` property: the columns the table is partitioned by, in the
     /// order the statement listed them and folded the way the catalog folds a column name.
     pub partitioned_by: Vec<String>,
+    /// Whether the ROWS the query produced are written at the table's location: the clause
+    /// the statement closes with decides it (`super::schema_only_table`), and a statement
+    /// that closes with none writes them. A definition that writes none registers the table
+    /// the query's schema describes and nothing under its location.
+    pub writes_rows: bool,
 }
 
 /// An `UNLOAD (<query>) TO '<location>'` statement, as its destination and properties state
@@ -1072,6 +1090,12 @@ pub(super) fn parse_as_written(sql: &str) -> Option<Vec<SqlStatement>> {
     // parsed exactly as submitted.
     let pinned = super::iceberg_time_travel::read(sql);
     let sql = pinned.as_ref().map_or(sql, |travel| travel.sql.as_str());
+    // The clause a table definition CLOSES with to say whether the rows of the query it
+    // states them as are written is taken out for the same reason and at the same seam (see
+    // [`super::schema_only_table`]); what it said is read off the submitted text where the
+    // statement is planned.
+    let written = super::schema_only_table::read(sql);
+    let sql = written.as_ref().map_or(sql, |clause| clause.sql.as_str());
     // A PARAMETERIZED COLLECTION TYPE is written where neither grammar reads a parenthesised
     // element list, for the same reason and at the same seam: the element list is moved into
     // the brackets they do read (see [`super::parameterized_types`]).
@@ -1443,6 +1467,12 @@ fn plan_of(sql: &str, statement: SqlStatement, context: &QueryContext) -> Plan {
                     .iter()
                     .map(|column| glue_state::fold_name(column))
                     .collect(),
+                // Read off the SUBMITTED text: the clause is no part of the parse, because
+                // neither grammar has a production for it, so what it said is read where
+                // every other such clause is ([`super::schema_only_table`]). A statement
+                // that closes with none writes the rows its query produced.
+                writes_rows: super::schema_only_table::read(sql)
+                    .is_none_or(|clause| clause.writes_rows),
             });
             written_over(SqlStatement::Query(query), destination, context)
         }
