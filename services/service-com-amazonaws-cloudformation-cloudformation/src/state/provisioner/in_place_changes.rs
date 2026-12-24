@@ -579,9 +579,13 @@ impl Provisioner {
             // A schedule group publishes its `Name`, which IS the group's identity, and its
             // `Tags`, which are no part of any call that changes a group that exists and
             // reach EventBridge Scheduler through its own tagging calls ([`Self::retag`]) —
-            // so a declaration whose change is its tags has nothing else to ask of that
-            // service ([`update_schedule_group`]).
-            Self::SchedulerScheduleGroup => Ok(update_schedule_group(resource, declared)),
+            // and the rest of what a declaration may carry is the properties its schema marks
+            // READ-ONLY, which no call of the type takes either. So a declaration whose change
+            // is its tags or one of those has nothing else to ask of that service, and what it
+            // publishes for the group is read back off the group ([`update_schedule_group`]).
+            Self::SchedulerScheduleGroup => {
+                update_schedule_group(ctx, region, resource, declared).await
+            }
             // `UpdateGroup` changes a resource group's description and `UpdateGroupQuery` its
             // resource query, which are the two halves of a group a declaration can state
             // differently; its name is its identity and its tags reach that service through

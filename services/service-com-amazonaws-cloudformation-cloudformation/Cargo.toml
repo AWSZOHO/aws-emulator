@@ -205,6 +205,12 @@ service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # Amazon EC2, for the `AWS::EC2::VPC` and `AWS::EC2::Subnet` a stack really creates there:
 # the suites that deploy a network read the VPC and its subnets back through EC2's own wire.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# Amazon EventBridge Scheduler, which OWNS the `AWS::Scheduler::ScheduleGroup` and
+# `AWS::Scheduler::Schedule` a stack really creates there
+# (`state::provisioner::network_and_delivery`). It is mounted by ONE suite's own router
+# (`scheduler_resource_providers`), which reads the group and the schedule back through that
+# service's own wire — deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-scheduler-awschronosservice = { workspace = true }
 # AWS Network Manager, which OWNS every `AWS::NetworkManager::*` type a stack really creates
 # there (`state::provisioner`). It is mounted by ONE suite's own router
 # (`networkmanager_global_network_estate_provisioning`), which reads the global network and
