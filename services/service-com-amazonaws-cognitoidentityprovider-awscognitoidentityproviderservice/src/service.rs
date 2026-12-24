@@ -1420,6 +1420,11 @@ fn scope_quota_sentence(violations: &[Violation]) -> Option<String> {
 /// nothing else: the schema is judged once the request's own shape is read, so a request
 /// that breaks another member's rule keeps the framework's envelope — the same boundary
 /// [`domain_name_prose`] draws.
+///
+/// Only the READ of the request is compiled per operation (its input type is what the
+/// deserializer builds); which position the violations name and what the sentence says are
+/// decided by [`attribute_value_ceiling_position`] and
+/// [`attribute_value_ceiling_message`], which are compiled once for the whole endpoint.
 fn attribute_value_ceiling_sentence<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
