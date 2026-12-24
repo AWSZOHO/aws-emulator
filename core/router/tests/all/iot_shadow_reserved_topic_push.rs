@@ -358,6 +358,20 @@ pub(crate) fn on_the_emulator_with_engine<Body>(name: &'static str, body: Body)
 where
     Body: FnOnce(MultiServiceRouter, Arc<InMemoryEngine>, tokio::runtime::Runtime) + Send + 'static,
 {
+    // The body is handed on as a trait object, so the sized thread, the runtime and the
+    // assembly below are compiled ONCE for this test target instead of once per calling
+    // suite: this target links every service crate and its compiled code has to stay inside
+    // the link budget.
+    on_the_assembled_emulator(name, Box::new(body));
+}
+
+/// The body [`on_the_emulator_with_engine`] drives, as a trait object.
+pub(crate) type EmulatorBody =
+    Box<dyn FnOnce(MultiServiceRouter, Arc<InMemoryEngine>, tokio::runtime::Runtime) + Send>;
+
+/// Run `body` the way [`on_the_emulator_with_engine`] documents, taking it as [`EmulatorBody`]
+/// so every suite shares one compiled copy of this driver.
+pub(crate) fn on_the_assembled_emulator(name: &'static str, body: EmulatorBody) {
     std::thread::Builder::new()
         .name(name.to_string())
         .stack_size(BOOT_STACK_SIZE)
