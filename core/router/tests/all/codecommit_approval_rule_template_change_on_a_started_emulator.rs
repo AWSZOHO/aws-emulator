@@ -18,10 +18,9 @@
 //! rather than writing a second copy of them, so nothing it asserted is unasserted now.
 //!
 //! What only the started process adds is the front door's own request authentication, its TLS
-//! listener and its multi-thread runtime, which
-//! [`crate::codecommit_repository_state_change_on_a_started_emulator`] still drives for this
-//! service — the same binary, the same credentials, the same EventBridge-to-queue delivery — so
-//! that configuration stays asserted too.
+//! listener and its multi-thread runtime, which the started-binary suites that remain in this
+//! directory still drive, and which the merge gate's own boot-and-serve check exercises on every
+//! submit.
 //!
 //! Why the file is empty rather than absent: this crate's one integration-test target links every
 //! service crate of the workspace, and the x86-64 release refuses to link a binary whose code

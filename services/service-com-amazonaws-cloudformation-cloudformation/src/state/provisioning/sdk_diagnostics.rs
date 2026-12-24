@@ -731,6 +731,20 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // this signing name are that service's ([`provisioner::gamelift_resources`]).
     ("gamelift", "GameLift", SdkDiagnostic::Attempts),
     ("iam", "Iam", SdkDiagnostic::Attempts),
+    // AWS IoT SiteWise's SDK names it `IoTSiteWise` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` its resource types are spelled with, so the name is neither its
+    // signing name (`iotsitewise`) nor that name initial-capped. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::IoTSiteWise::AssetModel` whose attribute default value contradicts its declared data
+    // type carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__iotsitewise.cfn-iotsitewise-asset-model-invalid-attribute-default-value-\
+    // rejected`, whose reason reads `Resource handler returned message: "<the service's sentence>
+    // (Service: IoTSiteWise, Status Code: 400, Request ID: …) (SDK Attempt Count: …)"
+    // (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The one resource type this emulator
+    // provisions over this signing name is that service's
+    // ([`provisioner::iotsitewise_asset_models`]).
+    ("iotsitewise", "IoTSiteWise", SdkDiagnostic::Attempts),
     // Amazon MSK's SDK names it `Kafka` — that model's own `sdkId` (`Kafka`,
     // `smithy_query(query="service_info")` on that service's model), which is the signing name
     // with its initial capitalised rather than the `MSK` its resource types are spelled with.

@@ -10,11 +10,12 @@
 //! reading back as that role's unique id, with a role created again under the same name a
 //! DIFFERENT principal — against the emulator a customer starts, over its own TLS front door.
 //!
-//! The tables over what the rule generalises over — the request form the credential is presented
-//! in, the path the account holds the role under, the spelling the statement names the principal
-//! by, and the kind of credential behind it — are read where the three services it takes already
-//! stand on one engine, in
+//! Who holds that rule now: the tables over what it generalises over — the request form the
+//! credential is presented in, the path the account holds the role under, the spelling the
+//! statement names the principal by, and the kind of credential behind it — are read where the
+//! three services it takes already stand on one engine, in
 //! `services/service-com-amazonaws-sqs-amazonsqs/tests/all/withdrawn_credentials_and_deleted_principals.rs`.
+//!
 //! What this file added beside them was that same rule driven a second time through the most
 //! expensive harness in this target; that a client's call over the started binary's own socket is
 //! answered at all, and answered without hanging, stays driven by [`crate::boot_serve`] and by the
