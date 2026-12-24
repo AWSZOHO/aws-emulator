@@ -1676,6 +1676,44 @@ pub fn carries_credential(token: Option<&str>) -> bool {
     token.is_some_and(|token| !token.is_empty())
 }
 
+/// Whether a create or an update request carried a credential DataSync stores for a
+/// location as a BLOB rather than as text: the Kerberos key table a location
+/// authenticating through Kerberos presents to its key distribution centre.
+///
+/// The blob counterpart of [`carries_credential`], read the same way — present and not
+/// empty — so every kind of location whose credential is a key table resolves its secret
+/// from one question.
+pub fn carries_keytab(keytab: Option<&[u8]>) -> bool {
+    keytab.is_some_and(|keytab| !keytab.is_empty())
+}
+
+/// The value both authentication-type enums of a location whose credential is a key
+/// table spell that method with: `SmbAuthenticationType` (`NTLM | KERBEROS`) and
+/// `HdfsAuthenticationType` (`SIMPLE | KERBEROS`). One constant for both, beside the
+/// key-table reading they share.
+pub const KERBEROS_AUTHENTICATION_TYPE: &str = "KERBEROS";
+
+/// Whether a request carried the credential DataSync stores for an SMB location
+/// authenticating `authentication_type`.
+///
+/// WHICH member carries it is decided by that authentication method: a DataSync-managed
+/// secret for such a location holds "either a Password or KerberosKeytab (for NTLM
+/// (default) and KERBEROS authentication types, respectively)"
+/// (`CreateLocationSmb$CmkSecretConfig`), so a location authenticating through Kerberos
+/// holds its key table in that secret exactly as an NTLM one holds its password, and a
+/// request that carries neither leaves the location with no credential of DataSync's.
+pub fn smb_carries_credential(
+    authentication_type: &str,
+    password: Option<&str>,
+    kerberos_keytab: Option<&[u8]>,
+) -> bool {
+    if authentication_type == KERBEROS_AUTHENTICATION_TYPE {
+        carries_keytab(kerberos_keytab)
+    } else {
+        carries_credential(password)
+    }
+}
+
 /// The authentication method that makes an Azure Blob Storage location's access depend on
 /// a credential DataSync holds, as the modelled `AzureBlobAuthenticationType` enum spells
 /// it (`SAS | NONE | OIDC`).
