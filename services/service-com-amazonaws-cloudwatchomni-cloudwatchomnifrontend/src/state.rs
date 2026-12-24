@@ -1781,11 +1781,22 @@ mod experiment;
 pub use experiment::{
     decode_experiment_page_token, encode_experiment_page_token, experiment_arn,
     experiment_config_rejection, experiment_details, log_group_lookup_denied_message,
-    mint_experiment_id, results_log_group_lookup_is_withheld, StoredExperiment,
-    DEFAULT_EXPERIMENT_PAGE_SIZE, EXPERIMENT_ARN_RESOURCE_TYPE, EXPERIMENT_ID_PREFIX,
-    EXPERIMENT_ID_SUFFIX_LENGTH, EXPERIMENT_QUOTA, EXPERIMENT_RESOURCE_TYPE,
-    EXPERIMENT_RUNS_AT_CREATION, RESULTS_LOG_GROUP_INVALID, RESULTS_LOG_GROUP_LOOKUP_ACTION,
-    RESULTS_LOG_GROUP_PREFIX,
+    mint_experiment_id, results_log_group_lookup_is_withheld, same_experiment_config,
+    StoredExperiment, DEFAULT_EXPERIMENT_PAGE_SIZE, EXPERIMENT_ARN_RESOURCE_TYPE,
+    EXPERIMENT_ID_PREFIX, EXPERIMENT_ID_SUFFIX_LENGTH, EXPERIMENT_QUOTA,
+    EXPERIMENT_RESOURCE_TYPE, RESULTS_LOG_GROUP_INVALID, RESULTS_LOG_GROUP_LOOKUP_ACTION,
+    RESULTS_LOG_GROUP_PREFIX, UPDATE_EXPERIMENT_MEMBER_REQUIRED,
+};
+
+/// The runs an experiment holds, the reading of the experiment that is taken off them and
+/// the state rules a write to a configured experiment is judged by. It lives beside the
+/// experiment record because a run belongs to one experiment, which is deleted with it.
+mod experiment_run;
+
+pub use experiment_run::{
+    baseline_run_not_found_message, baseline_run_rejection, StoredExperimentRun,
+    EXPERIMENT_HAS_ACTIVE_RUNS, RUN_ROLE_CONTROL, RUN_ROLE_TARGET, RUN_STATUS_COMPLETED,
+    RUN_STATUS_DID_NOT_FINISH, RUN_STATUS_RUNNING, RUN_STATUS_STOPPING,
 };
 
 /// The lookup table record, the reading that turns CSV content into the table it describes,

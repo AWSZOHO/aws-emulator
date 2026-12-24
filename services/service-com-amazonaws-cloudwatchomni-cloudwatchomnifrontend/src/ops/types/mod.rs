@@ -93,6 +93,7 @@ pub mod update_access_profile_types;
 pub mod update_alert_types;
 pub mod update_domain_for_organization_types;
 pub mod update_domain_types;
+pub mod update_experiment_types;
 pub mod update_integration_types;
 pub mod update_lookup_types;
 pub mod update_omni_dashboard_types;
@@ -258,6 +259,8 @@ pub use update_alert_types::*;
 pub use update_domain_for_organization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_domain_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_experiment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

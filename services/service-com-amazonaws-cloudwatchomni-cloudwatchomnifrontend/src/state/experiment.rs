@@ -57,11 +57,6 @@ pub const RESULTS_LOG_GROUP_LOOKUP_ACTION: &str = "logs:DescribeLogGroups";
 /// The vendor namespace a CloudWatch Logs resource ARN carries.
 const LOGS_ARN_NAMESPACE: &str = "logs";
 
-/// How many runs an experiment has when it is created: none has been started yet, so both
-/// `runCount` ("The number of runs of the experiment, including live control runs") and
-/// `targetRunCount` count nothing.
-pub const EXPERIMENT_RUNS_AT_CREATION: i32 = 0;
-
 /// The log-group namespace this service's execution role writes and CREATES run results
 /// under.
 ///
@@ -81,6 +76,15 @@ pub const RESULTS_LOG_GROUP_PREFIX: &str = "/aws/cloudwatch/experiments/";
 pub const RESULTS_LOG_GROUP_INVALID: &str = "RESULTS_LOG_GROUP_INVALID: \
      experimentConfig.dataset.resultsLogGroup must start with /aws/cloudwatch/experiments/, \
      where the execution role writes and creates results log groups";
+
+/// The whole text a refusal of an experiment write that asks for no change at all carries.
+///
+/// `UpdateExperiment`'s own doc states the requirement: "A request must set at least one of
+/// name, description, experimentConfig, or baselineRunId, and the target and type cannot be
+/// changed." The sentence is the requirement as the model words it, carrying nothing of the
+/// request.
+pub const UPDATE_EXPERIMENT_MEMBER_REQUIRED: &str =
+    "A request must set at least one of name, description, experimentConfig, or baselineRunId.";
 
 /// One experiment as it is stored.
 ///
@@ -105,12 +109,18 @@ pub struct StoredExperiment {
     pub target: ExperimentTarget,
     /// `ExperimentDetails$experimentType`.
     pub experiment_type: String,
-    /// `ExperimentDetails$experimentConfig` — "The configuration for the experiment's type".
+    /// `ExperimentDetails$experimentConfig` — "The configuration for the experiment's type",
+    /// as last written: "The name, description, and configuration can be changed later, but
+    /// the target and type cannot" (`CreateExperiment`).
     pub experiment_config: ExperimentConfig,
-    /// `ExperimentDetails$runCount`.
-    pub run_count: i32,
-    /// `ExperimentDetails$targetRunCount`.
-    pub target_run_count: i32,
+    /// `ExperimentDetails$baselineRunId` — "The ID of the run chosen as the experiment's
+    /// baseline with UpdateExperiment", absent until a write chooses one.
+    pub baseline_run_id: Option<String>,
+    /// The runs of this experiment, keyed by the `runId` that identifies one within the
+    /// experiment. `runCount`, `targetRunCount` and `latestRun` are readings of this map
+    /// ([`super::experiment_run`]), and the runs go with the experiment when it is deleted
+    /// ("Deletes an experiment and its runs").
+    pub runs: ::std::collections::HashMap<String, super::StoredExperimentRun>,
     /// `ExperimentDetails$createdAt`.
     pub created_at: ::aws_smithy_types::DateTime,
     /// `ExperimentDetails$updatedAt`.
@@ -131,10 +141,11 @@ impl StoredExperiment {
 
 /// The experiment as every read of it answers: `ExperimentDetails`, projected off the record.
 ///
-/// `latestRun` and `baselineRunId` are absent until a run is reported for the experiment and
-/// one of its runs is chosen as the baseline — "Absent when no baseline is set"
-/// (`ExperimentDetails$baselineRunId`) — and no run reaches this record yet, so a fresh
-/// experiment reports neither.
+/// The members that count or summarise runs are READ off the runs the record holds rather
+/// than remembered, so a run created or ended for the experiment moves them without any
+/// reader recomputing one; `latestRun` and `baselineRunId` are absent until a run is reported
+/// for the experiment and one of its runs is chosen as the baseline — "Absent when no
+/// baseline is set" (`ExperimentDetails$baselineRunId`).
 pub fn experiment_details(stored: &StoredExperiment) -> ExperimentDetails {
     ExperimentDetails {
         experiment_id: stored.experiment_id.clone(),
@@ -144,10 +155,10 @@ pub fn experiment_details(stored: &StoredExperiment) -> ExperimentDetails {
         target: stored.target.clone(),
         experiment_type: stored.experiment_type.clone(),
         experiment_config: stored.experiment_config.clone(),
-        run_count: stored.run_count,
-        target_run_count: stored.target_run_count,
-        latest_run: None,
-        baseline_run_id: None,
+        run_count: stored.run_count(),
+        target_run_count: stored.target_run_count(),
+        latest_run: stored.latest_run(),
+        baseline_run_id: stored.baseline_run_id.clone(),
         created_at: stored.created_at,
         updated_at: stored.updated_at,
     }
@@ -168,6 +179,21 @@ pub fn experiment_config_rejection(config: &ExperimentConfig) -> Option<String> 
         .results_log_group
         .starts_with(RESULTS_LOG_GROUP_PREFIX))
     .then(|| RESULTS_LOG_GROUP_INVALID.to_string())
+}
+
+/// Whether two dataset configurations are the SAME configuration.
+///
+/// `ExperimentConfig` carries no equality of its own, and a write that carries the
+/// configuration the experiment already holds changes nothing: it neither moves the
+/// experiment's `updatedAt` nor asks for the configuration change that a run in flight
+/// blocks. Every member of the configuration counts, because
+/// `UpdateExperimentInput$experimentConfig` "Replaces the configuration in full".
+pub fn same_experiment_config(left: &ExperimentConfig, right: &ExperimentConfig) -> bool {
+    let (ExperimentConfig::Dataset(left), ExperimentConfig::Dataset(right)) = (left, right);
+    left.execution_role_arn == right.execution_role_arn
+        && left.results_log_group == right.results_log_group
+        && left.trace_log_groups == right.trace_log_groups
+        && left.collect_trace_stats == right.collect_trace_stats
 }
 
 /// A fresh `experimentId`.
