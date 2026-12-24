@@ -3419,8 +3419,42 @@ fn with_status(response: Response, status: u16) -> Response {
 /// out in HTTP's own date format.
 const DATE_TIME_TIMESTAMP_HEADERS: [&str; 1] = ["x-amz-object-lock-retain-until-date"];
 
+::std::thread_local! {
+    /// The instant the answer now being built reports as the end of the addressed version's
+    /// retention period, or `None`.
+    ///
+    /// A request-scoped note, held under the same discipline as the notes above: the handler
+    /// records it as the last thing it does, the serializer TAKES it before anything that can
+    /// fail, and every request this service deserializes clears whatever this thread may
+    /// still hold. It exists because the framework renders that header from a value it has
+    /// already reduced to HTTP's own date format, whose resolution is one second — so the
+    /// instant has to reach [`with_date_time_timestamp_headers`] from the record itself for
+    /// the header to report the date the version is locked to.
+    static REPORTED_RETAIN_UNTIL_DATE: ::std::cell::RefCell<Option<::std::time::SystemTime>> =
+        const { ::std::cell::RefCell::new(None) };
+}
+
+/// Record the instant the answer to this request reports the addressed version's retention
+/// period as running to — [`crate::state::ObjectRetention::retain_until`] as the record
+/// stands, or `None` for a version carrying no retention, which reports no such header.
+pub fn note_reported_retain_until_date(instant: Option<::std::time::SystemTime>) {
+    REPORTED_RETAIN_UNTIL_DATE.with(|slot| slot.replace(instant));
+}
+
+/// The note for the response now being serialized, TAKEN rather than read, so a note one
+/// response left behind can never describe a later one.
+fn reported_retain_until_date() -> Option<::std::time::SystemTime> {
+    REPORTED_RETAIN_UNTIL_DATE.with(|slot| slot.take())
+}
+
+/// Drop whatever note this thread may still hold, called at the START of every request this
+/// service deserializes.
+fn forget_any_unanswered_retain_until_date() {
+    let _ = reported_retain_until_date();
+}
+
 /// `response` with every header of [`DATE_TIME_TIMESTAMP_HEADERS`] re-rendered in the
-/// `date-time` format the model binds it with.
+/// `date-time` format the model binds it with, at the WIDTH S3 reports an instant in.
 ///
 /// The rule lives here, once, for the same reason [`with_partial_content_status`] does: the
 /// framework's header serializer renders a bound timestamp in HTTP's date format unless the
@@ -3429,23 +3463,70 @@ const DATE_TIME_TIMESTAMP_HEADERS: [&str; 1] = ["x-amz-object-lock-retain-until-
 /// the other format is one no client reads as the date the API publishes. Only a header the
 /// response actually carries is touched, and a value that does not read back as a date is
 /// left exactly as it is rather than dropped.
-fn with_date_time_timestamp_headers(mut response: Response) -> Response {
+///
+/// `retain_until` is the instant the handler recorded for the retention header
+/// ([`note_reported_retain_until_date`]), and that header is rendered from IT rather than
+/// from the text the framework wrote: HTTP's date format carries whole seconds, so re-reading
+/// that text reports an instant EARLIER than the one the version is locked to whenever that
+/// date names a sub-second component. The rendered text is re-read only for a header no
+/// handler recorded an instant for.
+fn with_date_time_timestamp_headers(
+    mut response: Response,
+    retain_until: Option<::std::time::SystemTime>,
+) -> Response {
     for name in DATE_TIME_TIMESTAMP_HEADERS {
         let Some(rendered) = response.headers().get(name).map(str::to_string) else {
             continue;
         };
-        let Ok(instant) =
-            DateTime::from_str(&rendered, aws_smithy_types::date_time::Format::HttpDate)
-        else {
-            continue;
-        };
-        let Ok(published) = instant.fmt(aws_smithy_types::date_time::Format::DateTime) else {
+        let instant = retain_until
+            .filter(|_| name == crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER)
+            .map(DateTime::from)
+            .or_else(|| {
+                DateTime::from_str(&rendered, aws_smithy_types::date_time::Format::HttpDate).ok()
+            });
+        let Some(published) = instant.and_then(as_millisecond_date_time) else {
             continue;
         };
         let _ = response.headers_mut().try_insert(name, published);
     }
     response
 }
+
+/// `instant` rendered the way S3 writes one into a `date-time` header: the whole seconds the
+/// library renders, and the three-digit fraction every instant S3 reports carries.
+///
+/// S3 reports an instant at ONE width wherever it appears — the fixed-width
+/// `YYYY-MM-DDTHH:MM:SS.sssZ` its documents carry too — so a header reporting one carries
+/// three fraction digits as well, and a client that reads S3's fixed-width timestamp (or
+/// compares one by shape) rejects any other width. The framework's own renderer drops
+/// trailing zeros from a fraction, which for a whole second leaves no fraction at all.
+///
+/// The fraction here is the MILLISECONDS of the instant itself, because the instant a
+/// retain-until header reports is the one the caller asked the version to be locked to;
+/// anything finer than a millisecond is resolution no S3 answer carries, so it is dropped
+/// rather than rounded. A document reports the instants it carries at that same width with a
+/// zero fraction ([`as_second_resolution_date_time`] says why), and both go out through
+/// [`as_fixed_width_date_time`], so the width has ONE spelling in this module.
+fn as_millisecond_date_time(instant: DateTime) -> Option<String> {
+    as_fixed_width_date_time(instant, instant.subsec_nanos() / NANOS_PER_MILLISECOND)
+}
+
+/// The instant `instant` names with `milliseconds` as its fraction, in the fixed width S3
+/// writes an instant in: the whole seconds the library renders (the calendar is its own) and a
+/// three-digit fraction.
+fn as_fixed_width_date_time(instant: DateTime, milliseconds: u32) -> Option<String> {
+    let whole_seconds = DateTime::from_secs(instant.secs())
+        .fmt(aws_smithy_types::date_time::Format::DateTime)
+        .ok()?;
+    Some(format!(
+        "{}.{milliseconds:03}Z",
+        whole_seconds.strip_suffix('Z')?
+    ))
+}
+
+/// How many nanoseconds one millisecond is — the finest resolution S3 reports an instant at
+/// (see [`as_millisecond_date_time`]).
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
 
 /// The header naming the request a response answers: "`x-amz-request-id`: A value created
 /// by Amazon S3 that uniquely identifies the request" (Amazon S3 API Reference, *Common
@@ -4008,10 +4089,11 @@ fn binds_content_type(output_schema: &Schema) -> bool {
     })
 }
 
-/// The fraction every instant S3 writes into a document carries: three zero digits, because
-/// the instants it records have one-second resolution (see
-/// [`as_second_resolution_date_time`]). Fixed text, so the form is fixed-width.
-const SECOND_RESOLUTION_FRACTION: &str = ".000";
+/// The fraction every instant S3 writes into a document carries: no milliseconds at all,
+/// because the instants it records have one-second resolution (see
+/// [`as_second_resolution_date_time`]) and the width is fixed at three digits
+/// ([`as_fixed_width_date_time`] writes them).
+const SECOND_RESOLUTION_MILLISECONDS: u32 = 0;
 
 /// The elements a response DOCUMENT of this service reports an instant in.
 ///
@@ -4143,21 +4225,14 @@ fn with_second_resolution_text(document: &str, element: &str) -> Option<String> 
 /// The instant `text` names, rendered the way S3 writes one into a document, or `None` for
 /// text that does not read back as an ISO-8601 instant at all.
 ///
-/// The whole seconds are rendered by the library (the calendar is its own) and the fraction
-/// is written as the three zero digits S3's own values carry: S3 records an instant at
-/// ONE-SECOND resolution — a bucket's creation date, an object's last-modified date — and
-/// renders it with a three-digit fraction, so every value it sends ends in `.000Z`. Anything
-/// finer in the value is resolution the service does not keep, so it is dropped rather than
-/// reported.
+/// The width is the one [`as_fixed_width_date_time`] writes, and the fraction is the three
+/// zero digits S3's own document values carry: S3 records the instants a document reports at
+/// ONE-SECOND resolution — a bucket's creation date, an object's last-modified date — so every
+/// one of them ends in `.000Z`. Anything finer in the value is resolution the service does not
+/// keep, so it is dropped rather than reported.
 fn as_second_resolution_date_time(text: &str) -> Option<String> {
     let instant = DateTime::from_str(text, aws_smithy_types::date_time::Format::DateTime).ok()?;
-    let whole_seconds = DateTime::from_secs(instant.secs())
-        .fmt(aws_smithy_types::date_time::Format::DateTime)
-        .ok()?;
-    Some(format!(
-        "{}{SECOND_RESOLUTION_FRACTION}Z",
-        whole_seconds.strip_suffix('Z')?
-    ))
+    as_fixed_width_date_time(instant, SECOND_RESOLUTION_MILLISECONDS)
 }
 
 impl ServerProtocol for UnwrappedXmlRestXml {
@@ -4196,8 +4271,10 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         forget_any_unanswered_representation();
         forget_any_unanswered_allowed_methods();
         // And the encryption context an answer about a stored object reports, under the same
-        // discipline (see [`REPORTED_ENCRYPTION_CONTEXT`]).
+        // discipline (see [`REPORTED_ENCRYPTION_CONTEXT`]), together with the instant the
+        // retention header of such an answer carries (see [`REPORTED_RETAIN_UNTIL_DATE`]).
         forget_any_unanswered_encryption_context();
+        forget_any_unanswered_retain_until_date();
         // Whether this request asked for its target's METADATA alone, which is what decides
         // whether the answer describes a representation it does not send (see
         // [`ANSWERING_HEAD_REQUEST`]). Recorded for EVERY request this service reads.
@@ -4630,6 +4707,9 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // And the encryption context this answer reports about the object it is about, which
         // a SUCCESS is what carries (see [`REPORTED_ENCRYPTION_CONTEXT`]).
         let encryption_context = reported_encryption_context();
+        // The same for the instant the retention header reports (see
+        // [`REPORTED_RETAIN_UNTIL_DATE`]).
+        let retain_until = reported_retain_until_date();
         if UNWRAPPED_XML_OUTPUT_OPERATIONS.contains(&operation_name) {
             if let Some(body) =
                 unwrapped_document(output, output_schema).map_err(ProtocolError::Serde)?
@@ -4667,14 +4747,17 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // no media type unless the operation is a HEAD, whose answer carries the header
         // fields of the matching GET.
         let served = without_unbound_body(
-            with_date_time_timestamp_headers(with_accepted_status(
-                with_partial_content_status(with_second_resolution_timestamps(
-                    with_served_root_element(with_attribute_members(response), operation_name),
-                    output_schema,
-                )),
-                operation_name,
-                accepted,
-            )),
+            with_date_time_timestamp_headers(
+                with_accepted_status(
+                    with_partial_content_status(with_second_resolution_timestamps(
+                        with_served_root_element(with_attribute_members(response), operation_name),
+                        output_schema,
+                    )),
+                    operation_name,
+                    accepted,
+                ),
+                retain_until,
+            ),
             output_schema,
             answering_head_request(),
         );
@@ -4698,10 +4781,12 @@ impl ServerProtocol for UnwrappedXmlRestXml {
         // The same for the two notes a refusal of its own carries.
         let representation = not_modified_representation();
         let allowed = allowed_methods();
-        // And for the one only a served answer carries: a refusal reports nothing about an
-        // object's encryption, so the note is taken and dropped here rather than left to
-        // describe a later response (see [`REPORTED_ENCRYPTION_CONTEXT`]).
+        // And for the two only a served answer carries: a refusal reports nothing about an
+        // object's encryption and nothing about its retention, so those notes are taken and
+        // dropped here rather than left to describe a later response (see
+        // [`REPORTED_ENCRYPTION_CONTEXT`]).
         let _ = reported_encryption_context();
+        let _ = reported_retain_until_date();
         // A read whose caller already holds the current representation is answered with the
         // bare status, the validators of that representation and the version it is held as,
         // and NO document: see [`NOT_MODIFIED_STATUS`].

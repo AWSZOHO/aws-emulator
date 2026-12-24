@@ -446,6 +446,10 @@ const YEARS_ELEMENT: &str = "Years";
 /// sentence, with the `<ArgumentName>` / `<ArgumentValue>` pair naming the ELEMENT the count
 /// arrived in and echoing the `count` it stated.
 ///
+/// The sentence states the RULE a count broke and is the same for every count that breaks it,
+/// so the pair is the only part of the refusal that says WHICH element the caller has to
+/// change — the `Days` or the `Years` of the container the period arrived in.
+///
 /// Not [`malformed_xml`]: the document validates against the published schema — every member
 /// it names is one the schema declares, in the shape it declares — and what cannot be used is
 /// the value inside it, which is the argument the caller has to change.

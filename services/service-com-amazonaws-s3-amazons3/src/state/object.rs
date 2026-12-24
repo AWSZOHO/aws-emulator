@@ -886,9 +886,12 @@ impl RequestedObjectLock {
 /// Why the Object Lock a write asked for cannot be recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectLockRequestRejection {
-    /// One of `x-amz-object-lock-mode` and `x-amz-object-lock-retain-until-date` without the
-    /// other: a retention runs in a mode TO a date, so half of one describes no period.
-    IncompleteRetention,
+    /// A retention mode with no date for it to run to: a retention runs in a mode TO a date,
+    /// so half of one describes no period, and what the caller has to add is the DATE.
+    RetainUntilDateMissing,
+    /// The same pair with the other half absent: a date with no mode for the period it names
+    /// to run in, so what the caller has to add is the MODE.
+    ModeMissing,
     /// A `x-amz-object-lock-retain-until-date` outside the range of instants this platform
     /// can hold, which no period a version is locked for can run to.
     UnrepresentableRetainUntilDate,
@@ -999,7 +1002,9 @@ pub fn requested_object_lock(
                 retain_until,
             })
         }
-        _ => return Err(ObjectLockRequestRejection::IncompleteRetention),
+        // Half a pair, named by the half that is ABSENT — the field the caller has to add.
+        (Some(_), None) => return Err(ObjectLockRequestRejection::RetainUntilDateMissing),
+        (None, Some(_)) => return Err(ObjectLockRequestRejection::ModeMissing),
     };
     Ok(RequestedObjectLock {
         retention,
@@ -1213,11 +1218,32 @@ impl BucketDefaultRetention {
     /// rather than a property of the bucket.
     pub fn retention_at(&self, written_at: SystemTime) -> Option<ObjectRetention> {
         let seconds = u64::try_from(self.period.seconds()?).ok()?;
+        // Counted from the object's creation time as the service RECORDS it — a whole second,
+        // the resolution every answer reports that instant at — so the date the version is
+        // locked to is one S3 could have reported, rather than one carrying the sub-second
+        // the clock happened to be read at.
+        let written_at = recorded_instant(written_at)?;
         Some(ObjectRetention {
             mode: self.mode.clone(),
             retain_until: written_at.checked_add(std::time::Duration::from_secs(seconds))?,
         })
     }
+}
+
+/// `instant` at the resolution S3 RECORDS one: the whole second it falls in — `None` for an
+/// instant before the epoch, which no object this store holds was written at.
+///
+/// An object's creation instant is recorded at one-second resolution, which is the resolution
+/// every answer reports it at, so an instant DERIVED from it — the end of the period a
+/// bucket's default retention locks a new version for — is derived from that second rather
+/// than from the sub-second the clock happened to be read at. A date a CALLER supplies is
+/// kept as the caller spelled it ([`instant_of`]), because that value is the caller's own.
+fn recorded_instant(instant: SystemTime) -> Option<SystemTime> {
+    let seconds = instant
+        .duration_since(::std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(::std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
 }
 
 /// The RULE a bucket's Object Lock configuration carries: what every new object placed in

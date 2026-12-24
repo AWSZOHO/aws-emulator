@@ -2752,13 +2752,20 @@ impl<E> Scaffolded<E> {
             Rejection::UnrepresentableRetainUntilDate
             | Rejection::EventHoldDurationWithoutStatus => None,
             // Half a retention is a bad ARGUMENT instead: a retention runs in a mode TO a
-            // date, so the refusal names BOTH fields the caller has to supply and states
+            // date, so the sentence names BOTH fields the caller has to supply and states
             // that neither describes a period alone
-            // ([`crate::state::retention_pair_required_message`]). No value of either
-            // travels with it — what the caller has to change is which fields it sends.
-            Rejection::IncompleteRetention => Some(Self::unmodeled(
-                crate::state::INVALID_ARGUMENT_CODE,
-                crate::state::INVALID_ARGUMENT_STATUS,
+            // ([`crate::state::retention_pair_required_message`]), while the
+            // `<ArgumentName>` names the one that is ABSENT — the field the caller has to
+            // add. No `<ArgumentValue>` travels with it: a field the request did not send
+            // carried no value to echo.
+            Rejection::RetainUntilDateMissing => Some(Self::invalid_argument(
+                date_argument,
+                None,
+                crate::state::retention_pair_required_message(date_argument, mode_argument),
+            )),
+            Rejection::ModeMissing => Some(Self::invalid_argument(
+                mode_argument,
+                None,
                 crate::state::retention_pair_required_message(date_argument, mode_argument),
             )),
             // A date that does not end in the future is a bad VALUE in a named field, so it

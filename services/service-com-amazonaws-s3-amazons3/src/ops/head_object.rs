@@ -850,6 +850,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         );
 
+        // And the instant the retention period of this version runs to, recorded for the
+        // serializer the same way and for the same reason `GetObject` records it
+        // ([`crate::service::wire::note_reported_retain_until_date`]): the header it is bound
+        // to goes out in the `date-time` format this model declares on the member's TARGET
+        // shape, which the framework renders from HTTP's own date format instead — a format
+        // carrying whole seconds.
+        crate::service::wire::note_reported_retain_until_date(lock.retain_until);
+
         Ok(HeadObjectOutput {
             e_tag: Some(object.etag.clone()),
             // "The size of the body in bytes" (`HeadObjectOutput$ContentLength`) — of the
