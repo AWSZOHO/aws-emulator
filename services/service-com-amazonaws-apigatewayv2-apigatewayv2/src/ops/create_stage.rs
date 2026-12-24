@@ -178,7 +178,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
 
         // The request's own members are checked before any resource is resolved: each
         // is a rule on the REQUEST, so it holds whatever the store holds. Every message
@@ -188,10 +187,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tag value are both bounded even though the model states neither bound, so an entry
         // outside those windows is refused before anything is minted
         // (`crate::state::tag_entry_bounds`, the one place every writer of a tag collection of
-        // this service reads them from).
+        // this service reads them from), as is a key in the reserved `aws:` namespace a caller
+        // may not write at all (`crate::state::tag_key_bound`, which owns that namespace and
+        // the path it is open on).
         crate::state::tag_entry_bounds::validate_tag_entries(
             crate::state::tag_key_bound::TAGS_MEMBER,
             input.tags.as_ref(),
+            crate::state::tag_key_bound::tag_key_origin(ctx),
         )
         .map_err(bad_request)?;
         // And the SIZE of that collection: a resource carries a bounded number of tags, so a
