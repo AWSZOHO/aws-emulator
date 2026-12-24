@@ -427,8 +427,9 @@ pub const TERMINAL_EXECUTION_STATES: &[&str] = &[
 /// refuses any other count before a handler runs) and an execution shifts traffic from
 /// one of them to the other, which the same Region twice describes no such shift of.
 ///
-/// `Some(message)` is the refusal for a handler that takes a plan's Region pair — today
-/// `CreatePlan`, and `UpdatePlan` once it is written.
+/// `Some(message)` is the refusal for a handler that takes a plan's Region pair, which is
+/// `CreatePlan` alone: `regions` is not a member of any other request, so no later write
+/// can change the pair a plan was created with.
 ///
 /// The sentence is the service's own, and it is FIXED text: it states what is wrong with
 /// the plan and what to do about it, and interpolates nothing — the Region named twice is
@@ -457,8 +458,10 @@ pub const DUPLICATE_REGIONS_MESSAGE: &str =
 /// designates for a plan has to be one of them. The `Region` shape's pattern says what a
 /// Region LOOKS like and nothing about which Regions a plan covers, so the boundary
 /// validator cannot refuse a Region the plan does not cover and this is where that rule
-/// is read, for every member that designates one: `CreatePlan`'s `primaryRegion` and
-/// `StartPlanExecution`'s `targetRegion`.
+/// is read, for every member that designates one: `StartPlanExecution`'s `targetRegion`,
+/// and — through [`uncovered_plan_region_violation`], which reads it once per member of
+/// the configuration a plan write stores — a plan's `primaryRegion`, the `targetRegion` of
+/// each of its triggers and the `workflowTargetRegion` of each of its workflows.
 ///
 /// The sentence names the member the request spelled the Region in, that Region, and the
 /// Regions the plan covers — all of them values of the request and of the plan the
