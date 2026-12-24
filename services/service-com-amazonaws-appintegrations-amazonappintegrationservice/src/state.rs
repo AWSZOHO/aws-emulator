@@ -129,6 +129,16 @@ pub const ADDRESSED_BY_NAME: &str = "name";
 /// What a resource addressed by an opaque `Identifier` is called in one.
 pub const ADDRESSED_BY_IDENTIFIER: &str = "identifier";
 
+/// The `Name` member a create identifies the resource it is making by, named as the
+/// model spells it — which is how a refusal about the REQUEST (rather than about a
+/// resource the account holds) points at the member the caller sent, see
+/// [`client_token_minted_other_resource`].
+pub const NAME_MEMBER: &str = "Name";
+
+/// The `Namespace` member that, together with [`NAME_MEMBER`], identifies an
+/// application.
+pub const NAMESPACE_MEMBER: &str = "Namespace";
+
 /// What the PARENT identifier of a data integration association is called in the
 /// two-part not-found message of that association (see
 /// [`data_integration_association_not_found`]).
@@ -207,6 +217,31 @@ pub fn data_integration_association_not_found(
             ADDRESSED_BY_DATA_INTEGRATION_ASSOCIATION_ID,
             data_integration_association_identifier,
         ),
+    )
+}
+
+/// The sentence a create gives a `ClientToken` that is NOT a retry of the request
+/// carrying it: the resource TYPE the token already minted something else of, then every
+/// member this request identifies its resource by, each with the value the request sent.
+///
+/// An `@idempotencyToken` makes a create repeatable, so a second call carrying the token
+/// of a resource this service already minted is answered with that resource. That holds
+/// only for a RETRY — a call addressing the SAME resource. A token replayed against
+/// another resource asks for one the earlier call never created, so it is refused with
+/// the invalid-request error every create of this service models, rather than answered
+/// with a resource the caller did not name. One template, so all of them word it alike.
+pub fn client_token_minted_other_resource(
+    resource_type: &str,
+    addressed_by: &[(&str, &str)],
+) -> String {
+    let addressed = addressed_by
+        .iter()
+        .map(|(label, value)| format!("{label}: {value}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    format!(
+        "The ClientToken of this request already created another {resource_type} than the \
+         one with {addressed}."
     )
 }
 

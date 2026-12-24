@@ -254,13 +254,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A retry carrying the `ClientToken` of an application this service already
         // created answers with the id and ARN it minted then: an @idempotencyToken
         // makes the call repeatable, so it neither creates a second resource nor
-        // fails as a duplicate.
+        // fails as a duplicate. The replay is SCOPED to the resource the request
+        // addresses — an application is identified by its (`Namespace`, `Name`) pair,
+        // the same pair whose collision is refused below — so a token that minted an
+        // application under another pair is not a retry of this request and is refused
+        // rather than answered with a resource the caller did not ask about.
         if let Some(token) = input.client_token.as_deref() {
             if let Some(existing) = state
                 .application_idempotency
                 .get(token)
                 .and_then(|id| state.applications.get(id))
             {
+                if existing.namespace != input.namespace || existing.name != input.name {
+                    return Err(CreateApplicationErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(crate::state::client_token_minted_other_resource(
+                                crate::state::APPLICATION_RESOURCE,
+                                &[
+                                    (crate::state::NAMESPACE_MEMBER, &input.namespace),
+                                    (crate::state::NAME_MEMBER, &input.name),
+                                ],
+                            )),
+                        },
+                    )
+                    .into());
+                }
                 return Ok(CreateApplicationOutput {
                     arn: Some(existing.arn.clone()),
                     id: Some(existing.id.clone()),
