@@ -15,11 +15,15 @@
 //! The rows differ along what the rule generalises over: WHICH service the trust policy names,
 //! WHICH form the `Service` element takes (a bare string, a one-element array, an array of
 //! several), HOW MANY statements name a service, WHICH actions those statements grant beside the
-//! assume, how the DNS-style name is CASED, and WHICH credential class signs the refused request
-//! (an IAM user's own long-term key, a session of a role). Each row is paired with the POSITIVE
-//! CONTROL of the SAME document once the caller's own principal is written into it, which is
-//! served — so each refusal is about the document admitting no identity and about nothing else
-//! the rows differ in.
+//! assume, how the DNS-style name is CASED, WHETHER the role carries identity-based permissions
+//! of its own, and WHICH credential class signs the refused request (an IAM user's own long-term
+//! key, a session of a role). Each row is paired with the POSITIVE CONTROL of the SAME document
+//! once the caller's own principal is written into it, which is served — so each refusal is about
+//! the document admitting no identity and about nothing else the rows differ in.
+//!
+//! What a role is PERMITTED to do is a separate question from who may assume it: a role carrying
+//! an inline policy of its own is assumed by exactly the principals its trust policy admits, and
+//! the permissions that policy grants are named nowhere in the refusal either.
 //!
 //! The second suite below states the same rule as the INVARIANT it is over repeated asking: a
 //! refusal of this class is a decision about the documents in force, so asking again — under
@@ -44,6 +48,14 @@ const ACCOUNT_KEY: &str = "AKIDEMULATORSERVICE1";
 const ASSUME: &str = "sts:AssumeRole";
 const TAG_SESSION: &str = "sts:TagSession";
 const SESSION_NAME: &str = "service-trust-probe";
+
+/// The name the row whose role holds identity-based permissions of its own files them under, and
+/// the document it files: a grant of an action on another service's resources, which says what the
+/// ROLE may do and nothing about who may assume it.
+const INLINE_POLICY_NAME: &str = "ServiceTrustInline";
+const INLINE_POLICY_DOCUMENT: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\
+                                      \"Allow\",\"Action\":\"sqs:SendMessage\",\
+                                      \"Resource\":\"*\"}]}";
 
 /// The session name the caller role is itself assumed under.
 const CALLER_SESSION: &str = "service-trust-caller";
@@ -125,6 +137,9 @@ struct Row {
     case: &'static str,
     statements: Vec<String>,
     signer: Signer,
+    /// The identity-based policy the role carries of its own, filed on it before the assume is
+    /// asked for — `None` for a role holding none.
+    inline_policy: Option<&'static str>,
 }
 
 /// RULE: see the module docs.
@@ -186,6 +201,7 @@ async fn an_assume_of_a_service_principal_only_trust_states_its_sentence_alone()
             case: "one service principal written as a bare string",
             statements: vec![statement(&service_string(EC2), &[ASSUME])],
             signer: Signer::LongTermKey,
+            inline_policy: None,
         },
         // ... the same shape for ANOTHER service, signed by a session of a role: neither which
         // service is named nor which class of credential asked changes the wording.
@@ -193,18 +209,21 @@ async fn an_assume_of_a_service_principal_only_trust_states_its_sentence_alone()
             case: "another service principal, assumed by a session of a role",
             statements: vec![statement(&service_string(S3), &[ASSUME])],
             signer: Signer::RoleSession,
+            inline_policy: None,
         },
         // The other FORM the principal type's value takes: a one-element array.
         Row {
             case: "a service principal written as a one-element array",
             statements: vec![statement(&service_array(&[ECS_TASKS]), &[ASSUME])],
             signer: Signer::LongTermKey,
+            inline_policy: None,
         },
         // ... and an array of SEVERAL services: more services admitted is no identity admitted.
         Row {
             case: "several service principals in one array",
             statements: vec![statement(&service_array(&[EVENTS, API_GATEWAY]), &[ASSUME])],
             signer: Signer::LongTermKey,
+            inline_policy: None,
         },
         // TWO statements, each naming its own service: the count of statements does not change
         // what the document admits either.
@@ -215,12 +234,14 @@ async fn an_assume_of_a_service_principal_only_trust_states_its_sentence_alone()
                 statement(&service_string(API_GATEWAY), &[ASSUME]),
             ],
             signer: Signer::RoleSession,
+            inline_policy: None,
         },
         // The DNS-style name spelled in another case, which addresses the same service.
         Row {
             case: "a service principal spelled in another case",
             statements: vec![statement(&service_string("EC2.AmazonAWS.com"), &[ASSUME])],
             signer: Signer::LongTermKey,
+            inline_policy: None,
         },
         // The service granted the session-tag action BESIDE the assume: a second grant to the
         // same non-identity principal is still nothing this caller holds.
@@ -228,6 +249,16 @@ async fn an_assume_of_a_service_principal_only_trust_states_its_sentence_alone()
             case: "a service principal granted the session-tag action beside the assume",
             statements: vec![statement(&service_string(KMS), &[ASSUME, TAG_SESSION])],
             signer: Signer::LongTermKey,
+            inline_policy: None,
+        },
+        // The role holding identity-based PERMISSIONS of its own, beside a trust policy that
+        // still admits only a service: what the role may do is no part of who may assume it, so
+        // the refusal states the same sentence and names the grant nowhere in it.
+        Row {
+            case: "a service principal only, on a role carrying an inline policy of its own",
+            statements: vec![statement(&service_string(EC2), &[ASSUME])],
+            signer: Signer::LongTermKey,
+            inline_policy: Some(INLINE_POLICY_DOCUMENT),
         },
     ];
 
@@ -236,6 +267,7 @@ async fn an_assume_of_a_service_principal_only_trust_states_its_sentence_alone()
             case,
             statements,
             signer,
+            inline_policy,
         } = row;
         let (signing_key, principal) = match signer {
             Signer::LongTermKey => (LONG_TERM_KEY, user_arn.as_str()),
@@ -262,6 +294,40 @@ async fn an_assume_of_a_service_principal_only_trust_states_its_sentence_alone()
         )
         .await;
         let role_arn = member(case, &created, "Arn");
+
+        // The permissions the role itself holds, where the row gives it any: filed through IAM's
+        // own write, so the decision below is made about a role the account really granted
+        // something.
+        if let Some(policy) = inline_policy {
+            iam_fixture(
+                &router,
+                ACCOUNT_KEY,
+                case,
+                "PutRolePolicy",
+                &[
+                    ("RoleName", role_name.clone()),
+                    ("PolicyName", INLINE_POLICY_NAME.to_string()),
+                    ("PolicyDocument", policy.to_string()),
+                ],
+            )
+            .await;
+            // ... and READ BACK through IAM's own report that the role really carries it, so the
+            // row stands on a role the account granted something rather than on a write that
+            // merely answered.
+            let listed = iam_fixture(
+                &router,
+                ACCOUNT_KEY,
+                case,
+                "ListRolePolicies",
+                &[("RoleName", role_name.clone())],
+            )
+            .await;
+            assert_eq!(
+                element(&listed, "member").as_deref(),
+                Some(INLINE_POLICY_NAME),
+                "case {case:?}: expected IAM to report the policy filed on the role, got {listed}"
+            );
+        }
 
         let (status, body) = call(
             &router,
