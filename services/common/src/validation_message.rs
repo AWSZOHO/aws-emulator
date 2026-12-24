@@ -270,6 +270,44 @@ pub fn blob_byte_count(stored: &str) -> Option<usize> {
     (named > stored.len()).then_some(named)
 }
 
+/// How many bytes the framework's rendering of a BLOB member states, read off the whole
+/// CLAUSE rather than off its stored text alone. `None` for a collection's rendering and for
+/// a caller's own string.
+///
+/// [`blob_byte_count`] holds nothing but the text, so it tells the walk's own summary from a
+/// caller's string that merely READS like one by the count exceeding the text stating it —
+/// which an EMPTY blob's `0 bytes` does not satisfy, though it is that summary all the same,
+/// and neither does any count a seven-character text can name. The clause states the
+/// CONSTRAINT the value broke beside the value, and that settles those two questions:
+///
+/// * `@length` is the only constraint a BLOB can break (it has no text to match an expression
+///   against and no magnitude to bound), so a clause of any other class is about a value with
+///   a text rendering of its own;
+/// * the value a clause is about is a value that BROKE the bound it states, so text
+///   SATISFYING that bound is not the value and is the walk's summary of one.
+///
+/// Where the text could have been the caller's own — it breaks the stated bound itself and
+/// names no count larger than its own width — the clause keeps it, which is the fail-safe
+/// direction: a caller's bytes are never dropped from a clause on a guess.
+///
+/// THE reading for a caller holding the violation, for the reason [`blob_byte_count`] is
+/// shared at all — two services must not disagree about which text is the walk's rendering
+/// and which is a caller's — and that one stays for a caller holding the stored text alone.
+#[must_use]
+pub fn stated_blob_byte_count(violation: &Violation) -> Option<usize> {
+    let stored = violation.value.as_deref()?;
+    let named = collection_size(stored, " bytes")?;
+    // The text measured the way `@length` counts a STRING value, which is what the bound the
+    // clause states would have been checked against had the text been the submitted value.
+    let measured = i64::try_from(stored.chars().count()).ok()?;
+    let text_broke_the_bound = match violation.kind {
+        ViolationKind::MinLength(min) => measured < min,
+        ViolationKind::MaxLength(max) => measured > max,
+        _ => return None,
+    };
+    (named > stored.len() || !text_broke_the_bound).then_some(named)
+}
+
 /// Which COLLECTION a `@length` violation is about, and how much of it the request
 /// carried.
 ///
@@ -525,7 +563,7 @@ pub fn stated_length(violation: &Violation, echo: &SubmittedEcho) -> Option<usiz
     ) {
         return None;
     }
-    if let Some(summarised) = violation.value.as_deref().and_then(summarised_size) {
+    if let Some(summarised) = summarised_size(violation) {
         return Some(summarised);
     }
     match echo {
@@ -543,10 +581,15 @@ pub fn stated_length(violation: &Violation, echo: &SubmittedEcho) -> Option<usiz
 
 /// The size the walk's own summary of a value it has no text for states — a list's items, a
 /// map's entries, a blob's bytes — and `None` for a caller's own text.
-fn summarised_size(stored: &str) -> Option<usize> {
+///
+/// A blob's summary is read off the whole clause ([`stated_blob_byte_count`]), so the size an
+/// EMPTY blob's clause states is the zero bytes the check counted rather than the width of
+/// the text summarising them.
+fn summarised_size(violation: &Violation) -> Option<usize> {
+    let stored = violation.value.as_deref()?;
     list_item_count(stored)
         .or_else(|| map_entry_count(stored))
-        .or_else(|| blob_byte_count(stored))
+        .or_else(|| stated_blob_byte_count(violation))
 }
 
 /// `rendering` measured the way `@length` counts the value it renders: the characters of
