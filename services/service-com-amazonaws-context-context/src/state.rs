@@ -54,6 +54,9 @@ pub const STATUS_CREATING: &str = "CREATING";
 /// `AgentContextStatus`: "being updated".
 pub const STATUS_UPDATING: &str = "UPDATING";
 
+/// `ConnectionStatus`: "The connection is being deleted."
+pub const STATUS_DELETING: &str = "DELETING";
+
 /// `ResourceSubStatus`: "AWS Glue validated the AWS Glue connection … A connection
 /// created with `publish` set to `false` waits here."
 pub const SUB_STATUS_GLUE_CONNECTION_VALIDATED: &str = "GLUE_CONNECTION_VALIDATED";
@@ -192,6 +195,10 @@ pub struct StoredConnection {
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
+    /// When a DELETING connection's record is due to disappear, or `None` while the
+    /// connection is not being deleted. Recorded as an instant rather than waited
+    /// for, so no request ever blocks on the cleanup.
+    pub deletion_due: Option<SystemTime>,
     /// Position in this store's insertion order, so a listing pages deterministically.
     pub seq: u64,
 }
@@ -201,6 +208,24 @@ impl StoredConnection {
     /// when none is configured."
     pub fn reported_glue_connection_mappings(&self) -> Option<Vec<GlueConnectionMapping>> {
         (!self.glue_connection_mappings.is_empty()).then(|| self.glue_connection_mappings.clone())
+    }
+
+    /// Whether the connection is being deleted — the state `ConnectionStatus`
+    /// spells DELETING, which a caller may read before the cleanup finishes.
+    pub fn is_deleting(&self) -> bool {
+        self.deletion_due.is_some()
+    }
+
+    /// Start the asynchronous deletion: the connection reads DELETING and its record
+    /// is due to disappear one span from `now`.
+    ///
+    /// `ResourceSubStatus`' doc — "A DELETING connection keeps the milestone it had
+    /// reached. Deletion has no milestones of its own" — so `subStatus` is left as
+    /// it was.
+    pub fn begin_deletion(&mut self, now: SystemTime) {
+        self.status = STATUS_DELETING.to_string();
+        self.deletion_due = Some(now + STATUS_SETTLE_AFTER);
+        self.updated_at = now;
     }
 }
 
@@ -447,6 +472,49 @@ impl ComAmazonawsContextContextState {
         self.connections.get(connection_id_of(identifier))
     }
 
+    /// Drop every connection whose cleanup the clock has already made due.
+    ///
+    /// `DeleteConnection` leaves the connection DELETING and records when its record
+    /// is due to disappear; that removal was owed at the same instant whether or not
+    /// anybody called, so materialising it on the way into a request reports the
+    /// store's own state rather than a change the caller caused. The idempotency
+    /// records naming a removed connection go with it: they can never replay
+    /// anything again, and nothing else would reclaim them.
+    pub fn purge_deleted_connections(&mut self, now: SystemTime) {
+        let due: Vec<String> = self
+            .connections
+            .values()
+            .filter(|connection| connection.deletion_due.is_some_and(|due| now >= due))
+            .map(|connection| connection.id.clone())
+            .collect();
+        for id in due {
+            self.connections.remove(&id);
+            self.forget_tokens_naming(&id);
+        }
+    }
+
+    /// The ids of the agent contexts whose `connectionMappings` still name the
+    /// connection `connection_id`, in ascending order so a refusal that reports them
+    /// reads the same way whatever order the store holds them in.
+    ///
+    /// A mapping addresses its connection "by its ID (which starts with `conn-`) or
+    /// its full ARN", so each stored mapping is compared by the id it names.
+    pub fn agent_contexts_mapping_connection(&self, connection_id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .agent_contexts
+            .values()
+            .filter(|context| {
+                context
+                    .connection_mappings
+                    .iter()
+                    .any(|mapping| connection_id_of(&mapping.connection_id) == connection_id)
+            })
+            .map(|context| context.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     /// `requested` as the store holds it, or why it cannot be stored.
     ///
     /// `connectionMappings`' doc on both the create and the update: "Each … must
@@ -556,10 +624,11 @@ impl ComAmazonawsContextContextState {
         Some(context)
     }
 
-    /// Drop the idempotency records naming an agent context that no longer exists.
-    pub fn forget_tokens_naming_agent_context(&mut self, agent_context_id: &str) {
+    /// Drop the idempotency records naming a resource that no longer exists, so a
+    /// token can never replay a create whose resource is gone.
+    pub fn forget_tokens_naming(&mut self, resource_id: &str) {
         self.idempotency
-            .retain(|_, remembered| remembered.resource_id != agent_context_id);
+            .retain(|_, remembered| remembered.resource_id != resource_id);
         self.idempotency_order
             .retain(|key| self.idempotency.contains_key(key));
     }
