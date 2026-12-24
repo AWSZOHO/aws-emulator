@@ -33,9 +33,11 @@
 //!   name that is one label answers for its qualified form.
 //!
 //! A namespace named by ARN is the same namespace as one named by name
-//! ([`namespace_key`]), so services that spell it either way publish into one namespace; the
-//! name a default `dnsName` is qualified with is only known for a reference that IS a name,
-//! and for an ARN the short form is what the name resolves by.
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::namespace_identity_key`]), so
+//! services that spell it either way publish into one namespace; the name a default `dnsName`
+//! is qualified with is the reference itself where it is a name and the name this store learned
+//! for the namespace an ARN names, and where neither says it the short form is what the name
+//! resolves by.
 //!
 //! # What answers, and why that is real
 //!
@@ -264,7 +266,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         namespace_reference: &str,
         mut visit: impl FnMut(ServiceConnectName) -> bool,
     ) {
-        let wanted = namespace_key(namespace_reference);
+        let wanted = self.namespace_identity_key(namespace_reference);
         for service in self.services.values() {
             if service.status != SERVICE_ACTIVE {
                 continue;
@@ -272,13 +274,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             let Some(reference) = self.service_namespace(service) else {
                 continue;
             };
-            if namespace_key(&reference) != wanted {
+            if self.namespace_identity_key(&reference) != wanted {
                 continue;
             }
             // The NAME of the namespace, which a default `dnsName` is qualified with and which
-            // a short name is read against — known for a reference that is a name, and not for
-            // one that is an ARN of the namespace.
-            let namespace_name = (!is_namespace_arn(&reference)).then_some(reference);
+            // a short name is read against — the reference itself where it is a name, and the
+            // name this store learned for the namespace an ARN names
+            // ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::namespace_display_name`]).
+            let namespace_name = self.namespace_display_name(&reference);
             let Some(configuration) = service.service_connect_configuration.as_ref() else {
                 continue;
             };

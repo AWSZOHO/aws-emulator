@@ -708,6 +708,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let snapshot = stored.clone();
         let daemon = snapshot.scheduling_strategy == crate::state::SCHEDULING_DAEMON;
         let scheduler_owned = snapshot.places_tasks();
+        // The cluster's Service Connect DEFAULT, which a configuration this update turns
+        // Service Connect on with and names no namespace joins
+        // ([`crate::state::stored_service_connect_configuration`]). Read here, before the
+        // service record is taken mutably.
+        let cluster_default_namespace = guard
+            .cluster(&region, &cluster_name)
+            .and_then(|cluster| cluster.service_connect_defaults.as_ref())
+            .and_then(|defaults| defaults.namespace.clone());
+        // The configuration this update would leave the service holding, in the form the
+        // service holds it in — which is what both the rollout question below and the write
+        // itself are about.
+        let requested_service_connect = crate::state::stored_service_connect_configuration(
+            input.service_connect_configuration.as_ref(),
+            cluster_default_namespace.as_deref(),
+        );
 
         // A service the blue/green (CODE_DEPLOY) controller deploys runs the revision and the
         // networking of the task SET that controller shifts traffic onto, so neither is this
@@ -1357,7 +1372,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .is_some_and(|requested| requested != snapshot.service_registries.as_slice())
             || input.service_connect_configuration.is_some()
-                && input.service_connect_configuration != snapshot.service_connect_configuration
+                && requested_service_connect != snapshot.service_connect_configuration
             || input
                 .volume_configurations
                 .as_deref()
@@ -1529,7 +1544,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service.service_registries = registries;
         }
         if input.service_connect_configuration.is_some() {
-            service.service_connect_configuration = input.service_connect_configuration.clone();
+            service.service_connect_configuration = requested_service_connect.clone();
         }
         if let Some(volumes) = input.volume_configurations.clone() {
             service.volume_configurations = volumes;

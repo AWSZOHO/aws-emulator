@@ -4278,17 +4278,11 @@ pub fn cloud_map_namespace_ids<Eng: Send + Sync + 'static>(
         references
             .into_iter()
             .map(|reference| {
-                let key = namespace_key(&reference);
-                let by_id = store.namespaces.get(key).map(|held| held.id.clone());
-                let resolved = by_id.or_else(|| {
-                    store
-                        .namespaces
-                        .values()
-                        .find(|held| {
-                            held.name == key || held.http_name.as_deref() == Some(key)
-                        })
-                        .map(|held| held.id.clone())
-                });
+                // The ONE reading of which namespace a reference names
+                // ([`resolved_namespace`]), so this batch and the Service Connect provisioning
+                // that holds the same guard cannot resolve one reference two ways.
+                let resolved =
+                    resolved_namespace(&store, &reference).map(|namespace| namespace.id);
                 (reference, resolved)
             })
             .collect(),

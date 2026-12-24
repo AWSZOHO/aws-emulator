@@ -3378,13 +3378,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// cluster's default. A reference no such record names is a namespace this account has
     /// nothing in.
     pub fn knows_namespace(&self, reference: &str) -> bool {
-        let key = namespace_key(reference);
+        let key = self.namespace_identity_key(reference);
         let on_a_cluster = self.clusters.values().any(|cluster| {
             cluster
                 .service_connect_defaults
                 .as_ref()
                 .and_then(|defaults| defaults.namespace.as_deref())
-                .is_some_and(|namespace| namespace_key(namespace) == key)
+                .is_some_and(|namespace| self.namespace_identity_key(namespace) == key)
         });
         on_a_cluster
             || self.services.values().any(|service| {
@@ -3392,7 +3392,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .service_connect_configuration
                     .as_ref()
                     .and_then(|configuration| configuration.namespace.as_deref())
-                    .is_some_and(|namespace| namespace_key(namespace) == key)
+                    .is_some_and(|namespace| self.namespace_identity_key(namespace) == key)
             })
     }
 

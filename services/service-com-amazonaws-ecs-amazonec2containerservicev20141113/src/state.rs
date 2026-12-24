@@ -276,6 +276,11 @@ pub use service_discovery::*;
 mod service_connect;
 pub use service_connect::*;
 
+/// The Cloud Map namespace a cluster's Service Connect default names — provisioned for a name
+/// nothing holds — and how this store reads two spellings of one namespace as one.
+mod service_connect_cloud_map;
+pub use service_connect_cloud_map::*;
+
 /// The Cloud Map services Amazon ECS creates for a service that enables Service Connect, and
 /// the `serviceConnectResources` its deployment publishes them as.
 mod service_connect_registry;
@@ -4640,6 +4645,12 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// beside it, so no caller assembles the key itself and none of them can read across
     /// Regions.
     pub clusters: HashMap<(String, String), ClusterRecord>,
+    /// Cloud Map namespace `Id` -> that namespace's `Name`, learned whenever this service
+    /// resolved a Service Connect namespace reference against Cloud Map's own records (see
+    /// [`service_connect_cloud_map`]). It is what lets a cluster default stored as an ARN and a
+    /// service configuration naming the same namespace by name be read as ONE namespace with no
+    /// cross-store read under this store's guard.
+    pub service_connect_namespace_names: HashMap<String, String>,
     /// `capacityProviderName` -> the capacity provider. Provider names are unique within
     /// the account ("The name of the capacity provider" identifies it, and a
     /// `capacityProviderStrategy` entry names one by that name alone), which is exactly
