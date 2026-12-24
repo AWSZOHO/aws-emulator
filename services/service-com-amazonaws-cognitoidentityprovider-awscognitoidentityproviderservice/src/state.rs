@@ -3433,6 +3433,19 @@ pub fn is_standard_attribute(name: &str) -> bool {
         .any(|standard| standard.name == name)
 }
 
+/// The `AttributeDataType` the standard attribute `name` is declared with, or
+/// `None` for a name that is no standard attribute of a pool's schema.
+///
+/// The type belongs to the ATTRIBUTE rather than to any pool — every pool starts
+/// from the same standard schema ([`STANDARD_SCHEMA`]) — so it is read here, where
+/// that schema is stated, and nowhere else.
+pub fn standard_attribute_data_type(name: &str) -> Option<&'static str> {
+    STANDARD_SCHEMA
+        .iter()
+        .find(|standard| standard.name == name)
+        .map(|standard| standard.data_type)
+}
+
 /// The `AttributeDataType` values whose values a `String` bound describes, and
 /// the one whose values a `Number` bound describes
 /// (`smithy_query(query="shape",shape="AttributeDataType")`): an attribute of

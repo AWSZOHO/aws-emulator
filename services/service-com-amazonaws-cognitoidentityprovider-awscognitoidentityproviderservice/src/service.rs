@@ -133,6 +133,9 @@ use aws_smithy_schema_server::ProtocolError;
 use service_common::openid_discovery::WellKnownDocument;
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use service_common::submitted_collections::{in_hashed_entry_order, quoting_submitted_maps};
+// The ASCII sets the engine Amazon Cognito validates with means by the shorthand classes of a
+// modelled `@pattern`, which the framework's boundary reads as the far wider Unicode ones.
+use service_common::unapplied_patterns::violations_outside_the_ascii_shorthand_classes;
 use service_common::validation::{
     quoted_echo_up_to, refusing_violations_with_declared_echoes_quoting_up_to,
     submitted_request_leaves, unanchored, SubmittedEcho, MAX_VIOLATIONS,
@@ -175,6 +178,10 @@ mod map_key_bounds;
 /// member of one operation, where either is not the text this model declares
 /// ([`published_constraints`]).
 mod published_constraints;
+
+/// The class Amazon Cognito holds a pool's INVITE MESSAGE template to, which this model
+/// declares no `@pattern` for ([`invite_message_template::refused_invite_messages`]).
+mod invite_message_template;
 
 /// The ORDER one refusal states its clauses in: the clauses about one member, which this
 /// endpoint states per operation and member, and the members themselves, whose clauses that
@@ -2143,17 +2150,36 @@ impl SubmittedValueSeams {
 }
 
 /// The collecting walk over `req` at `O`'s input type, with the echo ceilings this endpoint
-/// states ([`MAX_ECHO_POSITIONS`] and `MAX_QUOTED_VALUE`).
+/// states ([`MAX_ECHO_POSITIONS`] and `MAX_QUOTED_VALUE`), beside the violations that walk's own
+/// engine cannot report: a value outside the ASCII sets the engine Amazon Cognito validates with
+/// means by a declared expression's SHORTHAND classes
+/// ([`violations_outside_the_ascii_shorthand_classes`]).
+///
+/// Those arrive in the same pairs the walk's own violations do, so they are stated, ordered and
+/// SERVED by the one rule this endpoint applies to a `@pattern` violation ([`served_despite`]):
+/// a member this service answers from a lookup rather than refusing for its form — the client
+/// secret a caller supplies is one — is answered alike whichever reading of that member's
+/// expression refused the value.
+///
+/// The shorthand reading is taken over the operation's own input schema with no nested shape
+/// named: a member whose expression states a shorthand class is a member of an operation's input
+/// or an element of one of its collections throughout this model, and a position inside a nested
+/// structure is out of a walk over the input schema's reach (the shared module states that
+/// limit).
 fn collected_violations<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    refusing_violations_with_declared_echoes_quoting_up_to::<O>(
+    let mut collected = refusing_violations_with_declared_echoes_quoting_up_to::<O>(
         protocol,
         req,
         MAX_ECHO_POSITIONS,
         MAX_QUOTED_VALUE,
-    )
+    );
+    collected.extend(violations_outside_the_ascii_shorthand_classes::<O>(
+        protocol, req, &[],
+    ));
+    collected
 }
 
 /// The other half of the published-expression rule: a value this model's own `@pattern`
@@ -2161,7 +2187,8 @@ fn collected_violations<O: Operation>(
 /// ([`refused_by_the_published_expression`], and
 /// [`published_constraints::refused_by_the_published_expression`] for the members one
 /// OPERATION publishes its own grammar for), beside the published pagination maximum
-/// ([`refused_by_the_published_maximum`]).
+/// ([`refused_by_the_published_maximum`]) and the class Amazon Cognito holds a pool's invite
+/// message template to ([`invite_message_template::refused_invite_messages`]).
 ///
 /// The walk reports nothing about such a value, so each violation is collected here and
 /// rendered exactly like one the walk did report.
@@ -2173,6 +2200,9 @@ fn published_violations<O: Operation>(
         .into_iter()
         .chain(refused_by_the_published_maximum(O::NAME, req))
         .chain(published_constraints::refused_by_the_published_expression::<O>(protocol, req))
+        .chain(invite_message_template::refused_invite_messages::<O>(
+            protocol, req,
+        ))
         .collect()
 }
 
