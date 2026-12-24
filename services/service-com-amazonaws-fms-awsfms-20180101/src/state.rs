@@ -3625,6 +3625,11 @@ pub fn arn_owner_account(uri: &str) -> Option<String> {
 /// [`ComAmazonawsFmsAwsfms20180101State::member_accounts`] does: one request
 /// decides from ONE reading of a clock that is not monotonic, so the roster a
 /// batch classifies its items against is the one its own gate was decided from.
+///
+/// This is what THIS service records about the organization. Membership of an
+/// organization is AWS Organizations' own state, so an operation that weighs an
+/// account against the organization's membership takes these together with the
+/// roster that service records ([`organization_member_accounts`]).
 pub fn organization_accounts(
     store: &ComAmazonawsFmsAwsfms20180101State,
     discoverable: BTreeSet<String>,

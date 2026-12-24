@@ -33,6 +33,12 @@
 //!   [`super::organization_management_account`] takes when it falls back to the
 //!   account this emulator presents.
 //!
+//! An account that roster holds is one of the organization's whatever this
+//! service was told about it, so a surface that also has records of its own of
+//! who is in the organization ([`super::organization_accounts`], which
+//! `ListMemberAccounts` reports) weighs an account against the two together
+//! ([`organization_member_accounts`]) rather than against either alone.
+//!
 //! LOCK ORDER: the read takes the Organizations store's lock and hands back an
 //! owned set, so it is made with NO Firewall Manager store guard held — the
 //! one-directional cross-service read this crate's other readers of another
@@ -80,6 +86,36 @@ pub fn caller_organization_accounts<Eng: Send + Sync + 'static>(
         accounts.extend(store.accounts.keys().cloned());
     }
     Some(accounts)
+}
+
+/// Every account the caller's organization holds, as a request member documented
+/// to name one of them is weighed against: the accounts AWS Organizations records
+/// as belonging to it (`roster`, [`caller_organization_accounts`]) TOGETHER WITH
+/// the accounts this service's own control plane records as the organization's
+/// (`recorded`, [`super::organization_accounts`] — the set `ListMemberAccounts`
+/// reports plus the accounts the discovered-resource inventory holds resources
+/// in).
+///
+/// Who belongs to an organization is Organizations' own state, so an account it
+/// records as belonging to the caller's organization IS one of the organization's
+/// whatever this service has been told about it — it needs no administrator
+/// record, no policy scope map naming it and no resource of its own here. And
+/// where Organizations records no organization for this caller at all (`roster`
+/// `None`, which is "unknown" rather than "empty") there is no roster to resolve
+/// an account against, so what this service itself records is the whole answer —
+/// the same stance [`non_member_account_refusal`] takes.
+///
+/// LOCK ORDER: `roster` is read with NO Firewall Manager store guard held and
+/// `recorded` under it, so this takes the two as values and holds neither lock.
+pub fn organization_member_accounts(
+    roster: Option<BTreeSet<String>>,
+    recorded: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut accounts = recorded;
+    if let Some(roster) = roster {
+        accounts.extend(roster);
+    }
+    accounts
 }
 
 /// The refusal of a request member documented to name an account of the caller's
