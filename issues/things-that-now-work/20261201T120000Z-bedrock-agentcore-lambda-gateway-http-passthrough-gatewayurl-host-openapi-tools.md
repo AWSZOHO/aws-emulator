@@ -28,8 +28,55 @@ Issue-Commit: 9a637af8785040ebf21b1ec59675669c7bcc1963
 > `20261127T140224Z-bedrock-agentcore-lambda-10-causes-code-based-evaluators.md` that its fix did
 > NOT address. That bundle's other causes (code-based evaluators, gateway interceptors on the MCP
 > surface, the Lambda-target client context, AUTHENTICATE_ONLY inbound auth) are fixed and the
-> report is filed under `things-that-now-work`; everything below is still open and is filed here so
-> no fix is claimed for it._
+> report is filed under `things-that-now-work`; everything below was still open when this report
+> was filed._
+
+## What this report's fix settled, cause by cause
+
+* **Cause 1 — FIXED.** The gateway now runs its interceptors around the HTTP request it forwards
+  on a target's path, under the HTTP flavour of the interceptor contract (the call under the
+  event's `http` member, a body carried as base64, a transformed request's body and headers
+  applied to the target's request, the method left as the caller's own, a REQUEST-point answer
+  short-circuiting the forward and still passing the RESPONSE point, and a stated status or body
+  replacing only the half it states). Covered by
+  `tests/all/gateway_http_target_interceptors.rs`.
+  One sub-cause of it is DECLINED: a forward signed as a session of the gateway's role needs an
+  IAM record of that role, and "a role this account has no record of is a role nothing can be
+  shown about" is the tree-wide reading every service that opens a role session shares, so a
+  gateway whose `roleArn` names a role nothing created still presents the emulator's own
+  credential. What was fixed there: a target whose credential provider TYPE is
+  `GATEWAY_IAM_ROLE` with no `iamCredentialProvider` beside it now signs as the gateway's role
+  for the service answering at the address it calls.
+* **Cause 2 — NOT FIXED.** The host of a published `gatewayUrl` is the tree's one reading of
+  which address this emulator answers on for the client that asked
+  (`service_common::data_plane_addressing::reached_emulator_endpoint`): naming the gateway in
+  the host would announce, to a client that reached this emulator on a loopback socket, an
+  address it cannot resolve. The gateway data plane already serves the AWS host form for a
+  client that resolves AWS's own names.
+* **Cause 3 — NOT FIXED.** An openapi target over a function URL still contributes no tool;
+  `tools/list` advertises nothing for it rather than inventing one.
+* **Cause 4 — NOT FIXED, vendor blocker.** The gateway's own authorizer answers 401
+  `UnauthorizedException`, but the framework's authentication layer answers 403 first and the
+  seam a service has for that refusal (`Service::override_refusal`, handed
+  `Refusal::Unauthenticated`) answers a code and a message with NO status, so a service crate
+  cannot state 401 there.
+* **Cause 5 — FIXED.** The headers a REQUEST interceptor sets on the transformed request now
+  reach the target the call reaches: as request headers for a forwarded call, and in the client
+  context beside the gateway's own metadata for an invocation. Covered by
+  `tests/all/gateway_interceptor_target_headers.rs`.
+* **Cause 6 — NOT FIXED, blocked on a withheld expectation.** Both halves are refusal WORDINGS
+  whose recorded sentence the replay harness does not disclose (it reports only what the
+  emulator answered) and for which AWS documents none: the `CreateEvaluator`/`UpdateEvaluator`
+  refusal of a code-based evaluator naming a function that does not exist keeps this service's
+  recorded wording for that class (`state.rs::lambda_function_not_found`) over this operation's
+  own `fieldList` member, and the sibling refusal of a session-level evaluator given
+  `evaluationTarget.traceIds` keeps the evaluation plane's own
+  (`service-com-amazonaws-bedrockagentcore-amazonbedrockagentcore::evaluate`). Guessing a third
+  wording was tried and withdrawn: it matched nothing and moved away from the grounded text.
+  What this change did add is cover for the rule the refusal does follow
+  (`tests/all/evaluator_lambda_reference_refusal.rs`).
+
+_The original report follows._
 
 ## Operation
 tools/call

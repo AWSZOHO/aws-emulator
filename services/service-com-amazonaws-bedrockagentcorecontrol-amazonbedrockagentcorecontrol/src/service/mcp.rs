@@ -373,13 +373,15 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
 
         // A request on a TARGET's own path is forwarded to the endpoint that target names,
         // and the answer to it is what the caller reads: there is no JSON-RPC exchange on
-        // that path to read, intercept or decide a tool call over.
+        // that path to read or to decide a tool call over, but the gateway's interceptors
+        // run around that forward exactly as they run around a call of the MCP surface,
+        // under the HTTP flavour of their contract ([`interceptors::Flavour::Http`]).
         if forwarded {
             return passthrough::serve(
                 &*self.engine,
                 ctx,
                 req,
-                &gateway.passthrough_targets,
+                &gateway,
                 addressed.transport_path,
                 state::GATEWAY_MCP_PATH,
             )
@@ -421,25 +423,58 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             raw_body: String::from_utf8_lossy(body).to_string(),
             body: message,
             headers: request_headers(req),
+            interceptor_headers: Map::new(),
         };
+        // Every interceptor of THIS call is told the same thing about it, the id of the
+        // gateway's own request included, so the context is built once for the call rather
+        // than once per invocation.
+        let context = gateway.interceptor_client_context();
         for interceptor in gateway
             .interceptors
             .iter()
             .filter(|interceptor| interceptor.runs_at(interceptors::POINT_REQUEST))
         {
-            match interceptors::apply(ctx, interceptor, &intercepted, None).await {
+            match interceptors::apply(
+                ctx,
+                interceptors::Flavour::Mcp,
+                interceptor,
+                &intercepted,
+                None,
+                Some(context.clone()),
+            )
+            .await
+            {
                 interceptors::Intercepted::Unchanged => {}
-                interceptors::Intercepted::TransformedRequest(body) => {
-                    intercepted.raw_body = body.to_string();
-                    intercepted.body = body;
+                interceptors::Intercepted::TransformedRequest(transformed) => {
+                    if let Err(detail) = intercepted.apply(transformed) {
+                        return interception_failure(&message_id, &detail);
+                    }
                 }
                 // The interceptor answered the call itself, which is how it denies one:
-                // the target is never reached.
-                interceptors::Intercepted::TransformedResponse(answer) => {
-                    return interception_answer(transport, answer)
+                // the target is never reached. Nothing has been served, so the answer the
+                // caller reads is what the interceptor stated over an empty one — and it is
+                // an answer of this gateway like any other, so the RESPONSE point runs over
+                // it.
+                interceptors::Intercepted::TransformedResponse(transformed) => {
+                    let mut answer = interceptors::InterceptedResponse {
+                        status: ANSWERED_STATUS,
+                        body: Value::Null,
+                        streaming: transport == Transport::EventStream,
+                    };
+                    answer.apply(transformed);
+                    return response_point(
+                        ctx,
+                        &gateway,
+                        &intercepted,
+                        answer,
+                        transport,
+                        &message_id,
+                        &context,
+                    )
+                    .await;
                 }
                 interceptors::Intercepted::Failed { detail } => {
-                    return interception_failure(transport, &message_id, &detail)
+                    return interception_failure(&message_id, &detail)
                 }
             }
         }
@@ -479,7 +514,15 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                 let principal = super::authorization::request_principal(&*self.engine, ctx);
                 let called = policy_engine::CalledTool::of(request.params, &principal);
                 let denial = gateway.denied_by_policy(&called);
-                match (gateway.tool_call(request.params, &projected, &id), denial) {
+                match (
+                    gateway.tool_call(
+                        request.params,
+                        &projected,
+                        &id,
+                        &intercepted.interceptor_headers,
+                    ),
+                    denial,
+                ) {
                     // A call the TOOL's own contract refuses is a tool failure, which MCP
                     // reports inside the result; one the JSON-RPC exchange cannot read at
                     // all is a protocol failure.
@@ -564,34 +607,69 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         // Every interceptor attached at the RESPONSE point then runs over the answer the
         // gateway has buffered for the caller, in the same order, and the answer each one
         // transforms is what the next one — and the caller — reads.
-        let mut answer = interceptors::InterceptedResponse {
+        let answer = interceptors::InterceptedResponse {
             status: served_status,
             body: served,
             streaming: transport == Transport::EventStream,
         };
-        for interceptor in gateway
-            .interceptors
-            .iter()
-            .filter(|interceptor| interceptor.runs_at(interceptors::POINT_RESPONSE))
+        response_point(
+            ctx,
+            &gateway,
+            &intercepted,
+            answer,
+            transport,
+            &message_id,
+            &context,
+        )
+        .await
+    }
+}
+
+/// Run every interceptor attached at the RESPONSE point over the answer `answer` the gateway
+/// has buffered for the caller, in the order the gateway holds them, and answer what they
+/// left: the answer each one transforms is what the next one — and the caller — reads.
+///
+/// Every answer of this surface passes this point, including one a REQUEST interceptor
+/// produced in place of serving the call: what the point runs over is the answer the gateway
+/// is about to give, whoever produced it.
+async fn response_point(
+    ctx: &OperationContext<'_>,
+    gateway: &ServingGateway,
+    intercepted: &interceptors::InterceptedRequest,
+    answer: interceptors::InterceptedResponse,
+    transport: Transport,
+    message_id: &Value,
+    client_context: &str,
+) -> RtResponse {
+    let mut answer = answer;
+    for interceptor in gateway
+        .interceptors
+        .iter()
+        .filter(|interceptor| interceptor.runs_at(interceptors::POINT_RESPONSE))
+    {
+        match interceptors::apply(
+            ctx,
+            interceptors::Flavour::Mcp,
+            interceptor,
+            intercepted,
+            Some(&answer),
+            Some(client_context.to_string()),
+        )
+        .await
         {
-            match interceptors::apply(ctx, interceptor, &intercepted, Some(&answer)).await {
-                // At this point the call has been served, so a request the interceptor
-                // transforms has nothing left to transform.
-                interceptors::Intercepted::Unchanged
-                | interceptors::Intercepted::TransformedRequest(_) => {}
-                interceptors::Intercepted::TransformedResponse(transformed) => {
-                    answer = interceptors::InterceptedResponse {
-                        streaming: answer.streaming,
-                        ..transformed
-                    };
-                }
-                interceptors::Intercepted::Failed { detail } => {
-                    return interception_failure(transport, &message_id, &detail)
-                }
+            // At this point the call has been served, so a request the interceptor
+            // transforms has nothing left to transform.
+            interceptors::Intercepted::Unchanged
+            | interceptors::Intercepted::TransformedRequest(_) => {}
+            interceptors::Intercepted::TransformedResponse(transformed) => {
+                answer.apply(transformed);
+            }
+            interceptors::Intercepted::Failed { detail } => {
+                return interception_failure(message_id, &detail)
             }
         }
-        interception_answer(transport, answer)
     }
+    interception_answer(transport, answer)
 }
 
 /// The status a JSON-RPC exchange this surface SERVED is answered under: the exchange
@@ -614,16 +692,30 @@ fn interception_answer(
 /// with — reporting the tool error an interception that could not be applied is, at the
 /// status a failure inside the gateway carries. The detail is logged rather than handed to
 /// the caller: it is the interceptor's own, not the caller's.
-fn interception_failure(transport: Transport, id: &Value, detail: &str) -> RtResponse {
+fn interception_failure(id: &Value, detail: &str) -> RtResponse {
+    // The failure is the gateway's own answer to the request rather than a message of the
+    // JSON-RPC exchange — nothing was served to report — so it is answered as the document it
+    // is, whatever transport the caller negotiated for the exchange's own messages.
     ::tracing::warn!(detail, "a gateway interceptor's output could not be applied");
-    jsonrpc_response(
-        transport,
+    json_response(
         INTERCEPTION_FAILED_STATUS,
         &jsonrpc_result_body(
             id.clone(),
             tool_error_result(INTERCEPTION_FAILED.to_string()),
         ),
     )
+}
+
+/// What a caller is told when an interceptor's output could not be applied to a call the
+/// gateway FORWARDS ([`passthrough`]).
+///
+/// The same failure as [`interception_failure`], at the same status, in the envelope that
+/// path answers in: a forwarded call carries no JSON-RPC exchange, so there is no message to
+/// report it inside and the endpoint's own error envelope says it. The detail is logged
+/// rather than handed to the caller: it is the interceptor's own, not the caller's.
+fn interception_failed(detail: &str) -> RtResponse {
+    ::tracing::warn!(detail, "a gateway interceptor's output could not be applied");
+    aws_error(INTERCEPTION_FAILED_STATUS, INTERNAL_SERVER, INTERCEPTION_FAILED)
 }
 
 /// The status an interception that could not be applied is answered under: the failure is
@@ -1013,6 +1105,7 @@ impl ServingGateway {
         params: Option<&Value>,
         projected: &[rest_api_stage::RestStageTool],
         message_id: &Value,
+        interceptor_headers: &Map<String, Value>,
     ) -> Result<ResolvedCall, ToolCallRefusal> {
         let name = params
             .and_then(|params| params.get("name"))
@@ -1089,8 +1182,32 @@ impl ServingGateway {
         Ok(ResolvedCall::Lambda(ToolCall {
             lambda_arn: tool.lambda_arn.clone(),
             payload: arguments.to_string().into_bytes(),
-            client_context: tool_client_context(self, tool, message_id),
+            client_context: tool_client_context(self, tool, message_id, interceptor_headers),
         }))
+    }
+
+    /// The `ClientContext` an INTERCEPTOR invocation of this gateway carries: which gateway
+    /// is running it, the account that gateway belongs to, and the id of the gateway's own
+    /// request.
+    ///
+    /// An interceptor is invoked on a call the gateway is serving, so it is told which gateway
+    /// it is running for — a function attached to several gateways tells them apart by these
+    /// values, and one that reports or audits a call names the gateway and the request by
+    /// them. What a TARGET is told is its own contract ([`tool_client_context`]): a target is
+    /// told which TOOL of which target it is serving, which an interceptor \u2014 running before
+    /// any tool has been resolved \u2014 has nothing to be told about.
+    fn interceptor_client_context(&self) -> String {
+        let account = ::service_common::arn::parse(&self.gateway_arn)
+            .map(|parsed| parsed.account.to_string())
+            .unwrap_or_default();
+        client_context(Map::from_iter([
+            (GATEWAY_ARN_CONTEXT_KEY.to_string(), json!(self.gateway_arn)),
+            (GATEWAY_ACCOUNT_CONTEXT_KEY.to_string(), json!(account)),
+            (
+                REQUEST_ID_CONTEXT_KEY.to_string(),
+                json!(::service_common::query_error_envelope::new_request_id()),
+            ),
+        ]))
     }
 
     /// Why this gateway's policy engine denies `called`, or `None` where the call is
@@ -1252,20 +1369,45 @@ fn cannot_set_parameters(parameters: &[String]) -> String {
 /// A function serving several tools, or several targets' identically named tools, tells
 /// them apart by exactly these values, and code that splits the qualified name on the
 /// separator needs the qualified name rather than the schema's bare one.
+///
+/// `interceptor_headers` are the headers a REQUEST interceptor SET on the transformed
+/// gateway request ([`interceptors::InterceptedRequest::apply`]), which the target the call
+/// reaches observes: an invocation carries no HTTP request of its own, so what the gateway
+/// hands the function beside the event is where they travel. The metadata above is the
+/// gateway's own statement about the call, so a header named like one of its members does
+/// not displace it.
 fn tool_client_context(
     gateway: &ServingGateway,
     tool: &GatewayTool,
     message_id: &Value,
+    interceptor_headers: &Map<String, Value>,
 ) -> String {
-    let context = json!({"custom": {
-        GATEWAY_ID_CONTEXT_KEY: gateway.gateway_id,
-        TARGET_ID_CONTEXT_KEY: tool.target_id,
-        TOOL_NAME_CONTEXT_KEY: tool.qualified_name,
-        MCP_MESSAGE_ID_CONTEXT_KEY: message_id_text(message_id),
-        AWS_REQUEST_ID_CONTEXT_KEY: ::service_common::query_error_envelope::new_request_id(),
-        MESSAGE_VERSION_CONTEXT_KEY: CLIENT_CONTEXT_MESSAGE_VERSION,
-    }});
-    ::aws_smithy_types::base64::encode(context.to_string())
+    let mut custom = interceptor_headers.clone();
+    custom.insert(GATEWAY_ID_CONTEXT_KEY.to_string(), json!(gateway.gateway_id));
+    custom.insert(TARGET_ID_CONTEXT_KEY.to_string(), json!(tool.target_id));
+    custom.insert(
+        TOOL_NAME_CONTEXT_KEY.to_string(),
+        json!(tool.qualified_name),
+    );
+    custom.insert(
+        MCP_MESSAGE_ID_CONTEXT_KEY.to_string(),
+        json!(message_id_text(message_id)),
+    );
+    custom.insert(
+        AWS_REQUEST_ID_CONTEXT_KEY.to_string(),
+        json!(::service_common::query_error_envelope::new_request_id()),
+    );
+    custom.insert(
+        MESSAGE_VERSION_CONTEXT_KEY.to_string(),
+        json!(CLIENT_CONTEXT_MESSAGE_VERSION),
+    );
+    client_context(custom)
+}
+
+/// One `ClientContext` as Lambda carries it: the base64 of a JSON object whose `custom`
+/// member holds `custom`.
+fn client_context(custom: Map<String, Value>) -> String {
+    ::aws_smithy_types::base64::encode(json!({"custom": custom}).to_string())
 }
 
 /// How the client context spells the id of the MCP message: a string id as itself and a
@@ -1297,6 +1439,14 @@ const MESSAGE_VERSION_CONTEXT_KEY: &str = "bedrockAgentCoreMessageVersion";
 /// The revision of the client-context metadata contract a gateway states beside the call
 /// it routed.
 const CLIENT_CONTEXT_MESSAGE_VERSION: &str = "1.0";
+
+/// The `clientContext.custom` keys a gateway names an INTERCEPTOR invocation by: the gateway
+/// the interceptor is running for, the account it belongs to, and the gateway's own request.
+const GATEWAY_ARN_CONTEXT_KEY: &str = "GATEWAY_ARN";
+/// See [`GATEWAY_ARN_CONTEXT_KEY`].
+const GATEWAY_ACCOUNT_CONTEXT_KEY: &str = "GATEWAY_ACCOUNT_ID";
+/// See [`GATEWAY_ARN_CONTEXT_KEY`].
+const REQUEST_ID_CONTEXT_KEY: &str = "REQUEST_ID";
 
 /// A `tools/call` result built from what Lambda answered.
 ///
