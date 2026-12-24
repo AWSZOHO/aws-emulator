@@ -1044,46 +1044,37 @@ pub fn fitted_message(parts: &[MessagePart<'_>]) -> String {
     message
 }
 
-/// The sentence an IAM decision refuses a request with, rendered so it satisfies the
-/// `@length` of the `Message` member that carries it ([`ERROR_MESSAGE_MAX_LENGTH`]).
+/// The sentence an IAM decision refuses a request with: the principal the request's
+/// credential speaks for, the action it asked for, the resource ARN it addressed and which
+/// of IAM's rules withheld the grant — every one of them WHOLE.
 ///
 /// The WORDING is the tree's one statement of this refusal
 /// (`service_common::iam_authorization::not_authorized_by_identity_policy`, whose `reason`
 /// clauses that module states beside it), and none of its text is spelled here. What this
-/// adds is the FIT, because the sentence is worded around two values the REQUEST carried:
-/// the principal the credential it signed with speaks for, and the ARN of the resource it
-/// addressed — whose Region half this service reads off that credential's own scope
-/// ([`kms_reference::request_region`]) and which is therefore held to no bound of its own.
-/// So the sentence is as long as the request makes it, which is exactly the case
-/// [`fitted_message`] exists for, and an IAM decision this service takes IN-PROCESS is a
-/// sentence it words itself rather than a dependency's relayed one — the one exemption from
-/// the fit (see [`kms_reference`]).
+/// adds is the one place this crate states HOW the sentence reaches the caller, so every
+/// operation that takes the decision (all six the model binds) answers with the same words.
 ///
-/// How much the sentence's own prose takes is measured by rendering it with both echoes
-/// EMPTY, so the wording stays in the single place that states it and the measurement
-/// cannot drift from it; what the prose leaves is then divided between the two echoes by
-/// the same division [`fitted_message`] renders through.
+/// It is stated in full, past the `@length` the `Message` member carrying it declares
+/// ([`ERROR_MESSAGE_MAX_LENGTH`]): the recorded refusal of a denied caller carries the whole
+/// principal ARN, and an assumed-role session named by an ordinary role and session name
+/// already puts the sentence past that maximum — so the service this emulates does not hold
+/// IAM's sentence to that bound, and neither does this. A shortened ARN is not an ARN: a
+/// caller reading the denial to learn WHICH principal was refused, or which resource, needs
+/// a value it can compare to the principals and resources it knows, and that value is the
+/// one thing such a sentence cannot be read without.
+///
+/// So this sentence joins the relayed dependency refusal ([`kms_reference`]) as text whose
+/// length the EMULATED service fixes rather than this crate: a refusal this service words
+/// around a value a REQUEST MEMBER carried is still held to that maximum through
+/// [`fitted_message`].
 pub fn unauthorized_action_message(
     principal: &str,
     action: &str,
     resource: &str,
     reason: &str,
 ) -> String {
-    let prose = ::service_common::iam_authorization::not_authorized_by_identity_policy(
-        "", action, "", reason,
-    )
-    .len();
-    let held = ::service_common::validation::echoes_held_within(
-        ERROR_MESSAGE_MAX_LENGTH,
-        prose,
-        &[principal, resource],
-    );
-    // One held echo per echo handed in, in the order they were handed in.
-    let mut held = held.into_iter();
-    let principal = held.next().unwrap_or_default();
-    let resource = held.next().unwrap_or_default();
     ::service_common::iam_authorization::not_authorized_by_identity_policy(
-        &principal, action, &resource, reason,
+        principal, action, resource, reason,
     )
 }
 
