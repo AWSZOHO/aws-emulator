@@ -1027,12 +1027,16 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
     /// parameters ([`report_additional_event_data`]), for the services whose records carry
     /// one.
     ///
-    /// This body is the READ alone: it takes off the operation's own types the four things
-    /// only they can answer — whether the outcome answered a document and under which schema,
-    /// the code and sentence its error channel carried, and that channel's shape name and
-    /// status — and hands them over as plain data. Everything it then does is
-    /// [`served_api_call_of`], which names no operation type, so the one copy of that code
-    /// serves every wrapped operation of every service instead of one copy per operation.
+    /// This body is the READ alone, and it reads as little as a read can: it takes off the
+    /// operation's own types the three things only they can answer — whether the outcome
+    /// answered a document and under which schema, the fault shape its error channel carried
+    /// with that shape's schema, name, status and sentence — and hands them over as plain
+    /// data. Everything it then DECIDES about them, including the record's own classification
+    /// of the code and sentence, is [`served_api_call_of`], which names no operation type, so
+    /// one copy of that code serves every wrapped operation of every service instead of one
+    /// copy per operation. Keeping this body short is what keeps the size of a binary linking
+    /// every service of this workspace a count of its services rather than of their
+    /// operations: this one is compiled once per operation served audited.
     fn served_call(
         &self,
         request_parameters: &serde_json::Value,
@@ -1043,36 +1047,13 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         // ONE read of the error channel, in one pass rather than through a closure per field:
         // every copy of this body is per-operation code, so what it takes off the operation's
         // own types is taken once and handed on as plain data.
-        let read = match outcome.as_ref().err() {
-            None => ReadRefusal {
-                answered_code: None,
-                answered_message: None,
-                refused: None,
-                detail: None,
-            },
-            Some(error) => {
-                let shape_name = error.shape_name();
-                let http_status = error.http_status();
-                if shape_name == NOT_IMPLEMENTED_SHAPE_NAME
-                    && http_status == NOT_IMPLEMENTED_STATUS
-                {
-                    return None;
-                }
-                // The code and the sentence the CALLER was answered with, which is what the
-                // service's own answer reports ([`AuditedService::recorded_answer`]) — read
-                // through the words that name no operation type
-                // ([`crate::management_events::recorded_failure_of`]), the record's own
-                // classification of them being taken below.
-                let (answered_code, answered_message) =
-                    recorded_failure_of(shape_name, &error.to_string());
-                ReadRefusal {
-                    answered_code,
-                    answered_message,
-                    refused: Some((shape_name, http_status)),
-                    detail: Some((error.as_serializable(), error.variant_schema())),
-                }
-            }
-        };
+        let read = outcome.as_ref().err().map(|error| ReadRefusal {
+            shape_name: error.shape_name(),
+            http_status: error.http_status(),
+            stated: error.to_string(),
+            detail: error.as_serializable(),
+            schema: error.variant_schema(),
+        });
         // The document the record reports for a mutating call that succeeded, as the walk
         // that renders it takes it: the output itself and its schema, rendered where the
         // body below asked for it rather than here.
@@ -1083,7 +1064,7 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             )),
             _ => None,
         };
-        Some(served_api_call_of(
+        served_api_call_of(
             ServedCall {
                 service: &*self.service,
                 operation: O::NAME,
@@ -1096,32 +1077,34 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
             ctx,
             answered,
             read,
-        ))
+        )
     }
 }
 
-/// What a refused call's own error channel carried, read off the operation's types and
-/// handed to [`served_api_call_of`] as plain data: the code and sentence the caller was
-/// answered with, the fault shape's name and status, and the shape itself with its schema so
-/// the detail can be rendered where the record asks for it.
+/// What a refused call's own error channel carried, read off the operation's types and handed
+/// to [`served_api_call_of`] as plain data: the fault shape's name, status and sentence, and
+/// the shape itself with its schema so the detail can be rendered where the record asks for
+/// it.
 ///
-/// Every field is `None` for a call that was served.
+/// What the record MAKES of them — the code and sentence it reports, and whether the failure
+/// is an event at all — is decided where it is used, so none of that deciding is compiled per
+/// operation.
 struct ReadRefusal<'a> {
-    answered_code: Option<String>,
-    answered_message: Option<String>,
-    refused: Option<(&'a str, u16)>,
-    detail: Option<(
-        &'a dyn ::aws_smithy_schema::serde::SerializableStruct,
-        &'a ::aws_smithy_schema::Schema,
-    )>,
+    shape_name: &'a str,
+    http_status: u16,
+    stated: String,
+    detail: &'a dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &'a ::aws_smithy_schema::Schema,
 }
 
-/// The record of one served call, built from what the operation's own types already answered.
+/// The record of one served call, built from what the operation's own types already answered,
+/// or `None` when the call was refused as not implemented, so nothing was served at all.
 ///
 /// It names no operation TYPE: the two documents a record may carry arrive as the
-/// schema-driven walk's own trait object plus the schema beside it, and the renderers the
-/// assembling body asks for are built HERE, so both they and this body are compiled once for
-/// this workspace rather than once per operation served audited.
+/// schema-driven walk's own trait object plus the schema beside it, the refusal's own facts as
+/// plain data ([`ReadRefusal`]), and the renderers the assembling body asks for are built
+/// HERE, so all of it is compiled once for this workspace rather than once per operation
+/// served audited.
 fn served_api_call_of(
     call: ServedCall<'_>,
     withheld: WithheldFromRecord<'_>,
@@ -1132,8 +1115,25 @@ fn served_api_call_of(
         &dyn ::aws_smithy_schema::serde::SerializableStruct,
         &::aws_smithy_schema::Schema,
     )>,
-    read: ReadRefusal<'_>,
-) -> ServedApiCall {
+    read: Option<ReadRefusal<'_>>,
+) -> Option<ServedApiCall> {
+    // A call the scaffold refused as not implemented reached no implementation, so it is no
+    // event at all.
+    if read.as_ref().is_some_and(|refusal| {
+        refusal.shape_name == NOT_IMPLEMENTED_SHAPE_NAME
+            && refusal.http_status == NOT_IMPLEMENTED_STATUS
+    }) {
+        return None;
+    }
+    // The code and the sentence the CALLER was answered with, which is what the service's own
+    // answer reports ([`AuditedService::recorded_answer`]) — read through the words that name
+    // no operation type ([`crate::management_events::recorded_failure_of`]).
+    let (answered_code, answered_message) = read.as_ref().map_or((None, None), |refusal| {
+        recorded_failure_of(refusal.shape_name, &refusal.stated)
+    });
+    let refused = read
+        .as_ref()
+        .map(|refusal| (refusal.shape_name, refusal.http_status));
     // Both documents are rendered only where the assembling body asks for them, exactly as
     // before: the walk happens inside these closures and nowhere else. Both are rendered in
     // the form THIS service's records name their members in, which is the form its parameters
@@ -1144,22 +1144,22 @@ fn served_api_call_of(
         answered.map(|(output, schema)| recorded_shape_as(output, schema, withheld, form, blobs))
     };
     let detail = move || {
-        read.detail.map_or_else(serde_json::Map::new, |(refusal, schema)| {
-            recorded_detail_as(refusal, schema, withheld, form, blobs)
+        read.as_ref().map_or_else(serde_json::Map::new, |refusal| {
+            recorded_detail_as(refusal.detail, refusal.schema, withheld, form, blobs)
         })
     };
-    call.record(
+    Some(call.record(
         request_parameters,
         additional_event_data,
         ctx,
         Answered {
             answered: &answered_document,
-            answered_code: read.answered_code,
-            answered_message: read.answered_message,
-            refused: read.refused,
+            answered_code,
+            answered_message,
+            refused,
             detail: &detail,
         },
-    )
+    ))
 }
 
 /// One served call, as far as the body that assembles its record is concerned: the service
