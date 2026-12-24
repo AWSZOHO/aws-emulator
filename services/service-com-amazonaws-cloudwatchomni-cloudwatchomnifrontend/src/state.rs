@@ -1806,10 +1806,11 @@ pub use experiment_run::{
 mod lookup_table;
 
 pub use lookup_table::{
-    lookup_arn, lookup_bounds_refusal, mint_lookup_id, query_results_as_lookup_body,
-    read_lookup_body, LookupContent, StoredLookup, LOOKUP_ARN_RESOURCE_TYPE,
-    LOOKUP_BODY_HEADER_REQUIRED, LOOKUP_IDENTIFIER_LENGTH, LOOKUP_QUOTA, LOOKUP_RESOURCE_TYPE,
-    LOOKUP_SOURCE_REQUIRED, MAX_LOOKUP_BYTES_TOTAL, MAX_LOOKUP_COLUMNS, MAX_LOOKUP_COLUMN_NAME,
+    lookup_arn, lookup_bounds_refusal, lookup_bytes_refusal, lookup_content_from_query,
+    mint_lookup_id, query_results_as_lookup_body, read_lookup_body, LookupContent, StoredLookup,
+    LOOKUP_ARN_RESOURCE_TYPE, LOOKUP_BODY_HEADER_REQUIRED, LOOKUP_IDENTIFIER_LENGTH, LOOKUP_QUOTA,
+    LOOKUP_RESOURCE_TYPE, LOOKUP_SOURCE_AT_MOST_ONE, LOOKUP_SOURCE_REQUIRED,
+    MAX_LOOKUP_BYTES_TOTAL, MAX_LOOKUP_COLUMNS, MAX_LOOKUP_COLUMN_NAME,
 };
 pub use view_definition::{
     view_definition_rejection, INVALID_VIEW_DEFINITION, VIEW_DEFINITION_MUST_BE_A_SELECT_QUERY,
