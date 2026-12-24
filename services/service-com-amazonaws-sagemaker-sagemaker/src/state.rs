@@ -120,6 +120,12 @@ pub use pipeline_condition::*;
 pub mod pipeline_execution_parameters;
 pub use pipeline_execution_parameters::*;
 
+/// The EXECUTION IDENTITY slice of a pipeline run: whose role a run is performed as, and
+/// therefore whether a start may name one of its own. See
+/// `state/pipeline_execution_role.rs`.
+pub mod pipeline_execution_role;
+pub use pipeline_execution_role::*;
+
 /// The PARAMETER TYPE slice of a pipeline definition: the type each declared parameter
 /// holds its values to, and the refusals of a value that is not one of them. See
 /// `state/pipeline_parameter_types.rs`.
