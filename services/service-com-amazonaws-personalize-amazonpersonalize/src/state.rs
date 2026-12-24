@@ -298,16 +298,16 @@ pub fn dataset_arn(region: &str, dataset_group_name: &str, dataset_type: &str) -
 // Refusal wording
 // ---------------------------------------------------------------------------
 //
-// Personalize words each refusal class itself, and the same class reads the same
-// whichever operation raised it, so the text lives here instead of being composed at the
-// rejection site. Only the parts the service itself varies are arguments — and the
-// not-found class varies by the KIND of resource the lookup resolved, so each kind has
-// its own entry point rather than one generic sentence.
+// Personalize words each refusal class itself rather than letting a rejection site compose
+// a local diagnostic, so the text lives here. Only the parts the service itself varies are
+// arguments — and the not-found class varies by the LOOKUP that failed: the kind of
+// resource the ARN addresses, together with what the call was doing with it, since a kind's
+// delete and its reads need not word the class alike.
 
-/// The kind of resource a lookup failed to resolve. Personalize words its not-found
-/// refusal PER KIND, so the kind — not the operation — is what selects the sentence:
-/// every operation that resolves an ARN of one kind reads the same, whether it reads,
-/// deletes or merely references the resource.
+/// The kind of resource a lookup failed to resolve, one half of what selects the not-found
+/// sentence; the other half is the kind of call that resolved it, which is which entry point
+/// words the refusal ([`resource_not_found_message`] for a read or a reference,
+/// [`delete_not_found_message`] for a delete).
 ///
 /// Only the resources an ACCOUNT holds are here. A recipe is published by the service
 /// rather than created by a caller, so an ARN naming no recipe is an unsupported parameter
@@ -326,19 +326,21 @@ pub enum MissingResource {
     EventTracker,
 }
 
-/// What a lookup that resolves to nothing answers for `arn`, in the wording Personalize
-/// uses for that kind of resource. The ARN the caller asked about is the sentence's one
-/// variable part.
+/// What a lookup that READS or merely REFERENCES a resource answers for `arn`, in the
+/// wording Personalize uses for that kind of resource. The ARN the caller asked about is
+/// the sentence's one variable part.
+///
+/// A DELETE's own lookup is worded by [`delete_not_found_message`]: Personalize selects the
+/// not-found sentence per LOOKUP — the call together with the kind — and for some kinds the
+/// delete names the kind where every read of the same resource does not.
 pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> String {
     match resource {
         MissingResource::Schema => arn_generic_not_found_message(arn),
-        MissingResource::DatasetGroup => format!("The given dataset group does not exist: {arn}"),
-        MissingResource::Dataset => format!("The given dataset does not exist: {arn}"),
-        MissingResource::Solution => format!("The given solution does not exist: {arn}"),
-        MissingResource::DatasetImportJob => {
-            format!("The given dataset import job does not exist: {arn}")
-        }
-        MissingResource::Filter => format!("The given filter does not exist: {arn}"),
+        MissingResource::DatasetGroup => kind_not_found_message("dataset group", arn),
+        MissingResource::Dataset => kind_not_found_message("dataset", arn),
+        MissingResource::Solution => kind_not_found_message("solution", arn),
+        MissingResource::DatasetImportJob => kind_not_found_message("dataset import job", arn),
+        MissingResource::Filter => kind_not_found_message("filter", arn),
         // Every other kind this service addresses by ARN reads the same sentence: the
         // ARN the caller named is its one variable part. A solution VERSION is among
         // them — Amazon Personalize words a version lookup Arn-generically even though
@@ -350,11 +352,35 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
     }
 }
 
+/// What a DELETE whose own lookup resolves to nothing answers for `arn`.
+///
+/// Personalize words the not-found class per LOOKUP rather than per kind alone: for some
+/// kinds the delete names the kind of resource while every READ of the same resource words
+/// the class Arn-generically, so the delete path selects its sentence here instead of
+/// through [`resource_not_found_message`], which stays the wording of a read or a
+/// reference. Where the two agree the match falls through to it, so each sentence the two
+/// paths share is still written once.
+pub fn delete_not_found_message(resource: MissingResource, arn: &str) -> String {
+    match resource {
+        // The EVENT TRACKER is the kind whose two paths differ: its delete names the kind,
+        // while `DescribeEventTracker` answers the Arn-generic sentence for the very same
+        // ARN.
+        MissingResource::EventTracker => kind_not_found_message("event tracker", arn),
+        read_alike => resource_not_found_message(read_alike, arn),
+    }
+}
+
+/// The kind-naming not-found sentence: the fixed text around `kind`, the kind of resource
+/// spelled as Personalize words it in prose, with the ARN the caller asked about last.
+fn kind_not_found_message(kind: &str, arn: &str) -> String {
+    format!("The given {kind} does not exist: {arn}")
+}
+
 /// The Arn-generic not-found sentence: the ARN the caller asked about is its one variable
 /// part, and it names neither the kind of resource nor the operation that looked it up.
 ///
-/// Every kind but the dataset group, the dataset, the solution, the dataset import job and
-/// the filter reads it, and so does a
+/// A read of every kind but the dataset group, the dataset, the solution, the dataset
+/// import job and the filter reads it, and so does a
 /// lookup whose ARN names a kind this store holds no resources of at all
 /// ([`tagging::not_found_message`]) — a caller must not learn from the wording which
 /// resource kinds this emulator implements.
