@@ -221,6 +221,48 @@ impl ContainerInstanceRecord {
     }
 }
 
+impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// Make room for ONE more container-instance registration, answering whether the store has
+    /// room for it now.
+    ///
+    /// How many registrations this store holds at once is this EMULATOR's own ceiling
+    /// ([`MAX_CONTAINER_INSTANCES`]), and a ceiling bounds what the store HOLDS rather than
+    /// deciding which machine gets to be capacity — the reading [`super::container_runtime`]'s
+    /// own ceiling is held to. A registration is the agent on a machine that is really there
+    /// reporting in ("registers an EC2 instance into the specified cluster"), and a cluster
+    /// reports the capacity its machines give it, so the room for it is RECLAIMED from the
+    /// registrations of hosts that are GONE: a registration left `INACTIVE` is one whose machine
+    /// was terminated, or which a caller deregistered — "the instance then transitions to an
+    /// `INACTIVE` status" — so it is no capacity of any cluster and nothing is placed on it. The
+    /// oldest such record goes first (the ids are minted in order), and only ever one that is
+    /// gone: a LIVE registration is capacity a client still holds and is never taken to make
+    /// room, so a store holding the ceiling's worth of live hosts still answers a further
+    /// registration the way it always did.
+    ///
+    /// Without that reclaim a cluster whose group really has brought a machine up reports no
+    /// capacity at all once the store has accumulated that many records, with nothing refused
+    /// anywhere: a client polling `ListContainerInstances` for the host its capacity provider
+    /// launched would wait for a registration that is never written.
+    pub fn room_for_one_more_container_instance(&mut self) -> bool {
+        if self.container_instances.len() < MAX_CONTAINER_INSTANCES {
+            return true;
+        }
+        let departed = self
+            .container_instances
+            .values()
+            .filter(|held| held.status == CONTAINER_INSTANCE_INACTIVE)
+            .min_by(|left, right| left.instance_id.cmp(&right.instance_id))
+            .map(|held| held.arn.clone());
+        match departed {
+            Some(arn) => {
+                self.container_instances.remove(&arn);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 /// The `ContainerInstanceField` value that selects the instance's tags.
 const FIELD_TAGS: &str = "TAGS";
 

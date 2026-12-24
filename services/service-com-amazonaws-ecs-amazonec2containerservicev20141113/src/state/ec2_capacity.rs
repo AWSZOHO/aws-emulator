@@ -963,7 +963,7 @@ fn register_one(
         }
         return;
     }
-    if store.container_instances.len() >= MAX_CONTAINER_INSTANCES {
+    if !store.room_for_one_more_container_instance() {
         return;
     }
     let instance_id = store.next_container_instance_id();
