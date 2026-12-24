@@ -3369,6 +3369,23 @@ enum OwedSessionAnswer {
     NeverApproved,
 }
 
+/// A resource KIND this store records under a `ResourceArn`, as the one inventory
+/// resolves an ARN to it
+/// ([`ComAmazonawsMpaAwsfluffycoreserviceState::recorded_resource_kind`]).
+///
+/// Every ARN-addressed operation of this service — the tagging family and the
+/// resource-policy family, reads and writes alike — resolves a resource by dispatching
+/// EXHAUSTIVELY on this enum, so the kinds it lists are the kinds all of them find, and a
+/// kind added here is a compile error until each resolver says where a resource of that
+/// kind keeps what it is being asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordedResourceKind {
+    /// The approval team this service's primary resource is ([`ApprovalTeam`]).
+    ApprovalTeam,
+    /// The identity source a team's approvers authenticate through ([`IdentitySource`]).
+    IdentitySource,
+}
+
 impl ComAmazonawsMpaAwsfluffycoreserviceState {
     /// The approvers' answer the clock owes at `now` in the session at `session_arn`, whose
     /// answer is owed at `due` — the ONE place that decision is made, so the handshakes a
@@ -3760,22 +3777,52 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
         self.approval_teams.get_mut(arn)
     }
 
+    /// Which KIND of resource this store records under `arn`, or `None` when it records
+    /// none.
+    ///
+    /// THE inventory of the resource kinds this service records under a `ResourceArn` —
+    /// the approval team and the identity source — written out exactly once, in the order
+    /// it is searched, with the fallthrough that makes an ARN naming anything else name no
+    /// resource. Every ARN-addressed operation of this service, reading or writing, reaches
+    /// a resource through a resolver that dispatches on this answer
+    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::resource_tags`],
+    /// [`ComAmazonawsMpaAwsfluffycoreserviceState::resource_tags_mut`],
+    /// [`ComAmazonawsMpaAwsfluffycoreserviceState::records_resource`]), so a kind added to
+    /// this one function is picked up by all of them: each dispatch is an EXHAUSTIVE match
+    /// on [`RecordedResourceKind`], so a new kind does not compile until every resolver
+    /// says where that kind keeps the thing it is being asked for, and no operation can be
+    /// left answering out of a stale list.
+    fn recorded_resource_kind(&self, arn: &str) -> Option<RecordedResourceKind> {
+        if self.approval_teams.contains_key(arn) {
+            return Some(RecordedResourceKind::ApprovalTeam);
+        }
+        if self.identity_sources.contains_key(arn) {
+            return Some(RecordedResourceKind::IdentitySource);
+        }
+        None
+    }
+
     /// The tags of the resource `arn` names, or `None` when this store holds no
     /// resource under that ARN.
     ///
-    /// The one place a tagging operation resolves a resource ARN, so `TagResource` and
-    /// `ListTagsForResource` agree on which resources exist and read the same map. The
-    /// resources this service stores are the approval team and the identity source, so
-    /// an ARN naming anything else is not found; when another resource is added here,
-    /// both operations pick it up from this one function — and so does every other
-    /// ARN-addressed operation, whose existence decision is this resolution
+    /// The one place a tagging READ resolves a resource ARN, so `TagResource` and
+    /// `ListTagsForResource` agree on which resources exist and read the same map: which
+    /// resources exist at all is [`ComAmazonawsMpaAwsfluffycoreserviceState::recorded_resource_kind`]'s
+    /// single inventory, and this function only says where a resource of each recorded
+    /// kind keeps its tags. The write side
+    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::resource_tags_mut`]) dispatches on the
+    /// same inventory, so the tagging reads and the tagging writes cannot disagree about
+    /// which ARNs name a resource, and neither can every other ARN-addressed operation,
+    /// whose existence decision is this resolution
     /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::records_resource`]).
     #[must_use]
     pub fn resource_tags(&self, arn: &str) -> Option<&BTreeMap<String, String>> {
-        if let Some(team) = self.team(arn) {
-            return Some(&team.tags);
+        match self.recorded_resource_kind(arn)? {
+            RecordedResourceKind::ApprovalTeam => self.team(arn).map(|team| &team.tags),
+            RecordedResourceKind::IdentitySource => {
+                self.identity_source(arn).map(|source| &source.tags)
+            }
         }
-        self.identity_source(arn).map(|source| &source.tags)
     }
 
     /// Whether this store records a RESOURCE under `arn`.
@@ -3783,25 +3830,35 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
     /// The one place an operation addressing a resource by ARN decides whether it
     /// exists, so the tagging and the resource-policy operations agree on it. Every
     /// resource this service stores is taggable, so the decision IS the tag resolution
-    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::resource_tags`]): whatever resource
-    /// kinds that one resolver holds — the approval team and the identity source — are
-    /// exactly the ones an ARN-addressed operation finds, and an ARN naming anything else
-    /// names no resource. A resource kind added to that resolver is therefore picked up
-    /// by every operation that resolves a resource ARN without a second inventory to keep
-    /// in step.
+    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::resource_tags`]), which is itself the
+    /// one kind inventory
+    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::recorded_resource_kind`]): whatever
+    /// resource kinds that one inventory holds — the approval team and the identity
+    /// source — are exactly the ones an ARN-addressed operation finds, and an ARN naming
+    /// anything else names no resource. A resource kind added to that inventory is
+    /// therefore picked up by every operation that resolves a resource ARN, reading or
+    /// writing, without a second inventory to keep in step.
     #[must_use]
     pub fn records_resource(&self, arn: &str) -> bool {
         self.resource_tags(arn).is_some()
     }
 
-    /// The tags of the resource `arn` names, for update. Same resolution as
-    /// [`ComAmazonawsMpaAwsfluffycoreserviceState::resource_tags`].
+    /// The tags of the resource `arn` names, for update, or `None` when this store holds
+    /// no resource under that ARN.
+    ///
+    /// Same resolution as [`ComAmazonawsMpaAwsfluffycoreserviceState::resource_tags`],
+    /// because it is the same inventory: which ARNs name a resource is decided by
+    /// [`ComAmazonawsMpaAwsfluffycoreserviceState::recorded_resource_kind`] here too, so
+    /// `TagResource` and `UntagResource` find exactly the resources the tagging and
+    /// resource-policy READS find, and this function only says where a resource of each
+    /// recorded kind keeps the tags being written.
     pub fn resource_tags_mut(&mut self, arn: &str) -> Option<&mut BTreeMap<String, String>> {
-        if self.approval_teams.contains_key(arn) {
-            return self.team_mut(arn).map(|team| &mut team.tags);
+        match self.recorded_resource_kind(arn)? {
+            RecordedResourceKind::ApprovalTeam => self.team_mut(arn).map(|team| &mut team.tags),
+            RecordedResourceKind::IdentitySource => {
+                self.identity_source_mut(arn).map(|source| &mut source.tags)
+            }
         }
-        self.identity_source_mut(arn)
-            .map(|source| &mut source.tags)
     }
 
     /// The stored identity source with this ARN.
