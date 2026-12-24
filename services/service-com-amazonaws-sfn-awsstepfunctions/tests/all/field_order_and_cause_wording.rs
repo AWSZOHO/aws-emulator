@@ -844,8 +844,11 @@ async fn a_timestamp_that_denotes_no_instant_is_reported_as_a_parse_failure() {
 /// The members of the context object's `Execution`, in the order the service serializes
 /// them: the cause is ONE string, so the order is part of what a client compares.
 ///
-/// RECORDED order, and the whole of what an EXPRESS run's `Execution` carries.
-const EXECUTION_MEMBERS: [&str; 5] = ["Id", "Input", "Name", "RoleArn", "StartTime"];
+/// RECORDED order, and the whole of what an EXPRESS run's `Execution` carries. The instant
+/// the run started is written directly after its input, which is the order the recorded
+/// cause of `stepfunctions.map-itemselector-invalid-context-path-rejected` quotes the object
+/// in.
+const EXECUTION_MEMBERS: [&str; 5] = ["Id", "Input", "StartTime", "Name", "RoleArn"];
 
 /// The member a STANDARD run carries AFTER those five, and an Express run carries not at
 /// all: how many times the run has been redriven, which is a count only the workflow type

@@ -369,6 +369,13 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
         return;
     };
     let began = Instant::now();
+    // The steps this pass has already found PARKED, as (execution, step index): a step
+    // nothing could be established about stays owed its run, so the pass goes on to the next
+    // execution's step instead of taking the same one again. Without this, one execution
+    // parked on a wait its resource never satisfies would be the only step every pass ever
+    // claims, and every OTHER execution of the Region would stand still until its own
+    // timeoutSeconds ended it.
+    let mut parked_here: Vec<(String, usize)> = Vec::new();
     for _ in 0..MAX_ACTIONS_PER_CALL {
         if began.elapsed() >= ACTIONS_CALL_CEILING {
             return;
@@ -390,15 +397,19 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
             {
                 return;
             }
-            store.claim_automation_action(region, about, now)
+            store.claim_automation_action(region, about, now, &parked_here)
         };
         let Some(claimed) = claimed else {
             return;
         };
         let outcome = run_action(engine, ctx, region, &claimed).await;
-        // A step nothing could be run for stays parked, so this call stops rather than
-        // taking it again: the next call to reach the execution runs it.
+        // A step nothing could be run for stays parked, so this pass does not take it again:
+        // the next call to reach the execution runs it, and this one goes on to whatever
+        // other step is owed one.
         let parked = matches!(outcome, ActionOutcome::NotRun(_));
+        if parked {
+            parked_here.push((claimed.execution_id.clone(), claimed.step_index));
+        }
         // What this call did to the execution, as the one record of a step's action having
         // been performed: the ids and the action, all of them this store's own or the
         // runbook's, and nothing of the answer or the script.
@@ -427,8 +438,9 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
             still_held
         };
         // A pass whose claim has moved stops here rather than beginning another run beside the
-        // clock that took it.
-        if parked || !still_held {
+        // clock that took it. A step that stays PARKED does not stop the pass: it is skipped
+        // from here on ([`parked_here`]) and the next step owed a run is taken.
+        if !still_held {
             return;
         }
     }

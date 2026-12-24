@@ -2337,7 +2337,7 @@ impl Context {
     /// resolved against it ([`CONTEXT_PATH_OPENING`], [`intrinsic_path_not_found`]):
     /// that diagnosis is one string, so the order the members are built in is part of
     /// what a client comparing the message reads. RECORDED order: under `Execution`,
-    /// the id, the input, the name, the role and the instant the run started.
+    /// the id, the input, the instant the run started, the name and the role.
     ///
     /// `RedriveCount` is written after them for a run that HAS one, which is a STANDARD
     /// workflow's: redriving an execution is served for that workflow type alone — "this
@@ -2350,9 +2350,9 @@ impl Context {
         let mut execution = Map::new();
         execution.insert("Id".to_string(), json!(self.execution_arn));
         execution.insert("Input".to_string(), input.clone());
+        execution.insert("StartTime".to_string(), json!(iso(start)));
         execution.insert("Name".to_string(), json!(self.execution_name));
         execution.insert("RoleArn".to_string(), json!(self.role_arn));
-        execution.insert("StartTime".to_string(), json!(iso(start)));
         if !self.express {
             execution.insert(
                 REDRIVE_COUNT_MEMBER.to_string(),

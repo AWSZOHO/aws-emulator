@@ -82,24 +82,25 @@ const BUDGET: Duration = Duration::from_secs(60);
 /// its condition holds, so a row whose work the pipe did spends none of this.
 const REFUSAL_BUDGET: Duration = Duration::from_secs(150);
 
-/// The record kinds a pipe writes, named as the records themselves name them.
-const EXECUTION_STARTED: &str = "EXECUTION_STARTED";
-const EXECUTION_SUCCEEDED: &str = "EXECUTION_SUCCEEDED";
-const EXECUTION_FAILED: &str = "EXECUTION_FAILED";
+/// The record kinds a pipe writes, named as the records themselves name them: the service's
+/// own PascalCase event names, which is the text a record's `messageType` carries.
+const EXECUTION_STARTED: &str = "ExecutionStarted";
+const EXECUTION_SUCCEEDED: &str = "ExecutionSucceeded";
+const EXECUTION_FAILED: &str = "ExecutionFailed";
 /// The kinds a record about ONE STAGE of an execution takes, named for that stage and what
 /// became of it. The rows below configure no enrichment, so the stage they drive is the
 /// TARGET.
-const TARGET_STAGE_ENTERED: &str = "TARGET_STAGE_ENTERED";
-const TARGET_STAGE_SUCCEEDED: &str = "TARGET_STAGE_SUCCEEDED";
-const TARGET_STAGE_FAILED: &str = "TARGET_STAGE_FAILED";
+const TARGET_STAGE_ENTERED: &str = "TargetStageEntered";
+const TARGET_STAGE_SUCCEEDED: &str = "TargetStageSucceeded";
+const TARGET_STAGE_FAILED: &str = "TargetStageFailed";
 /// The kinds that report the CALL a stage makes, which a `TRACE` pipe carries and an `INFO`
 /// one does not.
-const TARGET_INVOCATION_STARTED: &str = "TARGET_INVOCATION_STARTED";
-const TARGET_INVOCATION_SUCCEEDED: &str = "TARGET_INVOCATION_SUCCEEDED";
+const TARGET_INVOCATION_STARTED: &str = "TargetInvocationStarted";
+const TARGET_INVOCATION_SUCCEEDED: &str = "TargetInvocationSucceeded";
 /// The kinds that report the INVOCATION a stage made being refused by the service it was
 /// made to, one per stage that makes one.
-const ENRICHMENT_INVOCATION_FAILED: &str = "ENRICHMENT_INVOCATION_FAILED";
-const TARGET_INVOCATION_FAILED: &str = "TARGET_INVOCATION_FAILED";
+const ENRICHMENT_INVOCATION_FAILED: &str = "EnrichmentInvocationFailed";
+const TARGET_INVOCATION_FAILED: &str = "TargetInvocationFailed";
 
 /// Pipes, plus every service this rule is observed through, on ONE engine — the shape
 /// `core/router/src/lib.rs` mounts them in: the source and target queues, the IAM role the

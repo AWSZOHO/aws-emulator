@@ -3477,6 +3477,13 @@ impl ComAmazonawsSsmAmazonssmState {
     /// runs — whose outcome is that parent's own status, so they are part of what a read of
     /// it is about; `None` searches every execution of the Region.
     ///
+    /// `already_parked` names the (execution, step index) pairs the CALLER has already found
+    /// parked in this pass: a step nothing could be established about stays owed its run, and
+    /// taking it again inside the same pass would spend that pass on the one step that cannot
+    /// advance while every other execution of the Region stood still. They are skipped here,
+    /// so one execution waiting on a resource that never reaches its desired value never
+    /// withholds another execution's run.
+    ///
     /// `None` when no execution in that scope is parked for a run another caller is not
     /// already performing, which is what ends [`actions::advance_automation_actions`]'s
     /// loop.
@@ -3485,6 +3492,7 @@ impl ComAmazonawsSsmAmazonssmState {
         region: &str,
         about: Option<&str>,
         now: SystemTime,
+        already_parked: &[(String, usize)],
     ) -> Option<actions::ClaimedAction> {
         let keys: Vec<(String, String)> = self
             .automation_executions
@@ -3492,6 +3500,10 @@ impl ComAmazonawsSsmAmazonssmState {
             .filter(|((held, _), execution)| {
                 held == region
                     && execution.host_action_step().is_some()
+                    && !already_parked.iter().any(|(execution_id, step_index)| {
+                        *execution_id == execution.execution_id
+                            && execution.current == Some(*step_index)
+                    })
                     && about.is_none_or(|about| {
                         execution.execution_id == about
                             || execution.parent_execution_id.as_deref() == Some(about)
