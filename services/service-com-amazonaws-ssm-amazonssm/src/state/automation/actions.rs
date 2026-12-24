@@ -34,7 +34,15 @@
 //! is bounded beside those by what is LEFT of the step's own `timeoutSeconds` window
 //! ([`within`]): a step is not run past the window the runbook gave it. A step one pass TOOK is
 //! not taken by another until that pass has recorded it or its claim has lapsed
-//! ([`super::ACTION_CLAIM_LEASE`]), so one step's action runs once.
+//! ([`super::ACTION_CLAIM_LEASE`]), so one step's action runs once. A step a pass RAN and left
+//! parked — a wait whose property is not at a desired value yet, a script that waited for an
+//! interpreter and got none — is owed another run rather than one more inside the same pass, so
+//! the pass passes over it and goes on to the runs the Region's OTHER executions are owed:
+//! being owed another read is not what decides any other execution's work. Across PASSES the
+//! same reading is what spreads the runs: the step run longest ago is taken first, and one
+//! nothing has run at all ahead of every step that has been
+//! ([`super::HostAction::ran_at`]), so a Region holding more parked steps than one pass may run
+//! comes round to each of them.
 //!
 //! A step's own call is dispatched back into this same emulator, so it may reach an operation
 //! that performs owed runs itself. That nesting is bounded by the framework's own callback

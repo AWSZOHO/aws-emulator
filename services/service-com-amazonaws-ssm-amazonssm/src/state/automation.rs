@@ -850,6 +850,13 @@ pub struct HostAction {
     /// it. The claim lapses after [`ACTION_CLAIM_LEASE`], so a caller that never came back
     /// does not park the execution for good.
     pub claimed_at: Option<SystemTime>,
+    /// When this step's action was last RUN and left the step parked — a wait whose property
+    /// was not at a desired value yet, a script that waited for an interpreter and got none.
+    /// `None` for a step whose action nothing has run yet, which is what makes it the first
+    /// one taken ([`ComAmazonawsSsmAmazonssmState::claim_automation_action`] takes the step
+    /// run longest ago), so the runs the clock owes a Region are spread over the executions
+    /// owed them rather than spent on whichever execution the Region holds first.
+    pub ran_at: Option<SystemTime>,
 }
 
 impl StepExecutionRecord {
@@ -1747,6 +1754,7 @@ impl AutomationExecutionRecord {
                     step.host_action = Some(HostAction {
                         inputs: resolved,
                         claimed_at: None,
+                        ran_at: None,
                     });
                 }
                 Walked::Pending
@@ -2502,7 +2510,9 @@ impl AutomationExecutionRecord {
             return;
         }
         // Nothing was established about the step, so nothing is recorded for it: the claim
-        // is given back and the step stays parked for the next call to run.
+        // is given back and the step stays parked for the next call to run. That the step WAS
+        // run is taken down, though — it is what puts the executions still owed a run ahead of
+        // this one next time ([`HostAction::ran_at`]).
         if let actions::ActionOutcome::NotRun(_) = outcome {
             if let Some(pending) = self
                 .steps
@@ -2510,6 +2520,7 @@ impl AutomationExecutionRecord {
                 .and_then(|step| step.host_action.as_mut())
             {
                 pending.claimed_at = None;
+                pending.ran_at = Some(now);
             }
             return;
         }
@@ -3484,9 +3495,17 @@ impl ComAmazonawsSsmAmazonssmState {
     /// so one execution waiting on a resource that never reaches its desired value never
     /// withholds another execution's run.
     ///
+    /// For the same reason the steps are taken LEAST RECENTLY RUN first
+    /// ([`HostAction::ran_at`]): a step nothing has run yet goes ahead of one a pass already
+    /// ran and left parked, so what a pass may perform ([`actions::MAX_ACTIONS_PER_CALL`]) is
+    /// spread over the executions owed a run rather than spent again and again on whichever
+    /// ones the Region holds first — which is what a Region holding MORE parked steps than one
+    /// pass may run needs, where skipping inside the pass alone would still leave the same
+    /// first steps claimed by every pass.
+    ///
     /// `None` when no execution in that scope is parked for a run another caller is not
-    /// already performing, which is what ends [`actions::advance_automation_actions`]'s
-    /// loop.
+    /// already performing, and none it is not owed again, which is what ends
+    /// [`actions::advance_automation_actions`]'s loop.
     pub fn claim_automation_action(
         &mut self,
         region: &str,
@@ -3494,7 +3513,7 @@ impl ComAmazonawsSsmAmazonssmState {
         now: SystemTime,
         already_parked: &[(String, usize)],
     ) -> Option<actions::ClaimedAction> {
-        let keys: Vec<(String, String)> = self
+        let mut candidates: Vec<(Option<SystemTime>, (String, String))> = self
             .automation_executions
             .iter()
             .filter(|((held, _), execution)| {
@@ -3509,9 +3528,22 @@ impl ComAmazonawsSsmAmazonssmState {
                             || execution.parent_execution_id.as_deref() == Some(about)
                     })
             })
-            .map(|(key, _)| key.clone())
+            .filter_map(|((held, name), execution)| {
+                let parked = execution.host_action_step()?.host_action.as_ref()?;
+                Some((parked.ran_at, (held.clone(), name.clone())))
+            })
             .collect();
-        for key in keys {
+        // Taken one at a time rather than in a sorted run, so a step another caller is already
+        // running is passed over and the next one by the same reading is taken: the step run
+        // longest ago, and one nothing has run at all ahead of every step that has been
+        // (`None` is before every `Some`).
+        while !candidates.is_empty() {
+            let at = candidates
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (ran_at, _))| *ran_at)
+                .map(|(at, _)| at)?;
+            let (_, key) = candidates.swap_remove(at);
             let claimed = self
                 .automation_executions
                 .get_mut(&key)
