@@ -453,11 +453,17 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
     let profile = connector_profile(connection_type);
     let summary = entry.summary();
     let mut capabilities = summary.capabilities;
-    // A read of ONE connection type states whether the connector RETRIEVES the resources of
-    // its source — enumerates the entities reachable through it. This service holds a route
-    // to no connector's resources, so no connector it ships retrieves any, exactly as no
-    // connector an account registered does ([`registered_connector_capabilities`]).
-    capabilities.supports_resource_retrieval = Some(false);
+    // Whether the connector RETRIEVES the resources of its source — enumerates the entities
+    // reachable through it — is published for a connector DRIVEN BY A REST CONFIGURATION,
+    // whose entity configurations are what state how its entities are reached: a REST
+    // integration this service publishes, and a type an account registered
+    // ([`registered_connector_capabilities`]). The catalogued connectors publish no such
+    // flag, so a read of one reports none rather than one under a value of this emulator's
+    // own. This service holds a route to no connector's resources, so a connector that
+    // publishes the flag publishes it as retrieving none.
+    if entry.rest_integration {
+        capabilities.supports_resource_retrieval = Some(false);
+    }
     // The options the catalog LISTS for this type, in the order it lists them: the family's
     // own, with the connector's stated over them. The order is what a compute environment's
     // configuration publishes the position of each option from

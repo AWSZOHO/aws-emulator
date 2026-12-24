@@ -1199,6 +1199,11 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             // document does ([`ENDPOINT_URL_PATTERN`]).
             .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
         ])
+        .options(&[api_version("Select the Zendesk API version.")
+            .required()
+            .admitting(&[value("v2")])
+            .defaulting_to("v2")
+            .scoped_to(&[DATA_OPERATION_READ])])
         .authorization_urls(&[described_value(
             "https://{SUBDOMAIN}.zendesk.com/oauth/authorizations/new",
             "Zendesk auth code URL.",
@@ -1207,7 +1212,15 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "https://{SUBDOMAIN}.zendesk.com/oauth/tokens",
             "Zendesk token URL.",
         )])
-        .asking_for("read"),
+        // The connector publishes its own account of the endpoint the user is sent to, which
+        // names the product and the environment of it the published address addresses.
+        .oauth2(&[PropertySpec::new(
+            "AuthorizationCodeUrl",
+            "Select an authentication code URL to access Zendesk Production (default option).",
+        )
+        .required()
+        .published()])
+        .asking_for("read write"),
     profile("JIRACLOUD")
         // The site the issues are read from is the tenant's own Atlassian domain, which is what
         // a create of such a connection has to name.
@@ -1484,12 +1497,15 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             .scoped_to(&[DATA_OPERATION_READ])])
         .oauth2(&[PropertySpec::new(
             "AuthorizationCodeUrl",
-            "AdobeAnalytics authorization code URL.",
+            "Adobe Analytics auth code URL.",
         )
         .required()
         .published()
         .defaulting_to("https://ims-na1.adobelogin.com/ims/authorize/v2")])
-        .asking_for("openid AdobeID additional_info.projectedProductContext"),
+        .asking_for(
+            "openid,read_organizations,additional_info.projectedProductContext,\
+             additional_info.job_function",
+        ),
     profile("BLACKBAUD")
         .properties(&[PropertySpec::new(
             "SUBSCRIPTION_KEY",
