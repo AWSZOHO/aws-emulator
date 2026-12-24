@@ -1777,6 +1777,36 @@ fn collect_carried_tree_refs(
     Ok(())
 }
 
+/// STATE the component tree a scan resolved at the `components` member of a
+/// report object: the resolved tree where the object stated a component list,
+/// and NO SUCH MEMBER where it stated none.
+///
+/// The one writer of that member, for both the levels the report writes it at —
+/// the document itself ([`cyclonedx_report`]) and every assembly entry of the
+/// resolved tree ([`resolve_component_tree`]) — so the two cannot drift about
+/// what the member says.
+///
+/// The object written into is the SUBMITTED one, so the member may already be
+/// there: a submitted member present as the JSON literal `null` states no
+/// component list and is read as absent exactly as an absent member is
+/// ([`submitted_array`]), and what the report writes over it is therefore what
+/// it writes for an absent one. Hence the removal: this member carries the tree
+/// the scan RESOLVED — the `bom-ref` this scan assigned on every entry, the ref
+/// each `affects[].ref` resolves to — so a document the scan resolved no tree
+/// from gets no member rather than a value the scan never resolved, which is
+/// the rule every report form of this handler states "no such value" by
+/// ([`insert_reported`]).
+fn state_resolved_components(object: &mut Map<String, Value>, resolved: Option<Value>) {
+    match resolved {
+        Some(components) => {
+            object.insert("components".to_string(), components);
+        }
+        None => {
+            object.remove("components");
+        }
+    }
+}
+
 /// SECOND PASS over the component tree: resolve every entry to a scannable
 /// coordinate, and return the entries with the `bom-ref` this scan assigns
 /// stamped on each.
@@ -1884,10 +1914,20 @@ fn resolve_component_tree(
         // report.
         let mut stamped = object.clone();
         stamped.insert("bom-ref".to_string(), Value::String(bom_ref.clone()));
-        if let Some(children) = submitted_components(object)? {
-            let resolved = resolve_component_tree(children, depth + 1, refs, out)?;
-            stamped.insert("components".to_string(), Value::Array(resolved));
-        }
+        let children = match submitted_components(object)? {
+            Some(children) => Some(Value::Array(resolve_component_tree(
+                children,
+                depth + 1,
+                refs,
+                out,
+            )?)),
+            None => None,
+        };
+        // The entry's own `components` is the member this walk RESOLVES, so it
+        // is written through the one rule that states a resolved tree — an
+        // entry whose member stated no list carries none, exactly as one that
+        // never carried the member does.
+        state_resolved_components(&mut stamped, children);
         normalized.push(Value::Object(stamped));
     }
     Ok(normalized)
@@ -2758,11 +2798,17 @@ fn cyclonedx_report(
     // The resolved component tree, with the `bom-ref` this scan assigned on
     // every entry — the ref each `affects[].ref` resolves to — and the
     // scanner's own annotation on every component it drew no conclusion about.
-    if let Some(components) = &parsed.components_value {
-        let mut components = components.clone();
-        annotate_skipped_components(&mut components, skipped, 0)?;
-        report.insert("components".to_string(), components);
-    }
+    // A document that stated no component list resolved no tree, so the report
+    // states no such member ([`state_resolved_components`]).
+    let components = match &parsed.components_value {
+        Some(components) => {
+            let mut components = components.clone();
+            annotate_skipped_components(&mut components, skipped, 0)?;
+            Some(components)
+        }
+        None => None,
+    };
+    state_resolved_components(&mut report, components);
 
     // The submitted `metadata` is the object the scan ADDS to: its own members
     // are carried over and the scan's are written beside them.
