@@ -30,7 +30,8 @@
 //!   ([`overlay_options`]) that `CreateTask`, `StartTaskExecution` and the two
 //!   `Describe*` operations must agree on.
 //! * the paging and filtering every `List*` operation shares ([`listing`]): the opaque
-//!   cursor, the page size and the modelled comparison operators.
+//!   cursor, the page size and the modelled comparison operators — and, beside it, what
+//!   every one of them refuses a cursor it cannot read with ([`pagination_token`]).
 //! * the tags every taggable resource carries and how a tagging call reaches them
 //!   ([`tagging`]), which `TagResource`, `UntagResource` and `ListTagsForResource` all
 //!   go through.
@@ -46,6 +47,7 @@ pub mod agents;
 pub mod bucket_access_role;
 pub mod efs_file_system;
 pub mod listing;
+pub mod pagination_token;
 pub mod tagging;
 pub mod task_report;
 pub mod transfer;
