@@ -8,6 +8,7 @@
 //! Every suite drives real HTTP requests through the `MultiServiceRouter`, so the
 //! protocol, the routing table, input validation and the handlers are all exercised.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -199,6 +200,38 @@ pub(crate) async fn products_of(router: &MultiServiceRouter, listing: &Value) ->
         products.push(ok(router, "getProduct", &json!({ "productId": product_id })).await);
     }
     products
+}
+
+/// Every record of the catalog as a detail view reports it: each listing under its own id, and
+/// each product it associates under its own, keyed by the call it was read through.
+///
+/// Rows for the suites that read records back: the WHOLE catalog, so a rule is checked over
+/// every tier of it — and over every seller of it — rather than over the record a flow happens
+/// to arrive at first. One copy for every suite that needs it.
+pub(crate) async fn every_record(router: &MultiServiceRouter) -> BTreeMap<String, Value> {
+    let mut records: BTreeMap<String, Value> = BTreeMap::new();
+    for summary in whole_catalog(router).await {
+        let listing_id = text(&summary, "listingId");
+        let listing = ok(
+            router,
+            "getListing",
+            &json!({ "listingId": listing_id.clone() }),
+        )
+        .await;
+        for product in products_of(router, &listing).await {
+            records.insert(
+                format!("getProduct {}", text(&product, "productId")),
+                product,
+            );
+        }
+        records.insert(format!("getListing {listing_id}"), listing);
+    }
+    assert!(
+        records.len() > 25,
+        "case setup: the catalog must hold many records to read, got {}",
+        records.len()
+    );
+    records
 }
 
 fn now_secs() -> f64 {
