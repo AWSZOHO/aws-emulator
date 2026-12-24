@@ -2843,6 +2843,15 @@ pub struct TokenRecord {
     /// for a generation whose methods this service states none of, and for a token
     /// issued to an app client, which authenticated no user at all.
     pub authentication: Vec<String>,
+    /// When the SIGN-IN this token came from AUTHENTICATED the user, which is what the
+    /// `auth_time` claim of every token of that sign-in states: "time when the End-User
+    /// authentication occurred" (OpenID Connect Core 1.0 §2). Held on every token of the
+    /// sign-in, so a generation that continues it — a refresh, a rotation, a token
+    /// derived from one of its tokens — states the authentication that actually happened
+    /// instead of the instant it was minted, and a relying party reading the claim learns
+    /// how long ago the user authenticated. A token issued to an app client authenticated
+    /// no user, so its record holds the instant it was issued.
+    pub authenticated_at: SystemTime,
     pub issued_at: SystemTime,
     pub expires_at: SystemTime,
     pub revoked: bool,
