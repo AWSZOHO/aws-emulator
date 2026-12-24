@@ -241,18 +241,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         receipt_handle: handle,
                     });
                 } else {
-                    // The sentence the record surface states this fault in, selected by how the
-                    // value the entry carried is written
-                    // ([`crate::state::unresolvable_receipt_handle_message`]) — read before the
-                    // handle is moved into the entry below, since the sentence can quote it.
-                    let error_message = crate::state::unresolvable_receipt_handle_message(
-                        crate::state::QueueRecordPath::Queue,
-                        &handle,
-                    );
+                    // The ONE sentence the record surface states this fault in, whatever the
+                    // value the entry carried and whichever path the operation addressed
+                    // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): the entry reports the
+                    // handle it carried beside it, and the sentence echoes nothing of it.
                     failed.push(AcknowledgeQueueRecordsErrorEntry {
                         receipt_handle: handle,
                         error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT.to_string(),
-                        error_message: Some(error_message),
+                        error_message: Some(
+                            crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
+                        ),
                     });
                 }
             }
