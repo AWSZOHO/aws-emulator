@@ -246,6 +246,22 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // replaces a subscription. (The type declares no name of its own, so
         // [`name_is_create_only`] has nothing to catch here.)
         SNS_SUBSCRIPTION => crate::state::provisioner::SUBSCRIPTION_IDENTITY_PROPERTIES,
+        // The property that DESIGNATES the FIFO variant of a queue or a topic is fixed when
+        // the owning service creates it: "You can provide this attribute only during queue
+        // creation. You can't change it for an existing queue" (`CreateQueue`'s `FifoQueue`),
+        // and `SetQueueAttributes` takes every settable attribute EXCEPT that one — Amazon SQS
+        // publishes no call that converts a queue between standard and FIFO, and Amazon SNS
+        // none that converts a topic. So a declaration that states — or stops stating — the
+        // designator asks for a DIFFERENT queue or topic, which CloudFormation replaces: the
+        // new resource is created and the one it replaces deleted, rather than a change sent to
+        // an attribute that service refuses.
+        //
+        // The two types are exactly the ones whose variant a declaration designates
+        // ([`fifo_variant_property`], the one reading of which property that is — the suffix a
+        // generated name needs is computed from the same answer), so the two arms below and
+        // that reading cannot name different properties.
+        SQS_QUEUE => &["FifoQueue"],
+        SNS_TOPIC => &["FifoTopic"],
         // A pull through cache rule keeps the UPSTREAM it caches from: `upstreamRegistry`,
         // `upstreamRegistryUrl` and `upstreamRepositoryPrefix` are members of
         // `CreatePullThroughCacheRule` and of no member of `UpdatePullThroughCacheRule` — which

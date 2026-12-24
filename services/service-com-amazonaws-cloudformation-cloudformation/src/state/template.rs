@@ -4490,7 +4490,7 @@ fn reference(name: &str, scope: &Scope<'_>) -> Option<Resolved> {
         "AWS::URLSuffix" => return Some(Resolved::Text(URL_SUFFIX.to_string())),
         // "AWS::NoValue … removes the corresponding resource property" — there is no
         // value to substitute.
-        "AWS::NoValue" => return None,
+        NO_VALUE => return None,
         _ => {}
     }
     if let Some(value) = scope.parameters.get(name) {
@@ -4782,6 +4782,9 @@ pub const FN_GET_AZS: &str = "Fn::GetAZs";
 pub const FN_SELECT: &str = "Fn::Select";
 /// `Ref`, the other way a loop's output map reads the loop identifier.
 const REF_FUNCTION: &str = "Ref";
+/// The pseudo parameter that stands for the ABSENCE of a value: "removes the corresponding
+/// resource property", and removes the element it is inside a list.
+pub(crate) const NO_VALUE: &str = "AWS::NoValue";
 
 /// How a transform declaration this service cannot read is named in the refusal that
 /// reports it.

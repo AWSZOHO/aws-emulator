@@ -249,7 +249,7 @@ impl Provisioner {
             Self::EcsPrimaryTaskSet => {
                 Box::pin(describe_service_primary_task_set(ctx, region, resource)).await
             }
-            Self::SqsQueue => describe_queue(ctx, region, physical_resource_id).await,
+            Self::SqsQueue => describe_queue(ctx, region, resource).await,
             // A policy resource's configuration is the `Policy` attribute of the queues it
             // names, which is read back from Amazon SQS as the document those queues carry
             // now.
