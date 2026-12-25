@@ -107,6 +107,7 @@ mod amazon_n2;
 mod dns_validation;
 mod inventory;
 mod leaf_key_material;
+mod managed_key_envelope;
 mod private_ca;
 mod projections;
 mod public_delegation;
@@ -121,6 +122,7 @@ pub use amazon_n2::*;
 pub use dns_validation::first_unvalidatable_name_in;
 pub use inventory::*;
 pub use leaf_key_material::*;
+pub use managed_key_envelope::*;
 pub use private_ca::*;
 pub use projections::*;
 pub use public_issuance::*;
@@ -1367,6 +1369,14 @@ pub struct Certificate {
     /// own, held in the shared material directory the service presenting it reads
     /// ([`certificate_key_material_directory`]).
     pub private_key: Option<LeafPrivateKey>,
+    /// The private key a client IMPORTED for this certificate, as this service HOLDS it:
+    /// encrypted under the account's Amazon Web Services managed key for this service, under
+    /// an encryption context naming this certificate (`managed_key_envelope`).
+    ///
+    /// `None` for a certificate no client handed key material for — one ACM issued, whose
+    /// pair ACM minted ([`Self::private_key`]) — and for an import no key service was
+    /// reachable from, which holds no sealed copy rather than an unsealed one.
+    pub encrypted_private_key: Option<EncryptedPrivateKey>,
     /// The WHOLE key pair ACM minted for a certificate its own authority will issue,
     /// held from the request that minted it until that issuance falls due and the
     /// authority signs the certificate over its public half

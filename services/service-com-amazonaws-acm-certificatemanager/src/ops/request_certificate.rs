@@ -706,6 +706,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The key pair of a private certificate arrives with that same issuance; no
             // other certificate ACM requests has one at all.
             private_key: None,
+            // No client handed this certificate key material: ACM minted the pair itself,
+            // so there is no imported key for this service to hold encrypted.
+            encrypted_private_key: None,
             // The pair ACM minted for this request, held until the issuance the clock owes
             // it falls due and ACM's own authority signs the certificate over its public
             // half. A private request's pair is already certified at this point, so the
