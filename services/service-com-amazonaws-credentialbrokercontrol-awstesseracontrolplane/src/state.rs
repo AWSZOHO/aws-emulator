@@ -1444,6 +1444,24 @@ pub fn page_size(max_results: Option<i32>) -> usize {
     }
 }
 
+/// A `ResourceNotFoundException` worded as this service words every one of them:
+/// the @required `message` and nothing else.
+///
+/// `resourceId` ("echoed from the request") and `resourceType` ("the type of the
+/// resource named by `resourceId`, when present") are OPTIONAL members this service
+/// does not fill on a not-found: it reports that the resource could not be found
+/// rather than attributing the miss to a resource descriptor, so a client that
+/// branches on either member's presence sees it absent on every one of these
+/// refusals. Every not-found this crate words goes through here, so the read path
+/// and the write path cannot drift apart.
+fn not_found(message: String) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message,
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
 /// The `ResourceNotFoundException` for a pool identifier that names no pool: one
 /// never created, or one whose deletion has finished.
 ///
@@ -1457,11 +1475,7 @@ pub fn page_size(max_results: Option<i32>) -> usize {
 /// service reports a resource it cannot find by its message alone.
 pub fn pool_not_found(identifier: &str) -> ResourceNotFoundException {
     let pool_id = resolved_pool_id(identifier);
-    ResourceNotFoundException {
-        message: format!("CredentialProviderPool [{pool_id}] not found"),
-        resource_id: None,
-        resource_type: None,
-    }
+    not_found(format!("CredentialProviderPool [{pool_id}] not found"))
 }
 
 /// The `ResourceNotFoundException` for a provider identifier that names no
@@ -1475,11 +1489,9 @@ pub fn provider_not_found(pool_identifier: &str, identifier: &str) -> ResourceNo
     let provider_id = provider_ref_from_identifier(identifier)
         .map(|(_, provider_id)| provider_id)
         .unwrap_or_else(|| identifier.to_string());
-    ResourceNotFoundException {
-        message: format!("CredentialProvider [{provider_id}] not found in pool [{pool_id}]"),
-        resource_id: None,
-        resource_type: None,
-    }
+    not_found(format!(
+        "CredentialProvider [{provider_id}] not found in pool [{pool_id}]"
+    ))
 }
 
 /// The pool id an identifier names, or the identifier itself when it names no pool
@@ -1493,15 +1505,9 @@ fn resolved_pool_id(identifier: &str) -> String {
 ///
 /// A tagging operation addresses its resource by ARN alone, whatever kind of
 /// resource that ARN names, so the refusal names the ARN the request carried and
-/// nothing else: `resourceId` and `resourceType` stay unset, as they are on the
-/// not-found refusals this service already words ("present only when the service
-/// attributes the failure to a single resource").
+/// nothing else — as [`not_found`] leaves every not-found of this service.
 pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: format!("Resource not found: {resource_arn}"),
-        resource_id: None,
-        resource_type: None,
-    }
+    not_found(format!("Resource not found: {resource_arn}"))
 }
 
 /// The `ValidationException` a tagging operation answers when the request would
