@@ -232,6 +232,10 @@ async fn an_oauth2_connector_publishes_its_own_providers_endpoints() {
                 panic!("case {case:?}: {key} must publish a default address, got {descriptor}")
             });
             assert!(
+                default_value.starts_with("https://"),
+                "case {case:?}: the published {key} is reached over HTTPS, got {descriptor}"
+            );
+            assert!(
                 values.iter().any(|value| value == default_value),
                 "case {case:?}: the default {key} must be one of the published addresses, got \
                  {descriptor}"
@@ -247,8 +251,8 @@ async fn an_oauth2_connector_publishes_its_own_providers_endpoints() {
     let salesforce = describe(&router, "SALESFORCE").await;
     let hubspot = describe(&router, "HUBSPOT").await;
     assert_ne!(
-        admitted(&salesforce["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]),
-        admitted(&hubspot["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]),
+        salesforce["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]["DefaultValue"],
+        hubspot["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]["DefaultValue"],
         "case two OAuth2 connectors: each is authorized through its own provider, got \
          {salesforce} and {hubspot}"
     );

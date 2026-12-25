@@ -173,8 +173,8 @@ async fn a_conditional_oauth2_credential_names_the_connectors_own_grant() {
                 "case {case:?}: {key} is due of the {token_grant} grant, got {descriptor}"
             );
         }
-        // And the provider's token endpoint is addressed by every grant that obtains a token,
-        // so it names them all whatever the connector's own grant is.
+        // And the provider's token endpoint is addressed by every grant the type admits, which
+        // for a connector whose catalog records its own grant is that grant alone.
         let admitted_grants: Vec<String> = oauth2["OAuth2GrantType"]["AllowedValues"]
             .as_array()
             .map(|values| {
@@ -241,10 +241,11 @@ struct FormRow {
     rejects: &'static [&'static str],
 }
 
-/// The rows: two connectors whose own token-endpoint form the catalog publishes, one whose
-/// address is one of two the connector publishes, and two matched against the form every
-/// address of this document takes — one whose address the caller writes and one the service
-/// supplies.
+/// The rows: three connectors whose own token-endpoint form the catalog publishes — one per
+/// subscription, one per workspace and one per environment of the product — and one matched
+/// against the form every address of this document takes. Each of them is an endpoint the
+/// CREATE writes: an endpoint the catalog publishes the address of is the service's own to
+/// supply, so it carries no form for a caller to match.
 const FORM_ROWS: &[FormRow] = &[
     FormRow {
         case: "a provider with one token endpoint per subscription",
@@ -254,6 +255,16 @@ const FORM_ROWS: &[FormRow] = &[
         rejects: &[
             "https://api.domo.com/oauth/token",
             "https://example.com/identity/oauth/token",
+        ],
+    },
+    FormRow {
+        case: "a provider with one token endpoint per workspace",
+        connection_type: "DATABRICKS",
+        requires: "Entry must be the /oidc/v1/token endpoint of a Databricks workspace.",
+        admits: &["https://my-workspace.cloud.databricks.com/oidc/v1/token"],
+        rejects: &[
+            "https://123-ABC-456.mktorest.com/identity/oauth/token",
+            "https://my-workspace.cloud.databricks.com/oidc/v2/token",
         ],
     },
     FormRow {
@@ -277,13 +288,6 @@ const FORM_ROWS: &[FormRow] = &[
             "https://ims-na1.adobelogin.com/ims/token/v3",
             "https://example.com/token",
         ],
-        rejects: &["not-an-address"],
-    },
-    FormRow {
-        case: "a connector whose token endpoint the service itself supplies",
-        connection_type: "SALESFORCE",
-        requires: "Entry must be in valid url format",
-        admits: &["https://login.salesforce.com/services/oauth2/token"],
         rejects: &["not-an-address"],
     },
 ];
@@ -355,17 +359,17 @@ async fn a_connectors_own_token_endpoint_form_is_published_for_it() {
     // And two connectors whose own forms the catalog records are matched against different
     // patterns, so neither is answered with the other's.
     let marketo = describe(&router, "MARKETO").await;
-    let domo = describe(&router, "DOMO").await;
+    let workspace = describe(&router, "DATABRICKS").await;
     let form = |read: &Value| {
         read["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"]["Validations"].clone()
     };
     assert_ne!(
         form(&marketo),
-        form(&domo),
+        form(&workspace),
         "two connectors the catalog records a token-endpoint form of its own for publish their \
          own form, got {} and {}",
         form(&marketo),
-        form(&domo)
+        form(&workspace)
     );
 }
 

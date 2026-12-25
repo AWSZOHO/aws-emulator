@@ -533,18 +533,18 @@ async fn a_store_queried_through_a_federated_catalog_publishes_its_querys_spill(
          {switch}"
     );
 
-    // A service reached the same way that no federated catalog queries publishes neither the
-    // environment nor the spill.
-    let spark_only = describe(&router, "CLOUDWATCH").await;
+    // A store reached by a driver of this service's own that no federated catalog queries
+    // publishes neither the environment nor the spill.
+    let spark_only = describe(&router, "MONGODB").await;
     assert_eq!(
         string_list(&spark_only["Capabilities"], "SupportedComputeEnvironments"),
         vec!["SPARK".to_string()],
-        "case a service published for the Spark runtime alone: it names that runtime only, got {}",
+        "case a store published for the Spark runtime alone: it names that runtime only, got {}",
         spark_only["Capabilities"]
     );
     assert!(
         spark_only.get("AthenaConnectionProperties").is_none(),
-        "case a service published for the Spark runtime alone: it publishes no federated \
+        "case a store published for the Spark runtime alone: it publishes no federated \
          query's spill, got {spark_only}"
     );
 }

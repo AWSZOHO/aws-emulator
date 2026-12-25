@@ -139,6 +139,10 @@ struct Row {
     /// Whether the type takes credentials of its own at all, i.e. whether the read carries
     /// any credential map: a type reached with the caller's own identity takes none.
     credentials: bool,
+    /// Whether this connector's own catalog publishes the address of its provider's token
+    /// endpoint, which is what decides who supplies that value: the service where it publishes
+    /// one, and the create where it publishes none.
+    token_endpoint_published: bool,
 }
 
 /// One row per shape of credential set, over types reached in different ways.
@@ -148,36 +152,42 @@ const ROWS: &[Row] = &[
         connection_type: "ADOBEANALYTICS",
         oauth2: true,
         credentials: true,
+        token_endpoint_published: false,
     },
     Row {
         case: "a shipped SaaS connector taking an account's credentials beside OAuth2",
         connection_type: "SERVICENOW",
         oauth2: true,
         credentials: true,
+        token_endpoint_published: true,
     },
     Row {
         case: "a record stream reached by a driver, three credential kinds and no OAuth2",
         connection_type: "KAFKA",
         oauth2: false,
         credentials: true,
+        token_endpoint_published: false,
     },
     Row {
         case: "a vendor token, one credential kind of its own",
         connection_type: "DATADOG",
         oauth2: false,
         credentials: true,
+        token_endpoint_published: false,
     },
     Row {
         case: "an Amazon Web Services service reached as the caller",
         connection_type: "TIMESTREAM",
         oauth2: false,
         credentials: false,
+        token_endpoint_published: false,
     },
 ];
 
 /// Every credential descriptor of every row reports the phase its own value is supplied at,
 /// which follows who supplies it.
-#[tokio::test]async fn a_credential_descriptor_reports_the_phase_its_value_is_supplied_at() {
+#[tokio::test]
+async fn a_credential_descriptor_reports_the_phase_its_value_is_supplied_at() {
     let router = emulator();
     given_registration(&router).await;
 
@@ -229,10 +239,12 @@ const ROWS: &[Row] = &[
                     .find(|expected| {
                         expected.key == key
                             && member == "OAuth2Properties"
-                            // An endpoint of the provider's follows who supplies it: the
-                            // service where the connector publishes the addresses, and the
-                            // caller where it publishes none.
-                            && !["TokenUrl", "AuthorizationCodeUrl"].contains(&key.as_str())
+                            // The ADDRESS the user is sent to follows who supplies it: the
+                            // service reads it in the exchange where the connector publishes
+                            // it, and the caller states it on the create where it publishes
+                            // none. The token endpoint is carried by the connection from its
+                            // creation whoever writes it, so its phase is the recorded one.
+                            && key != "AuthorizationCodeUrl"
                     })
                     .map_or(
                         if supplied_by_the_service {
@@ -371,8 +383,9 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                  {descriptor}"
             );
         }
-        // Every grant obtains its token at the provider's token endpoint, so that descriptor
-        // states the grants it is due of — whichever of them the create picks.
+        // Every grant obtains its token at the provider's token endpoint, so the descriptor
+        // states the grants THIS type admits — which for a connector whose catalog records the
+        // grant its own flow uses is that grant alone.
         let token_url = &oauth2["TokenUrl"];
         assert_eq!(
             required_for_grants(token_url),
@@ -383,15 +396,14 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                     .filter_map(|value| value["Value"].as_str().map(str::to_string))
                     .collect::<Vec<String>>())
                 .unwrap_or_default(),
-            "case {case:?}: the token URL is due of the grants that obtain a token, got \
-             {token_url}"
+            "case {case:?}: the token URL is due of the grants this type admits, got {token_url}"
         );
-        let published_endpoints = !token_url["AllowedValues"].is_null();
+        let published_endpoints = row.token_endpoint_published;
         assert_eq!(
             token_url.get("Required").and_then(Value::as_bool),
-            Some(true),
-            "case {case:?}: the token URL is due of every create that obtains a token, whoever \
-             writes the address, got {token_url}"
+            Some(!published_endpoints),
+            "case {case:?}: a token URL the caller writes is due of every create that obtains a \
+             token, and one the service publishes is not, got {token_url}"
         );
         if published_endpoints {
             // An address the connector publishes is one the caller reads; one it publishes
@@ -467,7 +479,7 @@ const EXPECTED_OAUTH2: &[Expected] = &[
     Expected {
         key: "TokenUrl",
         property_type: READ_ONLY,
-        phase: AUTHENTICATION,
+        phase: CONNECTION_CREATION,
     },
     Expected {
         key: "AuthorizationCodeUrl",
@@ -571,17 +583,11 @@ async fn the_oauth2_descriptors_of_a_shipped_connector_are_the_expected_set() {
             phase,
         } in EXPECTED_OAUTH2
         {
-            // An address the caller writes is stated when the connection is created, and one
-            // the service supplies is read in the authorization exchange.
+            // The connection carries the token endpoint's address from its creation whoever
+            // writes it, so only the way the value is supplied follows the catalog's own
+            // record of it.
             let (property_type, phase) = if *key == "TokenUrl" {
-                (
-                    token_url_supplied_by,
-                    if token_url_supplied_by == READ_ONLY {
-                        AUTHENTICATION
-                    } else {
-                        CONNECTION_CREATION
-                    },
-                )
+                (token_url_supplied_by, CONNECTION_CREATION)
             } else {
                 (*property_type, *phase)
             };

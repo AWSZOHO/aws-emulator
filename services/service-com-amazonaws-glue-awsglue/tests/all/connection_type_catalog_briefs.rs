@@ -199,7 +199,9 @@ const ROWS: &[Row] = &[
         description: PublishedText::CatalogEntry,
         authentication_types: &["IAM"],
         data_operations: &["READ", "WRITE"],
-        compute_environments: &["SPARK"],
+        // Published for a federated catalog beside the Spark runtime, as the services of this
+        // cloud the catalog ships a federated connector for are.
+        compute_environments: &["SPARK", "ATHENA"],
     },
     Row {
         case: "a VPC path that reaches no data source at all",

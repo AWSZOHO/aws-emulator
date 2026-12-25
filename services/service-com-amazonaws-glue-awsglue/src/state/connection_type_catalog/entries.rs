@@ -852,14 +852,18 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
     )
     .federated(),
     entry(
+        // Recorded: the service's own observability stores are published as queryable through a
+        // FEDERATED CATALOG beside the Spark runtime, exactly as the other services of this
+        // cloud the catalog ships a federated connector for are (`DYNAMODB`'s row).
         "CLOUDWATCH",
         ConnectionFamily::AwsService,
         CONNECTOR_VENDOR_SELF,
         AWS_SERVICE,
         IAM_ONLY,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "CLOUDWATCHMETRICS",
@@ -868,8 +872,9 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         AWS_SERVICE,
         IAM_ONLY,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "CMDB",
@@ -890,14 +895,18 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the engines of this vendor are published BOTH as a Spark connector and as
+        // ones a federated catalog can query, exactly as the other engines this service ships
+        // both a driver and a federated connector for are (`MYSQL`'s row).
         "DB2",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "DB2AS400",
         ConnectionFamily::Relational,
@@ -905,17 +914,21 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
+        // Recorded: the document store is published as queryable through a federated catalog
+        // beside the Spark runtime that reads it, as `MONGODB`'s row is.
         "DOCUMENTDB",
         ConnectionFamily::DocumentStore,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "DOMO",
         ConnectionFamily::RestSource,
@@ -1099,14 +1112,17 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the time-series store of this cloud is published as queryable through a
+        // federated catalog beside the Spark runtime; see `CLOUDWATCH`'s row.
         "TIMESTREAM",
         ConnectionFamily::AwsService,
         CONNECTOR_VENDOR_SELF,
         AWS_SERVICE,
         IAM_ONLY,
         READ_AND_WRITE,
-        SPARK,
+        SPARK_AND_ATHENA,
     )
+    .federated()
     .service_managed(),
     entry(
         "TPCDS",

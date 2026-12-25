@@ -509,6 +509,7 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
             &connection_properties,
             family,
             profile,
+            connection_type,
             environment,
         )
     };
@@ -558,6 +559,7 @@ fn environment_connection_properties(
     connection_properties: &HashMap<String, Property>,
     family: ConnectionFamily,
     profile: Option<&ConnectorProfile>,
+    connection_type: &str,
     environment: &str,
 ) -> Option<HashMap<String, Property>> {
     // The connector's own configuration of this environment, where the catalog records one:
@@ -569,6 +571,22 @@ fn environment_connection_properties(
         .and_then(|(profile, published)| profile.published_environment_properties(published))
     {
         return Some(properties);
+    }
+    // The engine running a FEDERATED QUERY hands the connector it queries a source through a
+    // bucket to spill the rows a query cannot hold in memory to, and that spill is what the
+    // connector takes under keys of its own: a type published as queryable through a federated
+    // catalog is therefore configured with it wherever its own catalog records no configuration
+    // of that environment, because the spill is the federated engine's and not the source's
+    // ([`federated_query_spill_properties`]).
+    if environment == COMPUTE_ENVIRONMENT_ATHENA
+        && capabilities
+            .supported_compute_environments
+            .iter()
+            .any(|supported| supported == COMPUTE_ENVIRONMENT_ATHENA)
+    {
+        return Some(federated_query_spill_properties(
+            &connection_properties_section_url(connection_type),
+        ));
     }
     // What a connection's properties are called in one environment is what the DRIVER that
     // environment loads calls them, which the catalog records per connector and per
@@ -955,11 +973,20 @@ impl ConnectionFamily {
                     &[DATA_OPERATION_READ, DATA_OPERATION_WRITE],
                 ),
                 // How a READ of the collection is split across the cluster, which is the
-                // driver's own setting and so is scoped to the read alone.
+                // driver's own setting and so is scoped to the read alone: the partitioners
+                // the store's own driver ships, the one it splits with when a job names none,
+                // the field it splits on and the size of each partition it reads.
                 scoped(
-                    optional_input(
-                        "partitioner",
-                        "The partitioner a read splits the collection across the cluster with.",
+                    defaulting(
+                        allowing(
+                            optional_input(
+                                "partitioner",
+                                "The partitioner a read splits the collection across the \
+                                 cluster with.",
+                            ),
+                            DOCUMENT_STORE_PARTITIONERS,
+                        ),
+                        DOCUMENT_STORE_DEFAULT_PARTITIONER,
                     ),
                     &[DATA_OPERATION_READ],
                 ),
@@ -971,10 +998,10 @@ impl ConnectionFamily {
                     &[DATA_OPERATION_READ],
                 ),
                 scoped(
-                    optional_input(
+                    sized_in_whole_megabytes(optional_input(
                         "partitionerOptions.partitionSizeMB",
                         "The size in megabytes of each partition the collection is read in.",
-                    ),
+                    )),
                     &[DATA_OPERATION_READ],
                 ),
             ],
@@ -1159,6 +1186,44 @@ impl ConnectionFamily {
         ])
     }
 }
+
+/// The partitioners the driver of a DOCUMENT STORE ships, which are the values its `partitioner`
+/// option admits: the one it splits a read with by default, the ones that sample, page or split
+/// a collection by the store's own vector, and the one that reads a sharded collection shard by
+/// shard.
+///
+/// RECORDED catalog data, as the per-connector rows are: the option's values are the driver's own
+/// class names, published by the catalog for the stores that driver reads
+/// (`ConnectionFamily::DocumentStore`).
+const DOCUMENT_STORE_PARTITIONERS: &[&str] = &[
+    DOCUMENT_STORE_DEFAULT_PARTITIONER,
+    "MongoSamplePartitioner",
+    "MongoShardedPartitioner",
+    "MongoSplitVectorPartitioner",
+    "MongoPaginateByCountPartitioner",
+    "MongoPaginateBySizePartitioner",
+];
+
+/// The partitioner such a driver splits a read with when a job names none; see
+/// [`DOCUMENT_STORE_PARTITIONERS`].
+const DOCUMENT_STORE_DEFAULT_PARTITIONER: &str = "MongoDefaultPartitioner";
+
+/// The same option, whose value is a size in WHOLE MEGABYTES: the form such a value is written
+/// in, published as the pattern a client matches the value against before sending it.
+fn sized_in_whole_megabytes(mut property: Property) -> Property {
+    property.validations = Some(vec![regex_validation(
+        WHOLE_MEGABYTES_PATTERN,
+        WHOLE_MEGABYTES_VALIDATION,
+    )]);
+    property
+}
+
+/// The form a size published in whole megabytes is written in: a count of megabytes, which is a
+/// whole number of at least one.
+const WHOLE_MEGABYTES_PATTERN: &str = r"^[1-9]\d*$";
+
+/// What that form requires of the value.
+const WHOLE_MEGABYTES_VALIDATION: &str = "Entry must be a whole number of megabytes";
 
 /// A data store a job reads and writes through a driver of this service's own.
 const CATEGORY_DATABASE: &str = "DATABASE";
@@ -1380,17 +1445,20 @@ const AUTHENTICATION_TYPE_DESCRIPTION: &str = "Authentication type to connect to
 
 /// How one admitted authentication type describes itself in the `AllowedValues` of the
 /// `AuthenticationType` property: what the value IS — authentication of that kind — as the
-/// catalog publishes the wording for that value. The credentials a CONNECTOR defines the keys
-/// own for the credentials ITS connector defines ([`ConnectorProfile::custom_authentication`]);
-/// a value the catalog publishes no wording of its
-/// own for describes itself by the value followed by what it is, so a value the model adds
-/// later is described the same way.
+/// catalog publishes the wording for that value. A CONNECTOR whose own entry records an
+/// account of a mechanism publishes that account
+/// ([`ConnectorProfile::authentication_type_description`]) — the credential its provider
+/// issues names the mechanism, and the provider's own wording of a mechanism is the connector's
+/// to publish; a value no entry records an account of describes itself by the value followed by
+/// what it is, so a value the model adds later is described the same way.
 fn authentication_type_description(kind: &str, profile: Option<&ConnectorProfile>) -> String {
+    if let Some(published) =
+        profile.and_then(|profile| profile.authentication_type_description(kind))
+    {
+        return published.to_string();
+    }
     match kind {
-        AUTHENTICATION_TYPE_CUSTOM => profile
-            .and_then(|profile| profile.custom_authentication)
-            .unwrap_or(CUSTOM_AUTHENTICATION_DESCRIPTION)
-            .to_string(),
+        AUTHENTICATION_TYPE_CUSTOM => CUSTOM_AUTHENTICATION_DESCRIPTION.to_string(),
         AUTHENTICATION_TYPE_BASIC => {
             format!("{BASIC_AUTHENTICATION_LABEL} Authentication")
         }
@@ -1419,8 +1487,9 @@ const BASIC_AUTHENTICATION_LABEL: &str = "Basic";
 /// own account of the credentials it defines the catalog records none of: credentials the
 /// connector itself defines the keys of, named as a kind of authentication rather than by the
 /// value's own spelling. A connector whose catalog names the credential it authenticates with
-/// publishes THAT account instead ([`ConnectorProfile::custom_authentication`]), because the
-/// value stands for the connector's own credential and not for custom credentials in general.
+/// publishes THAT account instead ([`ConnectorProfile::authentication_type_description`]),
+/// because the value stands for the connector's own credential and not for custom credentials
+/// in general.
 const CUSTOM_AUTHENTICATION_DESCRIPTION: &str = "Custom Authentication";
 
 /// What the compute environment named here is, as its configuration describes it.
@@ -1467,19 +1536,25 @@ fn compute_environment_description(environment: &str) -> &'static str {
 fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Property> {
     // An address of the provider's own authorization server, as the connector publishes it.
     //
-    // Where the connector's catalog ENUMERATES the addresses — one per environment of the
-    // product, or one per version of the provider's API — the SERVICE is what supplies the
-    // address and the caller only picks one of them, so the descriptor is reported as a value
-    // the service supplies, read in the authentication exchange, and the values it admits are
-    // the published ones with the environment each of them names as its label. Where the
-    // catalog enumerates none the address is the TENANT's own, so the caller states it when
-    // the connection is created and its value takes the form such an address is written in;
-    // `due_of_every_create` is whether the connection can be authorized at all without it,
-    // which is what makes such an address required rather than conditional.
+    // Where the connector's catalog publishes ONE address, the SERVICE is what supplies it: the
+    // descriptor reports it as the value the property takes when a create states none and as the
+    // one value it admits, says what the catalog records that address to be, and states no form
+    // of its own, because a caller that writes nothing has nothing to validate. Where it
+    // publishes SEVERAL — one per environment of the product, or one per version of the
+    // provider's API — the caller PICKS one when the connection is created, so those are the
+    // values the property admits, each under the label it is published by. Where the catalog
+    // publishes none the address is the TENANT's own, so the caller writes it when the connection
+    // is created and its value takes the form such an address is written in;
+    // `due_of_every_create` is whether the connection can be authorized at all without it, which
+    // is what makes such an address required rather than conditional.
+    //
+    // `service_supplied_phase` is the phase a published address is read at, which is the phase
+    // the exchange that uses it happens in.
     let endpoint = |name: &str,
                     description: &str,
                     published: &[PublishedValue],
-                    due_of_every_create: bool| {
+                    due_of_every_create: bool,
+                    service_supplied_phase: &str| {
         let Some(default) = published.first() else {
             let stated = property(
                 name,
@@ -1489,23 +1564,30 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             );
             return url_valued(supplied_at(stated, PHASE_CONNECTION_CREATION));
         };
+        // The one address the catalog publishes for the endpoint is the service's own to
+        // supply, and the account the catalog records of it is what the descriptor says the
+        // value is: a client renders the connector's own sentence beside the field rather than
+        // the sentence every provider's endpoint shares.
+        if published.len() == 1 {
+            let mut endpoint = supplied_at(
+                read_only_property(name, default.description.unwrap_or(description)),
+                service_supplied_phase,
+            );
+            endpoint.allowed_values =
+                Some(published.iter().map(published_allowed_value).collect());
+            endpoint.default_value = Some(default.value.to_string());
+            return endpoint;
+        }
+        // Several addresses: the caller states which environment of the product the connection
+        // is created against, so the value is the caller's and the published addresses are the
+        // ones it admits.
         let mut endpoint = supplied_at(
-            read_only_property(name, description),
-            PHASE_AUTHENTICATION,
+            property(name, description, false, PROPERTY_TYPE_USER_INPUT),
+            PHASE_CONNECTION_CREATION,
         );
-        // An address the caller only PICKS is still an address the exchange cannot be made
-        // without, so whether the create must carry one is the same requirement a written
-        // address states: the endpoints the authorization exchange addresses are due of every
-        // create that makes it.
-        endpoint.required = due_of_every_create;
         endpoint.allowed_values = Some(published.iter().map(published_allowed_value).collect());
         endpoint.default_value = Some(default.value.to_string());
-        // The FORM such an address is written in is published whoever supplies the value: a
-        // client validates the address it is about to send against it whether it stated the
-        // tenant's own or picked one the connector publishes. Where the catalog publishes the
-        // address as a template over the connection's own create properties, the form is what
-        // the address COMPLETED from those properties takes, which is the same form.
-        url_valued(endpoint)
+        endpoint
     };
     let token_urls = profile.map_or(&[][..], |profile| profile.token_urls);
     let authorization_code_urls = profile.map_or(&[][..], |profile| profile.authorization_code_urls);
@@ -1548,26 +1630,35 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             ),
             admitted_grants[0],
         ),
-        // The token endpoint is the PROVIDER's: the connector publishes the addresses of it
-        // and the caller reads one, except where the address belongs to the caller's own
-        // tenant of the product, which only the caller knows — and then no token can be
-        // obtained without it, so every create of such a connection states it. Every grant
-        // obtains its token there, so the descriptor states the grants it is due of
-        // ([`required_for_grants`]) beside that requirement.
+        // The token endpoint is the PROVIDER's: the connector publishes the address of it and
+        // the caller reads it, except where the address belongs to the caller's own tenant of
+        // the product, which only the caller knows — and then no token can be obtained without
+        // it, so every create of such a connection states it. The connection carries the
+        // address from its creation whoever supplies it, and the token it obtains there is
+        // obtained by the grant this connector's own flow uses, which is what its condition
+        // names.
         required_for_grants(
-            endpoint("TokenUrl", TOKEN_URL_DESCRIPTION, token_urls, true),
+            endpoint(
+                "TokenUrl",
+                TOKEN_URL_DESCRIPTION,
+                token_urls,
+                true,
+                PHASE_CONNECTION_CREATION,
+            ),
             &admitted_grants,
         ),
         // The authorization endpoint is the one the USER is sent to, and only the leg of one
         // grant sends them: a create that states another grant supplies no address at all, so
         // what the descriptor states is the grant whose creates it is due of
-        // ([`required_for_grants`]) and not a requirement of every create.
+        // ([`required_for_grants`]) and not a requirement of every create. It is read in the
+        // authorization exchange itself, which is the phase a published address is read at.
         required_for_grants(
             endpoint(
                 "AuthorizationCodeUrl",
                 AUTHORIZATION_CODE_URL_DESCRIPTION,
                 authorization_code_urls,
                 false,
+                PHASE_AUTHENTICATION,
             ),
             &connector_grants,
         ),

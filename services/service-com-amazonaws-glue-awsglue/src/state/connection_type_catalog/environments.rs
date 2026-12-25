@@ -98,17 +98,8 @@ impl EnvironmentProfile {
         &self,
         documentation_url: &str,
     ) -> Option<HashMap<String, Property>> {
-        (!self.connection_properties.is_empty()).then(|| {
-            self.connection_properties
-                .iter()
-                .map(|spec| {
-                    (
-                        spec.name.to_string(),
-                        created_with(spec.property(documentation_url)),
-                    )
-                })
-                .collect()
-        })
+        (!self.connection_properties.is_empty())
+            .then(|| reported_properties(self.connection_properties, documentation_url))
     }
 
     /// The keys this environment addresses the create's properties by, keyed by the CREATE's
@@ -251,6 +242,34 @@ const FEDERATED_QUERY_SPILL_PROPERTIES: &[PropertySpec] = &[
     ),
     SPILL_ENCRYPTION_SWITCH,
 ];
+
+/// That same spill configuration as a reported property map, keyed as the federated query's
+/// own connector takes it: what a type published as queryable through a federated catalog is
+/// configured with in that environment wherever its own catalog records nothing else
+/// ([`FEDERATED_QUERY_SPILL_PROPERTIES`]).
+#[must_use]
+pub fn federated_query_spill_properties(documentation_url: &str) -> HashMap<String, Property> {
+    reported_properties(FEDERATED_QUERY_SPILL_PROPERTIES, documentation_url)
+}
+
+/// The descriptors `specs` record, as an environment's own property map reports them: keyed by
+/// the key that environment's driver takes the value under, each stated when the connection is
+/// created. ONE copy, so what a connector's own row publishes and what a federated query's
+/// spill publishes cannot be reported differently.
+fn reported_properties(
+    specs: &[PropertySpec],
+    documentation_url: &str,
+) -> HashMap<String, Property> {
+    specs
+        .iter()
+        .map(|spec| {
+            (
+                spec.name.to_string(),
+                created_with(spec.property(documentation_url)),
+            )
+        })
+        .collect()
+}
 
 /// The bucket a federated query spills to; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
 const SPILL_BUCKET: PropertySpec = PropertySpec::new(
