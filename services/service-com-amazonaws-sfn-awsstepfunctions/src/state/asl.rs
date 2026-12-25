@@ -123,9 +123,8 @@
 //!   refused after the fact. Every path must be a REFERENCE path, which identifies
 //!   one node, so the cost of an evaluation is its segment count rather than the
 //!   size of the document;
-//! * [`MAX_CHOICE_RULES`] and [`MAX_TEMPLATE_PATHS`] — how many expressions ONE
-//!   visit to a state may evaluate, and [`MAX_GLOB_CHARS`] what one `StringMatches`
-//!   may cost;
+//! * [`MAX_CHOICE_RULES`] — how many rules ONE visit to a state may evaluate, and
+//!   [`MAX_GLOB_CHARS`] what one `StringMatches` may cost;
 //! * [`MAX_INTERPRET_WORK`] — the WORK the run may do, checked at every transition
 //!   and every `Map` item and charged by the primitives that spend it — plus
 //!   [`WORK_PER_TRANSITION`] at every transition, whatever its state looked at, which
@@ -1472,12 +1471,6 @@ pub const MAX_PATH_CHARS: usize = 1_024;
 /// runs every branch, so the count multiplies the work one visit to that state does.
 /// It is otherwise bounded only by the 1 MiB definition.
 pub const MAX_CHOICE_RULES: usize = 64;
-
-/// The most `"<name>.$"` members one payload template may carry.
-///
-/// Emulator bound, for the same reason: each one is an expression evaluated on every
-/// visit to the state, so the member count multiplies that state's work.
-pub const MAX_TEMPLATE_PATHS: usize = 64;
 
 /// The most characters a `StringMatches` pattern may carry.
 ///
@@ -4610,34 +4603,31 @@ fn path_result(
 /// function invocation.
 ///
 /// A template is a CALLER's, and so is the document each of its members selects
-/// from, so the PRODUCT of the two — how many members it declares, how many of them
-/// are expressions to evaluate, and how large each member's value is — is what has to
-/// be bounded. Every member is measured as it is rendered and spent from one budget
-/// of [`MAX_PAYLOAD_BYTES`], and at most [`MAX_TEMPLATE_PATHS`] of them may be
-/// expressions, so the template can never build more than a state's output may carry
-/// nor evaluate more expressions than one visit to a state is allowed.
+/// from, so the PRODUCT of the two — how many members it declares and how large each
+/// member's value is — is what has to be bounded. Every member is measured as it is
+/// rendered and spent from one budget of [`MAX_PAYLOAD_BYTES`], so the template can
+/// never build more than a state's output may carry, however many of its members are
+/// expressions; what EVALUATING them costs is charged to the run's own work allowance
+/// ([`work_meter`]), which is what bounds a template that carries many.
 fn payload_template(node: &Value, input: &Value, context: &Value) -> Result<Value, Failure> {
     let mut budget = TemplateBudget::of_one_payload();
     render_template(node, input, context, 1, &mut budget)
 }
 
-/// What one payload template may still build, and still evaluate.
+/// What one payload template may still build.
 struct TemplateBudget {
     bytes: usize,
-    paths: usize,
 }
 
 impl TemplateBudget {
-    /// The allowance ONE payload template is given: what a state's document may carry,
-    /// and the expressions one visit to a state may evaluate.
+    /// The allowance ONE payload template is given: what a state's document may carry.
     ///
     /// Read in two places, so a template and the `Assign` block beside it — which is a
     /// payload template of this language too
-    /// ([`Interpreter::jsonpath_assign`]) — are bounded by the same figures.
+    /// ([`Interpreter::jsonpath_assign`]) — are bounded by the same figure.
     fn of_one_payload() -> Self {
         Self {
             bytes: MAX_PAYLOAD_BYTES,
-            paths: MAX_TEMPLATE_PATHS,
         }
     }
     /// Spend `bytes` of what the template may still build.
@@ -4651,23 +4641,6 @@ impl TemplateBudget {
             // the ceiling is the same failure an over-large state output is
             // ([`result_too_large`]); the state is named by the one being executed.
             None => Err(named(DATA_LIMIT_ERROR, result_too_large(UNNAMED_PRODUCER))),
-        }
-    }
-
-    /// Charge one expression evaluation.
-    fn charge_path(&mut self) -> Result<(), Failure> {
-        match self.paths.checked_sub(1) {
-            Some(left) => {
-                self.paths = left;
-                Ok(())
-            }
-            None => Err(named(
-                PARAMETER_PATH_ERROR,
-                format!(
-                    "the payload template carries more than the {MAX_TEMPLATE_PATHS} paths this \
-                     service evaluates"
-                ),
-            )),
         }
     }
 }

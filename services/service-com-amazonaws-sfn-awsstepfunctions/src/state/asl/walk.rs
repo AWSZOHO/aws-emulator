@@ -1132,7 +1132,6 @@ impl Interpreter<'_> {
                             ),
                         )
                     })?;
-                    budget.charge_path()?;
                     (variable, template_expression(member, text, read, context)?)
                 }
                 None => (

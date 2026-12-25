@@ -245,19 +245,14 @@ pub(super) fn argument_value(
         return select(text, input, context);
     }
     if let Some(quoted) = quoted_literal(text) {
-        // "escape ... the following characters: ' { } \" with a backslash.
-        let mut unescaped = String::with_capacity(quoted.len());
-        let mut characters = quoted.chars();
-        while let Some(character) = characters.next() {
-            if character == '\\' {
-                if let Some(escaped) = characters.next() {
-                    unescaped.push(escaped);
-                }
-            } else {
-                unescaped.push(character);
-            }
-        }
-        return Ok(Value::String(unescaped));
+        // RECORDED: a literal's VALUE is the text the invocation wrote between the
+        // quotes, backslashes included. The escape sequences the language gives a literal
+        // ("escape … the following characters: ' { } \ with a backslash") are syntax of
+        // the TEMPLATE `States.Format` renders, so they are consumed there — over the
+        // template's own text and over each literal that template interpolates
+        // ([`format_rendered`], [`without_escapes`]) — and every other function is handed
+        // the characters the literal carries AS WRITTEN.
+        return Ok(Value::String(quoted.to_string()));
     }
     serde_json::from_str(text).map_err(|error| {
         runtime(format!(
@@ -389,16 +384,25 @@ fn stated_count_rule(name: &str) -> Option<&'static str> {
 /// escaping of `'`, `{`, `}` and `\` is syntax of that text: a brace pair is a
 /// placeholder only where the invocation wrote it BARE, so inside a quoted literal
 /// `\{`, `\}`, `\'` and `\\` stand for themselves and consume no argument. The escapes
-/// are therefore applied HERE, over the literal's own text, and not a second time over
-/// the value it denotes. A template that came from a path or a nested invocation is not
-/// invocation text, so a backslash in it is data of its own.
+/// are therefore applied HERE — over the template's own text, and over each ARGUMENT the
+/// invocation wrote as a literal, which this function interpolates by the characters
+/// those escapes denote rather than as the literal was written
+/// ([`argument_value`], [`without_escapes`]). A template or an argument that came from a
+/// path or a nested invocation is not invocation text, so a backslash in it is data of
+/// its own.
+///
+/// RECORDED: a template that is not a string is rendered as the JSON text of the value it
+/// carries, and the placeholders are counted in THAT text — so the argument count is
+/// judged against a template of any type rather than the call being refused for the
+/// template's type.
 fn format_rendered(arguments: &[Value], raw: &[String]) -> Result<Value, Invalid> {
-    let selected = arguments
-        .first()
-        .and_then(Value::as_str)
-        .ok_or(Invalid::Arguments)?;
+    let selected = arguments.first().ok_or(Invalid::Arguments)?;
     let literal = raw.first().and_then(|text| quoted_literal(text));
-    let template = literal.unwrap_or(selected);
+    let template = match (literal, selected) {
+        (Some(literal), _) => literal.to_string(),
+        (None, Value::String(text)) => text.clone(),
+        (None, other) => other.to_string(),
+    };
     let mut rendered = String::with_capacity(template.len());
     let mut next = 1usize;
     let mut characters = template.chars().peekable();
@@ -412,10 +416,15 @@ fn format_rendered(arguments: &[Value], raw: &[String]) -> Result<Value, Invalid
             '{' if characters.peek() == Some(&'}') => {
                 characters.next();
                 let value = arguments.get(next).ok_or(Invalid::Arguments)?;
+                let written = raw.get(next).and_then(|text| quoted_literal(text));
                 next += 1;
                 match value {
-                    Value::String(text) => rendered.push_str(text),
-                    other => rendered.push_str(&other.to_string()),
+                    // The argument the invocation wrote as a literal is interpolated by
+                    // the characters its escapes denote.
+                    Value::String(text) if written.is_some() => {
+                        rendered.push_str(&without_escapes(text));
+                    }
+                    other => rendered.push_str(&format_text(other)),
                 }
             }
             other => rendered.push(other),
@@ -428,6 +437,104 @@ fn format_rendered(arguments: &[Value], raw: &[String]) -> Result<Value, Invalid
         return Err(Invalid::Arguments);
     }
     Ok(Value::String(rendered))
+}
+
+/// The text `text` denotes once the escape sequences an argument LITERAL is written with
+/// are consumed: "escape … the following characters: ' { } \ with a backslash", so a
+/// backslash stands for the character after it.
+///
+/// Read where the language consumes those escapes — the template `States.Format` renders
+/// and each literal that template interpolates ([`format_rendered`]) — so that a function
+/// handed the literal as DATA is handed the characters it was written with instead
+/// ([`argument_value`]).
+fn without_escapes(text: &str) -> String {
+    let mut consumed = String::with_capacity(text.len());
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => {
+                if let Some(escaped) = characters.next() {
+                    consumed.push(escaped);
+                }
+            }
+            other => consumed.push(other),
+        }
+    }
+    consumed
+}
+
+/// `value` as the service's own TEXT form of a JSON value: what `States.Format`
+/// interpolates for an argument and what `States.Hash` digests for its data.
+///
+/// RECORDED: a STRING is the characters it holds rather than the quoted literal it would
+/// be written as, and an OBJECT is its members written `name=value`, separated by `, `,
+/// between braces, in the order the document carries them — so `States.Format`'s output
+/// and a digest of a structured value are about that text rather than about a JSON
+/// encoding. Every other value — an array, a number, a flag, a null — is its JSON text,
+/// which is also what an array nested inside such an object renders as.
+///
+/// The walk is the document's own, and a document reaching it was parsed by the
+/// maintained JSON reader, so its nesting is bounded by that reader's own recursion
+/// limit.
+fn format_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(members) => {
+            let mut rendered = String::from("{");
+            for (at, (name, held)) in members.iter().enumerate() {
+                if at > 0 {
+                    rendered.push_str(", ");
+                }
+                rendered.push_str(name);
+                rendered.push('=');
+                rendered.push_str(&format_text(held));
+            }
+            rendered.push('}');
+            rendered
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Whether two documents are the SAME document: equal scalars, arrays of the same
+/// elements in the same order, and objects carrying the same members in the same ORDER.
+///
+/// RECORDED: `States.ArrayContains`' membership test is this comparison, so an object
+/// whose members are written in another order is NOT the value looked for, exactly as a
+/// reordered array is not. `serde_json`'s own equality answers a map comparison that
+/// disregards that order, which is why the comparison is stated here.
+///
+/// The walk is the document's own, bounded by the maintained JSON reader's recursion
+/// limit as every other walk over a parsed document here is.
+fn same_document(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left.iter().zip(right.iter()).all(
+                    |((left_name, left), (right_name, right))| {
+                        left_name == right_name && same_document(left, right)
+                    },
+                )
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|(left, right)| same_document(left, right))
+        }
+        (left, right) => left == right,
+    }
+}
+
+/// Whether `character` is one MIME Base64 writes its output with: "A–Z, a–z, 0–9, +
+/// and /", and the `=` that pads the last quantum.
+///
+/// RECORDED: `States.Base64Decode` SKIPS every character outside that alphabet, so text
+/// that arrived wrapped across lines, or carrying a stray character, decodes to what the
+/// alphabet's own characters spell rather than failing the execution.
+fn in_base64_alphabet(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '=')
 }
 
 /// `value` with every object under it holding its members in NAME order.
@@ -538,12 +645,20 @@ pub(super) fn apply_intrinsic(
             if text.trim().is_empty() {
                 return Ok(Value::Null);
             }
-            serde_json::from_str(&text).map_err(|error| {
+            let parsed: Value = serde_json::from_str(&text).map_err(|error| {
                 Invalid::Function(format!(
                     "Cannot convert String to Json in {name}, caused by: {}",
                     crate::state::json_parse_redacted_diagnostic(&text, &error)
                 ))
-            })
+            })?;
+            // A number is parsed into a binary double, which holds no integer past 2^53
+            // exactly, so the DIGITS each number literal of the document was written with
+            // are remembered and put back wherever this walk reports a document carrying
+            // that value ([`remember_number_literals`]) — an id or an amount carried as a
+            // wide integer comes back out of this function with the digits it went in
+            // with, exactly as one the caller wrote in the execution input does.
+            remember_number_literals(&text);
+            Ok(parsed)
         }
         "States.JsonToString" => Ok(Value::String(argument(0)?.to_string())),
         "States.Array" => Ok(Value::Array(arguments.to_vec())),
@@ -563,7 +678,9 @@ pub(super) fn apply_intrinsic(
         "States.ArrayContains" => {
             let items = array(0)?;
             let looked_for = argument(1)?;
-            Ok(Value::Bool(items.iter().any(|item| item == looked_for)))
+            Ok(Value::Bool(
+                items.iter().any(|item| same_document(item, looked_for)),
+            ))
         }
         "States.ArrayRange" => {
             // "the start, end and step arguments must be integers": a fractional one is
@@ -649,16 +766,23 @@ pub(super) fn apply_intrinsic(
             Ok(json!(sum))
         }
         "States.MathRandom" => {
-            let (start, end) = (number(0)?, number(1)?);
+            // "the start and end arguments must be integers": a fractional bound is
+            // TRUNCATED toward zero, so the draw is made over whole numbers whatever
+            // figures the arguments carried — the same reading `States.ArrayRange` gives
+            // its own bounds.
+            let (start, end) = (number(0)?.trunc(), number(1)?.trunc());
             // The draw is in `[start, end)`, so a range whose bounds meet — or whose
             // end precedes its start — holds no value to draw, and is an argument pair
             // this function does not take rather than a draw of its own start.
             if end <= start {
                 return Err(Invalid::Arguments);
             }
-            let mut seed = match arguments.get(2).and_then(Value::as_f64) {
-                Some(seed) => seed as u64,
-                None => super::super::now_nanos(),
+            // "States.MathRandom(start, end[, seed])": the optional third argument is a
+            // NUMBER, so a value of any other type is no seed this function takes and the
+            // call carrying one is refused rather than drawn for from the clock.
+            let mut seed = match arguments.len() {
+                3 => number(2)?.trunc() as u64,
+                _ => super::super::now_nanos(),
             };
             // The end of the range is EXCLUSIVE, so the span is the DISTANCE between
             // the bounds rather than one more than it.
@@ -694,8 +818,12 @@ pub(super) fn apply_intrinsic(
                     text.len()
                 )));
             }
+            // Every character outside the alphabet is SKIPPED rather than refused
+            // ([`in_base64_alphabet`]), so what is decoded is what the alphabet's own
+            // characters of the input spell.
+            let encoded: String = text.chars().filter(|held| in_base64_alphabet(*held)).collect();
             let decoded =
-                ::aws_smithy_types::base64::decode(&text).map_err(|_| Invalid::Arguments)?;
+                ::aws_smithy_types::base64::decode(&encoded).map_err(|_| Invalid::Arguments)?;
             String::from_utf8(decoded)
                 .map(Value::String)
                 .map_err(|_| Invalid::Arguments)
@@ -720,16 +848,16 @@ pub(super) fn apply_intrinsic(
         // names, with a documented 10,000-character input limit.
         "States.Hash" => {
             // The data argument is a JSON VALUE rather than a string member: whatever
-            // the document carries is hashed as the text that value is serialized as, so
-            // a number, a flag, an array or an object has a digest exactly as a string
-            // does. A string is hashed as the characters it holds and not as the
-            // quoted literal it would be written as.
+            // the document carries is hashed as the service's own TEXT form of that value
+            // ([`format_text`]), so a number, a flag, an array or an object has a digest
+            // exactly as a string does, and an object's is the digest of its `name=value`
+            // text rather than of a JSON encoding. A string is hashed as the characters it
+            // holds and not as the quoted literal it would be written as.
             let data = match argument(0)? {
-                Value::String(text) => text.clone(),
                 // A JSON null carries no value, so there is nothing to hash: that is an
                 // argument this function does not take.
                 Value::Null => return Err(Invalid::Arguments),
-                held => held.to_string(),
+                held => format_text(held),
             };
             let characters = data.chars().count();
             if characters > MAX_HASH_CHARS {

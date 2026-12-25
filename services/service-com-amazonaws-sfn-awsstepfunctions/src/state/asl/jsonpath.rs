@@ -48,7 +48,6 @@ pub(super) fn render_template(
                                 ),
                             )
                         })?;
-                        budget.charge_path()?;
                         let built = template_expression(key, text, input, context)?;
                         budget.spend(measure_payload(&built, UNNAMED_PRODUCER)?)?;
                         rendered.insert(stripped.to_string(), built);
