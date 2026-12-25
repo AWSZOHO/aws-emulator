@@ -392,10 +392,10 @@ async fn the_refresh_grant_rotates_a_persisted_refresh_token() {
 
 /// RULE: a grant request this operation cannot resolve to something the service issued or
 /// configured is refused with the modeled error for WHY it cannot: a grant type outside
-/// the four this API serves authenticates no client of this endpoint and is
-/// `InvalidClientException` (HTTP 401), a member the
-/// grant needs that is missing or carries an unsupported value is
-/// `InvalidRequestException`, and a grant that resolves to nothing — an unknown client, an
+/// the four this API serves names no grant flow of the endpoint at all, so the REQUEST is
+/// malformed and is `InvalidRequestException` (HTTP 400), as is a member the
+/// grant needs that is missing or carries an unsupported value, and a grant that resolves
+/// to nothing — an unknown client, an
 /// unknown token, a code or assertion this service never issued, or a token issued to
 /// another client — is `InvalidGrantException`. The table varies the grant type, which
 /// member is wrong, and whether the client and the presented value are known.
@@ -414,28 +414,28 @@ async fn an_unresolvable_grant_is_refused_with_the_error_for_why() {
 
     let rows: Vec<(&str, Value, u16, &str, &str)> = vec![
         // The grant type is settled before anything else, so a request naming a
-        // grant this API does not serve is refused as an unauthenticated client
+        // grant this API does not serve is refused as the malformed request it is
         // whether or not the client it names is known.
         (
             "the device-code grant, which this API does not serve",
             json!({"clientId": "unknown", "grantType": GRANT_TYPE_DEVICE_CODE, "deviceCode": "x"}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "a grant type no OAuth profile of this service defines",
             json!({"clientId": holder.client_id, "grantType": "client_credentials"}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "an empty grant type",
             json!({"clientId": holder.client_id, "grantType": ""}),
-            401,
-            "InvalidClientException",
-            "invalid_client",
+            400,
+            "InvalidRequestException",
+            "invalid_request",
         ),
         (
             "a client this service has no OAuth grant configured for",

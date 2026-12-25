@@ -223,10 +223,6 @@ pub const DESCRIPTION_UNAUTHORIZED_CLIENT: &str =
 /// (`invalid_grant`).
 pub const DESCRIPTION_INVALID_GRANT: &str = "Invalid grant provided";
 
-/// A `grantType` outside the ones the operation serves
-/// (`unsupported_grant_type`).
-pub const DESCRIPTION_INVALID_GRANT_TYPE: &str = "Invalid grant type provided";
-
 /// A `clientId` that names no registration of this service (`invalid_client`).
 pub const DESCRIPTION_INVALID_CLIENT: &str = "Invalid client provided";
 

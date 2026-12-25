@@ -221,10 +221,11 @@ fn state_unavailable() -> CreateTokenWithIAMError {
     .into()
 }
 
-/// `InvalidRequestException` (400): a member this grant needs is missing, or
-/// carries a value the grant does not define. The text is the FIXED one of the
-/// class, so the parameter is a `&'static str`: a refusal cannot be handed prose
-/// formatted out of the request.
+/// `InvalidRequestException` (400): a member this grant needs is missing, carries
+/// a value the grant does not define, or the `grantType` names no grant flow this
+/// operation has at all. The text is the FIXED one of the class, so the parameter
+/// is a `&'static str`: a refusal cannot be handed prose formatted out of the
+/// request.
 fn invalid_request(description: &'static str) -> CreateTokenWithIAMError {
     CreateTokenWithIAMErrorModeled::InvalidRequestException(InvalidRequestException {
         error: Some("invalid_request".to_string()),
@@ -246,12 +247,9 @@ fn invalid_grant(description: &'static str) -> CreateTokenWithIAMError {
 }
 
 /// `InvalidClientException` (401): the request names no client this operation can
-/// issue a token to. `clientId` "is an application ARN that has OAuth grants
-/// configured", so the grants an application is configured for are part of what
-/// identifies it as a client of this endpoint: a `grantType` outside the ones this
-/// operation serves ([`st::IAM_SUPPORTED_GRANT_TYPES`]) can be configured on no
-/// application at all, so such a request authenticates no client and never reaches
-/// a grant flow. The text is the FIXED one of the class.
+/// issue a token to — the credential-level refusal of this API, about the
+/// `clientId` the request presents and nothing else. The text is the FIXED one of
+/// the class.
 fn invalid_client() -> CreateTokenWithIAMError {
     CreateTokenWithIAMErrorModeled::InvalidClientException(InvalidClientException {
         error: Some("invalid_client".to_string()),
@@ -376,7 +374,7 @@ enum StoredGrant {
 /// request names — so a grant this service never issued is refused as the
 /// invalid grant it is, naming the member that carried it, whatever client
 /// presented it. A `grantType` outside the ones this operation serves is settled
-/// here too, as the client failure it is: nothing further is read for a request
+/// here too, as the malformed request it is: nothing further is read for a request
 /// naming a grant flow this endpoint does not have at all.
 fn presented_grant(
     store: &crate::state::ComAmazonawsSsooidcAwsssooidcserviceState,
@@ -440,10 +438,17 @@ fn presented_grant(
         // Any other value names a grant flow this operation does not serve: the
         // device-code grant, which is `CreateToken`'s and whose `deviceCode` this
         // request shape does not even model, as much as a grant name no OAuth
-        // profile of this service defines. No application ARN can have such a
-        // grant configured, so the request authenticates no client of this
-        // endpoint and is refused as that, before any record is read.
-        _ => Err(invalid_client()),
+        // profile of this service defines. `grantType` is "one of the following
+        // values, depending on the grant type that you want" — the four grants
+        // above and no other
+        // (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#CreateTokenWithIAMRequest",member="grantType")`),
+        // so any other value makes the REQUEST malformed: it is settled on the
+        // request alone, before any record is read, and says nothing about the
+        // `clientId` beside it — this request shape models no client credential at
+        // all. The service's own answer to this class is the fixed text of the
+        // malformed-request class, the one the sibling token operation gives for
+        // the identical mistake.
+        _ => Err(invalid_request(st::DESCRIPTION_INVALID_REQUEST)),
     }
 }
 
