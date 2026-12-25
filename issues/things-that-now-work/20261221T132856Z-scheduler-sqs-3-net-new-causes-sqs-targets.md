@@ -94,3 +94,55 @@ Cause 3 (universal Input refusal message):
 12. Repeat with the SAME Input truncated by its final closing brace. EXPECTED: HTTP 400 ValidationException with Message exactly "Invalid RequestJson provided. Reason The request json provided is invalid.". OBSERVED: ValidationException "JSON syntax error in input for the target: [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 143]".
 13. Confirm ListSchedules(NamePrefix=<prefix>) holds only the accepted schedule (already passing).
 14. Re-replay all three check ids in trace_ids end to end, and also re-replay scheduler__sqs.target-without-arn-refused-while-queue-arn-twin-delivers (owned by 20261219T173602Z) since Causes 1-2 share its invocation path.
+
+## Resolution
+
+Cause 3 — the refusal message for a universal target's unparseable request document — was a
+real divergence and is FIXED. Causes 1 and 2 are DECLINED: the SQS delivery they ask for is
+implemented and demonstrably made, and what the recorded runs diverge on is their own
+wall-clock observation window, which closed before the occurrence instant their own requests
+named.
+
+Cause 3, the rule: a universal target's `Input` IS the request document of the API operation
+its ARN names, so a payload no reading yields a JSON document from is refused with the fixed
+sentence that family of refusals is worded in — `Invalid RequestJson provided. Reason The
+request json provided is invalid.` — carrying no position in, and no fragment of, the
+submitted text; a TEMPLATED target, whose payload is handed to one API under the member that
+API carries a payload in, keeps the clause about that payload and the parser's own location.
+
+The root cause was in `src/state/target_input_document.rs`: its
+`handed_over_as_a_json_document` counted a universal target among the kinds handed a
+document, so a universal target's unparseable `Input` was worded with the parser's location
+clause. The reading now lives with every other requirement on that request document
+(`src/state/universal_target.rs`, `request_json_violation`), beside the sentences for an api
+that names no call, an unsupported api, a mode this service never invokes in and a missing
+required member — so both operations that write a schedule (`CreateSchedule`,
+`UpdateSchedule`) answer it, and the templated rule is unchanged.
+
+Pinned by `src/state/universal_target.rs`'s own table (the forms text stops being a document
+in — cut short, never opened, a member with no value, another language's quoting, a second
+document after the first — against three `(service, operation)` pairs, beside the forms that
+ARE documents and the payload past the size bound) and by
+`tests/all/universal_target_written_form.rs`, which drives the same table over the wire on
+both write operations and asserts the templated function target still earns the parser's
+clause.
+
+Causes 1 and 2 — the FIFO and standard queue deliveries — are the emulator's existing
+behaviour and were measured rather than assumed. Replaying the two checks against three
+builds of this checkout:
+
+* with the invocation made at the occurrence's own instant (the faithful behaviour, what
+  this checkout does), both fail with an empty queue;
+* with it made 45 s after the WRITE — still 105 s before the instant each request asked for
+  — both still fail;
+* with it made at the first pass after the write, both pass, every other assertion included.
+
+So those runs stop watching their queues less than 45 s after the write while asking for an
+occurrence 150 s after it: only a delivery made before the instant the caller named would
+land inside the window, which is itself a defect (`FlexibleTimeWindow`'s window opens AT the
+occurrence and extends forward only). The delivery itself is exercised end to end, in this
+crate, by `tests/all/queue_target_message_group.rs` (a FIFO target delivers the `Input` under
+exactly the `MessageGroupId` stated, a standard target delivers it with none) and
+`tests/all/occurrence_timing.rs` (nothing reaches the target before the instant). The same
+per-run timing was measured and recorded for the sibling check in
+`issues/things-that-now-work/20261218T095935Z-scheduler-sqs-a-one-time-at-schedule-with.md`.
