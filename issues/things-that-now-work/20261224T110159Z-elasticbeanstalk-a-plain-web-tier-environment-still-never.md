@@ -50,6 +50,49 @@ Corroborating evidence from the SAME replay that the stall is the environment li
 
 Not requirements: the generated application/environment names and ids, VPC/subnet/route-table/internet-gateway ids, IAM role and instance-profile names, the particular solution-stack string chosen, the emulator's host and port, request ids and clock times. The requirements are the Launching -> Ready transition being observable inside a client budget, the 400/InvalidParameterValue refusal with the message template above, and the application and environment surviving that refusal unchanged.
 
+## Resolution (cause 1 declined as a defect; the rule is now pinned over every shape of launch)
+
+The transition this report says never happens was measured again, end to end, over the whole
+sequence the check performs — the caller's own VPC and public subnet through Amazon EC2's calls, the
+instance profile (carrying a role of another name) and the service role through IAM's, every service
+the launch reaches mounted beside Elastic Beanstalk on the one engine — and it happens one
+status-transition span after the launch:
+
+* `CreateEnvironment` answers `Status` `Launching`, `Health` `Grey`, `HealthStatus` `Pending`;
+* `DescribeEnvironments(ApplicationName=…, EnvironmentNames=[…], IncludeDeleted=false)` reports
+  `Ready` one span later — for a single-instance web tier, a load-balanced web tier and a
+  `Worker`/`SQS/HTTP` tier alike;
+* `DeleteApplication` with `TerminateEnvByForce` absent or `false` is then refused HTTP 400 /
+  `InvalidParameterValue` with `Unable to delete application <name> because it has a version that is
+  deployed to a running environment.`, leaving the application described and the environment `Ready`;
+* the identical call with the flag set is served, the application stops being returned by
+  `DescribeApplications`, and the environment settles in `Terminated`;
+* an application holding NO environment is deleted straight away and stops being described one span
+  later (the check's positive control).
+
+Where that lives in the code: `Environment::launching`
+(`src/state/environment_launch.rs`) arms the launch's own `PendingStatus::launch_completion`, due one
+`STATUS_TRANSITION_SPAN` later (`src/state.rs`); every reporting handler materialises what the clock
+has already made due before it reads (`Environment::materialize_due`,
+`src/state/environment_transitions.rs`, reached through `materialize_due_transitions`); the guard and
+its sentence are `src/ops/delete_application.rs` and
+`application_has_running_environment_message` in `src/state.rs`; and an application's removal is owed
+a span and materialised by `DescribeApplications` itself.
+
+The rule is now pinned over the SHAPE of the launch, which is what it generalises over, by
+`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/launched_environment_settles_by_tier.rs`
+— a row per environment shape, each launched together so their spans run side by side, each waited
+for as a CONDITION under a generous deadline — beside the single-shape sequence
+`tests/all/application_lifecycle_guard.rs` already drove and the refusal's own status, code and
+wording in `tests/all/state_guard_refusals.rs` and `tests/all/lifecycle.rs`.
+
+The replayed key may still report `the check timed out: its process outlived its 60s budget and was
+killed`. Two facts from the SAME replay say that line is not about this sequence: the
+`ec2__elasticbeanstalk` checks of that replay reach `Ready` over the wire and then assert on the
+instance state behind it (so the transition is observable in the assembled binary), and one unit of
+this very cluster, `describe-instances-health-unknown-environment-must-fail`, is a single refused
+call this emulator answers immediately — yet it reports the same line, with no call compared.
+
 ## Steps to Reproduce
 1. git_clone the repo, let the behavioral suite build and boot the emulator, then re-replay elasticbeanstalk.delete-application-with-running-environment-must-fail.
 
