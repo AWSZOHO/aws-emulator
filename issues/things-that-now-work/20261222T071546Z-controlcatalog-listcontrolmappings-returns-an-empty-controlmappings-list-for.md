@@ -15,6 +15,26 @@ Issue-Commit: 78ad3b2b296305153cc39395b148b2c3059007da
 
 > _Note: this issue was identified against the code base at commit `78ad3b2b296305153cc39395b148b2c3059007da`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution: the empty list is gone for all ten control ARNs. A mapping set is published per
+> control ARN rather than per control RECORD, so the published mapping table now records a set
+> under the identifier the catalog publishes a control's ARN under, for a control whose
+> descriptive record (`Name`, `Description`, `Behavior`, `Implementation`, availability) this
+> checkout holds none of, and a published set carries its RELATED_CONTROL rows in the place the
+> publication gives them, naming the related control by the identifier the catalog publishes for
+> it. Each of the ten ARNs now answers the rows this repo's recordings quote for it, in
+> publication order, paginated, and resolves in any partition of the `aws` family._
+>
+> _Cause 1 (step `task#6`) is closed: all six of its rows are quoted here, so that step replays as
+> passed. For causes 2 to 10 the reports in this checkout quote 6 to 9 of the 9 to 39 rows the
+> recording carries, and the rows no report quotes stay ABSENT rather than minted — a
+> framework/item pair the catalog never published for a control is invented audit evidence — so
+> those nine steps still diverge on their unquoted rows. Two COMMON_CONTROL rows (cause 2's
+> `common-control/30mf4xxk2johagsi97ynxz8ae`, cause 10's `drgogah6y58ptiley7w9f0muo` and
+> `1d01qjgc798y7qvapb22amb3a`) name common controls this catalog publishes no identifier for and
+> are left out for the same reason. Recording the remaining rows needs those steps' recorded
+> responses; the related control-record gap is
+> `issues/things-that-do-not-work/20261222T000000Z-controlcatalog-getcontrol-serves-unpublished-arns-and-a-shared-region-set.md`._
+
 ## Operation
 ListControlMappings
 
