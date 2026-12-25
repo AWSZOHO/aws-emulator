@@ -42,6 +42,36 @@ use super::query_wire::{elements, form_encode, opt_element};
 /// due, so the stack reports the template it deployed.
 const PAST_STACK_SPAN: Duration = Duration::from_millis(900);
 
+/// How long a poll for a settled stack keeps looking before it gives up: generous, so a
+/// loaded host does not decide the answer, while a stack that never settles still ends the
+/// test instead of hanging it.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long [`settled_stack`] waits between two reads of the stack's status.
+const SETTLE_POLL: Duration = Duration::from_millis(25);
+
+/// Read `stack_name` until it reports a status that is not `*_IN_PROGRESS` — the condition a
+/// caller of a stack that is still being created waits ON — and answer the `DescribeStacks`
+/// body it was last read from.
+///
+/// The wait is for the CONDITION rather than for a span: the stack's own clock-owed
+/// transition comes due when it comes due, so a slower or busier host changes how many reads
+/// this takes and never what it answers.
+async fn settled_stack(router: &MultiServiceRouter, region: &str, stack_name: &str) -> String {
+    let giving_up_at = ::std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) =
+            cloudformation(router, region, "DescribeStacks", &[("StackName", stack_name)]).await;
+        let reported = opt_element(&body, "StackStatus").unwrap_or_default();
+        let settled =
+            status != 200 || (!reported.is_empty() && !reported.ends_with("_IN_PROGRESS"));
+        if settled || ::std::time::Instant::now() >= giving_up_at {
+            return body;
+        }
+        tokio::time::sleep(SETTLE_POLL).await;
+    }
+}
+
 /// The emulator with the services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them: CloudFormation, the Amazon Cognito Identity service
 /// that owns the pool, and IAM, which holds the roles a role attachment names.
@@ -131,7 +161,9 @@ async fn cognito_identity(
 }
 
 /// Seed one IAM role a role attachment can name, with a trust policy admitting the Cognito
-/// Identity principal, and answer its ARN.
+/// Identity principal — narrowed to the identity pools of this Region through that provider's
+/// audience condition key, which IAM requires of a trust policy federating it — and answer its
+/// ARN.
 async fn iam_role(router: &MultiServiceRouter, region: &str, name: &str) -> String {
     let trust = json!({
         "Version": "2012-10-17",
@@ -139,6 +171,9 @@ async fn iam_role(router: &MultiServiceRouter, region: &str, name: &str) -> Stri
             "Effect": "Allow",
             "Principal": {"Federated": "cognito-identity.amazonaws.com"},
             "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {
+                "StringLike": {"cognito-identity.amazonaws.com:aud": format!("{region}:*")},
+            },
         }],
     })
     .to_string();
@@ -600,6 +635,11 @@ async fn a_stack_applies_the_role_mappings_its_attachment_declares() {
                             "Effect": "Allow",
                             "Principal": {"Federated": "cognito-identity.amazonaws.com"},
                             "Action": "sts:AssumeRoleWithWebIdentity",
+                            "Condition": {
+                                "StringEquals": {
+                                    "cognito-identity.amazonaws.com:aud": {"Ref": "IdentityPool"},
+                                },
+                            },
                         }],
                     },
                 }
@@ -636,9 +676,9 @@ async fn a_stack_applies_the_role_mappings_its_attachment_declares() {
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_STACK_SPAN).await;
-    let (_, described) =
-        cloudformation(&router, region, "DescribeStacks", &[("StackName", stack_name)]).await;
+    // Waited on the CONDITION the stack's clock owes — a status that is no longer
+    // `*_IN_PROGRESS` — rather than on a span of the host's clock.
+    let described = settled_stack(&router, region, stack_name).await;
     // A refused resource would have rolled the stack back, so the status is what says the
     // owning service accepted every call the stack made.
     let (_, events) = cloudformation(

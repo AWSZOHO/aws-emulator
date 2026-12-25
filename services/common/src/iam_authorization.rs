@@ -1030,7 +1030,15 @@ pub fn grant_turns_on_condition_key(document: &str, request: &Request<'_>, key: 
 }
 
 /// Whether one statement's `Condition` element names `key`, under any operator.
-fn names_condition_key(statement: &::serde_json::Value, key: &str) -> bool {
+///
+/// A clause is named after the OPERATOR — with the set qualifier and the `IfExists` spelling it
+/// may carry — while the condition key is the name INSIDE it, so only the inner names are
+/// compared, case-insensitively the way a condition key's name is compared everywhere here.
+/// `pub` so a service asking the same question of one statement — whether a trust policy
+/// narrows a federation through a provider's own condition key, say — reads it here rather than
+/// writing a second copy of what "the statement names this condition key" means.
+#[must_use]
+pub fn names_condition_key(statement: &::serde_json::Value, key: &str) -> bool {
     statement["Condition"]
         .as_object()
         .is_some_and(|clauses| {

@@ -12,6 +12,10 @@ Issue-Commit: 083a48e06356866d50ffb75c8202cbaa7f700ff0
 
 > _Note: this issue was identified against the code base at commit `083a48e06356866d50ffb75c8202cbaa7f700ff0`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution note (cause 1): IAM now refuses the aud-less Cognito federated trust — HTTP 400, `MalformedPolicyDocument`, nothing written — from one shared clause every writer of `Role$AssumeRolePolicyDocument` applies. The refusal's SENTENCE is the one part that stays unresolved: the recorded wording is behaviour-only and the replay withholds it, so the message is worded from the rule AWS documents for it (`AssumeRoleWithWebIdentity$RoleArn`: a trust policy of such a role "must contain the cognito-identity.amazonaws.com:aud condition key"), with the provider and its condition key taken from the submitted document. The check's replay therefore still fails, now on its own comparison of the whole `(code, message)` tuple (`run#11`) rather than at the refusal itself (`_refusal#9`); whoever reads the recorded sentence should align the message with it._
+>
+> _Resolution note (cause 2): `GetId` is `@optionalAuth` and was already served for a caller whose IAM policy denies `cognito-identity:GetId`, which a new test now pins over five deny shapes. What did diverge for that same caller is this service's SIGNED half: its gate skipped the identity decision whenever the principal also carried an attachment whose document it could not read, and it collected documents by hand, so an explicit `Deny` — inline or in a group's policy — refused nothing. That is fixed; the check's own refusal poll (`_explicit_refusal`) still times out, and which call it polls is not disclosed by the recording._
+
 ## Operation
 CreateRole
 
