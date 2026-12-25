@@ -305,6 +305,37 @@ from `AMPLITUDE-EXPERIMENT` to `ZUORA`, and the `ConnectionInput` restated aroun
   of a federated store answers, beside the refusal a name no connector is published under still
   gets.
 
+## The zone a data quality evaluation configuration's schedule is interpreted in
+
+`GetDataQualityEvaluationConfigResponse$ScheduleExpressionTimezone`,
+`UpdateDataQualityEvaluationConfigResponse$ScheduleExpressionTimezone`
+
+- **What AWS does**: both answers that report a configuration's `ScheduleExpression` — the read
+  and the update's own response — report the zone that expression is interpreted in beside it,
+  recorded in the `simparity-wire-aws-v1` wire fixtures
+  (`glue-data-quality-evaluation-config-lifecycle`, steps `task#7`, `task#10` and `task#11`),
+  where a configuration created without naming a zone reports `UTC`. The steps of
+  `glue-data-quality-evaluation-config-partial-update-lifecycle` that answer a configuration
+  with NO schedule carry no such member, so the zone accompanies the expression rather than
+  every answer.
+- **What the snapshot declares**: both response shapes with eighteen members ending at
+  `AdditionalDataSources` and no `ScheduleExpressionTimezone`; neither reader of a
+  configuration declares it.
+- **Where they are declared**: `src/ops/types/get_data_quality_evaluation_config_types.rs` and
+  `.../update_data_quality_evaluation_config_types.rs`, whose output structures carry their
+  schema and serializer from `types/recorded_catalog_members.rs` — both shapes are answered and
+  never read back off the wire, which is the route that module exists for.
+- **What backs it**: `crate::state::DataQualityEvaluationConfigEntry::schedule_expression_timezone`,
+  held beside the expression it belongs to and set whenever a create or an update states a
+  schedule. No member of either request names a zone in this snapshot, so a stored schedule is
+  interpreted in `crate::state::DEFAULT_EVALUATION_CONFIG_SCHEDULE_TIMEZONE` — the zone the
+  expression's own documentation states it is written in — and a configuration with no schedule
+  holds none.
+
+`tests/all/data_quality_evaluation_config_role_precondition.rs` pins both halves: the zone on
+the wire for each form a schedule takes, through the read and the update alike, and its absence
+from a configuration that runs on no schedule.
+
 ## After a model refresh
 
 The hand-authored module's `mod` line is out of the generator's reach, so the crate keeps

@@ -395,9 +395,13 @@ async fn repointing_a_configuration_is_decided_the_same_way() {
         &governed.router,
         &governed.session_key,
         "UpdateDataQualityEvaluationConfig",
+        // An update that states anything beyond `PauseRuns` names the role the evaluations
+        // are performed as, which here is the role the configuration was registered with:
+        // what the rows differ along is the Lake Formation grant, not the role.
         &json!({
             "Name": name,
             "DataSource": { "GlueTables": glue_tables(Some(TABLE)) },
+            "Role": evaluation_role_arn(),
         }),
     )
     .await;
@@ -446,9 +450,13 @@ async fn repointing_a_configuration_is_decided_the_same_way() {
         &governed.router,
         &governed.session_key,
         "UpdateDataQualityEvaluationConfig",
+        // An update that states anything beyond `PauseRuns` names the role the evaluations
+        // are performed as, which here is the role the configuration was registered with:
+        // what the rows differ along is the Lake Formation grant, not the role.
         &json!({
             "Name": name,
             "DataSource": { "GlueTables": glue_tables(Some(TABLE)) },
+            "Role": evaluation_role_arn(),
         }),
     )
     .await;

@@ -4044,6 +4044,16 @@ pub const DATA_QUALITY_EVALUATION_CONFIG_KIND: &str = "Data quality evaluation c
 pub const EVALUATION_CONFIG_RULESET_EXCLUSIVE: &str =
     "Specify either RulesetName or ManagedRulesetName, not both.";
 
+/// `UpdateDataQualityEvaluationConfig` stating a member of the configuration other than
+/// `PauseRuns` while naming no `Role` for the evaluations to be performed as.
+///
+/// Recorded template: `InvalidInputException`, the class of "the input provided was not
+/// valid", worded as the condition the request failed to meet. WHOLE fixed text — it names
+/// the two members the condition is about and nothing the request sent, so it has no variable
+/// part at all.
+pub const EVALUATION_CONFIG_ROLE_REQUIRED: &str =
+    "Role is required unless the Update only sets PauseRuns";
+
 /// A configuration whose `Triggers` carry `SCHEDULE` while the request states no
 /// `ScheduleExpression` for it to run on.
 ///

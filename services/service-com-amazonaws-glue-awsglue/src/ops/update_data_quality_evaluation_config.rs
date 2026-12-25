@@ -316,26 +316,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
-        // A ruleset the update repoints the configuration at has to be one this account
-        // holds, for the same reason the create's does: a configuration pointing at a ruleset
-        // that is not there evaluates nothing.
-        if let Some(ruleset) = input.ruleset_name.as_ref() {
-            if !store.data_quality_rulesets.contains_key(ruleset) {
-                return Err(
-                    UpdateDataQualityEvaluationConfigErrorModeled::EntityNotFoundException(
-                        EntityNotFoundException {
-                            message: Some(
-                                crate::state::messages::data_quality_ruleset_not_found(ruleset),
-                            ),
-                            from_federation_source: None,
-                        },
-                    )
-                    .into(),
-                );
-            }
-        }
+        // Whether a ruleset the update repoints the configuration at is one this account
+        // holds: read HERE, where the record is not borrowed yet, and answered below in the
+        // order the refusals are owed.
+        let repointed_at_an_absent_ruleset = input
+            .ruleset_name
+            .as_ref()
+            .is_some_and(|ruleset| !store.data_quality_rulesets.contains_key(ruleset));
         // `Name` addresses the configuration to update; a name this account holds none under
-        // is the miss every operation that addresses one by name reports.
+        // is the miss every operation that addresses one by name reports, and it is reported
+        // before anything the request says ABOUT a configuration is judged.
         let Some(entry) = store.data_quality_evaluation_configs.get_mut(&input.name) else {
             return Err(
                 UpdateDataQualityEvaluationConfigErrorModeled::EntityNotFoundException(
@@ -352,6 +342,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The evaluations this configuration describes are performed AS its `Role`, so a
+        // request that states what they do, what they read or when they run has to state the
+        // role they are to be performed as: `Role` is required unless the only member the
+        // update states is the `PauseRuns` that suspends the runs of the configuration
+        // already stored. Judged on the request's own members, so it is answered before the
+        // resources those members NAME are resolved, and refused BEFORE the patch is applied,
+        // so a configuration an update was refused for is left exactly as it stood and every
+        // later reader answers it
+        // (`crate::state::evaluation_update_states_more_than_pause_runs`).
+        if input.role.is_none()
+            && crate::state::evaluation_update_states_more_than_pause_runs(&input)
+        {
+            return Err(invalid_input(
+                crate::state::messages::EVALUATION_CONFIG_ROLE_REQUIRED.to_string(),
+            ));
+        }
+
+        // A ruleset the update repoints the configuration at has to be one this account
+        // holds, for the same reason the create's does: a configuration pointing at a ruleset
+        // that is not there evaluates nothing.
+        if repointed_at_an_absent_ruleset {
+            let ruleset = input.ruleset_name.as_deref().unwrap_or_default();
+            return Err(
+                UpdateDataQualityEvaluationConfigErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::data_quality_ruleset_not_found(
+                            ruleset,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The patch is applied to the stored record, so what the answer reports below is the
         // configuration as it now stands rather than the request echoed back.
         entry.apply_update(&input, now);
@@ -366,6 +391,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             managed_ruleset_name: entry.managed_ruleset_name.clone(),
             triggers: Some(entry.triggers.clone()),
             schedule_expression: entry.schedule_expression.clone(),
+            // The zone the schedule above is interpreted in, reported beside it off the same
+            // record the read answers from.
+            schedule_expression_timezone: entry.schedule_expression_timezone.clone(),
             start_at: entry.start_at,
             end_at: entry.end_at,
             pause_runs: Some(entry.pause_runs),
