@@ -259,7 +259,7 @@ const NVME_COMPUTE_ROWS: [NvmeComputeRow; 9] = [
     NvmeComputeRow {
         instance_type: "c8id.metal-96xl",
         ebs: (80_000.0, 480_000.0, 80_000.0, 480_000.0),
-        ebs_attachments: (79.0, "shared"),
+        ebs_attachments: (79.0, "dedicated"),
         instance_store: (6.0, 3_800.0),
         network_performance: "100 Gigabit",
     },
