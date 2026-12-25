@@ -137,6 +137,12 @@ pub mod unsigned_request;
 /// definition below leave to the API it states.
 pub mod shared_wire_form;
 
+/// The page sizes a paginated read SERVES beyond the `@range` its `MaxResults` member
+/// publishes: the one parameter [`FinishedEnvelope::served`] holds to the window the read
+/// really pages with in front of dispatch, because the member's own `@range` is enforced by the
+/// framework's constraint walk while it builds the input.
+pub mod page_size_window;
+
 /// The ORDER an operation resolves the resource its call is OF in, where EC2 resolves it ahead
 /// of reporting a `@required` member the request left out: the one refusal
 /// [`FinishedEnvelope::served`] answers in front of dispatch, because the framework's own reader
@@ -1275,6 +1281,15 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // program runs when the clock brings a machine up, with no request of its own to read
         // an endpoint off.
         crate::state::guest_api_endpoint::record_emulator_endpoint_of(&*self.engine, ctx);
+        // The page size this read really serves, ahead of every gate below: a page size the
+        // member's published `@range` refuses and the read answers with a page is held to the
+        // nearest size the read pages with, so the framework's own constraint walk — which runs
+        // while it builds the input, before any handler — serves the call rather than refusing
+        // it ([`page_size_window`]). Everything else about the request reaches the operation
+        // exactly as the caller sent it, so every gate below reads the request it served.
+        let served_window = modeled_operation_key(svc, req)
+            .and_then(|operation| page_size_window::held_to_the_served_window(operation, req));
+        let req = served_window.as_ref().unwrap_or(req);
         // The Region gate, ahead of every operation: EC2 is reached through a REGIONAL
         // endpoint, and a Region the account has not enabled serves it nothing at all —
         // every request to that endpoint is refused `AuthFailure` rather than answered
