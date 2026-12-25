@@ -17,8 +17,17 @@
 //! family whose pair is implemented, over the sub-second ticks the resolution has to
 //! drop. The response is read as the serializer WROTE it, not as a JSON parser
 //! re-renders it, because the fraction's digits are the thing under test.
+//!
+//! The last suite closes the loop on the instants nothing chose: a job submitted and
+//! stopped through the OPERATIONS, whose `SubmitTime` and `EndTime` the handlers read
+//! off the host clock at whatever resolution the platform ticks at.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+// `std::thread::sleep`, not `tokio::time::sleep`: the workspace's shared `tokio`
+// carries no `time` feature, so there is no timer driver. It is safe here only
+// because every call below is awaited sequentially on a current-thread runtime with
+// nothing in the background.
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_comprehend_comprehend_20171127::ops::types::{
@@ -61,6 +70,17 @@ struct Family {
     /// whose properties shape models none (dominant-language detects the language,
     /// custom classification reads it from its classifier).
     language_code: Option<&'static str>,
+    /// The operation that SUBMITS a job of this family, and the one that terminates
+    /// it, for the families a bare submission is enough to start. `None` for a family
+    /// whose submission needs another resource to exist first — custom document
+    /// classification names the classifier it classifies with — which the seeded
+    /// suites cover instead.
+    start: Option<&'static str>,
+    /// The operation that asks a submitted job to stop (see [`Family::start`]).
+    stop: Option<&'static str>,
+    /// The analysis `Mode` a submission to this family must name, for the one family
+    /// whose request declares `Mode` `@required`.
+    mode: Option<&'static str>,
 }
 
 /// Every family whose `Describe*`/`List*` pair projects an [`AnalysisJob`]. The rule
@@ -74,6 +94,9 @@ const FAMILIES: &[Family] = &[
         list: "ListDominantLanguageDetectionJobs",
         properties_list: "DominantLanguageDetectionJobPropertiesList",
         language_code: None,
+        start: Some("StartDominantLanguageDetectionJob"),
+        stop: Some("StopDominantLanguageDetectionJob"),
+        mode: None,
     },
     Family {
         family: JobFamily::EntitiesDetection,
@@ -82,6 +105,9 @@ const FAMILIES: &[Family] = &[
         list: "ListEntitiesDetectionJobs",
         properties_list: "EntitiesDetectionJobPropertiesList",
         language_code: Some("en"),
+        start: Some("StartEntitiesDetectionJob"),
+        stop: Some("StopEntitiesDetectionJob"),
+        mode: None,
     },
     Family {
         family: JobFamily::KeyPhrasesDetection,
@@ -90,6 +116,9 @@ const FAMILIES: &[Family] = &[
         list: "ListKeyPhrasesDetectionJobs",
         properties_list: "KeyPhrasesDetectionJobPropertiesList",
         language_code: Some("en"),
+        start: Some("StartKeyPhrasesDetectionJob"),
+        stop: Some("StopKeyPhrasesDetectionJob"),
+        mode: None,
     },
     Family {
         family: JobFamily::PiiEntitiesDetection,
@@ -98,6 +127,10 @@ const FAMILIES: &[Family] = &[
         list: "ListPiiEntitiesDetectionJobs",
         properties_list: "PiiEntitiesDetectionJobPropertiesList",
         language_code: Some("en"),
+        start: Some("StartPiiEntitiesDetectionJob"),
+        stop: Some("StopPiiEntitiesDetectionJob"),
+        // `StartPiiEntitiesDetectionJobRequest$Mode` is `@required`.
+        mode: Some("ONLY_OFFSETS"),
     },
     Family {
         family: JobFamily::SentimentDetection,
@@ -106,6 +139,9 @@ const FAMILIES: &[Family] = &[
         list: "ListSentimentDetectionJobs",
         properties_list: "SentimentDetectionJobPropertiesList",
         language_code: Some("en"),
+        start: Some("StartSentimentDetectionJob"),
+        stop: Some("StopSentimentDetectionJob"),
+        mode: None,
     },
     Family {
         family: JobFamily::TargetedSentimentDetection,
@@ -114,6 +150,9 @@ const FAMILIES: &[Family] = &[
         list: "ListTargetedSentimentDetectionJobs",
         properties_list: "TargetedSentimentDetectionJobPropertiesList",
         language_code: Some("en"),
+        start: Some("StartTargetedSentimentDetectionJob"),
+        stop: Some("StopTargetedSentimentDetectionJob"),
+        mode: None,
     },
     Family {
         family: JobFamily::DocumentClassification,
@@ -122,6 +161,9 @@ const FAMILIES: &[Family] = &[
         list: "ListDocumentClassificationJobs",
         properties_list: "DocumentClassificationJobPropertiesList",
         language_code: None,
+        start: None,
+        stop: None,
+        mode: None,
     },
 ];
 
@@ -294,9 +336,10 @@ fn written_value<'a>(body: &'a str, member: &str) -> Option<&'a str> {
     Some(rest[..end].trim())
 }
 
-/// Assert that the value `member` is written as in `body` is an epoch-seconds timestamp
-/// of `expected_millis`, carrying no finer resolution than a millisecond.
-fn assert_reported_at_milliseconds(case: &str, body: &str, member: &str, expected_millis: i64) {
+/// The epoch milliseconds `member` is written as in `body`, asserting on the way that
+/// the value is an epoch-seconds number carrying no finer resolution than a
+/// millisecond.
+fn written_millis(case: &str, body: &str, member: &str) -> i64 {
     let written = written_value(body, member)
         .unwrap_or_else(|| panic!("case {case:?}: expected a {member} member, got {body}"));
     let fraction_digits = written
@@ -310,11 +353,17 @@ fn assert_reported_at_milliseconds(case: &str, body: &str, member: &str, expecte
     let seconds: f64 = written
         .parse()
         .unwrap_or_else(|_| panic!("case {case:?}: expected {member} as a number, got {written:?}"));
-    let reported_millis = (seconds * 1_000.0).round() as i64;
+    (seconds * 1_000.0).round() as i64
+}
+
+/// Assert that the value `member` is written as in `body` is an epoch-seconds timestamp
+/// of `expected_millis`, carrying no finer resolution than a millisecond.
+fn assert_reported_at_milliseconds(case: &str, body: &str, member: &str, expected_millis: i64) {
+    let reported_millis = written_millis(case, body, member);
     assert_eq!(
         reported_millis, expected_millis,
         "case {case:?}: expected {member} to report {expected_millis} epoch milliseconds, got \
-         {written:?}"
+         {reported_millis} instead"
     );
 }
 
@@ -423,4 +472,116 @@ fn written_record<'a>(body: &'a str, job_id: &str, case: &str) -> &'a str {
         .find(&key)
         .unwrap_or_else(|| panic!("case {case:?}: expected the record for {job_id}, got {body}"));
     &body[start..]
+}
+
+/// Longest the handler-path suite looks again for the end the clock owes a stopped
+/// job, which is one phase span away: ample head-room on a loaded machine, and never a
+/// budget the suite spends on purpose.
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often it looks again while waiting for that end.
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
+
+/// A submission to `family` that names only the members its request shape requires,
+/// writing its output under a different bucket from the one it reads.
+fn submission(family: &Family) -> Value {
+    let mut body = json!({
+        "JobName": "clock-timed-job",
+        "InputDataConfig": { "S3Uri": "s3://timestamp-form-input/in/" },
+        "OutputDataConfig": { "S3Uri": "s3://timestamp-form-output/out/" },
+        "DataAccessRoleArn": DATA_ACCESS_ROLE_ARN,
+    });
+    if let Some(language_code) = family.language_code {
+        body["LanguageCode"] = json!(language_code);
+    }
+    if let Some(mode) = family.mode {
+        body["Mode"] = json!(mode);
+    }
+    body
+}
+
+/// RULE: the resolution is a property of the SERVICE, not of the instants a test
+/// chose — a job whose `SubmitTime` the submission read off the host clock, and whose
+/// `EndTime` its termination read off it, reports both as epoch seconds carrying at
+/// most milliseconds, however fine the tick that clock offers, and its family's
+/// `List*DetectionJobs` reports the same two instants its `Describe*` does.
+#[tokio::test]
+async fn a_job_the_handlers_timed_reports_its_clock_instants_at_millisecond_resolution() {
+    let comprehend = Comprehend::new();
+
+    // Every family's job is submitted and asked to stop FIRST, so the spans the clock
+    // owes them run through the same stretch of wall clock rather than one after the
+    // other.
+    let mut submitted_jobs = Vec::new();
+    for family in FAMILIES {
+        // A family whose submission needs another resource to exist first is covered
+        // by the seeded suites above, which project the very same record.
+        let (Some(start), Some(stop)) = (family.start, family.stop) else {
+            continue;
+        };
+        let case = start.to_string();
+        let submission_made_at = epoch_millis(SystemTime::now());
+
+        let submitted = comprehend.ok(start, &submission(family)).await;
+        let job_id = submitted["JobId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a JobId, got {submitted}"))
+            .to_string();
+        comprehend.ok(stop, &json!({ "JobId": &job_id })).await;
+        submitted_jobs.push((family, case, submission_made_at, job_id));
+    }
+
+    for (family, case, submission_made_at, job_id) in submitted_jobs {
+        // Look again until the clock owes the job the end the stop asked for: the
+        // CONDITION the suite waits on, not a fixed wait for it.
+        let waited_from = Instant::now();
+        loop {
+            let properties = comprehend
+                .ok(family.describe, &json!({ "JobId": &job_id }))
+                .await[family.properties]
+                .clone();
+            if !properties["EndTime"].is_null() {
+                break;
+            }
+            assert!(
+                waited_from.elapsed() < SETTLE_TIMEOUT,
+                "case {case:?}: the stopped job never reported an EndTime, last read \
+                 {properties}"
+            );
+            sleep(POLL_INTERVAL);
+        }
+
+        let described = raw_call(&comprehend, family.describe, &json!({ "JobId": &job_id })).await;
+        let properties = written_properties(&described, family.properties, &case);
+        let described_submit = written_millis(&case, properties, "SubmitTime");
+        let described_end = written_millis(&case, properties, "EndTime");
+
+        let listing = raw_call(&comprehend, family.list, &json!({})).await;
+        let record = written_record(&listing, &job_id, &case);
+        let listed_submit = written_millis(&case, record, "SubmitTime");
+        let listed_end = written_millis(&case, record, "EndTime");
+
+        assert_eq!(
+            listed_submit, described_submit,
+            "case {case:?}: expected {} to report the SubmitTime {} reports \
+             ({described_submit} epoch milliseconds), got {listed_submit}",
+            family.list, family.describe
+        );
+        assert_eq!(
+            listed_end, described_end,
+            "case {case:?}: expected {} to report the EndTime {} reports ({described_end} \
+             epoch milliseconds), got {listed_end}",
+            family.list, family.describe
+        );
+        assert!(
+            described_submit >= submission_made_at,
+            "case {case:?}: expected a SubmitTime at or after the submission \
+             ({submission_made_at} epoch milliseconds), got {described_submit}"
+        );
+        assert!(
+            described_end >= described_submit,
+            "case {case:?}: expected an EndTime at or after the SubmitTime \
+             {described_submit}, got {described_end}"
+        );
+    }
 }
