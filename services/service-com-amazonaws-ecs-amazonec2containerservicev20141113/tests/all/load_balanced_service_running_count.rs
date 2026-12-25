@@ -25,11 +25,25 @@
 //! the count it asked for, every one of its tasks is already a target of each group it binds,
 //! whatever state that target is reported in. `initial` is the state the model words as the
 //! load balancer "still sending the target the minimum number of health checks required to
-//! determine its health status", so a group whose cadence puts the first verdict several checks
-//! out is read in exactly that state at the instant the count is reached.
+//! determine its health status", so a group whose cadence puts the first verdict out beyond
+//! that instant is read in exactly that state at the instant the count is reached.
 //! `TargetHealth$State`'s own documentation is the last half — "if the target state is
 //! `healthy`, a reason code is not provided" — so a healthy registration carries neither a
 //! `Reason` nor a `Description`.
+//!
+//! HOW FAR out that first verdict is, is this suite's own choice, and it is made so that
+//! nothing here is decided by how fast this host runs: the state read at the instant the count
+//! is reached is only the undetermined one if the first check of the registration is still to
+//! come THEN, so a cadence of seconds would make that reading a race between the group's clock
+//! and whenever this process next got scheduled. Every row that reads it therefore asks for a
+//! cadence of MINUTES ([`LONGEST_CADENCE`] and the two below it, all within the member's own
+//! "range is 5-300"), which no scheduling delay of a loaded machine reaches into. The verdict
+//! those checks reach is then waited for at a cadence a caller can wait out: the client
+//! SHORTENS the group's `HealthCheckIntervalSeconds` through `ModifyTargetGroup` once the
+//! order has been read — "modifies the health checks used when evaluating the health state of
+//! the targets in the specified target group", a write in force from the moment it is made —
+//! and what the row then waits for is the verdict the group's own checks reach at the cadence
+//! it just wrote, never a span of time.
 //!
 //! Sources: the `TargetHealthStateEnum` values and `TargetHealth$Reason`
 //! (`smithy_query(query="shape",shape="TargetHealthStateEnum",
@@ -42,11 +56,12 @@
 //!
 //! The rows differ along what the rule generalises over: how many tasks the service places
 //! (so no row passes on one task being the only one there is), the CADENCE and thresholds the
-//! group's checks run at — the shortest the member admits, one in between, and a group no
-//! caller asked a cadence of at all, which is what decides how far out the first verdict is —
-//! and the VERDICT those checks eventually reach, the last row pointing its check at a port
-//! nothing listens on so that the verdict is `unhealthy`: the task is running before the load
-//! balancer has spoken, and stays running whichever way it speaks.
+//! group's checks run at — the longest cadence the member admits, two shorter ones, and a
+//! group no caller asked a cadence of at all, which is what decides how far out the first
+//! verdict is — the cadence the client then shortens those checks to, and the VERDICT those
+//! checks eventually reach, the last row pointing its check at a port nothing listens on so
+//! that the verdict is `unhealthy`: the task is running before the load balancer has spoken,
+//! and stays running whichever way it speaks.
 //!
 //! Nothing reaches into a state struct: every value asserted is read back through
 //! `DescribeServices`, `ListTasks`, `DescribeTasks` and `DescribeTargetHealth`.
@@ -91,9 +106,28 @@ const GRACE_PERIOD: i64 = 120;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// How long a row keeps polling: the whole start of an `awsvpc` task plus the run of checks
-/// the slowest cadence below takes to reach a verdict, with generous margin for a loaded test
-/// machine. The deadline is only here so a failure is a failure rather than a hang.
+/// the shortened cadence below takes to reach a verdict, with generous margin for a loaded
+/// test machine. The deadline is only here so a failure is a failure rather than a hang.
 const POLL_BUDGET: Duration = AWSVPC_START.saturating_add(Duration::from_secs(90));
+
+/// The longest cadence `HealthCheckIntervalSeconds` may be written at — "the approximate
+/// amount of time, in seconds, between health checks of an individual target … the range is
+/// 5-300" — and the two shorter ones the rows below spread over.
+///
+/// A row that reads the state its registrations are in AT the instant the count is reached
+/// asks for one of these: the first check of a registration is one cadence into its checking,
+/// so a cadence of MINUTES leaves that reading to the rule rather than to whenever this
+/// process next got scheduled on a loaded machine.
+const LONGEST_CADENCE: &str = "300";
+const TWO_MINUTE_CADENCE: &str = "120";
+const ONE_MINUTE_CADENCE: &str = "60";
+
+/// The cadences a row SHORTENS its group's checks to through `ModifyTargetGroup` once that
+/// reading has been taken, so the verdict it goes on to wait for is a run of checks a caller
+/// can wait out: the shortest the member admits ("the range is 5-300"), and the ten seconds
+/// the recorded `CreateTargetGroup` configured.
+const SHORTEST_CADENCE: &str = "5";
+const RECORDED_CADENCE: &str = "10";
 
 /// One row: the network it builds, the group's health-check configuration, how many tasks its
 /// service places and the verdict its registrations must reach.
@@ -112,47 +146,60 @@ struct Row {
     thresholds: Option<(&'static str, &'static str)>,
     /// `HealthCheckPort`, or `None` for a check left at the traffic port.
     health_check_port: Option<&'static str>,
+    /// The `HealthCheckIntervalSeconds` this row's client writes onto the group through
+    /// `ModifyTargetGroup` once it has read the state its registrations are in at the instant
+    /// the count was reached — `None` for a row that leaves the group's checks as they are.
+    ///
+    /// A write to the health check is in force from the moment it is made, so what the row
+    /// then waits for is the verdict the group's checks reach at the cadence it just wrote.
+    shortened_to: Option<&'static str>,
     /// The `TargetHealth$State` every registration of the group must settle on.
     verdict: &'static str,
-    /// Whether this row's cadence puts the FIRST verdict several checks out, so the state its
-    /// registrations are in at the instant the count is reached is the undetermined one: a row
-    /// that asks for a cadence is checked at the span it asked for, and a verdict takes a
-    /// threshold of those checks.
+    /// Whether this row's cadence puts the FIRST check of a registration out beyond the
+    /// instant the count is reached, so the state its registrations are in at that instant is
+    /// the undetermined one: a row that asks for a cadence is checked at the span it asked
+    /// for, and no verdict is in before the first of those checks has been made.
     verdict_is_checks_out: bool,
 }
 
 const ROWS: [Row; 4] = [
     Row {
-        // The recorded configuration: a ten-second cadence and a threshold of two, which puts
-        // the first verdict two cadences past the registration.
-        case: "a ten-second cadence and a threshold of two, one task",
+        // The recorded thresholds, at a cadence no check can fall inside the reading below:
+        // the client shortens them to the ten seconds the recording configured, and the
+        // verdict is reached by checks made at that recorded cadence.
+        case: "the recorded thresholds at the longest cadence the member admits, one task",
         label: "lbrcslow",
         vpc_cidr: "10.42.0.0/16",
         subnet_cidrs: ["10.42.1.0/24", "10.42.2.0/24"],
         desired: 1,
-        interval_seconds: Some("10"),
+        interval_seconds: Some(LONGEST_CADENCE),
         thresholds: Some(("2", "2")),
         health_check_port: None,
+        shortened_to: Some(RECORDED_CADENCE),
         verdict: HEALTHY,
         verdict_is_checks_out: true,
     },
     Row {
-        // The shortest cadence the member admits, with more passing checks required — and two
-        // tasks, so the count a client waits for is reached by more than one registration.
-        case: "the shortest cadence the member admits and three passing checks, two tasks",
+        // More passing checks required, a different cadence — and two tasks, so the count a
+        // client waits for is reached by more than one registration. Shortened to the
+        // shortest cadence the member admits.
+        case: "three passing checks at a two-minute cadence, two tasks",
         label: "lbrcpair",
         vpc_cidr: "10.43.0.0/16",
         subnet_cidrs: ["10.43.1.0/24", "10.43.2.0/24"],
         desired: 2,
-        interval_seconds: Some("5"),
+        interval_seconds: Some(TWO_MINUTE_CADENCE),
         thresholds: Some(("3", "2")),
         health_check_port: None,
+        shortened_to: Some(SHORTEST_CADENCE),
         verdict: HEALTHY,
         verdict_is_checks_out: true,
     },
     Row {
         // A group no caller asked a cadence of, which settles on the span this emulator owes
-        // its own transitions: the first verdict is close, and the rule is the same.
+        // its own transitions: the first verdict is close — too close for the reading at the
+        // instant the count is reached to be about anything but this host — and the rest of
+        // the rule is the same.
         case: "a group no caller asked a cadence of",
         label: "lbrcdflt",
         vpc_cidr: "10.44.0.0/16",
@@ -161,20 +208,24 @@ const ROWS: [Row; 4] = [
         interval_seconds: None,
         thresholds: None,
         health_check_port: None,
+        shortened_to: None,
         verdict: HEALTHY,
         verdict_is_checks_out: false,
     },
     Row {
         // The contrast row: the checks reach a verdict that is NOT an approval, and the task
-        // was running before they reached it and stays running after.
+        // was running before they reached it and stays running after. Its own cadence is a
+        // minute, shortened to the shortest the member admits once the order has been read,
+        // so the run of failures the verdict takes is one this row waits out.
         case: "a health check on a port nothing listens on, so the verdict is unhealthy",
         label: "lbrcunhl",
         vpc_cidr: "10.45.0.0/16",
         subnet_cidrs: ["10.45.1.0/24", "10.45.2.0/24"],
         desired: 1,
-        interval_seconds: Some("5"),
+        interval_seconds: Some(ONE_MINUTE_CADENCE),
         thresholds: Some(("2", "2")),
         health_check_port: Some(UNSERVED_PORT),
+        shortened_to: Some(SHORTEST_CADENCE),
         verdict: UNHEALTHY,
         verdict_is_checks_out: true,
     },
@@ -558,18 +609,37 @@ async fn one_row(row: &Row) {
         );
     }
     // And the count did not wait for the load balancer: a group whose cadence puts the first
-    // verdict a threshold of checks out is read with its registrations still undetermined at
-    // the very instant the service reported them running.
+    // check of a registration out beyond this instant is read with its registrations still
+    // undetermined at the very instant the service reported them running. The cadence is
+    // MINUTES, so what this reads is the order the rule states and not how long this process
+    // took to get back here.
     if row.verdict_is_checks_out {
         for (address, state, _) in &reported {
             assert_eq!(
                 state, INITIAL,
-                "case {case:?}: a cadence of {:?} puts the first verdict a threshold of checks \
-                 out, so the registration of {address} is still {INITIAL} where the service \
-                 already reports its task running, got {reported:?}",
+                "case {case:?}: a cadence of {:?} puts the first check of a registration out \
+                 past the count, so the registration of {address} is still {INITIAL} where the \
+                 service already reports its task running, got {reported:?}",
                 row.interval_seconds
             );
         }
+    }
+
+    // The order has been read, so the client now asks for the checks to come at a cadence it
+    // can wait out: "modifies the health checks used when evaluating the health state of the
+    // targets in the specified target group", in force from the moment it is made, so the next
+    // check of every registration is one spacing of the cadence just written away.
+    if let Some(cadence) = row.shortened_to {
+        elb_ok(
+            &router,
+            "ModifyTargetGroup",
+            &[
+                ("TargetGroupArn", &group),
+                ("HealthCheckIntervalSeconds", cadence),
+            ],
+            case,
+        )
+        .await;
     }
 
     // The verdict itself follows at the group's own cadence, and the tasks keep running
