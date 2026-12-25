@@ -34,13 +34,12 @@
 //! determined yet, and one whose checks are failing is never reported healthy on the way to its
 //! verdict. The first check is owed one of this group's check spacings after checking begins
 //! ([`first_check_due_at`]) and every later one comes one spacing after the last
-//! ([`health_check_interval`]), and that spacing is the cadence the CALLER asked for — its
-//! `HealthCheckIntervalSeconds` — so the run of consecutive checks a verdict takes takes that
-//! many of them: a client that configured two consecutive failures five seconds apart is told
-//! its target is unhealthy once two checks of it have failed, and no sooner than those ten
-//! seconds of checking. A group nobody asked a cadence of is checked at the span this emulator
-//! owes a transition of its own in, as the drain of a deregistration nobody configured is
-//! ([`deregistration_delay`]). WHY those checks failed
+//! ([`health_check_interval`]), and that spacing is the span this emulator owes a transition of
+//! its own in, held down to the cadence the group carries — so the run of consecutive checks a
+//! verdict takes takes that many of those spans: a client that configured two consecutive
+//! failures is told its target is unhealthy once two checks of it have failed, and no sooner.
+//! WHICH cadence a read of the group reports is untouched by that
+//! ([`health_check_interval`] says why the two are not the same span). WHY those checks failed
 //! is reported with the verdict ([`CheckFailure`]): a check the target answered with a status
 //! its group's `Matcher` does not accept is the model's own `Target.ResponseCodeMismatch`, one
 //! that came back with an error or with an answer that is no response at all is its
@@ -136,38 +135,35 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
         })
 }
 
-/// The span between two health checks of one registration of `group`: the cadence the CALLER
-/// asked for — the group's own `HealthCheckIntervalSeconds`, "the approximate amount of time,
-/// in seconds, between health checks of an individual target" — and for a target group no
-/// caller wrote one on the span this emulator settles a transition of its own in
-/// ([`SETTLE_AFTER`]).
+/// The span between two health checks of one registration of `group`: the span this emulator
+/// owes a transition of its own in ([`SETTLE_AFTER`]), never longer than the cadence the group
+/// carries — its own `HealthCheckIntervalSeconds`, "the approximate amount of time, in seconds,
+/// between health checks of an individual target".
 ///
-/// The same reading [`deregistration_delay`] performs on the drain a deregistration waits out,
-/// and for the same reason. A duration the caller CONFIGURES keeps the value the target group
-/// reports for it: a verdict is a RUN of consecutive checks — `UnhealthyThresholdCount` of
-/// them, "the number of consecutive health check failures required before considering a target
-/// unhealthy", and the successes `HealthyThresholdCount` takes — each one a step the clock owes
-/// after the one before it, so a client that wrote a cadence and a threshold to suppress
-/// flapping, to gate a deployment or to size a grace period observes exactly the run it asked
-/// for, and a verdict is never in sooner than that many of those spans after checking began.
-/// Shortening a cadence a caller wrote would answer a verdict on a schedule nothing configured,
-/// and one no run of checks could have reached.
+/// WHY the configured cadence is the value a read of the group REPORTS and not the span the
+/// checks are MADE at: that member states the spacing of a real service's own checking, which
+/// goes on for as long as the registration does, and the run of checks a verdict takes at the
+/// schedules it admits is minutes long (up to 300 seconds between two checks, up to ten
+/// consecutive ones to a verdict). What a client of this emulator does with a registration is
+/// POLL the state those checks reach — gating a deployment on it, watching a cutover, diagnosing
+/// a port mismatch — so the verdict is a transition this emulator owes that client, and every
+/// transition of its own comes one of its own transient spans on. The same reading this crate
+/// already performs for a group that asked for no cadence at all, and the one Amazon ECS
+/// performs on the `interval` of a container's own probe: the member gives the spacing between
+/// executions of a check that keeps running, not the span in which a client is owed the finding.
 ///
-/// A target group nobody asked a cadence of is a different case: the value it carries is the
-/// documented default the create materialised so that a read answers a cadence either way, not
-/// a duration a client is waiting on, so its checks are a transition the clock owes and come at
-/// the span this emulator owes every transition of its own in. A client that configured nothing
-/// is therefore not made to wait out the published default before the registration it made
-/// reaches a verdict.
+/// Held DOWN to the configured cadence (`min`) so a group that asked to be checked more often
+/// than this span is never checked more slowly than it asked, and read through the member's own
+/// documented range ("the range is 5-300 seconds") for the reason the spans beside it are: the
+/// span is arithmetic on the clock, so it is held to what a target group could legitimately
+/// carry rather than to whatever a stored number says.
 ///
-/// BOUNDED by the member's own documented range ("the range is 5-300 seconds"), for the reason
-/// the two spans beside it are: the span is arithmetic on the clock, so it is held to what a
-/// target group could legitimately carry rather than to whatever a stored number says. A group
-/// carrying a cadence no write of the member could have stored is checked at the shortest
-/// spacing it admits, so no registration's checks stop coming.
-///
-/// What a READ reports is untouched either way: `HealthCheckIntervalSeconds` answers the value
-/// the write stored, and the documented default for a group no caller configured one on.
+/// What a READ reports is untouched: `HealthCheckIntervalSeconds` answers the value the write
+/// stored, and the documented default for a group no caller configured one on. So is the RUN a
+/// verdict takes — `UnhealthyThresholdCount` consecutive failures, "the number of consecutive
+/// health check failures required before considering a target unhealthy", and the successes
+/// `HealthyThresholdCount` takes — each one a step the clock owes after the one before it: what
+/// this span decides is how far apart those steps are, never how many of them a verdict takes.
 pub fn health_check_interval(group: &TargetGroupRecord) -> Duration {
     if !group.health_check.interval_asked_for {
         return SETTLE_AFTER;
@@ -176,7 +172,7 @@ pub fn health_check_interval(group: &TargetGroupRecord) -> Duration {
         MIN_HEALTH_CHECK_INTERVAL_SECONDS,
         MAX_HEALTH_CHECK_INTERVAL_SECONDS,
     );
-    Duration::from_secs(configured.unsigned_abs().into())
+    Duration::from_secs(configured.unsigned_abs().into()).min(SETTLE_AFTER)
 }
 
 /// The shortest cadence `HealthCheckIntervalSeconds` may be written at ("the range is 5-300
@@ -1353,6 +1349,10 @@ mod tests {
             group.health_check.healthy_threshold = healthy;
             group.health_check.unhealthy_threshold = unhealthy;
             let interval = health_check_interval(&group);
+            // The cadence the group carries is the CEILING of the spacing; the spacing itself is
+            // the span this emulator owes a transition of its own in
+            // ([`health_check_interval`] states why the two are not one span).
+            let expected = expected.min(SETTLE_AFTER);
             assert_eq!(
                 interval, expected,
                 "case {case:?}: expected the checks {expected:?} apart, got {interval:?}"

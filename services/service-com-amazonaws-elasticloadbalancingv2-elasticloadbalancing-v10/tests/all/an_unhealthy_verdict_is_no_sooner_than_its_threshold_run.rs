@@ -292,27 +292,30 @@ async fn an_unhealthy_verdict_waits_out_the_run_of_checks_its_group_asks_for() {
         register_workload(&engine, row.case, &group, index);
 
         // The schedule the group stored, read before anything is waited for: the checks come at
-        // the cadence this row asked for, and the first of them is owed one such spacing into the
-        // checking rather than at the instant it began.
+        // the span this emulator owes a transition of its own in, held down to the cadence this
+        // row asked for, and the first of them is owed one such spacing into the checking rather
+        // than at the instant it began (`state::health_check_interval` states why the cadence a
+        // read REPORTS is the ceiling of that spacing and not the spacing itself).
         let (began, first_due, spacing) = scheduled(&engine, row.case, &group);
+        let expected = row.spacing.min(elb::SETTLE_AFTER);
         assert_eq!(
-            spacing, row.spacing,
-            "case {:?}: expected the checks {:?} apart, got {spacing:?}",
-            row.case, row.spacing
+            spacing, expected,
+            "case {:?}: expected the checks {expected:?} apart, got {spacing:?}",
+            row.case
         );
         let into = first_due.duration_since(began).unwrap_or_default();
         assert_eq!(
-            into, row.spacing,
-            "case {:?}: expected the first check one spacing of {:?} into the checking, got it \
-             {into:?} in",
-            row.case, row.spacing
+            into, expected,
+            "case {:?}: expected the first check one spacing of {expected:?} into the checking, \
+             got it {into:?} in",
+            row.case
         );
         groups.push((row, group));
     }
 
     for (row, group) in &groups {
         let case = row.case;
-        let floor = row.spacing * row.unhealthy_threshold;
+        let floor = row.spacing.min(elb::SETTLE_AFTER) * row.unhealthy_threshold;
         let (began, _, spacing) = scheduled(&engine, case, group);
 
         // THE CONDITION: the verdict the run of failing checks decides. Polled for — the deadline
