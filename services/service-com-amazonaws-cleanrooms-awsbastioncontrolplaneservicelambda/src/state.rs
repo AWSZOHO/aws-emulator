@@ -179,6 +179,11 @@ pub use intermediate_table_versions::*;
 mod intermediate_table_analysis_rules;
 pub use intermediate_table_analysis_rules::*;
 
+/// What the per-item error ROW of a batched read carries in `code`: the HTTP status of the
+/// refusal the single read of that item would have answered.
+mod batch_item_errors;
+pub use batch_item_errors::*;
+
 /// The analysis templates of a COLLABORATION: the stored templates its members created,
 /// projected onto the collaboration-scoped shape and addressed by ARN.
 mod collaboration_analysis_templates;
