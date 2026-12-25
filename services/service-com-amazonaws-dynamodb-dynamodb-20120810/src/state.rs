@@ -1163,6 +1163,22 @@ fn empty_key_attribute(attribute: &str, kind: &str) -> RequestError {
     ))
 }
 
+/// The refusal for a key attribute whose value carries another type than the table's
+/// `AttributeDefinitions` declare for it: the parameter-value clause over AWS's fixed
+/// sentence for that defect, naming the key attribute, the type the schema declares and the
+/// type the request supplied.
+///
+/// Stated once because two readings of one item raise it: the value read for a key element
+/// the item names ([`Table::key_value`]), and the value read for an element whose own
+/// attribute the item does not carry, which the element it was paired with reports
+/// ([`Table::check_carried_key_types`]).
+fn key_type_mismatch(attribute: &str, declared: &str, actual: &str) -> String {
+    format!(
+        "{INVALID_PARAMETER_CLAUSE}: Type mismatch for key {attribute} expected: {declared} \
+         actual: {actual}"
+    )
+}
+
 /// The refusal a PartiQL STATEMENT earns for a key attribute value that is empty.
 ///
 /// The same rule as [`empty_key_attribute`] — a key attribute's value must be non-empty

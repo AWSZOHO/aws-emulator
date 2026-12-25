@@ -318,10 +318,10 @@ impl Table {
                 NumberKey::try_parse(text).map_err(|fault| number_rejection(text, fault))?,
             ),
             (_, actual) => {
-                return Err(RequestError::Validation(format!(
-                    "{INVALID_PARAMETER_CLAUSE}: Type mismatch for key {attribute} expected: \
-                     {declared} actual: {}",
-                    attribute_value_type(actual)
+                return Err(RequestError::Validation(key_type_mismatch(
+                    attribute,
+                    declared,
+                    attribute_value_type(actual),
                 )))
             }
         };
@@ -769,12 +769,18 @@ impl Table {
     /// The one walk over the key schema both `Key` and `Item` are read through:
     /// each declared key attribute is taken from `supplied` and encoded, and
     /// `source` decides only how a missing or wrongly-typed element is WORDED.
+    ///
+    /// The TYPES the map carries are settled against the schema's elements IN ORDER before
+    /// the walk reports any element the map gives no value for
+    /// ([`Self::check_carried_key_types`]), because that is the order the service answers the
+    /// two defects in.
     fn key_from(
         &self,
         supplied: &Item,
         source: KeySource,
         empty_element: EmptyStartKeyElement<'_>,
     ) -> Result<ItemKey, KeyRefusal> {
+        self.check_carried_key_types(supplied, source)?;
         let mut partition = None;
         let mut sort = None;
         for element in &self.key_schema {
@@ -811,6 +817,72 @@ impl Table {
                 .ok_or_else(|| KeyRefusal::Request(source.mismatch()))?,
             sort,
         })
+    }
+
+    /// Hold the key values the map CARRIES to the types the schema declares, by pairing them
+    /// with the schema's elements IN ORDER, before anything is said about an element the map
+    /// gives no value for.
+    ///
+    /// A primary key is an ORDERED pair of values — a partition key and, where the schema
+    /// declares one, a sort key — so the key values a map carries are read in the order the
+    /// schema declares its elements in, and the n-th value read is the n-th element's. A map
+    /// that leaves one of the declared attributes out therefore hands the element it leaves
+    /// out nothing, and hands the element BEFORE it a value read for another attribute: that
+    /// value is held to the type the element it was read for is declared with, so an item
+    /// giving a value only for the SORT key is told the PARTITION key's declared type does
+    /// not match the type that value carries. A map that gives no value for any declared key
+    /// attribute at all pairs nothing.
+    ///
+    /// The pairing can only be shifted by a map SHORT of a declared key attribute, so a map
+    /// carrying every one of them is left to the walk: each element is then paired with its
+    /// own value, which that walk already holds to the same rule, in the order it holds every
+    /// other rule about a key value in. A map that gives no value for ANY declared key
+    /// attribute pairs nothing, and the walk reports the element the map carries no value
+    /// for, naming it ([`KeySource::absent`]) — which is also what it reports once a pairing
+    /// whose types agree has been settled.
+    ///
+    /// The shape this is read off: a table whose `KeySchema` is `pk` (`HASH`) and `sk`
+    /// (`RANGE`) with `AttributeDefinitions` `pk` `S` and `sk` `N`, written with an item
+    /// carrying `sk` alone. The service answers that the PARTITION key's declared type does
+    /// not match the type the sort key's value carries (`expected: S actual: N`), naming an
+    /// attribute the item does not carry at all — which is what a per-name lookup cannot
+    /// produce and this pairing does.
+    fn check_carried_key_types(&self, supplied: &Item, source: KeySource) -> Result<(), KeyRefusal> {
+        // The pairing is only shifted where the map is short of a declared attribute, and a
+        // key schema carries at most two elements, so the common case is settled by counting
+        // rather than by collecting what it carries.
+        let carried = self
+            .key_schema
+            .iter()
+            .filter(|element| supplied.contains_key(&element.attribute_name))
+            .count();
+        if carried == self.key_schema.len() {
+            return Ok(());
+        }
+        let values = self
+            .key_schema
+            .iter()
+            .filter_map(|element| supplied.get(&element.attribute_name));
+        for (element, value) in self.key_schema.iter().zip(values) {
+            let name = element.attribute_name.as_str();
+            let actual = attribute_value_type(value);
+            let Some(declared) = self.declared_type(name) else {
+                continue;
+            };
+            if declared == actual {
+                continue;
+            }
+            // Worded the way the member the value was read out of words a mistyped element:
+            // the members that name the key as a WHOLE state the one mismatch sentence, and
+            // the members that carry an ITEM state the two types
+            // ([`KeySource::hides_the_type_mismatch`]).
+            return Err(KeyRefusal::Schema(if source.hides_the_type_mismatch() {
+                source.mismatch()
+            } else {
+                RequestError::Validation(key_type_mismatch(name, declared, actual))
+            }));
+        }
+        Ok(())
     }
 
     /// WHICH side decided the refusal [`Self::key_value`] raised for one key attribute.
