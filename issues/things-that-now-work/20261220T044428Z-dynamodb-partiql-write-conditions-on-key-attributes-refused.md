@@ -8,10 +8,39 @@ Issue-Key: dynamodb.batchwriteitem-request-over-16mib-rejected-413-before-auth|r
 Issue-Finder-Service: com.amazonaws.dynamodb#DynamoDB_20120810
 Issue-Trace-Services: com.amazonaws.dynamodb#DynamoDB_20120810
 Issue-Commit: 4164067afb2d4b8914a00ca1f30f1ee669c19977
+Issue-Resolution: PARTIAL — cause 1 is fixed (its replay key `dynamodb|ExecuteStatement|ValidationException` reports `fixed`); cause 2, the pre-auth 413's reason phrase, stays still_failing and is blocked in the read-only core at `vendor/server/src/lib.rs:993-1018` (see "Resolution" below)
 
 # DynamoDB: PartiQL write conditions on key attributes refused, and the 16 MiB 413 carries the wrong reason phrase
 
 > _Note: this issue was identified against the code base at commit `4164067afb2d4b8914a00ca1f30f1ee669c19977`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Resolution — cause 1 fixed, cause 2 blocked in the core
+
+* **Cause 1 (a condition function over a key attribute refused as a duplicate key condition) —
+  fixed.** A single-item PartiQL write's `WHERE` clause addresses its item by COMPARING each key
+  attribute with a value, so only a second comparison of one key attribute is the duplicate-key
+  refusal; a term that compares nothing — one of the expression language's condition functions, or
+  an `IS [NOT] MISSING`/`IS [NOT] NULL` test — is part of the condition the write is held to,
+  whichever attribute it names
+  (`services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/partiql/plans.rs`
+  `constrained_attributes`, read by `check_one_condition_per_key`). The residual condition is then
+  evaluated against the addressed item on every statement surface, so the write applies when it
+  holds (`RETURNING ALL OLD *` reporting the pre-image) and earns
+  `ConditionalCheckFailedException` / "The conditional request failed" — a cancelled transaction
+  inside `ExecuteTransaction` — when it does not. Suite:
+  `tests/all/partiql_write_condition_functions.rs`.
+* **Cause 2 (the pre-auth 413's reason phrase) — NOT fixed, blocked in `vendor/`.** The refusal is
+  written by the core before any service sees the request: `read_production_body` /
+  `refused_unread` answer `http::StatusCode::PAYLOAD_TOO_LARGE`, which `emulator_service_fallback`
+  turns into a status-only `axum` response (`vendor/server/src/lib.rs:993-1018`), bounded by the
+  private `const MAX_PRODUCTION_BODY_BYTES` (`vendor/server/src/lib.rs:913`) with no per-service
+  override; the phrase on the status line is then hyper's canonical phrase for 413, settable only
+  by a `hyper::ext::ReasonPhrase` attached to that response. `vendor/` is read-only, so no edit
+  under `services/` can change the gate or the phrase. **Required core change:** have that 413
+  carry the phrase AWS sends, and/or expose the cap and its response writer per service. The same
+  cause is on record from
+  `issues/things-that-now-work/20261204T210834Z-dynamodb-4-net-new-causes-413-reason-phrase.md` and
+  `issues/things-that-now-work/20261211T202135Z-dynamodb-2-causes-a-second-importtable-naming-an.md`.
 
 ## Operation
 ExecuteStatement
