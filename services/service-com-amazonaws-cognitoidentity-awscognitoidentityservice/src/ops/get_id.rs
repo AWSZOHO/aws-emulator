@@ -294,10 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetId<Eng> {
         // therefore names no public provider at all, which is the bad input parameter it is
         // ([`crate::state::NO_PUBLIC_PROVIDER_MESSAGE`]) — decided before anything is
         // resolved or minted, so such a call leaves the pool's identities as they were.
-        if logins
-            .keys()
-            .any(|provider| pool.names_developer_provider(provider))
-        {
+        if pool.logins_key_the_developer_provider(&logins) {
             return Err(GetIdErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(crate::state::NO_PUBLIC_PROVIDER_MESSAGE.to_string()),

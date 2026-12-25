@@ -669,54 +669,44 @@ impl IdentityPool {
             .map(|_| LoginProviderRefusal::NotAnIdentityToken)
     }
 
-    /// Why a `Logins` map presented to the exchange that REDEEMS a login into a credential
-    /// carries no token for one of its entries, if so: an entry keyed by a DEVELOPER
-    /// provider.
+    /// Whether a `Logins` map presents this pool's own developer "domain" as a KEY, which is
+    /// the one thing a map of PUBLIC-provider logins cannot name.
     ///
     /// Such a name is not an identity provider of the pool
     /// ([`Self::names_federated_provider`]) but "the 'domain' by which Cognito will refer to
     /// your users … a placeholder that allows your backend and the Cognito service to
     /// communicate about the developer provider"
     /// (`smithy_query(query="doc",shape="CreateIdentityPoolInput",member="DeveloperProviderName")`),
-    /// so it issues no token at all and the value such an entry carries is a developer user
-    /// IDENTIFIER. The exchange validates "any provided logins … against supported login
-    /// providers" and redeems one only as a token — "If the token is for
-    /// cognito-identity.amazonaws.com, it will be passed through to Security Token Service
-    /// with the appropriate role for the token"
-    /// (`smithy_query(query="doc",shape="GetCredentialsForIdentityInput")`) — and the token a
-    /// developer-authenticated identity reaches it with is the one
-    /// `GetOpenIdTokenForDeveloperIdentity` minted for it, presented under THIS service's own
-    /// provider name ([`COGNITO_IDENTITY_LOGIN_PROVIDER`]). An identifier presented where a
-    /// token has to be is therefore no Cognito token at all
-    /// ([`NOT_A_COGNITO_TOKEN_MESSAGE`]), whatever identifier it is and whichever identity
-    /// the pool has registered it under.
+    /// whose users the account's own back end authenticates and presents through the DEVELOPER
+    /// surface (`GetOpenIdTokenForDeveloperIdentity`, which is also the only caller that has to
+    /// hold the account's credentials). The operations whose `Logins` are a provider's — the
+    /// identity resolution, the basic flow's mint and the credential exchange, whose published
+    /// provider names are the public ones
+    /// (`smithy_query(query="doc",shape="GetIdInput",member="Logins")`) — therefore name no
+    /// public provider at all in such an entry, which is the bad input parameter it is
+    /// ([`NO_PUBLIC_PROVIDER_MESSAGE`]), whatever value it carries: a developer user
+    /// identifier, a token this service minted for the identity that identifier stands for, or
+    /// anything else. It is decided on the request and the pool's own configuration alone,
+    /// before any token is read, any identity resolved and any credential vended.
     ///
     /// WHICH entries those are is the pool's own `DeveloperProviderName`
-    /// ([`Self::names_developer_provider`]), and ONLY that name: it is this pool's "domain",
-    /// so this service knows the value under it is an identifier of the account's own back
-    /// end rather than a token, and says so. A name the pool's configuration does not hold at
-    /// all names nothing this service can resolve — it may be any issuer's, and the value
-    /// under it a credential only that issuer could check — so nothing about such an entry
-    /// says the value is not a token; what it is not is a login of the identity the call
+    /// ([`Self::names_developer_provider`]), and ONLY that name: it is this pool's "domain", so
+    /// this service can place the key as the back end's. A name the pool's configuration does
+    /// not hold at all names nothing this service can resolve — it may be any issuer's, and the
+    /// value under it a credential only that issuer could check — so it is no public provider
+    /// this service can rule out either; what it is not is a login of the identity the call
     /// names or of a provider the pool declares, which is the refusal the logins the exchange
     /// presents are answered with
     /// ([`ComAmazonawsCognitoidentityAwscognitoidentityserviceState::refuse_login_authorized_call`],
-    /// [`UNMATCHED_LOGINS_MESSAGE`]). The narrower sentence stays reserved for the two values
-    /// this service CAN say are no Cognito token: an identifier presented under the pool's own
-    /// developer domain, and a value presented under this service's own provider name that no
-    /// issuance of this pool resolves.
+    /// [`UNMATCHED_LOGINS_MESSAGE`]).
     ///
     /// The developer identity operations that TAKE such an identifier — the mint, the lookup,
     /// the merge and the developer unlink — are not this refusal's: they are the calls that
     /// name the developer provider by design.
-    pub fn refuse_developer_provider_login(
-        &self,
-        logins: &HashMap<String, String>,
-    ) -> Option<LoginTokenRefusal> {
+    pub fn logins_key_the_developer_provider(&self, logins: &HashMap<String, String>) -> bool {
         logins
             .keys()
             .any(|provider_name| self.names_developer_provider(provider_name))
-            .then_some(LoginTokenRefusal::NotACognitoToken)
     }
 
     /// Why the value presented under `provider_name` is a token AMAZON COGNITO issued rather
@@ -3871,14 +3861,24 @@ pub fn decode_pagination_token(scope: &str, token: &str) -> Option<String> {
 
 /// The OpenID Connect token for `identity_id` in `identity_pool_id`, valid from
 /// `issued_at` until `expiration` and authenticated by `authenticated_by` (the provider
-/// names the issuing call presented).
+/// names the issuing call presented), carrying `principal_tags` as the tags claim.
 ///
 /// The claims are the OIDC registered ones (RFC 7519 §4.1) an Amazon Cognito Identity token
-/// carries and NOTHING ELSE: `issuer` as `iss` — the issuer AWS documents for this service
+/// carries, and the ONE non-registered claim such a token states — the principal tags of its
+/// issue — and NOTHING ELSE: `issuer` as `iss` — the issuer AWS documents for this service
 /// ([`OIDC_TOKEN_ISSUER`]), under which this emulator serves the discovery document and the key
 /// set the token's signature is checked against — the
 /// identity pool as the audience, the identity as the subject, the `amr` authentication-methods
 /// reference ([`authentication_methods`]) and the validity window (`iat`, `exp`).
+///
+/// The PRINCIPAL TAGS an issue carries are stated under
+/// [`session_tags::PRINCIPAL_TAGS_CLAIM`], as the one
+/// member `principal_tags` of a map of tag id to the LIST of values held under it: they are
+/// what the session a holder of this token assumes a role with attaches as its session tags,
+/// so every `aws:PrincipalTag/<id>`-conditioned policy decides on them. Each issue states
+/// exactly the tags that issue asked for, and an issue that asked for none states the claim
+/// not at all rather than an empty map — a token says what its issuer asserts about it and no
+/// member more.
 ///
 /// A vended token is the issuer's signed STATEMENT about the identity it was minted for, so
 /// what it states is exactly what the issuer asserts: a registered claim this issuer does not
@@ -3897,6 +3897,7 @@ pub fn open_id_token(
     identity_pool_id: &str,
     identity_id: &str,
     authenticated_by: &[String],
+    principal_tags: &[(String, String)],
     issuer: &str,
     issued_at: SystemTime,
     expiration: SystemTime,
@@ -3905,7 +3906,7 @@ pub fn open_id_token(
         .iter()
         .map(|method| ::serde_json::Value::from(method.as_str()))
         .collect();
-    let claims = ::serde_json::json!({
+    let mut claims = ::serde_json::json!({
         "iss": issuer,
         "aud": identity_pool_id,
         "sub": identity_id,
@@ -3913,6 +3914,11 @@ pub fn open_id_token(
         "iat": unix_seconds(issued_at),
         "exp": unix_seconds(expiration),
     });
+    if let Some(tags) = session_tags::principal_tags_claim(principal_tags) {
+        if let Some(stated) = claims.as_object_mut() {
+            stated.insert(session_tags::PRINCIPAL_TAGS_CLAIM.to_string(), tags);
+        }
+    }
     // Amazon Cognito Identity signs the tokens it vends with a key pair whose public half it
     // publishes, and this service does the same ([`token_signing`]): the signed token is this
     // emulator's own — its claims come from stored state and every issuance is recorded in
