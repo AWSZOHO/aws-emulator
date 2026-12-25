@@ -368,9 +368,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("kms", "KMS"),
     ("lambda", "Lambda"),
     // `AWS/Usage` publishes Amazon CloudWatch Logs's API call counts under the service's own
-    // two-word display name, without the `Amazon` prefix the integrated-service inventory
-    // reports for the code.
-    ("logs", "CloudWatch Logs"),
+    // short name, which is the dimension value the recorded default-quota listing of `logs`
+    // carries on its metered throttle row — neither the `ServiceCode` nor the two-word display
+    // name the integrated-service inventory reports for the code.
+    ("logs", "Logs"),
     ("monitoring", "CloudWatch"),
     ("rds", "RDS"),
     ("redshift-serverless", "RedshiftServerless"),

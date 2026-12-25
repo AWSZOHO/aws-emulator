@@ -291,3 +291,42 @@ All ten are 200/200 body divergences; no status or error code differs.
    i. {"ServiceCode":"lookoutvision"} - two Descriptions null, 13 QuotaCodes absent.
    j. {"ServiceCode":"m2"} - three Descriptions null, L-536F13DF/L-6851C542/L-C1C41257 absent.
 3. Every call returns HTTP 200, so diff the JSON body rather than the status.
+
+## Resolution
+
+RESOLVED for the rows whose published facts a source available here states, and the rest
+DECLINED for want of registry data.
+
+Served now, every member taken from the facts this report states under the code:
+
+* `evidently` `L-738C873C`, `inspector2` `L-3CFEE10A`, `kendra-ranking` `L-B524EEB2`, the four
+  `kinesisanalytics` sentences (with `L-59171AE6` republished as a hard limit) and the three
+  `m2` sentences — all five of those fixtures now replay clean.
+* `kendra` `L-740FA277`, `L-31DA7514`, `L-962D0B14` (sentence and `Adjustable`), `L-78CBE960`
+  (sentence and `Value` 10), plus the rows `L-408FF1D0` and `L-51C776DF`.
+* `lex` `L-9030FC28`, `L-ED50DA7C` (sentence and `Adjustable`) and `L-BCD96794`, published in
+  the CREATE voice this service words those planes in, plus the rows `L-52297D95` and
+  `L-3D56827F`.
+* `license-manager` `L-30F617EC`, `L-CDB75D7A` and `L-A6872F54` (sentence and `Adjustable`),
+  plus the rows `L-9FC671A7`, `L-46604BA1` and `L-D603D41E`.
+* `logs` `L-FB8CE9B0` and `L-9D43025B` (sentences, `Adjustable`, and the `AWS/Usage` `Service`
+  dimension, now the published `Logs`), plus the rows `L-F738B5C5`, `L-56B91A0A` and
+  `L-4A1D48B1`.
+* `lookoutvision` `L-64685F61` and `L-9A58AC7A`, plus the rows `L-A2F581AB`, `L-D146B80F` and
+  `L-C19F11D8`.
+* `m2` `L-536F13DF`, `L-6851C542` and `L-C1C41257`.
+
+The rule is pinned by
+`services/service-com-amazonaws-servicequotas-servicequotasv20190624/tests/all/catalog_rows_evidently_through_m2.rs`.
+
+DECLINED, and left to the default-quota-set gap until the recorded listing itself is
+available: the codes this report names with no quota behind them — the 19 `kendra` codes
+(`L-22D37218` … `L-E8BFBD04`), the five `lex` codes (`L-311093B9`, `L-606F3490`, `L-77D6C60C`,
+`L-9E828085`, `L-DA28F59B`), the 19 `license-manager` codes (`L-089B8712` … `L-FD8F1E79`), the
+~65 `logs` codes (`L-035ED7CA` … `L-FAF0999A`), the ten `lookoutvision` codes (`L-1B1011CA` …
+`L-EF7B9086`) and `lookoutvision` `L-82DA2ABD`, whose plane, limit and adjustability no Smithy
+model states and no source here names, so a row minted for one of them would resolve the code
+to a quota AWS never published there; and the two sentences of rows that are now served,
+`kendra` `L-51C776DF` and `license-manager` `L-46604BA1` — three candidate wordings were tried
+against the replay for each and none is the recorded one, so neither row is served with an
+invented sentence and both carry the wording of their own class.
