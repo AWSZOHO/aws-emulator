@@ -91,6 +91,8 @@ const TOPIC_RULE_TYPE: &str = "rule";
 const SCHEDULED_AUDIT_TYPE: &str = "scheduledaudit";
 /// The resource-type token of a job template's ARN, as [`super::job_template_arn`] mints it.
 const JOB_TEMPLATE_TYPE: &str = "jobtemplate";
+/// The resource-type token of a job's ARN, as [`super::job_arn`] mints it.
+const JOB_TYPE: &str = "job";
 
 /// Which resource of this account a `resourceArn` names, for the operations that address
 /// a resource by ARN alone.
@@ -139,6 +141,11 @@ pub enum TaggedResource {
     /// `jobtemplate/<jobTemplateId>`: a job template, whose own create takes the tag set
     /// this plane then reads and writes (`CreateJobTemplate$tags`).
     JobTemplate(String),
+    /// `job/<jobId>`: an IoT job, whose own create takes the tag set this plane then reads
+    /// and writes (`CreateJob$tags`). The job itself lives in the SHARED jobs store every
+    /// creator of one records it in, so its tags are read there and not in this service's
+    /// own registries.
+    Job(String),
 }
 
 /// Which resource `resource_arn` names, or the sentence a request naming no resource of
@@ -213,6 +220,7 @@ pub fn parse_tagged_resource(resource_arn: &str) -> Result<TaggedResource, Strin
         TOPIC_RULE_TYPE => Ok(TaggedResource::TopicRule(identifier.to_string())),
         SCHEDULED_AUDIT_TYPE => Ok(TaggedResource::ScheduledAudit(identifier.to_string())),
         JOB_TEMPLATE_TYPE => Ok(TaggedResource::JobTemplate(identifier.to_string())),
+        JOB_TYPE => Ok(TaggedResource::Job(identifier.to_string())),
         _ => Err(untaggable()),
     }
 }
@@ -269,9 +277,14 @@ impl TaggedResource {
     /// write stored is read out of the same field it was stored in. A create's tags are
     /// in that same field, which is why the tags a resource was created with are the tags
     /// the read reports.
+    ///
+    /// Both stores a taggable resource of this service can live in are handed in: its own
+    /// registries, and the SHARED jobs store every creator of an IoT job records one in
+    /// ([`Self::Job`]).
     pub fn tag_set_mut<'store>(
         &self,
         store: &'store mut ComAmazonawsIotAwsiotserviceState,
+        jobs: &'store mut ::service_common::iot_jobs::IotJobStore,
     ) -> Option<ResourceTagSet<'store>> {
         match self {
             Self::ThingGroup(name) => store
@@ -347,6 +360,12 @@ impl TaggedResource {
                 .job_templates
                 .get_mut(id)
                 .map(|template| ResourceTagSet::Optional(&mut template.tags)),
+            // A JOB is the one taggable resource of this service that does not live in its
+            // own registries: every creator of an IoT job records it in the shared store
+            // (`service_common::iot_jobs`), so its tag set is read there.
+            Self::Job(job_id) => jobs
+                .job_mut(job_id)
+                .map(|job| ResourceTagSet::Optional(&mut job.tags)),
         }
     }
 
@@ -386,6 +405,7 @@ impl TaggedResource {
             Self::TopicRule(name) => missing_topic_rule_message(name),
             Self::ScheduledAudit(name) => super::missing_scheduled_audit_message(name),
             Self::JobTemplate(id) => super::missing_job_template_message(id),
+            Self::Job(id) => super::missing_job_message(id),
         }
     }
 }
@@ -577,6 +597,10 @@ mod tests {
             (
                 crate::state::job_template_arn(region, "rollout"),
                 TaggedResource::JobTemplate("rollout".to_string()),
+            ),
+            (
+                crate::state::job_arn(region, "rollout-7"),
+                TaggedResource::Job("rollout-7".to_string()),
             ),
         ];
         for (arn, expected) in cases {
