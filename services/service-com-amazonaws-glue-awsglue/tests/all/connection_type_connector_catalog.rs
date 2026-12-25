@@ -757,11 +757,12 @@ async fn a_published_label_carries_the_abbreviation_the_key_spells() {
     );
 }
 
-/// A read of a CATALOGUED connector publishes no resource-retrieval flag: the catalog publishes
-/// that capability for a connector a REST configuration drives — a type an account registered,
-/// or one published as a REST integration — and for none of the connectors it catalogues
-/// itself, so a read of one reports no flag rather than one under a value of this emulator's
-/// own.
+/// A read of a CATALOGUED connector publishes no resource-retrieval flag: a READ of one type
+/// reports that capability for a connector a REST configuration drives — a type an account
+/// registered, or one published as a REST integration — and for none of the connectors the
+/// catalog catalogues itself, so a read of one reports no flag rather than one under a value of
+/// this emulator's own. (A LISTING's brief publishes the catalog's record of it for every type,
+/// which `connection_type_publication_addresses.rs` pins.)
 ///
 /// The rows span the families a catalogued connector is reached by: a SaaS source read with a
 /// vendor token, two engines reached over JDBC, an Amazon Web Services service and a source the
@@ -775,8 +776,8 @@ async fn a_catalogued_connector_publishes_no_resource_retrieval_flag() {
         assert_eq!(
             read["Capabilities"].get("SupportsResourceRetrieval"),
             None,
-            "case {connection_type}: the catalog publishes no resource-retrieval flag for a \
-             connector of its own, got {}",
+            "case {connection_type}: a read of a connector the catalog catalogues itself \
+             publishes no resource-retrieval flag, got {}",
             read["Capabilities"]
         );
     }

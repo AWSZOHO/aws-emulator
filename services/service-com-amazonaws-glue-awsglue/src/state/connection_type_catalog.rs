@@ -149,7 +149,7 @@ const BOOLEAN_VALUES: [&str; 2] = ["true", "false"];
 /// catalog declares for a value that has to be written in one form.
 pub const VALIDATION_TYPE_REGEX: &str = "REGEX";
 
-/// The three capability FLAGS a connection type is published with, beside the three
+/// The three capability FLAGS both connection-type reads publish for a type, beside the three
 /// supported-* lists of its [`Capabilities`] document.
 ///
 /// They are published PER TYPE, like the lists: the catalog states of each connector whether a
@@ -176,10 +176,12 @@ pub struct CapabilityFlags {
 /// differently. Nothing here is computed FROM the lists: every value is the one its caller
 /// holds for that type, because the catalog publishes each of them per type.
 ///
-/// These THREE are the flags the catalog publishes for a connector the service SHIPS, and no
-/// other is filled in here: the document is reference data a client branches on, so a flag the
-/// service does not publish is not written under a value of this emulator's own. A connector an
-/// account REGISTERED carries one flag more, which its registration is what states
+/// These THREE are the flags BOTH connection-type reads publish for a type, and no other is
+/// filled in here: the document is reference data a client branches on, so a flag the service
+/// does not publish on this surface is not written under a value of this emulator's own. The
+/// fourth flag the catalog records — whether the connector retrieves the resources of its source
+/// — is published by a LISTING's brief for every type it lists ([`listed_capabilities`]) and by a
+/// READ of one type only where a REST configuration drives the connector
 /// ([`registered_connector_capabilities`]).
 #[must_use]
 pub fn reported_capabilities(
@@ -200,24 +202,39 @@ pub fn reported_capabilities(
     }
 }
 
-/// The capabilities of a connector an account REGISTERED: the flags every connection type
-/// carries ([`reported_capabilities`]) and, beside them, whether the connector RETRIEVES the
-/// resources of its source — enumerates the entities reachable through it, rather than
+/// The capability document a LISTING's brief publishes for one connection type: the flags both
+/// reads publish ([`reported_capabilities`]) and, beside them, whether the connector RETRIEVES
+/// the resources of its source — enumerates the entities reachable through it, rather than
 /// reading the one entity a job names.
 ///
-/// The flag belongs to a REGISTERED connector alone, because a registration is what declares
-/// how the connector's entities are retrieved (`RegisterConnectionTypeRequest$RestConfiguration`,
-/// "HTTP request and response configuration, validation endpoint, and ENTITY configurations
-/// for REST based data source"): the catalog of connectors the service ships publishes no such
-/// flag, so neither read of one reports it. This service holds a route to no connector's
-/// resources, so a registered connector is reported as retrieving none, for the same reason
-/// nothing is reported as supporting a proxy of the caller's.
+/// The listing publishes that capability for EVERY type it lists, with the value the catalog
+/// records for that type ([`ConnectionTypeEntry::supports_resource_retrieval`]): a brief is the
+/// discovery document a client gates its connector choice on, so a capability left out of it
+/// would read false by omission. This service holds a route to no connector's resources, so the
+/// catalog records every type it serves as retrieving none.
+#[must_use]
+pub fn listed_capabilities(
+    mut capabilities: Capabilities,
+    retrieves_resources: bool,
+) -> Capabilities {
+    capabilities.supports_resource_retrieval = Some(retrieves_resources);
+    capabilities
+}
+
+/// The capabilities a READ of a connector an account REGISTERED reports: the flags every
+/// connection type carries ([`reported_capabilities`]) and, beside them, whether the connector
+/// retrieves the resources of its source.
+///
+/// A READ of one type reports that flag for a connector a REST CONFIGURATION drives, because a
+/// registration is what declares how the connector's entities are retrieved
+/// (`RegisterConnectionTypeRequest$RestConfiguration`, "HTTP request and response configuration,
+/// validation endpoint, and ENTITY configurations for REST based data source"): a read of a
+/// connector the service catalogues itself reports no such flag. This service holds a route to no
+/// connector's resources, so a connector that reports the flag reports it as retrieving none, for
+/// the same reason nothing is reported as supporting a proxy of the caller's.
 #[must_use]
 pub fn registered_connector_capabilities(capabilities: Capabilities) -> Capabilities {
-    Capabilities {
-        supports_resource_retrieval: Some(false),
-        ..capabilities
-    }
+    listed_capabilities(capabilities, false)
 }
 
 /// The Glue Spark runtime, one of the modelled `ComputeEnvironment` values
@@ -453,16 +470,14 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
     let profile = connector_profile(connection_type);
     let summary = entry.summary();
     let mut capabilities = summary.capabilities;
-    // Whether the connector RETRIEVES the resources of its source — enumerates the entities
-    // reachable through it — is published for a connector DRIVEN BY A REST CONFIGURATION,
-    // whose entity configurations are what state how its entities are reached: a REST
-    // integration this service publishes, and a type an account registered
-    // ([`registered_connector_capabilities`]). The catalogued connectors publish no such
-    // flag, so a read of one reports none rather than one under a value of this emulator's
-    // own. This service holds a route to no connector's resources, so a connector that
-    // publishes the flag publishes it as retrieving none.
+    // Whether the connector RETRIEVES the resources of its source is reported by a READ of one
+    // type for a connector DRIVEN BY A REST CONFIGURATION, whose entity configurations are what
+    // state how its entities are reached: a REST integration this service publishes, and a type
+    // an account registered ([`registered_connector_capabilities`]). A read of a catalogued
+    // connector reports none, where the LISTING's brief publishes the catalog's record of it for
+    // every type ([`listed_capabilities`]).
     if entry.rest_integration {
-        capabilities.supports_resource_retrieval = Some(false);
+        capabilities = listed_capabilities(capabilities, entry.supports_resource_retrieval);
     }
     // The options the catalog LISTS for this type, in the order it lists them: the family's
     // own, with the connector's stated over them. The order is what a compute environment's

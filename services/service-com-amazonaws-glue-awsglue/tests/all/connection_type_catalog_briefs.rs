@@ -44,20 +44,10 @@ const CONNECTOR_VENDOR_SELF: &str = "AWS";
 /// The category token of a source read through its own vendor's API.
 const CATEGORY_SAAS: &str = "SAAS";
 
-/// The origin this service's documentation is published on: every published documentation
-/// address is an absolute address on it, because `ConnectionTypeBrief$DocumentationUrl` is a
-/// `UrlString` a client dereferences.
-const DOCUMENTATION_ORIGIN: &str = "https://docs.aws.amazon.com";
-
 /// The page whose sections describe what a connection of a type the service maintains is
-/// configured with, as a path on [`DOCUMENTATION_ORIGIN`].
+/// configured with, as the PATH the catalog publishes it by: a published documentation address
+/// carries no host, so a client resolves it against the origin it was served from.
 const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.html";
-
-/// The connection types the catalog documents on a PAGE of its own rather than in a section of
-/// the connection-properties page, with that page — which is published per type, like every
-/// other member of a brief.
-const DOCUMENTATION_PAGES: &[(&str, &str)] =
-    &[("BIGQUERY", "/glue/latest/dg/connecting-to-data-bigquery.html")];
 
 /// What the catalog publishes as the `Description` of a type.
 enum PublishedText {
@@ -398,23 +388,16 @@ async fn the_documentation_section_is_published_for_the_types_the_service_mainta
 }
 
 /// Where the catalog publishes the documentation of `connection_type`: nothing for a connector
-/// published by the source's own vendor, the page recorded for the type where it has one of its
-/// own, and otherwise the section of the connection-properties page named for the type.
+/// published by the source's own vendor, and otherwise the section of the connection-properties
+/// page named for the type, as the path of that page.
 fn published_documentation(connection_type: &str, vendor: &str) -> Option<String> {
     if vendor != CONNECTOR_VENDOR_SELF {
         return None;
     }
-    DOCUMENTATION_PAGES
-        .iter()
-        .find_map(|(declared, page)| {
-            (*declared == connection_type).then(|| format!("{DOCUMENTATION_ORIGIN}{page}"))
-        })
-        .or_else(|| {
-            Some(format!(
-                "{DOCUMENTATION_ORIGIN}{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
-                connection_type.to_ascii_lowercase()
-            ))
-        })
+    Some(format!(
+        "{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
+        connection_type.to_ascii_lowercase()
+    ))
 }
 
 /// And the publication rules hold for EVERY type the catalog publishes an entry for: each brief

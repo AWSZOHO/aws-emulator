@@ -93,16 +93,12 @@ pub fn catalog_entry_description(display_name: &str) -> String {
 /// service maintains and therefore documents — which is what `self_published` says, read off
 /// the vendor id of that type's own catalog row — and publishes none for a connector the
 /// source's own vendor publishes and documents. It is fixed per type with no request- or
-/// state-derived part, so it is composed from the recorded page and anchor and not from the
-/// address this emulator is served on: the PAGE a type's documentation lives on where the
-/// catalog records one of its own for it ([`CONNECTION_TYPE_DOCUMENTATION_PAGES`]), and
-/// otherwise the section of the connection-properties page named for the type, which is the
-/// type's own name in lower case.
+/// state-derived part, so it is composed from the recorded page and anchor: the section of the
+/// connection-properties page named for the type, which is the type's own name in lower case.
 ///
-/// It is published as an ABSOLUTE address ([`DOCUMENTATION_ORIGIN`]), as every URL member of a
-/// read is: `ConnectionTypeBrief$DocumentationUrl` is a `UrlString` a client dereferences, and
-/// a path alone resolves against whatever origin the client happens to hold, which is not where
-/// the documentation is published.
+/// It is published as the PATH of that page and carries no host, as the recorded listing
+/// publishes it: a client resolves it against the origin it was served from rather than against
+/// a host this service does not answer on.
 #[must_use]
 pub fn connection_type_documentation_url(
     connection_type: &str,
@@ -111,55 +107,45 @@ pub fn connection_type_documentation_url(
     if !self_published {
         return None;
     }
-    if let Some(page) = CONNECTION_TYPE_DOCUMENTATION_PAGES
-        .iter()
-        .find_map(|(declared, page)| (*declared == connection_type).then_some(*page))
-    {
-        return Some(format!("{DOCUMENTATION_ORIGIN}{page}"));
-    }
-    Some(connection_properties_section_url(connection_type))
+    Some(connection_properties_section_path(connection_type))
 }
 
 /// The section of the service's own connection-properties documentation that describes what a
-/// connection of `connection_type` is configured with: the page the catalog documents the
-/// configuration of every type on, and the section of it named for the type, which is the
-/// type's own name in lower case.
+/// connection of `connection_type` is configured with, as the PATH of that page: the page the
+/// catalog documents the configuration of every type on, and the section of it named for the
+/// type, which is the type's own name in lower case.
 ///
 /// The one place that composition lives, so the address a LISTING publishes for the type
 /// ([`connection_type_documentation_url`]) and the address a PROPERTY of that type is
-/// documented at (`crate::state::PropertySpec::documented`) cannot name different pages.
+/// documented at ([`connection_properties_section_url`]) cannot name different pages.
 #[must_use]
-pub fn connection_properties_section_url(connection_type: &str) -> String {
+pub fn connection_properties_section_path(connection_type: &str) -> String {
     format!(
-        "{DOCUMENTATION_ORIGIN}{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
+        "{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
         connection_type.to_ascii_lowercase()
     )
 }
 
-/// The origin this service's own documentation is published on, which every published
-/// documentation address is absolute against ([`connection_type_documentation_url`]). The pages
-/// recorded beside it are the paths ON this origin, so one row states the page and this states
+/// That same section as an ABSOLUTE address on the origin the documentation is served from,
+/// which is the form a PROPERTY descriptor of the connection-type document publishes its page
+/// in (`crate::state::PropertySpec::documented`).
+#[must_use]
+pub fn connection_properties_section_url(connection_type: &str) -> String {
+    format!(
+        "{DOCUMENTATION_ORIGIN}{}",
+        connection_properties_section_path(connection_type)
+    )
+}
+
+/// The origin this service's own documentation is published on, which the address a property
+/// descriptor names its page by is absolute against ([`connection_properties_section_url`]). The
+/// page recorded beside it is the path ON this origin, so one states the page and this states
 /// where the pages are served from.
 pub const DOCUMENTATION_ORIGIN: &str = "https://docs.aws.amazon.com";
 
 /// The page [`connection_type_documentation_url`] names a section of, as a path on
 /// [`DOCUMENTATION_ORIGIN`].
 const CONNECTION_PROPERTIES_PAGE: &str = "/glue/latest/dg/connection-properties.html";
-
-/// The connection types whose documentation the catalog publishes a PAGE of its own for,
-/// rather than a section of the connection-properties page.
-///
-/// RECORDED catalog data, keyed by the type: a type's documentation address is published per
-/// type, so a type the catalog documents on a page of its own carries that page here. Source:
-/// the recorded `ListConnectionTypes` page, whose brief for `BIGQUERY` names the page that
-/// describes connecting to that source.
-///
-/// INCOMPLETE for the same reason [`CONNECTION_TYPE_DESCRIPTIONS`] is: a type the corpus does
-/// not disclose a page for is published under the section of the connection-properties page
-/// named for it, and a row belongs here once a listing shows that type published under a page
-/// of its own.
-pub const CONNECTION_TYPE_DOCUMENTATION_PAGES: &[(&str, &str)] =
-    &[("BIGQUERY", "/glue/latest/dg/connecting-to-data-bigquery.html")];
 
 /// The published description of each connection type the catalog holds one for: the type,
 /// then the vendor's own account of the product, as the service publishes it.

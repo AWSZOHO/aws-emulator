@@ -141,17 +141,19 @@ table of connectors and environments.
 - **What AWS does**: both connection-type reads answer the supported authentication types,
   data operations and compute environments beside the first three flags, which a client reads
   to learn whether a connection of the type can be queried through a federated catalog,
-  routed through a proxy of the caller's, or authorized by the service itself. A read of a
-  type an account REGISTERED answers a fourth beside them — whether the connector retrieves
-  the resources of its source — which a registration's own REST configuration is what states;
-  the catalog of connectors the service ships publishes no such flag, so neither read of one
-  carries it. The recorded catalog carries exactly these four and no other flag, so nothing
-  else is declared here.
-- **Where they are filled**: `crate::state::reported_capabilities` for the three the catalog
-  publishes for every type, from the values the catalog records for THAT type (its own row in
-  `crate::state::CONNECTION_TYPE_CATALOG`, or the registration of a custom connector), and
-  `crate::state::registered_connector_capabilities` for the fourth, which only a read of a
-  registered type goes through — see their own documentation.
+  routed through a proxy of the caller's, or authorized by the service itself. The fourth
+  states whether the connector retrieves the resources of its source — the entities reachable
+  through it: a LISTING's brief publishes it for every connection type it lists, and a READ of
+  one type publishes it where a REST configuration drives the connector (a type an account
+  registered, or one published as a REST integration) and not for a connector the catalog
+  catalogues itself. The recorded catalog carries exactly these four and no other flag, so
+  nothing else is declared here.
+- **Where they are filled**: `crate::state::reported_capabilities` for the three both reads
+  publish, from the values the catalog records for THAT type (its own row in
+  `crate::state::CONNECTION_TYPE_CATALOG`, or the registration of a custom connector);
+  `crate::state::listed_capabilities` for the fourth on a listing's brief, from that same row;
+  and `crate::state::registered_connector_capabilities` for it on a read of a registered type —
+  see their own documentation.
 
 ## The publication of a connection type on a read of ONE type
 
@@ -175,13 +177,13 @@ table of connectors and environments.
 `ConnectionTypeBrief$DocumentationUrl`
 
 - **What AWS does**: a listing of the connection types answers, for a type whose connector the
-  service maintains and therefore documents itself, the absolute address of the section of its own
+  service maintains and therefore documents itself, the section of its own
   connection-properties documentation that describes what a connection of the type is
-  configured with; for a connector the source's own vendor publishes and documents it answers
-  none. The snapshot binds no such member.
+  configured with, as the host-free PATH of that page; for a connector the source's own vendor
+  publishes and documents it answers none. The snapshot binds no such member.
 - **Where it is filled**: `crate::state::connection_type_documentation_url`, from the type's own
-  name (or the page the catalog records for it) on the origin the documentation is served from,
-  for the types whose catalog row publishes the connector under this service's own vendor id.
+  name, for the types whose catalog row publishes the connector under this service's own vendor
+  id.
 
 ## The catalog, database and resource identity the catalog answers with
 

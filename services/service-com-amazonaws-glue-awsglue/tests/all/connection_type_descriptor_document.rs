@@ -95,9 +95,9 @@ const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
     "SupportsServiceManagedAuthorization",
 ];
 
-/// The capability flag published for a connector a REST CONFIGURATION drives — a type an
-/// account registered, or one the catalog publishes as a REST integration — and for no
-/// catalogued connector of the service's own and no brief.
+/// The capability flag stating whether the connector RETRIEVES the resources of its source,
+/// which a READ of one type publishes for a connector a REST CONFIGURATION drives — a type an
+/// account registered, or one the catalog publishes as a REST integration.
 const READ_ONLY_CAPABILITY_FLAG: &str = "SupportsResourceRetrieval";
 
 /// The asset every type the catalog publishes no logo of its own for resolves to.

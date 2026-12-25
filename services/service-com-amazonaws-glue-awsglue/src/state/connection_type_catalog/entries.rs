@@ -170,6 +170,13 @@ pub struct ConnectionTypeEntry {
     /// Whether the catalog publishes this type as one the service authorizes itself, which is
     /// what a connection carrying no credentials of its own is reached under.
     pub supports_service_managed_authorization: bool,
+    /// Whether the catalog publishes this type as one whose connector RETRIEVES the resources
+    /// of its source — enumerates the entities reachable through it, rather than reading the
+    /// one entity a job names — which a LISTING's brief publishes for every type it lists
+    /// ([`listed_capabilities`](super::listed_capabilities)). This service holds a route to no
+    /// connector's resources, so the catalog records every connector it ships as retrieving
+    /// none.
+    pub supports_resource_retrieval: bool,
     /// Whether the catalog publishes this type as a REST INTEGRATION — a connector reached by
     /// calling a provider's own API with the key that provider issues
     /// ([`published_rest_connectors`](super::published_rest_connectors)) — which is what
@@ -1388,6 +1395,7 @@ const fn entry(
         supports_catalog_federation: false,
         supports_custom_http_proxy: false,
         supports_service_managed_authorization: false,
+        supports_resource_retrieval: false,
         rest_integration: false,
     }
 }
@@ -1411,6 +1419,7 @@ const fn rest_connector(connection_type: &'static str) -> ConnectionTypeEntry {
         supports_catalog_federation: false,
         supports_custom_http_proxy: false,
         supports_service_managed_authorization: false,
+        supports_resource_retrieval: false,
         rest_integration: true,
     }
 }
