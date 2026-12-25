@@ -41,9 +41,34 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
 };
 use std::sync::Arc;
+
+/// The member an untag request names the tag keys to remove in
+/// (`smithy_query(query="operation",operation="UntagResource")`), whose value is the
+/// request context an authorization decision about tagging reads.
+const TAG_KEYS_MEMBER: &str = "tagKeys";
+
+/// The condition key that request context is read under, and the sentence a request
+/// carrying none of it is refused with: fixed text naming the key and nothing of the
+/// request.
+const TAG_KEYS_CONTEXT_ABSENT: &str = "Context key aws:TagKeys is required but is not present";
+
+/// Whether `violation` says the request named NO tag key at all: the `tagKeys` member
+/// carrying fewer entries than the one its `@length` minimum requires, or absent
+/// altogether.
+///
+/// A list LONGER than permitted, or a key that breaks a bound of its own, is a value
+/// the request did supply, and is left to the shared constraint wording below; only a
+/// request that supplies no key at all supplies no context for the decision.
+fn names_no_tag_key(violation: &Violation) -> bool {
+    violation.path == TAG_KEYS_MEMBER
+        && matches!(
+            violation.kind,
+            ViolationKind::MinLength(_) | ViolationKind::MissingRequiredMember
+        )
+}
 
 /// The `com-amazonaws-credentialbrokercontrol-awstesseracontrolplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -110,17 +135,39 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) so this service can
-        // state it the way its API states one: the envelope AWS answers a boundary
-        // refusal in, over clauses that name the member and the requirement and state
-        // NO value — neither the bytes the request carried nor the `null` the walk
-        // writes for an absent member — and that quote a `@pattern` requirement as the
-        // expression itself, without the anchors a whole-value pattern wraps it in.
+        // Whether the caller may tag at all is decided before the request's values are
+        // weighed, and an untag request supplies the tag keys it names as the request
+        // context that decision reads: a request naming NONE supplies no such context,
+        // so what it earns is the refusal naming the context key that is not present
+        // rather than the bound the empty list fell outside of. It is stated here
+        // because the framework refuses the request before the handler is reached.
+        if let Refusal::Invalid(violations) = refusal {
+            if violations.iter().any(names_no_tag_key) {
+                return Some(Refused {
+                    // The modelled 400 of this service, which is what carries the
+                    // refusal whichever layer refused the request.
+                    code: "ValidationException".to_string(),
+                    message: TAG_KEYS_CONTEXT_ABSENT.to_string(),
+                });
+            }
+        }
+        // EVERY OTHER refusal is the walk's own. The centralized walk calls this on a
+        // framework-level refusal (an absent required member, or a value outside a
+        // declared bound) so this service can state it the way its API states one: the
+        // envelope AWS answers a boundary refusal in, over clauses that name the member
+        // and the requirement and state NO value — neither the bytes the request carried
+        // nor the `null` the walk writes for an absent member — and that quote a
+        // `@pattern` requirement as the expression itself, without the anchors a
+        // whole-value pattern wraps it in.
         //
         // The envelope, the member paths, the clause count and every requirement stay
         // the framework's shared wording, so a constraint class it gains later cannot
-        // arrive here with a sentence of this crate's own.
+        // arrive here with a sentence of this crate's own. The ONE exception is the
+        // branch above, and it is not a constraint class: a request that names no tag
+        // key never reaches the layer that weighs values, because whether the caller
+        // may tag at all is decided from the context those keys ARE — so the sentence
+        // belongs to that earlier decision rather than to the bound the empty list also
+        // falls outside of.
         ::service_common::validation_message::aws_validation_refusal_withholding_violations(
             refusal,
             |_| true,

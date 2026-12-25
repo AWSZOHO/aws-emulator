@@ -1521,6 +1521,22 @@ pub fn tag_ceiling_exceeded(limit: usize) -> ValidationException {
     }
 }
 
+/// The `ValidationException` `TagResource` answers a request that carries the `tags`
+/// member with nothing in it.
+///
+/// `TagResource`'s own `tags` member is `@required` with `@length` 1..50, so a tag set
+/// of no entries is a request the operation does not serve: there is no tag to apply,
+/// and answering it as a success would tell a caller whose own code produced an empty
+/// set that the tagging landed. The sentence is FIXED — it names no key, no value and
+/// no resource — because the member itself is what is missing, which is the reason the
+/// refusal carries.
+pub fn tags_missing() -> ValidationException {
+    ValidationException {
+        message: "Tags are missing from request".to_string(),
+        reason: REASON_MISSING_REQUIRED_FIELD.to_string(),
+    }
+}
+
 /// The `ValidationException` a tagging operation answers for a `resourceArn` whose
 /// own form is within the ARN pattern but whose embedded resource id is not a
 /// resource id this service can have minted.
@@ -1693,16 +1709,25 @@ fn configuration_member_of(provider_type: &str) -> (&'static str, &'static str) 
     }
 }
 
-/// The `ValidationException` for a `nextToken` this service did not issue, or that
-/// no longer names a provider of the pool being listed.
-pub fn invalid_next_token(next_token: &str) -> ValidationException {
-    invalid_field_value(
-        "nextToken",
-        &format!(
-            "{next_token} is not a pagination token this service issued. Pass back the nextToken \
-             from the previous response, unchanged."
-        ),
-    )
+/// The `ValidationException` for a `nextToken` this service did not issue, or that is
+/// no longer current — one naming a resource the account, or the pool, no longer
+/// holds.
+///
+/// "There is no dedicated error for a token that is invalid or no longer current, so
+/// one is rejected as `ValidationException`", and the two are refused with ONE
+/// sentence: a caller cannot act differently on them, and the remedy is the same for
+/// both — start the listing again and page it with the rest of the request unchanged,
+/// which is what the sentence states. It is FIXED text: a pagination token is opaque
+/// and is a value the caller already holds, so the refusal quotes neither it nor
+/// anything else of the request, and a client may match the message exactly. Shared by
+/// every listing this service pages, so the two cannot word one refusal two ways.
+pub fn invalid_next_token() -> ValidationException {
+    ValidationException {
+        message: "The provided nextToken is invalid or expired. Restart pagination from the \
+                  first page, and keep all other request parameters unchanged across pages."
+            .to_string(),
+        reason: REASON_INVALID_FIELD_VALUE.to_string(),
+    }
 }
 
 /// The `ServiceQuotaExceededException` for a resource the account, or the pool,

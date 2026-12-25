@@ -1297,6 +1297,19 @@ async fn the_listing_reports_the_filtered_paged_providers_of_one_pool() {
             "ValidationException",
             "case {case:?}: it must be a ValidationException, got {refused:?}"
         );
+        // One listing's refusal of a token it is not paging on is every listing's: the
+        // sentence belongs to the service and not to the operation, so this suite reads
+        // the very constant the pool-listing suite asserts, and it quotes no token.
+        assert_eq!(
+            refused.text("message"),
+            crate::pool_listing_pages::INVALID_NEXT_TOKEN_MESSAGE,
+            "case {case:?}: expected the refusal this service states for a token it is not \
+             paging on, got {refused:?}"
+        );
+        assert!(
+            !refused.text("message").contains(token),
+            "case {case:?}: the refusal must quote nothing of the request, got {refused:?}"
+        );
     }
 
     // A page of no providers is no page: `maxResults` below one is refused.
