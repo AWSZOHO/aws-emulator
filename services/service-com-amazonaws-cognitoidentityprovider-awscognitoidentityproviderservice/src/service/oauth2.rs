@@ -889,7 +889,13 @@ fn client_credentials_grant(
         }
         narrowed
     };
-    let Some(result) = state.issue_client_token(user_pool_id, client_id, &scopes, now) else {
+    // No pre-token-generation trigger is fired here: this seam is answered synchronously,
+    // before the router's own request walk, so the token carries the claims the pool's stored
+    // configuration states and nothing a function would have overridden. `GetClientToken`
+    // serves the same grant through the modelled plane, where the invocation can be awaited.
+    let overrides = crate::state::lambda_triggers::TokenOverrides::default();
+    let Some(result) = state.issue_client_token(user_pool_id, client_id, &scopes, now, &overrides)
+    else {
         return error(400, INVALID_GRANT);
     };
     let mut answered = ::serde_json::Map::new();
