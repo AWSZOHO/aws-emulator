@@ -24,8 +24,9 @@
 //! and memory), the kind of target stated (a share of the request and a quantity per
 //! pod), where the target value sits relative to what the pods hold (under, at and
 //! above it), which bound the count ends up held by (the lower one and the upper
-//! one), whether the target's containers are doing work at all, and — for the admission
-//! table — which member of the spec the manifest cannot be read from.
+//! one), whether the target's containers are doing work at all, how the work STOPS (the
+//! containers end, and a program that goes on running without doing any) and — for the
+//! admission table — which member of the spec the manifest cannot be read from.
 //!
 //! The client is the raw, kubeconfig-built one `kubernetes_api.rs` dials with, and
 //! the nodes the pods are scheduled onto are the ones
@@ -85,7 +86,8 @@ const WAITING_PROGRAM: [&str; 3] = ["sh", "-c", "while true; do sleep 1; done"];
 const CPU_REQUEST: &str = "100m";
 const MEMORY_REQUEST: &str = "64Mi";
 
-/// The share of its request the autoscaler of the span case targets.
+/// The share of its request the autoscaler of the cases that act on observed WORK
+/// targets — the span case and the one the work stops inside.
 const TARGETED_SHARE: i64 = 60;
 
 /// The path of the autoscaler collection, and of the workload collection its
@@ -217,6 +219,13 @@ async fn autoscaler_until(
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// The share of their request the LAST sync measured of the target's pods, and `None`
+/// for a read reporting no measurement of it at all.
+fn measured_share(read: &ApiAnswer) -> Option<i64> {
+    read.body["status"]["currentMetrics"][0]["resource"]["current"]["averageUtilization"]
+        .as_i64()
 }
 
 /// The condition `condition` of the autoscaler `read` reports, and `None` for one it
@@ -908,88 +917,129 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
     }
 }
 
+/// RULE: a target whose work has STOPPED measures at or below the share its autoscaler
+/// targets — whether its containers have ENDED or are running a program that does
+/// nothing — so the controller follows the fallen measurement and scales the target back
+/// IN to the lower bound the object states, writing that count to the workload.
 #[tokio::test]
 async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_doing_work() {
-    let case = "the load stops";
     let (_router, _engine, config) = cluster_with_nodes("hpa-scale-in").await;
-    let created = create_deployment(&config, case, "web", true, LOADED_PROGRAM).await;
-    assert_eq!(
-        created.status, 201,
-        "case {case:?}: the target Deployment must be created, got {created:?}"
-    );
-    let created = dial(
-        &config,
-        case,
-        "POST",
-        &autoscalers_path(),
-        Some(&autoscaler(
-            "web-hpa",
-            "web",
+    // (the case, whether the replacement's containers KEEP RUNNING, the program they run,
+    // whether the target then measures NOTHING at all) — the rows differ along HOW the
+    // work stops: the containers end rather than going on working, or they go on running
+    // a program that does nothing. A container that has ended performs nothing at all; one
+    // running a program that writes a line and waits performs almost nothing, which is
+    // under the share the autoscaler targets either way.
+    let rows: [(&str, bool, [&str; 3], bool); 2] = [
+        ("the containers end", false, LOADED_PROGRAM, true),
+        ("the program stops doing work", true, IDLE_PROGRAM, false),
+    ];
+    for (index, (case, keeps_running, program, measures_nothing)) in rows.into_iter().enumerate() {
+        let target = format!("web-{index}");
+        let name = format!("{target}-hpa");
+        let created = create_deployment(&config, case, &target, true, LOADED_PROGRAM).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: the target Deployment must be created, got {created:?}"
+        );
+        let mut manifest = autoscaler(
+            &name,
+            &target,
             Some(1),
             Some(4),
-            vec![resource_metric("cpu", "Utilization", json!(50))],
-        )),
-    )
-    .await;
-    assert_eq!(
-        created.status, 201,
-        "case {case:?}: expected 201 Created, got {created:?}"
-    );
+            vec![resource_metric("cpu", "Utilization", json!(TARGETED_SHARE))],
+        );
+        // What this case is about is the count the MEASUREMENT computes once the work has
+        // stopped, so the object asks for a scale IN to be acted on as soon as it is
+        // recommended: `behavior.scaleDown.stabilizationWindowSeconds` otherwise defaults
+        // to the published 300 seconds, over which the HIGHEST recent recommendation is
+        // what the controller applies — so whether a scale in is taken inside this case at
+        // all would turn on which side of the target's own moves a sync of the controller
+        // happened to fall. The window itself is what
+        // `autoscaler_scale_in_stabilization.rs` is about.
+        manifest["spec"]["behavior"] = json!({ "scaleDown": { "stabilizationWindowSeconds": 0 } });
+        let created = dial(&config, case, "POST", &autoscalers_path(), Some(&manifest)).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: expected 201 Created, got {created:?}"
+        );
 
-    // OUT, while the target's containers are doing the work the cluster observes.
-    let scaled_out = autoscaler_until(
-        &config,
-        case,
-        "web-hpa",
-        "the autoscaler to scale the target out to its upper bound",
-        |read| read.body["status"]["currentReplicas"] == json!(4),
-    )
-    .await;
-    assert!(
-        scaled_out.body["status"]["lastScaleTime"].is_string(),
-        "case {case:?}: a scale is reported with the instant it was taken at, got {scaled_out:?}"
-    );
+        // OUT, while the target's containers are doing the work the cluster observes.
+        let scaled_out = autoscaler_until(
+            &config,
+            case,
+            &name,
+            "the autoscaler to scale the target out to its upper bound",
+            |read| read.body["status"]["currentReplicas"] == json!(4),
+        )
+        .await;
+        assert!(
+            scaled_out.body["status"]["lastScaleTime"].is_string(),
+            "case {case:?}: a scale is reported with the instant it was taken at, got \
+             {scaled_out:?}"
+        );
 
-    // THE LOAD STOPS: the target's containers end rather than going on working, which is
-    // what the cluster measures as doing nothing.
-    let replaced = dial(
-        &config,
-        case,
-        "PUT",
-        &format!("{}/web", deployments_path()),
-        Some(&deployment("web", false, LOADED_PROGRAM)),
-    )
-    .await;
-    assert_eq!(
-        replaced.status, 200,
-        "case {case:?}: the replacement must be served, got {replaced:?}"
-    );
+        // THE WORK STOPS: the pod template is replaced by one whose containers do not do
+        // it any more. The replacement states the count the autoscaler took the target TO,
+        // so the move back to the lower bound is the controller's own rather than
+        // something this write asked for.
+        let mut replacement = deployment(&target, keeps_running, program);
+        replacement["spec"]["replicas"] = json!(4);
+        let replaced = dial(
+            &config,
+            case,
+            "PUT",
+            &format!("{}/{target}", deployments_path()),
+            Some(&replacement),
+        )
+        .await;
+        assert_eq!(
+            replaced.status, 200,
+            "case {case:?}: the replacement must be served, got {replaced:?}"
+        );
 
-    // AND BACK IN, to the lower bound: nothing is being done, so the algorithm asks for
-    // nothing and the bound the object states is what is left.
-    let scaled_in = autoscaler_until(
-        &config,
-        case,
-        "web-hpa",
-        "the autoscaler to measure nothing and scale the target back in to its lower bound",
-        |read| {
-            read.body["status"]["currentMetrics"][0]["resource"]["current"]["averageUtilization"]
-                == json!(0)
-                && read.body["status"]["currentReplicas"] == json!(1)
-                && read.body["status"]["desiredReplicas"] == json!(1)
-        },
-    )
-    .await;
-    assert_eq!(
-        scaled_in.body["status"]["currentMetrics"][0]["resource"]["current"]["averageValue"],
-        json!("0"),
-        "case {case:?}: pods that do nothing measure nothing, got {scaled_in:?}"
-    );
-    assert_eq!(
-        deployment_replicas(&config, case, "web").await,
-        json!(1),
-        "case {case:?}: the count is written back to the target, got {scaled_in:?}"
-    );
+        // AND BACK IN, to the lower bound: next to nothing is being done, so the algorithm
+        // asks for fewer replicas than the object's own bound and that bound is what is
+        // left.
+        let scaled_in = autoscaler_until(
+            &config,
+            case,
+            &name,
+            "the autoscaler to measure the stopped work and scale the target back in to \
+             its lower bound",
+            |read| {
+                read.body["status"]["currentReplicas"] == json!(1)
+                    && read.body["status"]["desiredReplicas"] == json!(1)
+                    && measured_share(read).is_some_and(|share| share <= TARGETED_SHARE)
+            },
+        )
+        .await;
+        let share = measured_share(&scaled_in);
+        assert!(
+            share.is_some_and(|share| share <= TARGETED_SHARE),
+            "case {case:?}: expected a share at or under the {TARGETED_SHARE} targeted, \
+             got {share:?}"
+        );
+        if measures_nothing {
+            assert_eq!(
+                share,
+                Some(0),
+                "case {case:?}: containers that have ended perform nothing at all, got \
+                 {scaled_in:?}"
+            );
+            assert_eq!(
+                scaled_in.body["status"]["currentMetrics"][0]["resource"]["current"]
+                    ["averageValue"],
+                json!("0"),
+                "case {case:?}: pods that do nothing measure nothing, got {scaled_in:?}"
+            );
+        }
+        assert_eq!(
+            deployment_replicas(&config, case, &target).await,
+            json!(1),
+            "case {case:?}: the count is written back to the target, got {scaled_in:?}"
+        );
+    }
 }
 
 /// RULE: the CPU a target is measured to use is the WORK the cluster observed its
