@@ -18,14 +18,14 @@
 //! [`crate::service::EmulatedService`] has for a request the model's routing key cannot
 //! name.
 //!
-//! # The two addresses, and the one endpoint
+//! # The one published address, and the other one this emulator answers on
 //!
-//! A gateway publishes the address this emulator answers on for the client that asked
-//! ([`crate::state::published_gateway_url`]): the gateway's own endpoint host for a client
-//! that resolves AWS's own hostnames, and this emulator's own endpoint with the gateway
-//! named in the path ([`crate::state::GATEWAY_PLANE_SEGMENT`]) for a client on the machine
-//! it runs on, which resolves nothing else. [`AddressedGateway`] reads both, so either
-//! address reaches the gateway behind it.
+//! A gateway PUBLISHES the endpoint AWS assigns it — its own endpoint host, carrying the
+//! transport path of its protocol ([`crate::state::published_gateway_url`]) — and this
+//! emulator also answers that gateway at an address of its OWN, its endpoint with the
+//! gateway named in the path ([`crate::state::GATEWAY_PLANE_SEGMENT`]), for a client that
+//! resolves nothing but the endpoint it is already talking to. [`AddressedGateway`] reads
+//! both, so either address reaches the gateway behind it.
 //!
 //! What follows the address is the transport path, read IDEMPOTENTLY
 //! ([`crate::state::addresses_transport_path`]): the published URL already carries it, so a
@@ -34,10 +34,10 @@
 //!
 //! A gateway's TARGETS are published under the same origin as that transport path
 //! ([`passthrough`]), so a client composes a target's path onto the ORIGIN of the URL it
-//! holds. Where the published URL names the gateway in its path rather than in its origin,
-//! that composition drops the gateway: the address such a client builds is this emulator's
-//! own endpoint with the target's path alone, and the gateway it names is the one that
-//! publishes that target ([`gateway_publishing_target_path`]).
+//! holds. Where a client composes that path onto an address of this emulator's own, whose
+//! origin carries no gateway, the address it builds is this emulator's own endpoint with
+//! the target's path alone, and the gateway it names is the one that publishes that target
+//! ([`gateway_publishing_target_path`]).
 //!
 //! # What is served
 //!
@@ -153,6 +153,10 @@ pub(crate) mod role_signed_call;
 /// interceptor is handed and what the gateway does with what it answers; in a file of its
 /// own.
 mod interceptors;
+
+/// The INFERENCE surface a gateway's inference targets publish beside its transport path:
+/// the models they serve and the completion a client posts; in a file of its own.
+mod inference;
 
 /// The request a gateway FORWARDS to an HTTP PASSTHROUGH target, on the path that target
 /// publishes beside the gateway's own transport path; in a file of its own.
@@ -309,16 +313,17 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         // Which gateway the address names: the gateway's own endpoint host or the path of
         // this emulator's own endpoint that names the gateway ([`AddressedGateway::of`]),
         // and — for an address a client composed from the ORIGIN of the URL it holds — the
-        // gateway that publishes the target that path names
-        // ([`gateway_publishing_target_path`]).
+        // gateway that publishes the resource that path names
+        // ([`gateway_publishing_target_path`],
+        // [`inference::gateway_publishing_inference_path`]).
         let addressed = AddressedGateway::of(req, path).or_else(|| {
-            gateway_publishing_target_path(&*self.engine, path).map(|gateway_id| {
-                AddressedGateway {
+            gateway_publishing_target_path(&*self.engine, path)
+                .or_else(|| inference::gateway_publishing_inference_path(&*self.engine, path))
+                .map(|gateway_id| AddressedGateway {
                     gateway_id,
                     region: None,
                     transport_path: path,
-                }
-            })
+                })
         });
         let Some(addressed) = addressed else {
             // Unreachable: the service claims a request for this surface only when its
@@ -326,20 +331,14 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             // rather than panicking keeps the handler total.
             return aws_error(404, RESOURCE_NOT_FOUND, NO_GATEWAY_HERE);
         };
-        // The two kinds of resource a gateway endpoint publishes: its own protocol's
-        // transport path, and one path per target it forwards ([`passthrough`]). A path that
-        // is neither addresses nothing here.
-        let forwarded = match addressed.addresses_mcp_path() {
-            true => false,
-            false => passthrough::addresses_a_target(
-                addressed.transport_path,
-                state::GATEWAY_MCP_PATH,
-            ),
-        };
-        if !forwarded && !addressed.addresses_mcp_path() {
-            return aws_error(404, RESOURCE_NOT_FOUND, NO_SUCH_PATH);
-        }
-        if !forwarded && req.method() != ALLOWED_METHOD {
+        // The resources a gateway endpoint publishes: its own protocol's transport path, the
+        // inference surface its inference targets route ([`inference`]), and one path per
+        // passthrough target it forwards ([`passthrough`]). WHICH of them a path addresses is
+        // decided against the gateway's own targets below; what is settled here is the one
+        // answer that depends on the path alone, so a non-`POST` on the MCP endpoint is told
+        // which method addresses it whatever the gateway holds.
+        let mcp_path = addressed.addresses_mcp_path();
+        if mcp_path && req.method() != ALLOWED_METHOD {
             let mut answer = aws_error(
                 405,
                 RESOURCE_NOT_FOUND,
@@ -375,8 +374,30 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         let Some(gateway) = serving.filter(ServingGateway::serves) else {
             return aws_error(404, RESOURCE_NOT_FOUND, NO_GATEWAY_HERE);
         };
+
+        // Which of the gateway's own resources the path addresses, in the order their
+        // addresses are read: the endpoint's own transport path, then the inference surface
+        // its targets declare paths for, then the path of one of its passthrough targets —
+        // a target's NAME is the caller's, so it publishes nothing the endpoint itself
+        // publishes. A path that is none of them addresses nothing here.
+        let inference = match mcp_path {
+            true => None,
+            false => inference::addressed(&gateway.inference_targets, addressed.transport_path),
+        };
+        let forwarded = !mcp_path
+            && inference.is_none()
+            && passthrough::addresses_a_target(addressed.transport_path, state::GATEWAY_MCP_PATH);
+        if !mcp_path && inference.is_none() && !forwarded {
+            return aws_error(404, RESOURCE_NOT_FOUND, NO_SUCH_PATH);
+        }
         if let Some(refusal) = gateway.refuse_unauthorized(req) {
             return refusal;
+        }
+
+        // A request on the INFERENCE surface carries no JSON-RPC exchange either: it is the
+        // provider's own call, answered by the provider the addressed target routes to.
+        if let Some(inference) = &inference {
+            return inference::serve(&*self.engine, ctx, req, &gateway, inference).await;
         }
 
         // A request on a TARGET's own path is forwarded to the endpoint that target names,
@@ -769,8 +790,8 @@ fn request_headers(req: &RtRequest) -> Map<String, Value> {
 /// — the signature or bearer token itself, and the session token beside it.
 const WITHHELD_FROM_INTERCEPTORS: &[&str] = &["authorization", "x-amz-security-token"];
 
-/// Which gateway a request to a published gateway endpoint addresses, read off the two
-/// forms a gateway's `gatewayUrl` can carry ([`state::published_gateway_url`]).
+/// Which gateway a request to a gateway endpoint addresses, read off the two addresses this
+/// emulator answers a gateway at ([`state::published_gateway_url`]).
 #[derive(Debug)]
 struct AddressedGateway<'r> {
     /// The gateway the address names.
@@ -850,6 +871,9 @@ struct ServingGateway {
     /// Every `READY` HTTP PASSTHROUGH target, each of which publishes a path of its own on
     /// the gateway's endpoint and forwards what arrives there ([`passthrough`]).
     passthrough_targets: Vec<passthrough::PassthroughTarget>,
+    /// Every `READY` INFERENCE target, each of which routes the inference operations it
+    /// serves to the provider it names ([`inference`]).
+    inference_targets: Vec<inference::InferenceTarget>,
     /// The Region the gateway was created in, which is where the resources its targets name
     /// live and the Region a call it makes is signed for.
     region: String,
@@ -919,6 +943,7 @@ impl ServingGateway {
         let mut connector_tools = Vec::new();
         let mut open_api_targets = Vec::new();
         let mut passthrough_targets = Vec::new();
+        let mut inference_targets = Vec::new();
         for target in gateway.targets.values() {
             // A target that is not READY is not serving: its tools are not aggregated
             // into the gateway's listing, and a call naming one of them resolves to no
@@ -941,6 +966,13 @@ impl ServingGateway {
                         &target.credential_provider_configurations,
                     ),
                 ));
+                continue;
+            }
+            // An INFERENCE target declares no tool either: it routes the inference
+            // operations it serves to a model provider, on the request paths its own
+            // configuration declares ([`inference`]).
+            if let TargetConfiguration::Inference(routed) = configuration {
+                inference_targets.push(inference::InferenceTarget::of(&target.name, routed));
                 continue;
             }
             // A target over an API Gateway REST API stage declares no tool of its own: its
@@ -1004,6 +1036,7 @@ impl ServingGateway {
             connector_tools,
             open_api_targets,
             passthrough_targets,
+            inference_targets,
             region: gateway
                 .region()
                 .unwrap_or(state::DEFAULT_REGION)
@@ -2135,11 +2168,11 @@ fn names_a_sibling_resource_family(path: &str) -> bool {
 /// AWS publishes a gateway at an endpoint of its OWN, and every path that gateway serves —
 /// its protocol's transport path and one path per target — is published under that endpoint's
 /// origin, so a client composes a target's path onto the ORIGIN of the `gatewayUrl` it holds.
-/// This emulator publishes that endpoint as an address of its own with the gateway named in
-/// the PATH ([`state::published_gateway_url`]), because that is the only address a client on
-/// this machine can dial — so the origin a client composes onto carries no gateway, and the
-/// address it builds is this emulator's endpoint with the target's path alone. The gateway
-/// such an address names is the one that publishes that target
+/// This emulator ALSO answers each gateway at an address of its own with the gateway named in
+/// the PATH ([`state::GATEWAY_PLANE_SEGMENT`]), for a client that can dial no other address —
+/// and the origin of THAT address carries no gateway, so the address such a client builds is
+/// this emulator's endpoint with the target's path alone. The gateway it names is the one
+/// that publishes that target
 /// ([`state::ComAmazonawsBedrockagentcorecontrolState::gateway_publishing_passthrough_target`]),
 /// which is the gateway the address named before the origin was rewritten; a target name two
 /// gateways publish names neither, and the address addresses nothing.
@@ -2164,19 +2197,23 @@ pub fn gateway_publishing_target_path<Eng: Send + Sync + 'static>(
     gateway_id
 }
 
-/// Whether `path` addresses a target a gateway of this emulator publishes, read the way
-/// [`gateway_publishing_target_path`] reads one — which is what makes such an address this
-/// service's to claim and to answer.
+/// Whether `path` addresses a resource a gateway of this emulator publishes at THIS
+/// EMULATOR's own endpoint with that resource's path alone — a passthrough target's path, read
+/// the way [`gateway_publishing_target_path`] reads one, or an inference operation's path,
+/// read the way [`inference::gateway_publishing_inference_path`] reads one — which is what
+/// makes such an address this service's to claim and to answer.
 pub fn addresses_a_published_target_path<Eng: Send + Sync + 'static>(
     engine: &Eng,
     path: &str,
 ) -> bool {
     gateway_publishing_target_path(engine, path).is_some()
+        || inference::gateway_publishing_inference_path(engine, path).is_some()
 }
 
-/// Whether `req` addresses a gateway endpoint of this emulator — one of the addresses
-/// this service PUBLISHES in `gatewayUrl` ([`state::published_gateway_url`]): a gateway's
-/// own endpoint host, or a path of this emulator's own endpoint naming this plane.
+/// Whether `req` addresses a gateway endpoint of this emulator — either of the addresses it
+/// answers a gateway at ([`state::published_gateway_url`]): the gateway's own endpoint host,
+/// which is the one it publishes, or a path of this emulator's own endpoint naming this
+/// plane.
 pub fn addresses_gateway_endpoint(req: &RtRequest) -> bool {
     host_of(req)
         .and_then(state::gateway_endpoint_identity)

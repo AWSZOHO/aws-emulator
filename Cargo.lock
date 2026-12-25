@@ -13124,6 +13124,7 @@ dependencies = [
  "service-com-amazonaws-bedrock-amazonbedrockcontrolplaneservice",
  "service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda",
  "service-com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice",
+ "service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
  "service-com-amazonaws-ec2-amazonec2",
