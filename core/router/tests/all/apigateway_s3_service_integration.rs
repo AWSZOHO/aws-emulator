@@ -216,7 +216,7 @@ pub(crate) async fn s3(
 }
 
 /// One IAM awsQuery call that has to succeed, answering its body.
-async fn iam_ok(router: &MultiServiceRouter, case: &str, body: String) -> String {
+pub(crate) async fn iam_ok(router: &MultiServiceRouter, case: &str, body: String) -> String {
     let answer = dispatch(
         router,
         "POST",

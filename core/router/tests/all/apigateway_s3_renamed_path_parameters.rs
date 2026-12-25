@@ -71,6 +71,16 @@ const ALPHA_KEY: &str = "alpha.txt";
 /// A key under a PREFIX, which a greedy path parameter carries whole.
 const NESTED_KEY: &str = "notes/today.txt";
 
+/// A key under a DEEPER prefix, whose separators a single path segment can only carry
+/// percent-escaped, and the bytes it holds.
+const DEEP_KEY: &str = "reports/2024/q1.txt";
+const DEEP_BYTES: &[u8] = b"the quarterly report, as stored";
+
+/// A key carrying a sub-delimiter of the request line (RFC 3986 names `&` one), which a
+/// client may send escaped, and the bytes it holds.
+const MARKUP_KEY: &str = "tea&coffee.txt";
+const MARKUP_BYTES: &[u8] = b"the tea and coffee list";
+
 /// A key both shelves hold, which the delete row removes from one of them.
 const SPARE_KEY: &str = "spare.txt";
 
@@ -270,6 +280,8 @@ async fn stage_with_renamed_parameters(router: &MultiServiceRouter) -> String {
             (ALPHA_KEY, ONE_ALPHA),
             (NESTED_KEY, ONE_NESTED),
             (SPARE_KEY, SPARE_BYTES),
+            (DEEP_KEY, DEEP_BYTES),
+            (MARKUP_KEY, MARKUP_BYTES),
         ],
     )
     .await;
@@ -744,5 +756,113 @@ async fn a_none_authorized_method_is_served_whatever_credential_the_request_pres
             "case {case:?}: no identity decision is taken for a NONE method, so no \
              authorization refusal can be its answer, got {body:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_percent_encoded_path_segment_addresses_what_its_escapes_stand_for() {
+    // RULE: a path parameter is bound from the REQUEST LINE, where a character that is a
+    // delimiter of that line travels percent-escaped, so the value the parameter carries — and
+    // therefore the value a mapping carries into the integration request's own path — is the
+    // text those escapes stand for, decoded exactly once. One segment can then address a
+    // resource whose name carries a `/`, which is what makes a nested object key reachable
+    // through a path override.
+    //
+    // The rows vary what the rule generalises over: WHICH character the segment escapes (the
+    // path separator, at two depths, and a sub-delimiter), whether the parameter is
+    // single-valued or GREEDY, a segment carrying no escape at all, a segment whose escapes are
+    // themselves escaped (which names the key the escapes spell, proving the decoding is one
+    // level and not more), and which bucket the request names.
+    let router = emulator();
+    let api = stage_with_renamed_parameters(&router).await;
+
+    let rows = vec![
+        Row {
+            case: "a key under a prefix, with the separators escaped in one segment",
+            verb: "GET",
+            path: format!("/{BUCKET_ONE}/reports%2F2024%2Fq1.txt"),
+            headers: Vec::new(),
+            body: b"",
+            expected_status: 200,
+            expected_body: Some(DEEP_BYTES),
+            expected_contains: &[],
+        },
+        Row {
+            case: "a key one level deep, escaped the same way",
+            verb: "GET",
+            path: format!("/{BUCKET_ONE}/notes%2Ftoday.txt"),
+            headers: Vec::new(),
+            body: b"",
+            expected_status: 200,
+            expected_body: Some(ONE_NESTED),
+            expected_contains: &[],
+        },
+        Row {
+            case: "a key carrying an escaped sub-delimiter",
+            verb: "GET",
+            path: format!("/{BUCKET_ONE}/tea%26coffee.txt"),
+            headers: Vec::new(),
+            body: b"",
+            expected_status: 200,
+            expected_body: Some(MARKUP_BYTES),
+            expected_contains: &[],
+        },
+        Row {
+            case: "the same escaped key carried by a greedy path parameter",
+            verb: "GET",
+            path: format!("/deep/{BUCKET_ONE}/reports%2F2024%2Fq1.txt"),
+            headers: Vec::new(),
+            body: b"",
+            expected_status: 200,
+            expected_body: Some(DEEP_BYTES),
+            expected_contains: &[],
+        },
+        Row {
+            case: "a segment carrying no escape at all, which stands as it was sent",
+            verb: "GET",
+            path: format!("/{BUCKET_ONE}/{ALPHA_KEY}"),
+            headers: Vec::new(),
+            body: b"",
+            expected_status: 200,
+            expected_body: Some(ONE_ALPHA),
+            expected_contains: &[],
+        },
+        Row {
+            case: "the same escaped key in the shelf that holds nothing under it",
+            verb: "GET",
+            path: format!("/{BUCKET_TWO}/reports%2F2024%2Fq1.txt"),
+            headers: Vec::new(),
+            body: b"",
+            expected_status: 404,
+            expected_body: None,
+            expected_contains: &["<Code>NoSuchKey</Code>", "<Key>reports/2024/q1.txt</Key>"],
+        },
+        Row {
+            case: "a segment whose escapes are themselves escaped, which names the key those \
+                   escapes spell",
+            verb: "GET",
+            path: format!("/{BUCKET_ONE}/reports%252F2024%252Fq1.txt"),
+            headers: Vec::new(),
+            body: b"",
+            expected_status: 404,
+            expected_body: None,
+            expected_contains: &[
+                "<Code>NoSuchKey</Code>",
+                "<Key>reports%2F2024%2Fq1.txt</Key>",
+            ],
+        },
+    ];
+
+    for row in &rows {
+        let answer = invoke(
+            &router,
+            &api,
+            row.verb,
+            &row.path,
+            &row.headers,
+            Bytes::from(row.body.to_vec()),
+        )
+        .await;
+        assert_row(row, &answer);
     }
 }

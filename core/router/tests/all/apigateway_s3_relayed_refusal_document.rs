@@ -168,6 +168,21 @@ async fn s3_method(
     credentials: &str,
     mapped: &[(&str, &str)],
 ) {
+    s3_method_mapping(router, api, resource_id, uri, credentials, mapped, MAPPED_STATUSES).await;
+}
+
+/// [`s3_method`] with the integration responses it declares stated by the caller, as
+/// `(statusCode, selectionPattern)` pairs: which backend answers an integration MAPS is the
+/// api's own record, so a suite that varies it says so here rather than in the helper.
+async fn s3_method_mapping(
+    router: &MultiServiceRouter,
+    api: &str,
+    resource_id: &str,
+    uri: &str,
+    credentials: &str,
+    mapped: &[(&str, &str)],
+    responses: &[(&str, Option<&str>)],
+) {
     let case = format!("GET {uri} {mapped:?}");
     apigw_ok(
         router,
@@ -205,7 +220,7 @@ async fn s3_method(
         201,
     )
     .await;
-    for (status, pattern) in MAPPED_STATUSES {
+    for (status, pattern) in responses {
         apigw_ok(
             router,
             &case,
@@ -609,4 +624,138 @@ async fn the_relayed_refusal_follows_the_state_the_service_holds() {
         "the answer must carry none of the refusal the earlier read relayed, got {:?}",
         after.text()
     );
+}
+
+/// One row of the mapping table: which integration responses the method declares, and what the
+/// stage then answers a refused call with.
+struct MappingRow {
+    case: &'static str,
+    /// The integration responses the method declares, as `(statusCode, selectionPattern)`.
+    responses: &'static [(&'static str, Option<&'static str>)],
+    /// The path the row invokes, relative to the stage.
+    path: String,
+    expected_status: u16,
+    /// The `<Code>` the relayed document carries.
+    expected_code: &'static str,
+}
+
+#[tokio::test]
+async fn a_backend_answer_no_pattern_selects_is_mapped_by_the_default_integration_response() {
+    // RULE: `selectionPattern` is "the regular expression (regex) pattern used to choose an
+    // integration response based on the response from the back end", so an answer no pattern
+    // selects is mapped by the integration response that declares NO pattern — the api's
+    // default — whatever status the backend answered, and the method response then carries
+    // that answer's own body under the status the selected response is keyed by. A refusal the
+    // integration's role earned is a backend answer like any other, so it reaches the caller
+    // through that mapping and never as a gateway error.
+    let router = emulator();
+    shelf(&router, BUCKET_ONE).await;
+    shelf(&router, LOCKED_BUCKET).await;
+    let reader = role(
+        &router,
+        "default-mapped-refusal-reader",
+        APIGATEWAY_TRUST,
+        &policy(GRANTED_ACTIONS, GRANTED_RESOURCE),
+    )
+    .await;
+
+    let api_body = apigw_ok(
+        &router,
+        "CreateRestApi",
+        "POST",
+        "/restapis",
+        Some(json!({ "name": "default-mapped-refusal" })),
+        201,
+    )
+    .await;
+    let api = member("CreateRestApi", &api_body, "id");
+    let root = member("CreateRestApi", &api_body, "rootResourceId");
+    let path_form = format!("arn:aws:apigateway:{REGION}:s3:path/{{bucket}}/{{key}}");
+    let mapped: &[(&str, &str)] = &[
+        ("bucket", "method.request.path.folder"),
+        ("key", "method.request.path.item"),
+    ];
+
+    // The rows vary what the rule generalises over: WHICH integration responses the method
+    // declares (the default alone; the default beside a patterned one covering the class the
+    // backend answered), and the CLASS the backend answered (a call the role may not make, a
+    // key nothing is stored under).
+    let only_the_default: &[(&str, Option<&str>)] = &[("200", None)];
+    let default_and_the_class: &[(&str, Option<&str>)] = &[("200", None), ("403", Some(r"4\d{2}"))];
+    let mut rows = Vec::new();
+    for (index, (case, responses, bucket, key, expected_status, expected_code)) in [
+        (
+            "a call the role may not make, mapped by the default response alone",
+            only_the_default,
+            LOCKED_BUCKET,
+            STORED_KEY,
+            200,
+            ACCESS_DENIED_CODE,
+        ),
+        (
+            "the same call, once a patterned response maps the class the service answered",
+            default_and_the_class,
+            LOCKED_BUCKET,
+            STORED_KEY,
+            403,
+            ACCESS_DENIED_CODE,
+        ),
+        (
+            "a key nothing is stored under, mapped by the default response alone",
+            only_the_default,
+            BUCKET_ONE,
+            PLAIN_KEY,
+            200,
+            NO_SUCH_KEY.0,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // One method per row, because the mapping a row varies is the method's own record.
+        let branch = resource(&router, &api, &root, &format!("case{index}")).await;
+        let folder = resource(&router, &api, &branch, "{folder}").await;
+        let item = resource(&router, &api, &folder, "{item}").await;
+        s3_method_mapping(&router, &api, &item, &path_form, &reader, mapped, responses).await;
+        rows.push(MappingRow {
+            case,
+            responses,
+            path: format!("/case{index}/{bucket}/{key}"),
+            expected_status,
+            expected_code,
+        });
+    }
+
+    apigw_ok(
+        &router,
+        "CreateDeployment",
+        "POST",
+        &format!("/restapis/{api}/deployments"),
+        Some(json!({ "stageName": STAGE })),
+        201,
+    )
+    .await;
+
+    for row in &rows {
+        let answer = invoke(&router, &api, "GET", &row.path, &[], Bytes::new()).await;
+        let body = answer.text();
+        assert_eq!(
+            answer.status, row.expected_status,
+            "case {:?} (responses {:?}): expected HTTP {}, got {} with {body:?}",
+            row.case, row.responses, row.expected_status, answer.status
+        );
+        assert!(
+            body.contains(&format!("<Code>{}</Code>", row.expected_code)),
+            "case {:?}: expected the service's own error document to carry <Code>{}</Code>, got \
+             {body:?}",
+            row.case,
+            row.expected_code
+        );
+        assert!(
+            !body.contains("Internal server error"),
+            "case {:?}: the backend's answer must reach the caller through the mapping rather \
+             than as a gateway error, got {body:?}",
+            row.case
+        );
+    }
 }

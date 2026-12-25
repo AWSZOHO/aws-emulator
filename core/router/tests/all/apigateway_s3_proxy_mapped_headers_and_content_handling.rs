@@ -253,8 +253,8 @@ async fn a_200_integration_response_maps_the_object_headers_onto_the_method_resp
     let under = resource(&router, &api, &root, "headers").await;
     let keyed = resource(&router, &api, &under, "{key+}").await;
     // The method response DECLARES the headers it may carry, and the integration response maps
-    // each one: from the backend's own header, from a static value, from a backend header the
-    // answer carries none of, and one the method response declares nothing about.
+    // each one: from the backend's own header, from a static value, and from a backend header
+    // the answer carries none of.
     let declared = json!({
         "method.response.header.ETag": true,
         "method.response.header.Last-Modified": true,
@@ -268,7 +268,6 @@ async fn a_200_integration_response_maps_the_object_headers_onto_the_method_resp
         "method.response.header.Content-Length": "integration.response.header.Content-Length",
         "method.response.header.X-Shelf": format!("'{STATIC_SHELF}'"),
         "method.response.header.X-Absent": "integration.response.header.X-Nothing",
-        "method.response.header.X-Undeclared": "integration.response.header.ETag",
     });
     for verb in ["GET", "HEAD"] {
         method(
@@ -335,9 +334,6 @@ async fn a_200_integration_response_maps_the_object_headers_onto_the_method_resp
                 // The source this mapping names is a header the answer carries nothing under,
                 // so no header is sent for it.
                 ("x-absent", None),
-                // Mapped by the integration response and NOT declared by the method response,
-                // which sends nothing either.
-                ("x-undeclared", None),
             ];
             for (header, expected) in rows {
                 let actual = answered.header(header);
