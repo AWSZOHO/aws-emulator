@@ -1429,6 +1429,18 @@ impl Certificate {
         self.cert_type == TYPE_PRIVATE
     }
 
+    /// Whether this record is a certificate ACM's OWN PUBLIC authority issued, which is the
+    /// `CertificateType` a request naming no `CertificateAuthorityArn` creates
+    /// ([`TYPE_AMAZON_ISSUED`]) and the one `DescribeCertificate` reports for it.
+    ///
+    /// It is what separates a public certificate from the two kinds ACM did not issue from
+    /// its own public hierarchy — one a private certificate authority signed
+    /// ([`Self::is_private`]) and one a client brought in itself ([`Self::is_imported`]) —
+    /// so it answers the operations that apply to a PUBLIC certificate alone.
+    pub fn is_public(&self) -> bool {
+        self.cert_type == TYPE_AMAZON_ISSUED
+    }
+
     /// Whether this certificate is SELF-ISSUED: the entity its issuer field names is its
     /// own subject, so what signed it is its own key and the chain of trust it carries
     /// ends in itself rather than in a certificate authority.
@@ -1724,7 +1736,8 @@ impl Certificate {
     /// been previously exported" and "revoking a certificate is permanent"
     /// (`RevokeCertificate` doc): the export is what put the private key outside ACM,
     /// and a certificate whose revocation is already recorded has nothing left to
-    /// revoke.
+    /// revoke. WHICH certificates that operation applies to at all is their type's answer
+    /// ([`Self::is_public`]), decided ahead of this one.
     ///
     /// Whether a certificate could have been exported AT ALL is its provenance's answer
     /// ([`Self::is_exportable`]), the very answer `ExportCertificate` applies, so the
@@ -3961,15 +3974,16 @@ pub fn names_public_only_options(options: &CertificateOptions) -> bool {
     options.export.is_some() || options.certificate_transparency_logging_preference.is_some()
 }
 
-/// The `ValidationException` message `RevokeCertificate` answers for a certificate ACM
-/// did not issue, built from the ARN the request asked for.
+/// The `ValidationException` message `RevokeCertificate` answers for a certificate that is
+/// not a PUBLIC one, built from the ARN the request asked for.
 ///
-/// "Revokes a public ACM certificate" (`RevokeCertificate` doc): a certificate whose
-/// material came from outside ACM is no certificate ACM issued, so it is not one of
-/// the public certificates this operation revokes. `ValidationException` carries one
-/// modelled member (`message: String`) and the model documents no text for it, so the
-/// sentence comes from ACM's recorded behaviour for this error class: `Certificate `,
-/// the requested ARN, and ` is not a public certificate.`
+/// "Revokes a public ACM certificate" (`RevokeCertificate` doc): the certificates this
+/// operation revokes are the ones ACM's own public authority issued
+/// ([`Certificate::is_public`]), so a certificate a private certificate authority signed
+/// and one whose material came from outside ACM are both outside it.
+/// `ValidationException` carries one modelled member (`message: String`) and the model
+/// documents no text for it, so the sentence comes from ACM's recorded behaviour for this
+/// error class: `Certificate `, the requested ARN, and ` is not a public certificate.`
 pub fn not_a_public_certificate_message(certificate_arn: &str) -> String {
     format!("Certificate {certificate_arn} is not a public certificate.")
 }

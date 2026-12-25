@@ -830,6 +830,10 @@ fn validation_outcome<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             engine,
             certificate_authority_arn,
             minted,
+            // The ACCOUNT asked for this certificate, naming the CA that is to sign it:
+            // this service passes that request along rather than asking for a certificate
+            // of its own, so the CA records no service principal as the requester.
+            None,
             now,
         ) {
             crate::state::PrivateCaOutcome::Issued(issuance) => {
