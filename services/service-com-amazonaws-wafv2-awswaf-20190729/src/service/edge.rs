@@ -94,7 +94,8 @@ use std::net::IpAddr;
 use super::sqli;
 use crate::ops::types::*;
 use crate::state::{
-    ComAmazonawsWafv2Awswaf20190729State, ManagedRuleGroupDescriptor, WebAclEntry,
+    ComAmazonawsWafv2Awswaf20190729State, ManagedRuleGroupDescriptor, PublishedManagedRule,
+    WebAclEntry,
 };
 /// Where a `GeoMatchStatement` says a request came from, and the labels it adds for it.
 mod geo;
@@ -104,6 +105,9 @@ mod data_protection;
 mod interstitial;
 /// The placeholders a custom response's header values carry, and what they resolve to.
 mod placeholders;
+/// What the intelligent-threat rule groups inspect: the bot a client identifies itself
+/// as, and the credentials a login request carries.
+mod intelligent_threat;
 /// What a `Monetize` action answers, and the payment requirements it carries.
 mod monetization;
 pub use monetization::{PAYMENT_REQUIRED_BODY, PAYMENT_REQUIRED_HEADER, PAYMENT_REQUIRED_STATUS};
@@ -1638,6 +1642,7 @@ impl Evaluation<'_> {
             body_limit: self.body_limit,
             region: &self.region,
             labels: Vec::new(),
+            managed_labels: Vec::new(),
             match_details: ::std::cell::RefCell::new(Vec::new()),
         };
         let mut inserted: Vec<(String, String)> = Vec::new();
@@ -1689,7 +1694,7 @@ impl Evaluation<'_> {
                     group.overridden_action.clone(),
                     group.inner_rule.clone(),
                     &inserted,
-                    &cx.labels,
+                    &cx.reported_labels(),
                 );
                 report_response_code(
                     &mut recorded.samples,
@@ -1746,7 +1751,7 @@ impl Evaluation<'_> {
             None,
             None,
             &inserted,
-            &cx.labels,
+            &cx.reported_labels(),
         );
         report_response_code(
             &mut recorded.samples,
@@ -1799,8 +1804,13 @@ impl Evaluation<'_> {
         // group's rules carries one, and the web ACL rule's `OverrideAction` is what
         // the web ACL can say about them all.
         if let Some(managed) = rule.statement.managed_rule_group_statement.as_deref() {
+            // What the group's OWN detection makes of the request, which its rules then act
+            // on ([`intelligent_threat`]). Read off the request before the group runs,
+            // because the labels are what the rules match against.
+            let detected = intelligent_threat::detection_labels(managed, cx.request);
             return self.run_group(
                 managed_group_rules(managed),
+                detected,
                 managed.scope_down_statement.as_deref(),
                 managed.excluded_rules.as_deref(),
                 managed.rule_action_overrides.as_deref(),
@@ -1866,7 +1876,7 @@ impl Evaluation<'_> {
                     None,
                     None,
                     inserted,
-                    &cx.labels,
+                    &cx.reported_labels(),
                 );
             }
         }
@@ -1878,6 +1888,7 @@ impl Evaluation<'_> {
     fn run_group(
         &self,
         group_rules: Vec<ManagedGroupRule>,
+        detected: Vec<&'static str>,
         scope_down: Option<&Statement>,
         excluded: Option<&[ExcludedRule]>,
         overrides: Option<&[RuleActionOverride]>,
@@ -1899,6 +1910,13 @@ impl Evaluation<'_> {
             }
         }
         let counted_group = override_action.is_some_and(|action| action.count.is_some());
+        // The group's own detection labels the request with what it recognised, under the
+        // group's namespace, before any of its rules run: a rule of the group keyed on such
+        // a label acts on the request, and so does a rule of the web ACL that runs after
+        // the group, because a label is carried for the rest of the evaluation.
+        for label in detected {
+            cx.add_managed_group_label(namespace, label);
+        }
         let mut activity = GroupActivity {
             id: group_log_id(group),
             ..GroupActivity::default()
@@ -1911,7 +1929,7 @@ impl Evaluation<'_> {
                 continue;
             }
             if let Some(label) = group_rule.label.as_deref() {
-                cx.add_rule_label(namespace, label);
+                cx.add_managed_group_label(namespace, label);
             }
             let decided = effective_group_action(
                 &group_rule.name,
@@ -1956,7 +1974,7 @@ impl Evaluation<'_> {
                     decided.overridden_action,
                     Some(named),
                     inserted,
-                    &cx.labels,
+                    &cx.reported_labels(),
                 );
             }
         }
@@ -2055,7 +2073,7 @@ impl Evaluation<'_> {
                     decided.overridden_action,
                     Some(named),
                     inserted,
-                    &cx.labels,
+                    &cx.reported_labels(),
                 );
             }
         }
@@ -2335,12 +2353,14 @@ impl Evaluation<'_> {
     /// [`report_response_code`] once the evaluation has settled on one, because every
     /// sample recorded here is of the SAME request.
     ///
-    /// `labels` is every label the request carries at the moment this dimension acted —
-    /// the ones the rules that have run applied AND the ones WAF's own inspections added
-    /// (a geo match statement's country and region, the token inspection's verdict) —
-    /// because `SampledHTTPRequest$Labels` is "labels applied to the web request", which
-    /// is what the log record of the same request reports as well
-    /// ([`MatchContext::labels`]).
+    /// `labels` is what a SAMPLE of the request reports
+    /// ([`MatchContext::reported_labels`]): the labels the web ACL's own rules applied and
+    /// the ones WAF's own inspections added (a geo match statement's country and region,
+    /// the token inspection's verdict), because `SampledHTTPRequest$Labels` is "labels
+    /// applied to the web request". The ones a managed rule group contributed are not among
+    /// them — the sample of a request one of its rules decided names that rule within the
+    /// group instead — while the log record of the same request carries every label the
+    /// request was given ([`MatchContext::labels`]).
     #[allow(clippy::too_many_arguments)]
     fn record_outcome(
         &self,
@@ -2388,12 +2408,14 @@ impl Evaluation<'_> {
                 // Filled in by [`report_response_code`], once the evaluation has
                 // settled on the response the request was answered with.
                 response_code_sent: None,
-                labels: Some(
+                // A sample reports the labels the request was given, and a request that
+                // was given none carries no such member at all rather than an empty list.
+                labels: (!labels.is_empty()).then(|| {
                     labels
                         .iter()
                         .map(|name| Label { name: name.clone() })
-                        .collect(),
-                ),
+                        .collect()
+                }),
                 captcha_response: None,
                 challenge_response: None,
                 overridden_action,
@@ -2849,10 +2871,17 @@ struct ManagedGroupRule {
 /// file inclusion attempt. So the inspection is read off the published name
 /// ([`ManagedInspection::of_rule_name`]) rather than invented per group, and a rule
 /// whose name states an inspection this emulator cannot perform matches nothing.
+///
+/// Two things the name does not state come from the group itself: the LABEL a rule acts
+/// on, where the catalogue publishes one for it, and the login endpoint the
+/// intelligent-threat groups are pointed at by their own configuration
+/// ([`ManagedInspection::of_published`]).
 fn managed_group_rules(managed: &ManagedRuleGroupStatement) -> Vec<ManagedGroupRule> {
     let Some(descriptor) = catalogued(&managed.vendor_name, &managed.name) else {
         return Vec::new();
     };
+    let namespace = managed_namespace(managed);
+    let login = intelligent_threat::LoginInspection::of(managed);
     descriptor
         .rules
         .iter()
@@ -2860,7 +2889,7 @@ fn managed_group_rules(managed: &ManagedRuleGroupStatement) -> Vec<ManagedGroupR
             name: published.name.to_string(),
             action: published.action.rule_action(),
             label: published.label().map(str::to_string),
-            inspection: ManagedInspection::of_rule_name(published.name),
+            inspection: ManagedInspection::of_published(published, &namespace, login.as_ref()),
         })
         .collect()
 }
@@ -2894,7 +2923,7 @@ enum ManagedComponent {
 }
 
 /// What a managed rule looks for, read off its published name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ManagedInspection {
     /// SQL injection in a component, at the sensitivity the rule's name states.
     Sqli(ManagedComponent, bool),
@@ -2912,12 +2941,46 @@ enum ManagedInspection {
     PropfindMethod,
     /// A path under an administrative prefix.
     AdminPath,
+    /// A request already CARRYING the fully qualified label this rule acts on, which is
+    /// what a rule of a group whose own detection labelled the request matches
+    /// ([`intelligent_threat`]).
+    CarriedLabel(String),
+    /// A login request with a credential missing, as the group's own configuration points
+    /// it at that request ([`intelligent_threat::LoginInspection`]).
+    MissingCredential(Box<intelligent_threat::LoginInspection>),
     /// A rule whose criterion nobody published in a form this emulator can evaluate;
     /// see the module docs.
     Unevaluated,
 }
 
 impl ManagedInspection {
+    /// The inspection the published rule `published` of a group whose labels are qualified
+    /// under `namespace` performs, with `login` the login endpoint that group's own
+    /// configuration points it at.
+    ///
+    /// Three readings, in the order they decide: a rule the catalogue publishes a CONSUMED
+    /// label for acts on that label and on nothing else ("labels that have been added to
+    /// the web request by rules that have already run", `LabelMatchStatement`), which is
+    /// how a group's rule acts on what the group's own detection found; the rule that
+    /// reports a login request missing a credential inspects the endpoint the configuration
+    /// names, and nothing at all where no configuration names one; and every other rule
+    /// states its inspection in its own name ([`Self::of_rule_name`]).
+    fn of_published(
+        published: &PublishedManagedRule,
+        namespace: &str,
+        login: Option<&intelligent_threat::LoginInspection>,
+    ) -> Self {
+        if let Some(consumed) = published.consumed_label() {
+            return Self::CarriedLabel(format!("{namespace}{consumed}"));
+        }
+        if published.name == intelligent_threat::MISSING_CREDENTIAL_RULE {
+            return login.map_or(Self::Unevaluated, |login| {
+                Self::MissingCredential(Box::new(login.clone()))
+            });
+        }
+        Self::of_rule_name(published.name)
+    }
+
     /// The inspection the published rule name `name` states.
     fn of_rule_name(name: &str) -> Self {
         let component = ManagedComponent::of_rule_name(name);
@@ -2939,27 +3002,27 @@ impl ManagedInspection {
     }
 
     /// Whether this inspection matches the request.
-    fn matches(self, cx: &MatchContext<'_>) -> bool {
+    fn matches(&self, cx: &MatchContext<'_>) -> bool {
         match self {
             // The two injection detections report WHAT they found, exactly as the
             // statements of a web ACL's own rules do ([`MatchContext::inspect_injection`]):
             // the rule inspects one published component, which is the location a match is
             // reported in.
             Self::Sqli(component, extended) => cx
-                .component_values(component)
+                .component_values(*component)
                 .iter()
-                .find_map(|value| sqli::sql_injection_match(&url_decode(value), extended))
+                .find_map(|value| sqli::sql_injection_match(&url_decode(value), *extended))
                 .is_some_and(|matched| {
                     cx.detected(
                         SQL_INJECTION_CONDITION,
-                        Some(sqli_sensitivity(extended).to_string()),
+                        Some(sqli_sensitivity(*extended).to_string()),
                         component.location(),
                         matched,
                     );
                     true
                 }),
             Self::Xss(component) => cx
-                .component_values(component)
+                .component_values(*component)
                 .iter()
                 .find_map(|value| sqli::cross_site_scripting_match(&url_decode(value)))
                 .is_some_and(|matched| {
@@ -2967,13 +3030,13 @@ impl ManagedInspection {
                     true
                 }),
             Self::PathTraversal(component) => cx
-                .component_values(component)
+                .component_values(*component)
                 .iter()
                 .any(|value| is_path_traversal(&url_decode(value))),
             Self::SizeRestriction(component, limit) => cx
-                .component_values(component)
+                .component_values(*component)
                 .iter()
-                .any(|value| value.len() > limit),
+                .any(|value| value.len() > *limit),
             Self::NoUserAgent => cx.request.header("user-agent").is_none(),
             Self::LocalhostHost => cx
                 .request
@@ -2988,6 +3051,12 @@ impl ManagedInspection {
                     .iter()
                     .any(|prefix| path.starts_with(prefix) || path.contains(prefix))
             }
+            // The label is compared fully qualified, which is how the request carries one
+            // and how a `LabelMatchStatement` of a web ACL's own rule names one.
+            Self::CarriedLabel(qualified) => {
+                cx.labels.iter().any(|carried| carried == qualified)
+            }
+            Self::MissingCredential(login) => login.missing_credential(cx),
             Self::Unevaluated => false,
         }
     }
@@ -3095,6 +3164,15 @@ struct MatchContext<'a> {
     /// ([`super::logs`]), so the two readers of one evaluation cannot differ on what the
     /// request was labelled with.
     labels: Vec<String>,
+    /// Which of [`Self::labels`] a MANAGED rule group's own rules and detections added.
+    ///
+    /// A managed rule group is the VENDOR's, and the labels its rules add are what the
+    /// group publishes for other rules to act on: they are carried for the rest of the
+    /// evaluation, so a `LabelMatchStatement` and the log record of the request see them,
+    /// and a SAMPLE of the request reports them on no dimension
+    /// ([`Self::reported_labels`]) — the sample of a request a group's rule decided names
+    /// that rule within the group instead.
+    managed_labels: Vec<String>,
     /// What the injection detection of the rule being evaluated has found in the request
     /// so far ([`MatchDetail`]), which the record of a request that rule TERMINATES
     /// reports ([`EdgeDecision::terminating_match_details`]).
@@ -3182,6 +3260,25 @@ impl MatchContext<'_> {
     /// ([`Self::labels`]).
     fn add_rule_label(&mut self, namespace: &str, name: &str) {
         add_label(&mut self.labels, namespace, name);
+    }
+
+    /// [`Self::add_rule_label`] for a label a MANAGED rule group's own rule or detection
+    /// added, which the request carries exactly as any other and which a sample of the
+    /// request does not report ([`Self::managed_labels`]).
+    fn add_managed_group_label(&mut self, namespace: &str, name: &str) {
+        self.add_rule_label(namespace, name);
+        add_label(&mut self.managed_labels, namespace, name);
+    }
+
+    /// The labels a SAMPLE of this request reports: the ones the web ACL's own rules
+    /// applied and the ones WAF's own inspections added, and not the ones a managed rule
+    /// group contributed ([`Self::managed_labels`]).
+    fn reported_labels(&self) -> Vec<String> {
+        self.labels
+            .iter()
+            .filter(|carried| !self.managed_labels.contains(carried))
+            .cloned()
+            .collect()
     }
 
     /// Add ONE fully qualified label an INSPECTION added — a geographic label of a geo

@@ -210,10 +210,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `rest_api_stage_referenceable`), which is why a reference created in that window
         // outlives the API it names.
         let removed = store.rest_apis.remove(&input.rest_api_id);
-        let stages = removed
+        // The Region the api was created in, which is the Region every ARN of a stage of
+        // it carries — read off the record before it is given up.
+        let region = removed
+            .as_ref()
+            .map(|api| api.arn_region().to_string())
+            .unwrap_or_default();
+        let stages: ::std::collections::BTreeSet<String> = removed
             .map(|api| api.stages.keys().cloned().collect())
             .unwrap_or_default();
-        store.accept_rest_api_delete(&input.rest_api_id, stages);
+        store.accept_rest_api_delete(&input.rest_api_id, stages.clone());
+        // WAFv2's record, so the bindings are released with this service's store given
+        // up: a stage of this api that a web ACL was in front of is gone with the api, so
+        // the binding goes with it, exactly as `DeleteStage` releases the one stage it
+        // removes ([`crate::state::release_web_acl_association`]).
+        drop(store);
+        for stage_name in &stages {
+            crate::state::release_web_acl_association(
+                &*self.engine,
+                &region,
+                &input.rest_api_id,
+                stage_name,
+            );
+        }
         Ok(DeleteRestApiOutput)
     }
 }

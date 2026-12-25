@@ -75,6 +75,9 @@ mod monetization;
 /// The caller-supplied regular expressions a save carries, and the refusal one that
 /// is not something that matches draws.
 mod patterns;
+/// What becomes of a binding when the service that owns the protected resource
+/// deletes it.
+mod protected_resource_lifecycle;
 /// Which request components a logging configuration may keep OUT of its logs.
 mod redacted_fields;
 /// What a resource REFERENCE a request carries says about the resource it names, and
@@ -106,6 +109,7 @@ pub use ip_set_addresses::*;
 pub use managed_products::*;
 pub use monetization::*;
 pub use patterns::*;
+pub use protected_resource_lifecycle::*;
 pub use redacted_fields::*;
 pub use references::*;
 pub use rule_set::*;
@@ -3311,12 +3315,13 @@ pub enum FormSegment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbsentResource {
     /// `WAFNonexistentItemException`, the terminal "your resource doesn't exist"
-    /// answer: the class the recorded refusal of an Application Load Balancer ARN
-    /// that names no load balancer carries.
+    /// answer: the class the recorded refusals of an Application Load Balancer ARN
+    /// that names no load balancer and of an API Gateway REST API stage ARN that
+    /// names no stage carry.
     Nonexistent,
     /// `WAFUnavailableEntityException`, the propagation-aware "couldn't retrieve the
     /// resource, retry" answer: the class the recorded refusal of an unresolvable
-    /// `ResourceArn` of every other catalogued kind carries.
+    /// `ResourceArn` of the remaining catalogued kinds carries.
     Unretrievable,
 }
 
@@ -3489,7 +3494,11 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         ],
         resource_type: "API_GATEWAY",
         scope: SCOPE_REGIONAL,
-        absent_resource: AbsentResource::Unretrievable,
+        // The recorded refusal of a well-formed stage ARN whose api holds no such stage
+        // is the terminal "your resource doesn't exist" class: API Gateway answers for
+        // the stage itself, so WAF reports the resource as absent rather than as one it
+        // could not retrieve while a change propagates.
+        absent_resource: AbsentResource::Nonexistent,
         // One action for both directions: API Gateway publishes the permission for SETTING
         // the stage's web ACL, which is what either call does to it.
         associate_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),

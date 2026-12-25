@@ -4847,6 +4847,11 @@ pub use execute_api_published_names::*;
 /// removed; re-exported whole, so a handler still reaches each name as `crate::state::…`.
 mod stage_references;
 
+/// The release of the web ACL WAF holds in front of a stage when that stage is removed;
+/// re-exported whole, so a handler still reaches each name as `crate::state::…`.
+mod stage_web_acl_release;
+pub use stage_web_acl_release::*;
+
 /// One `position`/`limit` PAGE of a collection of this control plane, and the cursor a page
 /// hands back for the walk to carry on after; re-exported whole, so a handler still reaches
 /// each name as `crate::state::…`.

@@ -26,7 +26,8 @@
 //!   ARN it holds nothing for is refused in the class that KIND of resource is
 //!   refused in ([`crate::state::AbsentResource`], carried per catalogued form):
 //!   `WAFNonexistentItemException` for a load balancer ARN that names no load
-//!   balancer, `WAFUnavailableEntityException` for the other kinds. The READS of a
+//!   balancer and for an API Gateway stage ARN that names no stage,
+//!   `WAFUnavailableEntityException` for the other kinds. The READS of a
 //!   binding (`DisassociateWebACL`, `GetWebACLForResource`) report the binding's own
 //!   absence as `WAFNonexistentItemException` for every kind.
 //! * `WebACLArn` must name a web ACL this service holds, which it can show, so an
@@ -273,9 +274,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is a property of the KIND of resource the ARN names rather than of this
         // call, so it is read off the catalogued form
         // ([`crate::state::AbsentResource`]): a load balancer ARN that names no load
-        // balancer is the terminal "your resource doesn't exist" refusal, while the
-        // other kinds carry the propagation-aware "couldn't retrieve the resource,
-        // retry" one. Asked with no store guard held, since the hop awaits.
+        // balancer, like a stage ARN that names no stage, is the terminal "your
+        // resource doesn't exist" refusal, while the other kinds carry the
+        // propagation-aware "couldn't retrieve the resource, retry" one. Asked with no
+        // store guard held, since the hop awaits.
         if crate::service::protected_resources::retrieved(ctx, &input.resource_arn)
             .await
             .is_absent()
