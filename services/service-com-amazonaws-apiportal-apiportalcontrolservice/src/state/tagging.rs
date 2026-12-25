@@ -14,6 +14,16 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::ComAmazonawsApiportalApiportalcontrolserviceState;
 
+/// The `BadRequestException` message a tagging write naming NO TAG AT ALL is refused with.
+///
+/// `TagResource.tags` is `@required` and `Tags` is `@length(min: 1)`
+/// (`smithy_query(query="operation", operation="TagResource")`), so a map holding nothing is a
+/// request that asks the tagging surface to write no tag: it is refused by that surface with its
+/// own sentence rather than with the constraint envelope a value outside a bound earns. The whole
+/// message is fixed text — it names no member path and echoes nothing of the request, so the same
+/// empty map reads identically whichever resource it was sent for.
+pub const EMPTY_TAGS_MAP_MESSAGE: &str = "Invalid request input, expected non-empty tags map";
+
 /// A tag set as a response reports it: always present, and empty for a resource that
 /// carries no tags.
 ///
