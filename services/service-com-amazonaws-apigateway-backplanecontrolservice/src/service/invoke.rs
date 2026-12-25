@@ -1979,7 +1979,12 @@ async fn serving<Eng: Send + Sync + 'static>(
                     tracing_enabled: stage.tracing_enabled,
                 },
                 &mut carried_trace,
-            );
+            )
+            // WHO this call speaks for, resolved once above: an integration whose `credentials`
+            // pass the caller's identity through makes its backend call AS that principal, so
+            // the principal travels with the call that performs it
+            // ([`passed_through_caller`]).
+            .signed_by(signing.clone());
 
             // The api's own RESOURCE POLICY, consulted BEFORE the method's own `Authorizer`
             // where one decides this call: an explicit `Deny` in the document refuses the
@@ -4846,6 +4851,11 @@ use call_identity::CallIds;
 mod endpoint_space;
 mod method_request;
 pub use method_request::*;
+
+/// WHO an integration's backend call is made as when the record passes the CALLER's identity
+/// through, and what that identity's own permissions make of it, in a file of its own: one
+/// reading for both integration types that may carry such a record.
+mod passed_through_caller;
 
 /// The FINDINGS a payload earns against the model's schema, in a file of its own: the one
 /// concern that is about the WORDS a validator's report is stated in rather than about which

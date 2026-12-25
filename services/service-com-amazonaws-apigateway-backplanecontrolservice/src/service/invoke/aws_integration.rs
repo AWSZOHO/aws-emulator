@@ -103,7 +103,10 @@
 //! naming no role of this account, an emulator with no IAM mounted, and an enumeration of
 //! the role's policies that could not be read all leave the call to be made, for the
 //! reason `::service_common::iam_role` gives. The documented "caller's identity"
-//! spelling ([`CALLER_CREDENTIALS`]) names no role to assume at all. A call whose own
+//! spelling ([`CALLER_CREDENTIALS`]) names no role to assume at all: such a call is made as the
+//! PRINCIPAL the request speaks for, so what admits it is that principal's own permissions
+//! ([`super::passed_through_caller`]), and a request that authenticated no principal leaves it
+//! to be made for the same reason. A call whose own
 //! request names NO resource of its own ([`ServiceCall::names_its_resource`]) is the same
 //! kind of missing evidence: the ARN this plane can state for it is the addressed api's
 //! type-scoped wildcard standing in for every resource of the account, which no grant
@@ -115,7 +118,9 @@
 //! with the credentials the in-process callback hands this handler, which is what a role
 //! the integration names is resolved against; an `Authorization` header (or a session
 //! token) the client presented is not carried onto a call to a destination that client did
-//! not choose, and neither it nor the signing credentials are reported or logged.
+//! not choose, and neither it nor the signing credentials are reported or logged — a
+//! passthrough is decided from the principal that credential SPEAKS FOR, which this plane
+//! already resolved, rather than by carrying the credential itself.
 //!
 //! # How the answer becomes the method response
 //!
@@ -921,15 +926,13 @@ async fn served(
     call: &MethodRequest,
     target: &ServiceCall,
 ) -> Result<Served, UnservedIntegration> {
-    let backend = match authorization(ctx, integration, target).await {
+    let backend = match authorization(ctx, integration, call, target).await {
         // A role this service could not TAKE ON is not a reading of the api's configuration:
         // it is answered through the catch-all gateway response of its class
         // ([`UNASSUMABLE_INTEGRATION_ROLE`]).
         Authorization::Unassumable(reason) => return Err(unassumable_role(&reason)),
         Authorization::Withheld => {
-            match target.withheld(&acting_principal(
-                integration.credentials.as_deref().unwrap_or_default(),
-            )) {
+            match target.withheld(&refused_principal(integration, call)) {
                 WithheldCall::Refused(answered) => Backend::of(answered),
                 WithheldCall::Unperformed(unserved) => return Err(unserved),
             }
@@ -1023,12 +1026,60 @@ fn acting_principal(role_arn: &str) -> String {
     )
 }
 
-/// What the integration's `credentials` role makes of the call `target` addresses.
+/// The identity a call this integration may not make is REFUSED as, which is whichever of the
+/// two identities its `credentials` name: a SESSION of the role it names ([`acting_principal`]),
+/// or the CALLER's own principal where the record passes the caller's identity through
+/// ([`super::passed_through_caller::acting_principal`]) — the call would have been made as that
+/// principal, so that is the one the service's refusal blames.
+fn refused_principal(integration: &GetIntegrationOutput, call: &MethodRequest) -> String {
+    let credentials = integration.credentials.as_deref();
+    if super::passed_through_caller::passes_the_caller_through(credentials) {
+        return super::passed_through_caller::acting_principal(call.signing_caller());
+    }
+    acting_principal(credentials.unwrap_or_default())
+}
+
+/// What the integration's `credentials` make of the call `target` addresses: the role it names,
+/// or the CALLER's own identity where the record passes that through.
 async fn authorization(
     ctx: &OperationContext<'_>,
     integration: &GetIntegrationOutput,
+    call: &MethodRequest,
     target: &ServiceCall,
 ) -> Authorization {
+    // An action the addressed api publishes no OPERATION for names no call, so there is
+    // nothing for a policy to be about and nothing to authorize: that api resolves the action
+    // before it authorizes anything, and a request naming none of its operations is refused by
+    // its own front door — which is the answer this stage forwards. Such a call performs
+    // nothing by construction, because no handler of that api is reached by it, so placing it
+    // withholds nothing a record was meant to withhold ([`ServiceCall::names_an_operation`]).
+    if !target.names_an_operation() {
+        return Authorization::Admitted;
+    }
+    // The CALLER's own identity passed through: the call is made as the principal this request
+    // speaks for, so that principal's own permissions are what admit it — no role is assumed,
+    // and this service's own identity decides nothing ([`super::passed_through_caller`]).
+    if super::passed_through_caller::passes_the_caller_through(integration.credentials.as_deref()) {
+        let action = target.iam_action();
+        let resource = target.resource_arn();
+        return match super::passed_through_caller::withholds(
+            call.signing_caller(),
+            &action,
+            &resource,
+            Decision::NotStated,
+        ) {
+            None => Authorization::Admitted,
+            Some(withheld) => {
+                ::tracing::warn!(
+                    %action,
+                    withheld,
+                    "the caller the integration passes through may not make this call, so it is \
+                     refused rather than made"
+                );
+                Authorization::Withheld
+            }
+        };
+    }
     let role_arn = integration
         .credentials
         .as_deref()
@@ -1037,15 +1088,6 @@ async fn authorization(
     let Some(role_arn) = role_arn else {
         return Authorization::Admitted;
     };
-    // An action the addressed api publishes no OPERATION for names no call, so there is
-    // nothing for a policy to be about and nothing to authorize: that api resolves the action
-    // before it authorizes anything, and a request naming none of its operations is refused by
-    // its own front door — which is the answer this stage forwards. Such a call performs
-    // nothing by construction, because no handler of that api is reached by it, so placing it
-    // withholds nothing a role was meant to withhold ([`ServiceCall::names_an_operation`]).
-    if !target.names_an_operation() {
-        return Authorization::Admitted;
-    }
     if ::service_common::iam_role::role_is_unassumable(
         ctx,
         target.region(),
