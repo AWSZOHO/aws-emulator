@@ -350,19 +350,26 @@ pub fn workload_identity_provider_name_addressed(arn: &str) -> &str {
 /// "This parameter is required when Scheme is SPIFFE, because the domain is the naming root
 /// rendered into every identifier. Do not include it when Scheme is NONE"
 /// (`CreateWorkloadIdentityProviderRequest$WorkloadIdentityDomain`) — so each scheme admits
-/// exactly one of the two shapes, and the other is "an invalid or out-of-range value …
-/// supplied for an input parameter" (`InvalidInputException`). The ONE reading of that pair,
-/// so every write that sets a provider's naming scheme refuses the same combinations with the
-/// same sentence.
+/// exactly one of the two shapes, and the other combination is a value IAM will not accept.
+/// The ONE reading of that pair, so every write that sets a provider's naming scheme refuses
+/// the same combinations with the same sentence.
+///
+/// The sentence for each refused combination is IAM's own fixed text for it: the SPIFFE side
+/// states the member the scheme makes required (`WorkloadIdentityDomain is required.`, as IAM
+/// words any member a request had to carry), while the NONE side states the RULE over the
+/// trust domain the scheme roots no identifier at (`Domain must be omitted when Scheme is
+/// NONE.`) rather than naming the member. The refusal they are carried in is this service's
+/// own value refusal ([`crate::scaffolded::Scaffolded::validation_error`]): the model declares
+/// no error shape for the rule, so the code is the one IAM names every unacceptable value with
+/// rather than a modelled input error's.
 #[must_use]
 pub fn workload_identity_domain_refusal(scheme: &str, domain: Option<&str>) -> Option<String> {
     match (scheme, domain) {
-        (WORKLOAD_IDENTITY_SCHEME_SPIFFE, None) => Some(format!(
-            "WorkloadIdentityDomain is required when Scheme is {WORKLOAD_IDENTITY_SCHEME_SPIFFE}."
-        )),
+        (WORKLOAD_IDENTITY_SCHEME_SPIFFE, None) => {
+            Some("WorkloadIdentityDomain is required.".to_string())
+        }
         (WORKLOAD_IDENTITY_SCHEME_NONE, Some(_)) => Some(format!(
-            "WorkloadIdentityDomain must not be specified when Scheme is \
-             {WORKLOAD_IDENTITY_SCHEME_NONE}."
+            "Domain must be omitted when Scheme is {WORKLOAD_IDENTITY_SCHEME_NONE}."
         )),
         _ => None,
     }
@@ -430,6 +437,21 @@ impl WorkloadIdentityProviderDeletionTask {
     pub fn status(&self, now: ::aws_smithy_types::DateTime) -> &'static str {
         deletion_task_status(self.completes, now)
     }
+}
+
+/// The message a read of a workload identity provider deletion the account holds no task
+/// under is refused with — the `NoSuchEntityException` message.
+///
+/// "Only the account that sent the delete can read it, and only until the identifier expires"
+/// (`GetWorkloadIdentityProviderDeletionStatus`), so ONE refusal answers BOTH ways a token can
+/// name no deletion, and the sentence states both of them: a `DeletionTaskId` the account
+/// holds nothing under, and one whose validity is up
+/// ([`WORKLOAD_IDENTITY_PROVIDER_DELETION_TASK_VALIDITY_SECONDS`]). The text is wholly FIXED —
+/// the id the request asked about is deliberately not echoed, so two tokens that name no
+/// deletion cannot be told apart by the message — which is why this helper takes no argument.
+#[must_use]
+pub fn workload_identity_provider_deletion_task_not_found() -> String {
+    "The DeletionTaskId does not identify a deletion task, or the task has expired.".to_string()
 }
 
 impl ComAmazonawsIamAwsidentitymanagementv20100508State {

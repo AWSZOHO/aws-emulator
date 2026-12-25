@@ -2172,8 +2172,11 @@ pub fn service_linked_role_deletion_status(
 ///
 /// The sentence interpolates NOTHING, which is why this helper takes no argument: the
 /// deletion-status surface reports the absence of a task without naming the id it was
-/// asked about, and the text a client matches is the same for every id. ONE wording, so
-/// two reads cannot describe the same missing task differently.
+/// asked about, and the text a client matches is the same for every id. ONE wording for
+/// the service-linked role deletion this account records, so two reads of it cannot
+/// describe the same missing task differently; the workload identity provider deletion
+/// states both of the conditions it answers for and words them in its own sentence
+/// ([`workload_identity_provider_deletion_task_not_found`]).
 pub fn deletion_task_not_found() -> String {
     "Cannot find deletion status for given id.".to_string()
 }
