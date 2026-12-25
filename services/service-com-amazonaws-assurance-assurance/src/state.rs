@@ -15,6 +15,10 @@ use crate::ops::types::{Control, ControlGroup, Environment, Framework, ProjectSu
 /// this store is asked anything. See that module's own docs.
 pub mod environment_lookup;
 
+/// The evidence a project holds — the document, its versions, and how each refusal about one
+/// is worded. See that module's own docs.
+pub mod evidence;
+
 /// The region an ARN is minted in when the request carries no SigV4 credential scope to
 /// read one from.
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -168,6 +172,13 @@ pub struct Project {
     /// framework version independently, and a deleted project takes its own enablements with
     /// it.
     pub enabled_frameworks: BTreeMap<(String, String), FrameworkEnablement>,
+    /// The evidence added to this project, keyed by `evidenceId`.
+    ///
+    /// Evidence is addressed by an environment, a project and an id
+    /// (`smithy_query(query="operation",operation="GetEvidence")`), so it is held under the
+    /// project it was added to: two projects of one environment hold their own documents, and
+    /// a deleted project takes its evidence with it.
+    pub evidence: BTreeMap<String, evidence::StoredEvidence>,
 }
 
 /// What one project's enablement of one framework version records.
