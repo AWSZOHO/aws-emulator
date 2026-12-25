@@ -186,12 +186,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at this instant whether or not anybody called.
         store.expire_deleted_datasets(now);
 
+        // The resource the PATH addresses is resolved before this operation judges
+        // any other value the request carries: an example is addressed only THROUGH
+        // the dataset that holds it, so an id naming no stored dataset is the
+        // modelled 404 rather than an empty page or a refusal about some other part
+        // of the request.
+        let record = store.datasets.get(&input.dataset_id).ok_or_else(|| {
+            ListDatasetExamplesErrorModeled::ResourceNotFoundException(
+                crate::state::dataset_not_found(),
+            )
+        })?;
+
         // The token is opaque on the wire: it carries the version the pagination
         // resolved to and the example the previous page ended on, and the next
-        // page starts strictly after that example. It is read BEFORE the dataset
-        // the page is OF is resolved: a continuation token this service never
-        // issued is a fault of the REQUEST, which this control plane reports
-        // whether or not the resource the page would be of exists.
+        // page starts strictly after that example. A continuation token this
+        // service never issued is a fault of the REQUEST, judged once the dataset
+        // the page is OF has been resolved: a cursor only means anything inside a
+        // listing that exists.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
@@ -200,15 +211,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?),
         };
-
-        // An example is addressed only THROUGH the dataset that holds it, so an
-        // id naming no stored dataset is the modelled 404 rather than an empty
-        // page.
-        let record = store.datasets.get(&input.dataset_id).ok_or_else(|| {
-            ListDatasetExamplesErrorModeled::ResourceNotFoundException(
-                crate::state::dataset_not_found(),
-            )
-        })?;
 
         // "Version to paginate: DRAFT or a version number. Defaults to DRAFT if
         // absent. Only used on the first request; for subsequent pages, the
