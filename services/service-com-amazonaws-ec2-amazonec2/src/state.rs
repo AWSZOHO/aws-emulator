@@ -2147,6 +2147,12 @@ pub use recycle_bin_rules::{
 mod store_image_bucket_region;
 pub use store_image_bucket_region::*;
 
+// The AMI ARCHIVE OBJECT itself: the preconditions a store of an AMI into a bucket is admitted
+// under, the tag set the stored object carries, and the AMI definition a restore reads back out
+// of it — each asked of the service that owns what it is about.
+mod stored_ami_archive;
+pub use stored_ami_archive::*;
+
 // WHAT a document this service delivers into a caller's bucket is checksummed with, which is
 // what every later read of that object is told it is protected by.
 mod delivered_object_checksum;
