@@ -42,6 +42,12 @@ pub use client_credentials::*;
 mod lifetime;
 pub use lifetime::*;
 
+/// What the IAM Identity Center application a registration was entitled by restricts that
+/// registration to. The application is another service's record, so it is read where it
+/// lives rather than copied here.
+mod entitled_application;
+pub use entitled_application::*;
+
 /// The only `clientType` the service accepts: "The service supports only public
 /// as a client type. Anything other than public will be rejected by the
 /// service." (`RegisterClientRequest$clientType` documentation).
@@ -370,6 +376,16 @@ pub struct OidcClient {
     pub redirect_uris: Vec<String>,
     pub grant_types: Vec<String>,
     pub issuer_url: Option<String>,
+    /// `entitledApplicationArn` as the registration named it: "This IAM Identity Center
+    /// application ARN is used to define administrator-managed configuration for public
+    /// client access to resources. At authorization, the scopes, grants, and redirect URI
+    /// available to this client will be restricted by this application resource"
+    /// (`RegisterClientRequest$entitledApplicationArn`). It is the registration's own
+    /// metadata, recorded as given — the application it names is IAM Identity Center's
+    /// record, read where it lives when the restriction is applied
+    /// ([`entitled_application_scopes`]) — and `None` for a registration that named none,
+    /// which is entitled by no application and so restricted by none.
+    pub entitled_application_arn: Option<String>,
     pub client_id_issued_at: i64,
     pub client_secret_expires_at: i64,
 }
@@ -416,6 +432,7 @@ impl std::fmt::Debug for OidcClient {
             .field("redirect_uris", &self.redirect_uris)
             .field("grant_types", &self.grant_types)
             .field("issuer_url", &self.issuer_url)
+            .field("entitled_application_arn", &self.entitled_application_arn)
             .field("client_id_issued_at", &self.client_id_issued_at)
             .field("client_secret_expires_at", &self.client_secret_expires_at)
             .finish_non_exhaustive()

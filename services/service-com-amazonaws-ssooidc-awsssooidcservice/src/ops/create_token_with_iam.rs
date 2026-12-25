@@ -497,6 +497,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no client credential of its own. The region the request is addressed to
         // is what binds the tokens it issues and the tokens it accepts.
         let region = st::request_region(ctx.parts());
+        // What the application a registration was entitled by restricts it to, read before
+        // this store is locked, for the same reason and with the same reading as
+        // `CreateToken`: the application is IAM Identity Center's own record, and a
+        // registration no application entitled is restricted by none.
+        let entitled_scopes =
+            st::registration_entitled_scopes(&*self.engine, &state, &input.client_id, &region, now);
         let mut store = state.lock();
 
         // The grant the request is built on is settled first, against this
@@ -541,6 +547,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already carry, and a request naming none keeps that grant's own scopes.
         let requested_scopes = input.scope.clone().unwrap_or_default();
         if !client.allows_scopes(&requested_scopes) {
+            return Err(invalid_scope());
+        }
+        // "At authorization, the scopes ... available to this client will be restricted by
+        // this application resource" (`RegisterClientRequest$entitledApplicationArn`): a
+        // scope the entitled application is not configured with is outside what this client
+        // may be granted, whatever its registration or the grant it spends named.
+        if !st::scopes_within_grant(&entitled_scopes, &requested_scopes) {
             return Err(invalid_scope());
         }
 
