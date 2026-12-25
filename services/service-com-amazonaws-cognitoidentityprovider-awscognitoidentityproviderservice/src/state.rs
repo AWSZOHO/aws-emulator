@@ -1437,18 +1437,28 @@ pub const NO_SUCH_DOMAIN_MESSAGE: &str = "No such domain or user pool exists.";
 pub const DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE: &str =
     "The domain is not configured for this user pool.";
 
-/// The message `CreateUserPoolDomain` carries when the domain configuration the
-/// request would add is one the pool it NAMES already has — the same domain
-/// string again, or a second domain of the same kind.
+/// The message `CreateUserPoolDomain` carries when the pool it NAMES is already
+/// configured with a domain of the kind the request asks for, under a name the
+/// pool does not already hold.
 ///
 /// What the refusal reports is the STATE OF THE POOL — it is already configured
-/// with a domain of that kind — rather than a name that is taken, which is the
-/// other pool's ([`DOMAIN_OF_ANOTHER_POOL_EXISTS_MESSAGE`]): the two are
-/// different conditions and a caller that retries with another prefix can only
-/// get past the second. Fixed text in full, with no variable part: the request
-/// already carries the `UserPoolId` and the `Domain` that collided, so the
-/// refusal repeats neither.
+/// with a domain of that kind — rather than a name that is taken, which is
+/// [`DOMAIN_ALREADY_EXISTS_MESSAGE`]: the two are different conditions and a
+/// caller that retries with another prefix can only get past the second. Fixed
+/// text in full, with no variable part: the request already carries the
+/// `UserPoolId` and the `Domain` that collided, so the refusal repeats neither.
 pub const POOL_ALREADY_HAS_DOMAIN_MESSAGE: &str = "User pool already has a domain configured.";
+
+/// The message `CreateUserPoolDomain` carries when the `Domain` the request asks
+/// for is a name the pool it NAMES already holds — the same domain again.
+///
+/// What the refusal reports is that the NAME is taken, which is why it is
+/// answered ahead of the one-domain-per-pool refusal
+/// ([`POOL_ALREADY_HAS_DOMAIN_MESSAGE`]) a pool already configured with a domain
+/// of that kind earns for any OTHER name: a request repeating a name is told the
+/// name exists whatever else the pool holds. Fixed text in full, with no
+/// variable part, so the sentence reports neither the domain nor the pool.
+pub const DOMAIN_ALREADY_EXISTS_MESSAGE: &str = "Domain already exists.";
 
 /// The message `CreateUserPoolDomain` carries when the `Domain` the request asks
 /// for is one ANOTHER user pool already holds.
