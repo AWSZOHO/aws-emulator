@@ -4508,6 +4508,12 @@ pub use layer_upload_session::*;
 /// like every other part of this store.
 pub mod tag_origin;
 mod pull_through_cache_credentials;
+/// Which registry a pull through cache rule's `upstreamRegistryUrl` addresses, as against the
+/// cache registry the rule belongs to, in `state/pull_through_cache_upstream.rs`. Declared and
+/// re-exported here, so a handler reaches it as `crate::state::…` like every other part of
+/// this store.
+mod pull_through_cache_upstream;
+pub use pull_through_cache_upstream::*;
 /// What one stored image answers about itself — the inherent behaviour of [`ImageRecord`] — in
 /// `state/image_record.rs`. The type itself stays here beside the store it lives in.
 mod image_record;

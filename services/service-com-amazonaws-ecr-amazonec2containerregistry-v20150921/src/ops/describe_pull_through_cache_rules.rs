@@ -6,9 +6,10 @@
 //! stored record, and a request naming a prefix the registry holds no rule for is
 //! refused rather than answered with a shorter list.
 //!
-//! `upstreamRegistry` is the one member of the record this read does not report — the
-//! recorded corpus shows the operation answering without it even for a rule created WITH
-//! one — so the create that was given the value is what echoes it.
+//! Every member of a reported rule is the stored record's, `upstreamRegistry` and
+//! `updatedAt` included: the rule this read answers with is the rule the registry HOLDS, so
+//! a client reconciling its configuration reads back what the create stored and when that
+//! record last changed.
 //!
 //! ## Shape of an operation
 //!
@@ -232,27 +233,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Read through the store's own reading of "that Region's rules"
         // ([`crate::state::cache_rules_in`]), in the prefix order it holds them in, which is the
-        // order a page boundary means the same thing in on the next call.
-        //
-        // `upstreamRegistry` is left out of what this read reports, for every rule and
-        // whether or not the create was given one: the recorded corpus shows this
-        // operation answering without that member even for a rule created WITH it, so the
-        // value stays on the record for the create that echoed it and this read reports
-        // the rest. Everything else is the stored record as it stands.
+        // order a page boundary means the same thing in on the next call. Each rule is
+        // reported as the record stands — the upstream registry the create was given among its
+        // members, since this read answers with the rule the registry HOLDS.
         let candidates: Vec<(String, PullThroughCacheRule)> = store
             .cache_rules_in(&region)
             .filter_map(|rule| {
                 let prefix =
                     crate::state::normalize_prefix(rule.ecr_repository_prefix.as_deref()?);
-                (wanted.is_empty() || wanted.contains(prefix.as_str())).then(|| {
-                    (
-                        prefix,
-                        PullThroughCacheRule {
-                            upstream_registry: None,
-                            ..rule.clone()
-                        },
-                    )
-                })
+                (wanted.is_empty() || wanted.contains(prefix.as_str()))
+                    .then(|| (prefix, rule.clone()))
             })
             .collect();
 

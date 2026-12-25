@@ -202,6 +202,7 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
             json!({
                 "ecrRepositoryPrefix": "cfn-full/images",
                 "upstreamRegistryUrl": UPSTREAM_REGISTRY_URL,
+                "upstreamRegistry": UPSTREAM_REGISTRY,
                 "upstreamRepositoryPrefix": "docker",
                 "customRoleArn": FIRST_ROLE,
             }),
@@ -247,9 +248,9 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
             );
         }
         // Nothing the declaration did not state is reported: a client reading member presence
-        // as "the template set it" is never handed a value it never wrote. `upstreamRegistry`
-        // is in that list for every row, the one that declares it included — that read
-        // answers without the member for every rule, whichever way it was created
+        // as "the template set it" is never handed a value it never wrote. The registry's own
+        // read answers with the rule it HOLDS, so a member the declaration DID state —
+        // `upstreamRegistry` in the row that declares it — is among the expected members above
         // (Amazon ECR's own `DescribePullThroughCacheRules`).
         for absent in [
             "upstreamRegistry",

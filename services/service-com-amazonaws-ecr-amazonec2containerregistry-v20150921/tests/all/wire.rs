@@ -855,7 +855,12 @@ pub fn seed_pull_through_cache_rule(
             upstream_role_arn: None,
             upstream_repository_prefix: Some("ROOT".to_string()),
             upstream_registry: upstream_registry.map(ToString::to_string),
-            updated_at: None,
+            // The instant the record was last written, which for a seeded rule nothing has
+            // updated is the instant it was created, as a created rule carries
+            // (`src/ops/create_pull_through_cache_rule.rs`).
+            updated_at: Some(::aws_smithy_types::DateTime::from(
+                ::std::time::SystemTime::now(),
+            )),
         },
     );
 }
