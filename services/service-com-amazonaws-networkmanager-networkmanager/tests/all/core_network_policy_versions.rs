@@ -711,7 +711,7 @@ async fn a_policy_version_delete_is_refused_where_the_version_is_not_deletable()
         "ValidationException",
         "an unmodelled alias must be a validation failure, got {body}"
     );
-    let message = body["message"].as_str().unwrap_or_default();
+    let message = body["Message"].as_str().unwrap_or_default();
     assert!(
         message.contains("alias"),
         "the refusal must name the member at fault, got {body}"
