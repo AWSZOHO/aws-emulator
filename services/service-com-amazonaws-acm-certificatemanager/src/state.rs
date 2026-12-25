@@ -3777,6 +3777,19 @@ pub fn certificate_not_yet_issued_message(certificate_arn: &str) -> String {
 /// ([`pagination_token_message`]), which is what they are recorded doing.
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid next token.";
 
+/// The fixed text the SEARCH and listing reads of this service refuse a pagination token
+/// they cannot resume from with — whatever was wrong with it: a token this service never
+/// issued, one it cannot decode, one naming no position in the store, or one issued for a
+/// different ordering from the one being paged. One sentence for the whole class, because a
+/// caller cannot repair an opaque value and the only remedy is to restart the walk.
+///
+/// The two operations that state it differ in one thing and nothing else: `SearchCertificates`
+/// states this sentence ALONE, with nothing of the request in it, while `ListCertificates`
+/// follows it with the token the request carried
+/// (`crate::ops::list_certificates`). The fixed half lives here so the two cannot drift
+/// apart.
+pub const INVALID_NEXT_TOKEN_RECEIVED: &str = "Invalid Next Token received";
+
 /// The message the ACME reads of this service refuse an unreadable `NextToken` with: the
 /// AWS pagination framework's sentence, naming the operation the token was presented to
 /// and the wrapping schema that token's own payload carries.
