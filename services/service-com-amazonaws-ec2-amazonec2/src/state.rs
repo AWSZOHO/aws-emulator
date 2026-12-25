@@ -3703,6 +3703,12 @@ pub use public_ssm_parameter_names::*;
 /// Everything it declares is re-exported below.
 mod published_windows_server;
 pub use published_windows_server::*;
+/// The CONTAINER-HOST Windows builds of that same namespace — the ECS-optimized and
+/// EKS-optimized families, which publish a metadata document at the family's own name and the
+/// image's id under it — in a file of its own rather than as more rows of
+/// `published_windows_server`. Everything it declares is re-exported below.
+mod published_windows_container_images;
+pub use published_windows_container_images::*;
 /// The third-party enterprise Linux distributions AWS publishes public AMIs of beside its
 /// own — the rows of the catalog a client resolves by owner and name pattern rather than
 /// through a public parameter alias. Everything it declares is re-exported below.
