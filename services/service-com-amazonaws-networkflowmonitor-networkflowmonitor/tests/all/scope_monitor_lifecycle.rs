@@ -2694,19 +2694,22 @@ async fn a_performance_monitor_query_runs_on_the_clock_and_reports_its_result_se
             "case {case:?}: expected 200, got {} with body {}",
             results.status, results.body
         );
-        // The columns and the rows are reported together off one result set: this
-        // emulator observes no network flow, so the set is empty — no rows, and so
-        // no columns describing them.
+        // The columns and the rows are reported off one result set: this emulator
+        // observes no network flow, so the set holds no row — and the columns are
+        // the schema of the query TYPE, so they are named and typed all the same
+        // (pinned in full in `performance_query_schema.rs`).
         assert_eq!(
             results.member("data"),
             &json!([]),
             "case {case:?}: expected no rows, got {:?}",
             results.member("data")
         );
-        assert_eq!(
-            results.member("fields"),
-            &json!([]),
-            "case {case:?}: a result set with no rows carries no columns, got {:?}",
+        assert!(
+            results
+                .member("fields")
+                .as_array()
+                .is_some_and(|fields| !fields.is_empty()),
+            "case {case:?}: a result set names and types its columns, got {:?}",
             results.member("fields")
         );
         assert_eq!(

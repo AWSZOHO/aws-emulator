@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     AccessDeniedException, ConflictException, FilterParameter, InternalServerException,
-    MonitorLocalResource, MonitorRemoteResource, ResourceNotFoundException,
+    MonitorLocalResource, MonitorRemoteResource, QueryField, ResourceNotFoundException,
     ServiceQuotaExceededException, TargetId, TargetResource, UpdateMonitorInput, ValidationException,
 };
 
@@ -37,8 +37,10 @@ mod monitor_regions;
 mod page_tokens;
 mod performance_monitors;
 mod query_handles;
+mod query_schema;
 mod update_tokens;
 mod query_window;
+pub use query_schema::*;
 pub use query_window::*;
 
 pub use create_tokens::*;
