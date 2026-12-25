@@ -47,6 +47,12 @@ mod sql_queries;
 
 pub use sql_queries::*;
 
+/// The resource-based policy an agent context carries, and the conditional-write rule
+/// every operation on one shares.
+mod resource_policies;
+
+pub use resource_policies::*;
+
 /// The region a resource is recorded in when the request carries no SigV4
 /// credential scope to read one from (an unsigned, in-process call).
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -271,6 +277,11 @@ pub struct StoredAgentContext {
     /// with it.
     pub sign_in_tenant_id: Option<String>,
     pub curation_policy_ids: Vec<String>,
+    /// The resource-based policy attached to this agent context, or `None` while it
+    /// has none. Part of the record because "Only agent contexts support
+    /// resource-based policies", so the policy is reached through the agent context's
+    /// ARN and is gone once the agent context is.
+    pub resource_policy: Option<StoredResourcePolicy>,
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,

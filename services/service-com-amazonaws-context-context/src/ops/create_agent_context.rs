@@ -383,6 +383,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // account is trusted."
             trusted_identity_sources: input.trusted_identity_sources.unwrap_or_default(),
             curation_policy_ids,
+            // A created agent context carries no resource-based policy until
+            // `PutResourcePolicy` attaches one.
+            resource_policy: None,
             tags,
             created_at: now,
             // `updatedAt`'s doc: "Equal to createdAt until the first update."
