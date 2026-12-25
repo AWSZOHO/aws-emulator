@@ -12685,6 +12685,7 @@ dependencies = [
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-cloudformation",
  "aws-sdk-dynamodb",
+ "aws-sdk-ec2",
  "aws-sdk-eventbridge",
  "aws-sdk-mpa",
  "aws-smithy-runtime-api",

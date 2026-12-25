@@ -1295,6 +1295,11 @@ pub mod service_principal_calls;
 /// service that created and owns the secret, read by Secrets Manager, which cannot see that
 /// service's resources and so can only ask it for the rotation of a credential it manages.
 pub mod managed_secret_rotations;
+/// The resources of one service that ANOTHER service created and MANAGES — recorded by the
+/// managing service, read by the service that owns the resource, which cannot see that
+/// service's store and so could not otherwise tell a resource it manages from one a caller
+/// of its own created.
+pub mod service_managed_resources;
 pub mod shared_path;
 /// The ONE derivation of an OpenSSH Ed25519 key pair's PUBLIC half from its private seed,
 /// for every service that hands out, records or re-reads Ed25519 key material in the

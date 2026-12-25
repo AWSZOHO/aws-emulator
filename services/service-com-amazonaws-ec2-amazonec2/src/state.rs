@@ -2383,6 +2383,14 @@ pub use scheduled_instances::*;
 pub mod snapshots;
 pub use snapshots::*;
 
+/// The snapshots and AMIs of this account that ANOTHER Amazon Web Services service created and
+/// MANAGES — how this service tells one from a snapshot or an image a caller of its own created,
+/// and the refusal a caller's direct removal of one is answered with. In a module of its own,
+/// re-exported so a handler reaches them as `crate::state::<item>` like every other primitive
+/// here.
+pub mod service_managed_artefacts;
+pub use service_managed_artefacts::*;
+
 /// The snapshots the EBS DIRECT APIs hold, projected onto this service's `Snapshot` shape:
 /// the two APIs describe one snapshot resource, so an EC2 read resolves and reports a
 /// snapshot minted on that side too. In a module of its own, re-exported so a handler reaches
