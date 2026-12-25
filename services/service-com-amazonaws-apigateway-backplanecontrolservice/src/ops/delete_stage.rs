@@ -241,6 +241,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store lock is released before the record is formatted: the critical section
         // covers the state change only.
         drop(store);
+        // A stage that is GONE presents nothing, so a Certificate Manager certificate it was
+        // presenting is no longer in use by it — a fact the service holding that certificate
+        // reports and protects its deletion with, and one it cannot read out of this store.
+        // See `crate::state::stage_client_certificate`.
+        crate::state::stage_client_certificate::release_stage_certificate(
+            &*self.engine,
+            &crate::state::stage_arn(&region, &input.rest_api_id, &input.stage_name),
+        );
         // The web ACL WAF had in front of this stage was bound to the stage's own ARN, and
         // a web ACL protects a resource that EXISTS — so the binding goes with the stage
         // ([`crate::state::release_web_acl_association`]): the web ACL stops listing it,

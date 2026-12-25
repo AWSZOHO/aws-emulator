@@ -211,7 +211,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // outlives the API it names.
         let removed = store.rest_apis.remove(&input.rest_api_id);
         // The Region the api was created in, which is the Region every ARN of a stage of
-        // it carries — read off the record before it is given up.
+        // it carries — read off the record before it is given up, because a stage's ARN is
+        // the key each reference released below was recorded under.
         let region = removed
             .as_ref()
             .map(|api| api.arn_region().to_string())
@@ -220,12 +221,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|api| api.stages.keys().cloned().collect())
             .unwrap_or_default();
         store.accept_rest_api_delete(&input.rest_api_id, stages.clone());
-        // WAFv2's record, so the bindings are released with this service's store given
-        // up: a stage of this api that a web ACL was in front of is gone with the api, so
-        // the binding goes with it, exactly as `DeleteStage` releases the one stage it
-        // removes ([`crate::state::release_web_acl_association`]).
+        // Both records below are ANOTHER service's, so they are released with this service's
+        // store given up.
         drop(store);
+        // A stage that went with the api presents nothing, so a Certificate Manager
+        // certificate any of them was presenting is no longer in use by it, and a stage a web
+        // ACL was in front of is no longer a resource to protect — the two releases
+        // `DeleteStage` records, for every stage this removal took. See
+        // `crate::state::stage_client_certificate` and
+        // [`crate::state::release_web_acl_association`].
         for stage_name in &stages {
+            crate::state::stage_client_certificate::release_stage_certificate(
+                &*self.engine,
+                &crate::state::stage_arn(&region, &input.rest_api_id, stage_name),
+            );
             crate::state::release_web_acl_association(
                 &*self.engine,
                 &region,
