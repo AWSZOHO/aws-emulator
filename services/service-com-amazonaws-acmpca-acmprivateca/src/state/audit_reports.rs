@@ -404,6 +404,10 @@ pub struct AuditReportDeposit {
 /// Deposit an audit report in object storage, through the same in-process S3 client the CRL
 /// bucket is resolved with ([`super::publish_crl`] writes a CRL the same way).
 ///
+/// The write carries the canned ACL this service's deposits are made with
+/// ([`REPORT_OBJECT_CANNED_ACL`]), which is the ACL the destination's own policy admits the
+/// write under ([`super::bucket_permissions`] decides that write by the same value).
+///
 /// Answers whether the object was stored: a report the bucket would not take is one the CA
 /// cannot report an `S3Key` for, so the call that asked for it is refused rather than
 /// answering with a key nothing is at.
@@ -417,6 +421,9 @@ pub async fn deposit_audit_report(
         .bucket(&deposit.bucket)
         .key(&deposit.key)
         .content_type(deposit.content_type)
+        .acl(::aws_sdk_s3::types::ObjectCannedAcl::from(
+            REPORT_OBJECT_CANNED_ACL,
+        ))
         .body(::aws_sdk_s3::primitives::ByteStream::from(
             deposit.body.clone(),
         ))

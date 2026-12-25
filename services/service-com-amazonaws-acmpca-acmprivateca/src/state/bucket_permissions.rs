@@ -9,9 +9,17 @@
 //! statement of the BUCKET's own policy naming that principal. "Your S3 bucket policy must give
 //! write permission to Amazon Web Services Private CA" (`CrlConfiguration` docs) — so a call
 //! that points the service at a bucket to publish CRLs into is refused unless that bucket's
-//! policy says so. It is the CONFIGURATION that is judged this way: a call that only asks the
-//! service to deposit something in a bucket answers for the bucket facts its own modelled
-//! errors name and leaves the deposit to object storage.
+//! policy says so, and so is a call that asks this service to deposit an audit report into one:
+//! "To save the audit report to your designated Amazon S3 bucket, you must create a bucket
+//! policy that grants Amazon Web Services Private CA permission to access and write to it"
+//! (`CreateCertificateAuthorityAuditReport` docs).
+//!
+//! What is judged is the CALLS the write this service would make is made of, each on the
+//! resource it is made on: the bucket-level read on the bucket's own ARN, and the object write
+//! on the ARN of the object being written, carrying the canned ACL that write names
+//! ([`OBJECT_CANNED_ACL_CONDITION_KEY`]) — the key AWS's own documented policy for this service
+//! scopes the write by, so a grant written as AWS documents it admits the write it was written
+//! for.
 //!
 //! Such a grant is written with the confused-deputy conditions AWS documents for it —
 //! `aws:SourceAccount` naming the account the authority belongs to and `aws:SourceArn` naming
@@ -40,6 +48,28 @@ pub const BUCKET_LOCATION_ACTION: &str = "s3:GetBucketLocation";
 
 /// The Amazon S3 action Private CA takes on the OBJECT it deposits.
 pub const OBJECT_WRITE_ACTION: &str = "s3:PutObject";
+
+/// The Amazon S3 action Private CA takes on the BUCKET itself before it deposits an object
+/// into it: reading the bucket's own access control list, which is the "access" half of
+/// "permission to access and write to it"
+/// (`CreateCertificateAuthorityAuditReport` docs) and the bucket-level action AWS's documented
+/// bucket policy for this service grants it.
+pub const BUCKET_ACL_READ_ACTION: &str = "s3:GetBucketAcl";
+
+/// The canned ACL Private CA deposits an audit report with: the report is written into a bucket
+/// of the caller's for that bucket's owner to read, so the write hands the owner full control of
+/// the object. That is also the one canned ACL a bucket whose Object Ownership setting disables
+/// ACLs still takes ("Buckets that use this setting only accept PUT requests that don't specify
+/// an ACL or PUT requests that specify bucket owner full control ACLs",
+/// `PutObjectRequest$ACL`), so the deposit is the same write whatever the destination's
+/// ownership setting is.
+pub const REPORT_OBJECT_CANNED_ACL: &str = "bucket-owner-full-control";
+
+/// The condition key an Amazon S3 write carries the canned ACL it names in, which is what a
+/// bucket policy scopes a grant of the write to one ACL by ("you can use the `s3:x-amz-acl`
+/// condition key to … require the `bucket-owner-full-control` canned ACL", Amazon S3 User
+/// Guide, *Controlling ownership of uploaded objects*).
+pub const OBJECT_CANNED_ACL_CONDITION_KEY: &str = "s3:x-amz-acl";
 
 /// What Amazon Web Services Private CA answers a CRL configuration whose bucket does not open
 /// itself to this service.
@@ -155,16 +185,13 @@ pub async fn write_permission_probe(
     }
 }
 
-/// What the policy a bucket carries says about a call Private CA makes on it, in the three
-/// cases a decision has to tell apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BucketGrant {
-    /// The bucket's policy admits the call.
-    Granted,
-    /// Amazon S3 answered, and what it answered does not admit the call: a bucket carrying no
-    /// policy at all, a policy about other callers, or one whose grant is scoped to another
-    /// authority.
-    Withheld,
+/// What Amazon S3 answered about the policy a bucket carries, in the two cases a decision has
+/// to tell apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CarriedPolicy {
+    /// Amazon S3 STATED the bucket's policy: the document it reported, which is the empty
+    /// document for a bucket carrying none at all. What it says decides.
+    Stated(String),
     /// Amazon S3 did not say — nothing is established, so nothing is refused.
     Unknown,
 }
@@ -183,60 +210,127 @@ pub async fn bucket_withholds_from_private_ca(
     source_arn: &str,
     source_account: &str,
 ) -> bool {
-    carried_grant(ctx, region, bucket, action, resource, source_arn, source_account).await
-        == BucketGrant::Withheld
+    let CarriedPolicy::Stated(document) = carried_policy(ctx, region, bucket).await else {
+        return false;
+    };
+    !admits(
+        &document,
+        action,
+        resource,
+        &confused_deputy_context(source_arn, source_account),
+    )
 }
 
-/// The three-way reading [`bucket_withholds_from_private_ca`] answers from.
-async fn carried_grant(
+/// Whether the bucket `bucket` WITHHOLDS the deposit of the object `key` that Private CA makes
+/// for the authority `source_arn` of account `source_account` — which is what a call asking for
+/// that deposit is refused for ([`BUCKET_PERMISSION_ERROR_MESSAGE`]).
+///
+/// The deposit is made of the calls this service makes to perform it, so what admits it is a
+/// policy admitting ALL of them: the bucket-level read on the bucket's own ARN
+/// ([`BUCKET_ACL_READ_ACTION`]) and the object write on the object's
+/// ([`OBJECT_WRITE_ACTION`]), the write carrying the canned ACL it names. AWS's documented
+/// policy for this service grants exactly those calls, so a bucket prepared as AWS documents it
+/// takes the deposit, while a bucket that names this principal in no statement, or scopes its
+/// grant to another authority, takes none.
+///
+/// `true` only when Amazon S3 answered and its answer does not admit the deposit; a question
+/// that could not be put establishes nothing and withholds nothing (see the module docs).
+pub async fn bucket_withholds_deposit(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     bucket: &str,
-    action: &str,
-    resource: &str,
+    key: &str,
     source_arn: &str,
     source_account: &str,
-) -> BucketGrant {
-    let document = match s3_client(ctx, region)
+) -> bool {
+    let CarriedPolicy::Stated(document) = carried_policy(ctx, region, bucket).await else {
+        return false;
+    };
+    let context = deposit_context(source_arn, source_account);
+    let calls = [
+        (BUCKET_ACL_READ_ACTION, bucket_arn(bucket)),
+        (OBJECT_WRITE_ACTION, bucket_object_arn(bucket, key)),
+    ];
+    !calls
+        .iter()
+        .all(|(action, resource)| admits(&document, action, resource, &context))
+}
+
+/// What Amazon S3 says the bucket `bucket` carries as its policy, as the reading the decisions
+/// above are taken from.
+async fn carried_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    bucket: &str,
+) -> CarriedPolicy {
+    match s3_client(ctx, region)
         .get_bucket_policy()
         .bucket(bucket)
         .send()
         .await
     {
         // A bucket whose policy Amazon S3 reports, or reports as empty: what it says decides.
-        Ok(answer) => answer.policy().unwrap_or_default().to_string(),
+        Ok(answer) => CarriedPolicy::Stated(answer.policy().unwrap_or_default().to_string()),
         Err(error) => {
-            // A bucket Amazon S3 reports carrying no policy grants this service nothing,
-            // which is a decided answer; anything else leaves the permissions unknown.
+            // A bucket Amazon S3 reports carrying no policy grants this service nothing, which
+            // is a decided answer — the empty document says exactly that; anything else leaves
+            // the permissions unknown.
             if ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(&error)
                 == Some(NO_SUCH_BUCKET_POLICY_CODE)
             {
-                return BucketGrant::Withheld;
+                return CarriedPolicy::Stated(String::new());
             }
             ::tracing::warn!(
                 bucket = %bucket,
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the bucket's own policy could not be read from object storage"
             );
-            return BucketGrant::Unknown;
+            CarriedPolicy::Unknown
         }
-    };
+    }
+}
+
+/// Whether `document` ALLOWS this service's principal the call `action` on `resource` with
+/// `context` carried as the request's condition context.
+///
+/// The tree's one evaluation of a policy document (`service_common::iam_authorization`), so this
+/// service decides a bucket policy exactly as every other service does: anything that is not an
+/// allow — a document stating nothing about this principal, a grant whose conditions this call
+/// does not satisfy, an explicit deny — admits nothing.
+fn admits(document: &str, action: &str, resource: &str, context: &[(String, String)]) -> bool {
     let principals = [PRIVATE_CA_SERVICE_PRINCIPAL.to_string()];
-    // The two confused-deputy keys AWS documents such a grant being scoped by, so a statement
-    // narrowed to one authority or one account is decided against THIS call's own.
-    let context = [
+    let request = ::service_common::iam_authorization::Request::new(action, resource, &principals)
+        .with_context(context);
+    ::service_common::iam_authorization::resource_decision(document, &request)
+        == ::service_common::iam_authorization::Decision::Allowed
+}
+
+/// The two confused-deputy keys AWS documents a grant to this service being scoped by, carrying
+/// the authority the call is made for and the account it belongs to, so a statement narrowed to
+/// one authority or one account is decided against THIS call's own.
+fn confused_deputy_context(source_arn: &str, source_account: &str) -> [(String, String); 2] {
+    [
         (SOURCE_ARN_CONDITION_KEY.to_string(), source_arn.to_string()),
         (
             SOURCE_ACCOUNT_CONDITION_KEY.to_string(),
             source_account.to_string(),
         ),
-    ];
-    let request = ::service_common::iam_authorization::Request::new(action, resource, &principals)
-        .with_context(&context);
-    match ::service_common::iam_authorization::resource_decision(&document, &request) {
-        ::service_common::iam_authorization::Decision::Allowed => BucketGrant::Granted,
-        _ => BucketGrant::Withheld,
-    }
+    ]
+}
+
+/// The same context for the OBJECT WRITE a deposit performs, which carries one thing more: the
+/// canned ACL that write names ([`REPORT_OBJECT_CANNED_ACL`]), the value a grant written as AWS
+/// documents it conditions the write on.
+fn deposit_context(source_arn: &str, source_account: &str) -> [(String, String); 3] {
+    let [arn, account] = confused_deputy_context(source_arn, source_account);
+    [
+        arn,
+        account,
+        (
+            OBJECT_CANNED_ACL_CONDITION_KEY.to_string(),
+            REPORT_OBJECT_CANNED_ACL.to_string(),
+        ),
+    ]
 }
 
 /// IAM's global condition key naming the RESOURCE a service is acting for, which is the
