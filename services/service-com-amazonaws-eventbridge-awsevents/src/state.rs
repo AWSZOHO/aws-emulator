@@ -1892,14 +1892,22 @@ pub fn archive_arn(region: &str, name: &str) -> String {
 /// WHICH RESOURCE the ARN addresses is what this reading answers — `ArchiveArn`'s
 /// modelled pattern constrains neither the resource type nor the text after it
 /// beyond requiring one (`.+\/.+`), so an ARN addressing another kind of this
-/// service's resources names no archive. The name it carries is NOT held to
-/// `ArchiveName`'s own grammar ([`is_archive_name`], which bounds what a create may
-/// mint): an archive ARN whose name no archive of this account was created under
-/// still names an archive, one that does not exist, which is what the caller is
-/// told ([`no_such_archive`]).
+/// service's resources names no archive.
+///
+/// The remainder has to be a name an archive can CARRY ([`is_archive_name`]),
+/// exactly as the name an event-bus ARN carries is held to
+/// `EventBusName`'s grammar ([`event_bus_name_in_arn`]): the modelled pattern
+/// admits 1600 characters of text there, and no archive of any account was
+/// created under a name outside `ArchiveName`'s own `@length 1..48` and
+/// `@pattern ^[\.\-_A-Za-z0-9]+$`, so such a value names no archive RESOURCE at
+/// all rather than one that does not exist — which is [`arn_form`]'s rule for
+/// every member documenting the kind of resource it names. Whether an archive of
+/// that name EXISTS is the store's answer, never this reading's: a name this
+/// grammar admits that no create minted still names an archive, one that is not
+/// there, which is what the caller is told ([`no_such_archive`]).
 pub fn archive_name_in_arn(arn: &str) -> Option<&str> {
     let (prefix, name) = arn.split_once(":archive/")?;
-    (prefix.starts_with("arn:") && !name.is_empty()).then_some(name)
+    (prefix.starts_with("arn:") && is_archive_name(name)).then_some(name)
 }
 
 /// `arn:aws:events:<region>:<account>:replay/<name>`.
