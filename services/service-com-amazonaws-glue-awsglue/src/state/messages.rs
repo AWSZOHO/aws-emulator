@@ -686,7 +686,7 @@ pub fn predicate_logical_required(conditions: usize) -> String {
 /// ([`JOB_RUN_NOT_FOUND`], [`BATCH_STOP_JOB_RUN_NOT_FOUND`]) whichever half of it the
 /// endpoint does not hold; and NOT the bookmark surface, which addresses a job's
 /// CONTINUATION point rather than its definition and reports its own miss for every name
-/// that resolves none ([`job_continuation_not_found`]).
+/// that resolves none ([`job_continuation_not_found`], [`job_run_continuation_not_found`]).
 ///
 /// Recorded constant: the job-definition miss is FIXED text, trailing period
 /// included, and has no variable part — the refusal names neither the requested job,
@@ -921,16 +921,33 @@ pub const BATCH_STOP_JOB_RUN_NOT_FOUND: &str = "Job Run not found.";
 /// the operation's input-validation one.
 pub const JOB_RUN_CANNOT_BE_STOPPED: &str = "Job Run cannot be stopped in current state.";
 
-/// A bookmark operation (`GetJobBookmark`, `ResetJobBookmark`) that resolves no bookmark:
-/// a job no run of has written one yet, a job whose run the request's `RunId` names no run
-/// of, and a `JobName` this Region holds no job definition under at all — the surface
-/// addresses a CONTINUATION point rather than the job, so all three are the one miss.
+/// A bookmark operation (`GetJobBookmark`, `ResetJobBookmark`) that resolves no bookmark
+/// for a request naming NO run: a job no run of has written one yet, and a `JobName` this
+/// Region holds no job definition under at all — the surface addresses a CONTINUATION point
+/// rather than the job, so both are the one miss.
 ///
 /// RECORDED template: the fixed text `Continuation for job ` and ` not found` — no trailing
 /// period — around its one variable part, the `JobName` the request sent, taken exactly as
 /// sent.
 pub fn job_continuation_not_found(job_name: &str) -> String {
     format!("Continuation for job {job_name} not found")
+}
+
+/// The same miss for a request that named the RUN whose continuation it addresses
+/// (`GetJobBookmarkRequest$RunId`, `ResetJobBookmarkRequest$RunId`), which no continuation
+/// exists for.
+///
+/// RECORDED template: the same frame as [`job_continuation_not_found`] — `Continuation for
+/// job ` and ` not found` — around the detail of what was looked for and not found, which
+/// names the bookmark resource, the account it was looked for in, the job it belongs to and
+/// the run it was addressed by, with that detail's own sentence ending in a period. The
+/// account is the one this emulator serves, as [`classifier_not_found_for_delete`] reads it;
+/// the job name and the run id are the request's, taken exactly as sent.
+pub fn job_run_continuation_not_found(job_name: &str, run_id: &str) -> String {
+    job_continuation_not_found(&format!(
+        "JobBookmark for accountId={}, jobName={job_name}, runId={run_id} does not exist.",
+        ::engine::emulator_account_id()
+    ))
 }
 
 /// `GetDashboardUrl` for a `ResourceType` the operation does not serve a dashboard

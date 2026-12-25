@@ -532,6 +532,7 @@ use crate::ops::types::{
     UpdateMLTransformInput,
     UpdateUsageProfileInput,
     UpdateWorkflowInput,
+    UpgradeAnalysisMetadata,
     UsageProfileDefinition,
     Workflow, WorkflowGraph,
     WorkflowRun,

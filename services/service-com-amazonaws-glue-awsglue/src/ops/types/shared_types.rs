@@ -19,8 +19,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 // exactly as it resolves a shape rendered here. See `smithy-model/LOCAL-ADDITIONS.md`.
 pub use crate::service::types_local::recorded_catalog_shapes::{
     Blueprint, Catalog, Database, ErrorDetail, JobRun, PrincipalPermissions, Session, Table,
-    BLUEPRINT_SCHEMA, CATALOG_SCHEMA, DATABASE_SCHEMA, ERROR_DETAIL_SCHEMA, JOB_RUN_SCHEMA,
-    PRINCIPAL_PERMISSIONS_SCHEMA, SESSION_SCHEMA, TABLE_SCHEMA,
+    UpgradeAnalysisMetadata, BLUEPRINT_SCHEMA, CATALOG_SCHEMA, DATABASE_SCHEMA,
+    ERROR_DETAIL_SCHEMA, JOB_RUN_SCHEMA, PRINCIPAL_PERMISSIONS_SCHEMA, SESSION_SCHEMA,
+    TABLE_SCHEMA, UPGRADE_ANALYSIS_METADATA_SCHEMA,
 };
 pub use crate::service::types_local::recorded_data_quality_shapes::{
     DataQualityEvaluationRunAdditionalRunOptions,
@@ -566,7 +567,10 @@ pub struct AssetFormEntry {
     pub content: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#Job")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#Job",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Job {
     pub name: Option<String>,
@@ -597,6 +601,7 @@ pub struct Job {
     pub maintenance_window: Option<String>,
     pub profile_name: Option<String>,
     pub auto_upgrade_metadata: Option<AutoUpgradeMetadata>,
+    pub current_glue_version: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ExecutionProperty")]
@@ -1918,7 +1923,10 @@ pub struct DDBELTConnectionOptions {
     pub dynamodb_sts_role_arn: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#SourceControlDetails")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#SourceControlDetails",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct SourceControlDetails {
     pub provider: Option<String>,
@@ -1929,6 +1937,7 @@ pub struct SourceControlDetails {
     pub last_commit_id: Option<String>,
     pub auth_strategy: Option<String>,
     pub auth_token: Option<String>,
+    pub last_sync_timestamp: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#AutoUpgradeMetadata")]

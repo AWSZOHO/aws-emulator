@@ -336,6 +336,36 @@ from `AMPLITUDE-EXPERIMENT` to `ZUORA`, and the `ConnectionInput` restated aroun
 the wire for each form a schedule takes, through the read and the update alike, and its absence
 from a configuration that runs on no schedule.
 
+## The automatic release channel a job sits on, and the synchronization of its artifacts
+
+`Job$CurrentGlueVersion`, `JobRun$UpgradeAnalysisMetadata` (and the
+`UpgradeAnalysisMetadata` shape it targets), `SourceControlDetails$LastSyncTimestamp`
+
+- **What AWS does**: a job configured with `GlueVersion=auto` names no runtime of its own, so a
+  read of it reports the release it is RUNNING beside the channel it sits on and beside the
+  assessment of its upgrade (`Job$AutoUpgradeMetadata`, which the snapshot does declare); a read
+  of a RUN of such a job reports the assessment that run was observed under — the analysis, the
+  release the run ran on and the code it ran. A read of a job whose artifacts are managed in a
+  remote repository reports WHEN the last synchronization between the two ran, beside the commit
+  it was brought up to date with (`LastCommitId`, which the snapshot does declare). The snapshot
+  binds none of these three members.
+- **Where they are declared**: `Job` and `SourceControlDetails` in
+  `src/ops/types/shared_types.rs`, each naming the overlay on its derive;
+  `UpgradeAnalysisMetadata` beside the `JobRun` that targets it in
+  `src/ops/types/recorded_catalog_shapes.rs`, which the generated `shared_types.rs`
+  re-exports with the other shapes of that module.
+- **Where they are filled**: `crate::state::JobEntry::to_job` for the current release, read off
+  `crate::state::JobEntry::current_glue_version` — the ONE reading of which release such a
+  definition runs, which a RUN of it reports as the release it ran on, so the two can never
+  disagree; `crate::state::JobRunEntry::to_job_run` for the run's assessment, from the analysis
+  that was observing the job when the run began; and
+  `crate::state::JobEntry::synchronize_source_control`, the one place a synchronization in
+  either direction is recorded, for the instant.
+
+`tests/all/job_run_consumption_and_upgrade_metadata.rs` pins all three on the wire, over a
+table of the releases a definition is switched onto the channel from and over both directions a
+synchronization runs in.
+
 ## After a model refresh
 
 The hand-authored module's `mod` line is out of the generator's reach, so the crate keeps
@@ -346,13 +376,14 @@ points at ("field … does not correspond to any Smithy member"). Two kinds of d
 there, and each has its own repair:
 
 - a shape DECLARED in a hand-authored module (`Table`, `Database`, `Catalog`, `Blueprint`,
-  `JobRun`, `Session`, `PrincipalPermissions`, `ErrorDetail` from `recorded_catalog_shapes`,
+  `JobRun`, `UpgradeAnalysisMetadata`, `Session`, `PrincipalPermissions`, `ErrorDetail` from
+  `recorded_catalog_shapes`,
   and `DataQualityEvaluationRunAdditionalRunOptions` from `recorded_data_quality_shapes`):
   drop the rendered declaration and leave the re-export of the local one in its place, beside
   that type's `*_SCHEMA`;
 - a shape declared in `shared_types.rs` itself (`GlueTable`, `DataQualityGlueTable`,
   `Capabilities`, `RestConfiguration`, `ConnectorAuthenticationConfiguration`,
-  `AuthenticationConfiguration`, `ConnectionInput`): put the
+  `AuthenticationConfiguration`, `ConnectionInput`, `Job`, `SourceControlDetails`): put the
   `model = "smithy-model/local-additions.json"`
   argument the refresh dropped back on its `#[smithy_macros::smithy(...)]`, exactly as the
   per-operation modules carry it.
