@@ -22,7 +22,14 @@
 //!   input's delete is accepted with `DELETING` and an empty `AttachedChannels`,
 //!   the clock settles it into the terminal `DELETED` with its ingest endpoints
 //!   released, and the group that admitted it goes back to `IDLE` and can then
-//!   be deleted.
+//!   be deleted;
+//! * every leg of that sequence is answered out of the state the call that
+//!   preceded it left behind, so none of them waits on the clock: the release
+//!   is owed by the ACCEPTANCE of the channel's delete, so from the instant
+//!   `DeleteChannel` returns the input reports an empty `AttachedChannels`, the
+//!   create refused for that input is accepted, and the input's own delete is no
+//!   longer refused — whether or not the clock has carried the holder on into
+//!   the terminal `DELETED`.
 //!
 //! Every test drives the service the way a client does — through
 //! `MultiServiceRouter::dispatch` with real HTTP requests — so what is asserted
@@ -1131,6 +1138,211 @@ async fn the_ordinary_teardown_order_completes() {
         assert_eq!(
             status, 200,
             "case {case:?}: expected the group's delete to be accepted, got {status}: {group_deleted}"
+        );
+    }
+}
+
+/// One row of the convergence table: the input's ingest family and whether the
+/// clock is allowed to carry the holder's accepted delete on into the terminal
+/// `DELETED` before the rest of the sequence is driven.
+struct Convergence {
+    case: &'static str,
+    input_type: &'static str,
+    /// Whether the holder is polled into the terminal `DELETED` before the input
+    /// is read back and the refused create is repeated. With `false` the rest of
+    /// the sequence is driven inside the transient `DELETING` window, which is
+    /// what asks whether the release is owed by the ACCEPTANCE of the delete
+    /// rather than by the clock.
+    settle_the_holder: bool,
+}
+
+/// Rule: every leg of the exclusivity teardown sequence is answered out of the
+/// state the call before it left behind, so no leg of it waits on the clock — a
+/// channel whose delete has been ACCEPTED attaches nothing any more, in the
+/// transient `DELETING` step as much as in the terminal `DELETED` state it
+/// settles into. From the instant `DeleteChannel` returns, therefore, the input
+/// reports an empty `AttachedChannels` and `DETACHED`, the `CreateChannel` that
+/// was refused 409 for that input is accepted 201, and the input's own delete is
+/// accepted rather than refused as busy.
+///
+/// This is the whole sequence a client runs to roll out a configuration change —
+/// refuse, delete, recreate on the same input, tear down — and it is asserted
+/// here WITHOUT a poll between the delete and the reads that follow it, because
+/// a leg that needed one would be a leg a caller has to wait on.
+///
+/// The rows differ along what the rule generalises over: the phase of the
+/// holder's accepted delete the rest of the sequence is driven in (the transient
+/// step and the terminal state), and the ingest family the input belongs to
+/// (`smithy_query(query="shape", shape="InputType")`: source URLs this service
+/// pulls from, an endpoint an upstream system pushes to, a MediaConnect flow) —
+/// the sequence is about the attachment, not about how the stream arrives.
+#[tokio::test]
+async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() {
+    let table: [Convergence; 4] = [
+        Convergence {
+            case: "url pull, inside the DELETING window",
+            input_type: "URL_PULL",
+            settle_the_holder: false,
+        },
+        Convergence {
+            case: "url pull, once the delete settled",
+            input_type: "URL_PULL",
+            settle_the_holder: true,
+        },
+        Convergence {
+            case: "rtmp push, inside the DELETING window",
+            input_type: "RTMP_PUSH",
+            settle_the_holder: false,
+        },
+        Convergence {
+            case: "mediaconnect, once the delete settled",
+            input_type: "MEDIACONNECT",
+            settle_the_holder: true,
+        },
+    ];
+
+    for row in table {
+        let case = row.case;
+        let router = medialive();
+        let held = create_input(&router, case, input_body("feed", row.input_type)).await;
+        let input_id = held["id"].as_str().unwrap_or_default().to_string();
+
+        // Leg one: the holder takes the input and settles out of the state its
+        // create started it in.
+        let (status, holder) = create_channel(
+            &router,
+            json!({
+                "name": "holder",
+                "encoderSettings": channel_encoder_settings(),
+                "inputAttachments": [attachment("feed", &input_id)],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: CreateChannel \"holder\": expected 201, got {status}: {holder}"
+        );
+        let holder_id = holder["channel"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        channel_in_state(&router, case, &holder_id, "IDLE").await;
+
+        // Leg two: the second create is refused, and creates nothing.
+        let body = json!({
+            "name": "replacement",
+            "encoderSettings": channel_encoder_settings(),
+            "inputAttachments": [attachment("feed", &input_id)],
+        });
+        let (status, refusal) = create_channel(&router, body.clone()).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: expected the double booking to be refused with 409, got {status}: \
+             {refusal}"
+        );
+        assert_eq!(
+            error_code(status, &refusal),
+            "ConflictException",
+            "case {case:?}: expected the modelled ConflictException, got {refusal}"
+        );
+        assert_eq!(
+            error_message(&refusal),
+            input_already_attached_message(&input_id),
+            "case {case:?}: expected the message {:?}, got {:?}",
+            input_already_attached_message(&input_id),
+            error_message(&refusal)
+        );
+        let listed = listed_channels(&router, case).await;
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|channel| channel["name"] == json!("replacement"))
+                .count(),
+            0,
+            "case {case:?}: expected the refused name to be absent from ListChannels, got {listed:?}"
+        );
+
+        // Leg three: the holder's delete is ACCEPTED, which is what releases the
+        // input.
+        let (status, deleting) =
+            call(&router, "DELETE", &format!("/prod/channels/{holder_id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DeleteChannel: expected 200, got {status}: {deleting}"
+        );
+        assert_eq!(
+            deleting["state"],
+            json!("DELETING"),
+            "case {case:?}: expected the accepted delete to answer DELETING, got {:?}",
+            deleting["state"]
+        );
+        if row.settle_the_holder {
+            channel_in_state(&router, case, &holder_id, "DELETED").await;
+        }
+
+        // Leg four: the input is free on the very next read — no poll, because
+        // the acceptance above is what owed the release.
+        let read = describe_input(&router, case, &input_id).await;
+        assert_eq!(
+            read["attachedChannels"],
+            json!([]),
+            "case {case:?}: expected the accepted delete to release the input at once, got {:?}",
+            read["attachedChannels"]
+        );
+        assert_eq!(
+            read["state"],
+            json!("DETACHED"),
+            "case {case:?}: expected the released input to be DETACHED, got {:?}",
+            read["state"]
+        );
+
+        // Leg five: the body refused in leg two is accepted unchanged, and the
+        // channel it creates settles.
+        let (status, recreated) = create_channel(&router, body).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the refused body to be accepted once the input was freed, \
+             got {status}: {recreated}"
+        );
+        let recreated_id = recreated["channel"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        channel_in_state(&router, case, &recreated_id, "IDLE").await;
+        let read = describe_input(&router, case, &input_id).await;
+        assert_eq!(
+            read["attachedChannels"],
+            json!([recreated_id]),
+            "case {case:?}: expected the input to be held by the new channel alone, got {:?}",
+            read["attachedChannels"]
+        );
+
+        // Leg six: the teardown a client runs afterwards is answered too — the
+        // replacement's delete releases the input, so the input's own delete is
+        // accepted rather than refused as busy.
+        let (status, torn_down) = call(
+            &router,
+            "DELETE",
+            &format!("/prod/channels/{recreated_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DeleteChannel (replacement): expected 200, got {status}: {torn_down}"
+        );
+        let (status, deleted_input) =
+            call(&router, "DELETE", &format!("/prod/inputs/{input_id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the released input's delete to be accepted, got {status}: \
+             {deleted_input}"
+        );
+        assert_eq!(
+            deleted_input["state"],
+            json!("DELETING"),
+            "case {case:?}: expected the input's accepted delete to answer DELETING, got {:?}",
+            deleted_input["state"]
         );
     }
 }
