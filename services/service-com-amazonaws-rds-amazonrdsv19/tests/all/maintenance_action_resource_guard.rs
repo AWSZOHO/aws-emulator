@@ -7,17 +7,12 @@
 //! request:
 //!
 //! * `ApplyPendingMaintenanceAction` acts on the resource its `ResourceIdentifier` names, and
-//!   answers a value that names none by what that value ADDRESSES: an ARN of this service is
-//!   reported as the absent RESOURCE it names — the
-//!   modelled `ResourceNotFoundFault` (HTTP 404) with the fixed text `Resource not found: `
-//!   followed by the resource identifier the ARN carries — while every other value is refused as the
-//!   parameter VALUE it is: the Query API's
+//!   answers a value that names none as the parameter VALUE it is, whatever that value
+//!   ADDRESSES: the Query API's
 //!   `InvalidParameterValue` (HTTP 400) with the fixed text
-//!   `Unknown resource: ` followed by the value the member carried, WHOLE. That covers another
+//!   `Unknown resource: ` followed by the value the member carried, WHOLE. That covers an ARN of
+//!   this service naming a resource this endpoint does not hold, another
 //!   vendor's ARN and a value that is no ARN at all.
-//!   The identifier RESOLVES when it is the ARN a DB cluster or a DB instance of the request's
-//!   region reports for itself, which is what the rows below vary: the resource kind, the ARN's
-//!   account, region and resource type, and a value that is no ARN at all.
 //!   The identifier RESOLVES when it is the ARN a DB cluster or a DB instance of the request's
 //!   region reports for itself, which is what the rows below vary: the resource kind, the ARN's
 //!   account, region and resource type, and a value that is no ARN at all.
@@ -50,16 +45,14 @@ const ACCOUNT: &str = "000000000000";
 /// The code an identifier that resolves to no resource of this endpoint is refused with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
-/// The code the operation's modelled not-found fault renders with, which an ARN of this service
-/// addressing an absent resource earns and no other value does: every other row asserts the refusal
-/// is not it.
+/// The code the operation's modelled not-found fault renders with, which no value earns here:
+/// every row asserts the refusal is not it.
 const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
 
 /// The fixed text each refusal carries, written out here rather than read from the code
 /// under test: the wording is part of what this suite pins, so a drift away from it must
 /// fail.
 const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
-const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
 /// What an identifier that resolves to nothing earns — the status, the code and the whole
 /// sentence — so each row's assertion is the requirement in full.
@@ -79,16 +72,6 @@ fn unknown_resource(value: &str) -> Refusal {
         status: 400,
         code: INVALID_PARAMETER_VALUE,
         message: format!("{UNKNOWN_RESOURCE}{value}"),
-    }
-}
-
-/// The answer an ARN of this service addressing a resource this endpoint does not hold earns: the
-/// modelled not-found fault, naming the resource the ARN addresses.
-fn absent_resource(identifier: &str) -> Refusal {
-    Refusal {
-        status: 404,
-        code: RESOURCE_NOT_FOUND_FAULT,
-        message: format!("{RESOURCE_NOT_FOUND}{identifier}"),
     }
 }
 
@@ -169,14 +152,14 @@ async fn an_unknown_maintenance_action_resource_is_refused_by_what_it_addresses(
             instance_arn("emu-maint-guard-absent"),
             "system-update",
             "immediate",
-            absent_resource("emu-maint-guard-absent"),
+            unknown_resource(&instance_arn("emu-maint-guard-absent")),
         ),
         (
             "a DB cluster ARN for a cluster that was never created",
             cluster_arn("emu-maint-guard-absent-cluster"),
             "db-upgrade",
             "next-maintenance",
-            absent_resource("emu-maint-guard-absent-cluster"),
+            unknown_resource(&cluster_arn("emu-maint-guard-absent-cluster")),
         ),
         (
             "a value that is no ARN at all",
@@ -190,35 +173,41 @@ async fn an_unknown_maintenance_action_resource_is_refused_by_what_it_addresses(
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-maint-guard-instance"),
             "hardware-maintenance",
             "immediate",
-            absent_resource("emu-maint-guard-instance"),
+            unknown_resource(&format!(
+                "arn:aws:rds:{REGION}:{ACCOUNT}:cluster:emu-maint-guard-instance"
+            )),
         ),
         (
             "a DB snapshot ARN, which carries no maintenance action",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:emu-maint-guard-snap"),
             "ca-certificate-rotation",
             "next-maintenance",
-            absent_resource("emu-maint-guard-snap"),
+            unknown_resource(&format!(
+                "arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:emu-maint-guard-snap"
+            )),
         ),
         (
             "the stored instance's ARN in another account",
             format!("arn:aws:rds:{REGION}:210987654321:db:emu-maint-guard-instance"),
             "system-update",
             "immediate",
-            absent_resource("emu-maint-guard-instance"),
+            unknown_resource(&format!(
+                "arn:aws:rds:{REGION}:210987654321:db:emu-maint-guard-instance"
+            )),
         ),
         (
             "the stored instance's ARN in another region",
             "arn:aws:rds:eu-west-1:000000000000:db:emu-maint-guard-instance".to_string(),
             "db-upgrade",
             "immediate",
-            absent_resource("emu-maint-guard-instance"),
+            unknown_resource("arn:aws:rds:eu-west-1:000000000000:db:emu-maint-guard-instance"),
         ),
         (
             "the stored cluster's ARN in another region",
             "arn:aws:rds:eu-west-1:000000000000:cluster:emu-maint-guard-cluster".to_string(),
             "db-upgrade",
             "immediate",
-            absent_resource("emu-maint-guard-cluster"),
+            unknown_resource("arn:aws:rds:eu-west-1:000000000000:cluster:emu-maint-guard-cluster"),
         ),
         (
             "another service's ARN",
@@ -234,7 +223,7 @@ async fn an_unknown_maintenance_action_resource_is_refused_by_what_it_addresses(
             instance_arn("emu-maint-guard-absent-too"),
             "reboot-now",
             "immediate",
-            absent_resource("emu-maint-guard-absent-too"),
+            unknown_resource(&instance_arn("emu-maint-guard-absent-too")),
         ),
     ];
 

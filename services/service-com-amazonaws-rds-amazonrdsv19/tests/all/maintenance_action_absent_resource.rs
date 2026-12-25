@@ -3,19 +3,18 @@
 //! What `ApplyPendingMaintenanceAction` answers a `ResourceIdentifier` that names no resource of
 //! the account.
 //!
-//! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is reported by what
-//! the value ADDRESSES. An ARN of THIS SERVICE naming a resource this endpoint does not hold is
-//! reported as that absent resource: the modelled `ResourceNotFoundFault`
-//! (`smithy_query(query="operation",
-//! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
-//! `ResourceNotFoundFault`, "The specified resource ID was not found") and the fixed text
-//! `Resource not found: ` followed by the resource identifier the ARN carries, whichever RDS
-//! resource TYPE the ARN names. EVERY OTHER value is
-//! judged as a PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the fixed
+//! RULE: a `ResourceIdentifier` that resolves to no resource of this endpoint is judged as the
+//! PARAMETER VALUE it is, whatever the value ADDRESSES: HTTP 400 with the Query API's
+//! `InvalidParameterValue` and the fixed
 //! text `Unknown resource: ` followed by the value the member carried, WHOLE and in the caller's
-//! own spelling — another vendor's ARN, an ARN carrying no resource identifier at all and a value
-//! that is no ARN at all alike,
-//! since none of them addresses a resource of this service whose absence there would be to report.
+//! own spelling — an ARN of THIS SERVICE naming a resource this endpoint does not hold, whichever
+//! RDS resource TYPE it names, another vendor's ARN, an ARN carrying no resource identifier at all
+//! and a value that is no ARN at all alike,
+//! since this endpoint resolves the resource it acts on by that ARN and by nothing else. The
+//! modelled `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
+//! `ResourceNotFoundFault`, "The specified resource ID was not found") is the answer to no request
+//! of this operation.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources, over the fields AROUND that type (partition, Region, account, the length and case of
@@ -104,12 +103,11 @@ const RDS_ARN_RESOURCE_TYPES: [&str; 12] = [
     "snapshot",
 ];
 
-/// Assert that `resource` is refused as its own FORM earns, and answer the body it was refused
-/// with: an ARN of this service naming a resource this endpoint does not hold as that absent
-/// resource, every other value as the parameter value it carries.
+/// Assert that `resource` is refused as the PARAMETER VALUE it is, and answer the body it was
+/// refused with: HTTP 400, the Query API's `InvalidParameterValue` and the value echoed whole.
 ///
 /// `identifier` is the resource identifier the value carries inside it, when it is an ARN: the
-/// parameter sentence must NOT shrink to it, while the absent-resource sentence is exactly it.
+/// sentence must NOT shrink to it, and the modelled not-found fault must not be reported for it.
 pub(crate) async fn assert_reported(
     router: &MultiServiceRouter,
     case: &str,
@@ -117,34 +115,6 @@ pub(crate) async fn assert_reported(
     identifier: Option<&str>,
 ) -> String {
     let answered = apply(router, resource).await;
-    if let Some(addressed) = addressed_resource(resource) {
-        let body = expect_error(case, answered, 404, RESOURCE_NOT_FOUND_FAULT);
-        let message = text(&body, "Message");
-        assert_eq!(
-            message,
-            format!("{RESOURCE_NOT_FOUND}{addressed}"),
-            "case {case:?}: expected the absent resource {addressed:?} to be named, got \
-             {message:?}"
-        );
-        if let Some(identifier) = identifier {
-            assert_eq!(
-                addressed, identifier,
-                "case {case:?}: expected {resource:?} to address the resource {identifier:?}"
-            );
-        }
-        assert_ne!(
-            message,
-            format!("{UNKNOWN_RESOURCE}{resource}"),
-            "case {case:?}: expected the absent-resource sentence and not the parameter one, \
-             got {message:?}"
-        );
-        let fault_type = text(&body, "Type");
-        assert_eq!(
-            fault_type, "Sender",
-            "case {case:?}: expected a Sender fault, got {fault_type:?} in {body}"
-        );
-        return body;
-    }
     let body = expect_error(case, answered, 400, INVALID_PARAMETER_VALUE);
     let message = text(&body, "Message");
     assert_eq!(
@@ -152,16 +122,18 @@ pub(crate) async fn assert_reported(
         format!("{UNKNOWN_RESOURCE}{resource}"),
         "case {case:?}: expected the refusal to echo {resource:?} whole, got {message:?}"
     );
-    if let Some(identifier) = identifier {
+    // The identifier an ARN carries inside it, read off the value here rather than taken from the
+    // producer: neither sentence may shrink to it.
+    for addressed in addressed_resource(resource).into_iter().chain(identifier) {
         assert_ne!(
             message,
-            format!("{UNKNOWN_RESOURCE}{identifier}"),
+            format!("{UNKNOWN_RESOURCE}{addressed}"),
             "case {case:?}: expected the whole value and not the identifier \
-             {identifier:?}, got {message:?}"
+             {addressed:?}, got {message:?}"
         );
         assert_ne!(
             message,
-            format!("{RESOURCE_NOT_FOUND}{identifier}"),
+            format!("{RESOURCE_NOT_FOUND}{addressed}"),
             "case {case:?}: expected the parameter refusal and not the not-found sentence, \
              got {message:?}"
         );

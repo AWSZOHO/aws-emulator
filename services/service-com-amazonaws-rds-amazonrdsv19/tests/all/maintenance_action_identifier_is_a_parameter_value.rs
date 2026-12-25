@@ -8,17 +8,16 @@
 //! `smithy_query(query="doc",shape="ApplyPendingMaintenanceActionMessage",
 //! member="ResourceIdentifier")`) and answers from it alone — nothing about what else the store
 //! holds, or about how often the call is repeated, moves the answer. A value that resolves to no
-//! resource of this endpoint is reported by what it ADDRESSES: an ARN of this service naming a
-//! resource this endpoint does not hold is reported as that absent resource (HTTP 404,
-//! the modelled `ResourceNotFoundFault`), while every value that addresses no resource of this
-//! service at all is judged as a PARAMETER VALUE:
+//! resource of this endpoint is judged as a PARAMETER VALUE, whatever it ADDRESSES:
 //! HTTP 400 with the Query API's
 //! `InvalidParameterValue` and the message `Unknown resource: ` followed by the value the member
-//! carried, whole and in the caller's own spelling — another vendor's ARN, an ARN carrying no
+//! carried, whole and in the caller's own spelling — an ARN of this service naming a resource this
+//! endpoint does not hold, another vendor's ARN, an ARN carrying no
 //! resource identifier, and a bare name included.
 //! The operation's modelled `ResourceNotFoundFault`
 //! (`smithy_query(query="operation",operation="ApplyPendingMaintenanceAction")` lists it at
-//! httpError 404, awsQueryError code `ResourceNotFoundFault`) is what the ARN half answers.
+//! httpError 404, awsQueryError code `ResourceNotFoundFault`) is the answer to no request of this
+//! operation.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources — the `db` instance ARN of the request's own Region and account that the recorded

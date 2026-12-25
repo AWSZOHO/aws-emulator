@@ -268,6 +268,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::VisibilityChange::HandleNotValid => {
                         let message = crate::state::record_entry_failure_message(
                             crate::state::RecordEntry::HandleNotValid,
+                            &handle,
+                            crate::state::QueueRecordPath::Queue,
                         );
                         failed.push(UpdateQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,
@@ -294,6 +296,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::VisibilityChange::OnTheOtherPath(on) => {
                         let message = crate::state::record_entry_failure_message(
                             crate::state::RecordEntry::OnTheOtherPath(on),
+                            &handle,
+                            crate::state::QueueRecordPath::Queue,
                         );
                         failed.push(UpdateQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,

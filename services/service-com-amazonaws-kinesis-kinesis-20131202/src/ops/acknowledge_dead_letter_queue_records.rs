@@ -253,7 +253,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // leaves in flight under that same handle rather than discarding. The entry
                     // reports the handle it carried beside the sentence.
                     failure => {
-                        let message = crate::state::record_entry_failure_message(failure);
+                        let message = crate::state::record_entry_failure_message(
+                            failure,
+                            &handle,
+                            crate::state::QueueRecordPath::DeadLetter,
+                        );
                         failed.push(AcknowledgeDeadLetterQueueRecordsErrorEntry {
                             receipt_handle: handle,
                             error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT

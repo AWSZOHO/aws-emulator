@@ -3,18 +3,16 @@
 //! How `ApplyPendingMaintenanceAction` reports a `ResourceIdentifier` that resolves to nothing,
 //! driven end to end over the awsQuery wire.
 //!
-//! RULE: a `ResourceIdentifier` that resolves to nothing is reported by what the value ADDRESSES.
-//! An ARN of this service
+//! RULE: a `ResourceIdentifier` that resolves to nothing is judged as the parameter VALUE it is,
+//! whatever the value ADDRESSES: `InvalidParameterValue` (HTTP 400) and
+//! `Unknown resource: ` followed by the value the member carried, WHOLE — an ARN of this service
 //! (`arn:aws:rds:<region>:<account>:<resource-type>:<identifier>`) that names a resource this
-//! endpoint
-//! does not hold is reported as that absent resource: the modelled `ResourceNotFoundFault`
+//! endpoint does not hold, another vendor's ARN, an
+//! ARN carrying no resource identifier at all, and a value
+//! that is no ARN at all alike. The operation's modelled `ResourceNotFoundFault`
 //! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
 //! HTTP 404 with awsQuery code `ResourceNotFoundFault`, "The specified resource ID was not
-//! found.") and `Resource not found: ` followed by the resource identifier the ARN carries. Every
-//! other value is judged as the parameter VALUE it is: `InvalidParameterValue` (HTTP 400) and
-//! `Unknown resource: ` followed by the value the member carried, WHOLE — another vendor's ARN, an
-//! ARN carrying no resource identifier at all, and a value
-//! that is no ARN at all.
+//! found.") is the answer to no request of this operation.
 //!
 //! The rows span what the rule generalises over: the resource type the value names, and — for
 //! the cluster half — the ARN's region, account and partition, the identifier's length at the

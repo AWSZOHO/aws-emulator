@@ -75,23 +75,17 @@
 //! * `InvalidDBInstanceStateFault` (HTTP 400) — The DB instance isn't in a valid state.
 //! * `ResourceNotFoundFault` (HTTP 404) — The specified resource ID was not found.
 //!
-//! `ResourceIdentifier` carries the ARN of the resource this call ACTS ON, and WHICH refusal a
-//! value that resolves to no resource of this endpoint earns depends on what that value names:
+//! `ResourceIdentifier` carries the ARN of the resource this call ACTS ON, and a value that
+//! resolves to no resource of this endpoint is judged as the PARAMETER VALUE it is: the Query
+//! API's `InvalidParameterValue` (HTTP 400) carrying the `Unknown resource: <resource-identifier>`
+//! sentence ([`unknown_resource_message`]), which echoes the value the member carried WHOLE, as
+//! the caller spelled it, and never a field parsed out of it.
 //!
-//! * an Amazon RDS ARN naming a resource this endpoint does not hold is reported as the ABSENT
-//!   RESOURCE it names — the modelled `ResourceNotFoundFault` (HTTP 404, awsQuery code
-//!   `ResourceNotFoundFault`) carrying the `Resource not found: <identifier>` sentence
-//!   ([`resource_not_found_message`]), which names the resource the ARN addresses, the identifier
-//!   every other operation of this endpoint answers about and the one the caller has to correct.
-//!   Which RDS resource TYPE the ARN names does not move it: a DB instance, a DB cluster and
-//!   every other RDS resource an ARN of this service addresses are all a resource whose absence
-//!   is what there is to report;
-//! * every OTHER value is judged as a PARAMETER VALUE: the Query API's `InvalidParameterValue`
-//!   (HTTP 400) carrying the `Unknown resource: <resource-identifier>` sentence
-//!   ([`unknown_resource_message`]), which echoes the value the member carried WHOLE, as the
-//!   caller spelled it, and never a field parsed out of it. That covers another vendor's ARN, an
-//!   ARN carrying no resource identifier at all and a value that is no ARN at all: none of them
-//!   addresses a resource of this service whose absence there would be to report.
+//! WHAT the value names moves nothing: an Amazon RDS ARN of this account naming a resource this
+//! endpoint does not hold, an ARN of another vendor, an ARN carrying no resource identifier at
+//! all and a value that is no ARN at all are alike a value the caller has to correct, because this
+//! endpoint resolves a resource only by the ARN that member carries. The modelled
+//! `ResourceNotFoundFault` is the answer to no request here.
 //!
 //! The two state faults have no path here: they need a maintenance action to be pending,
 //! which nothing in this service schedules.
@@ -187,40 +181,14 @@ fn unresolved_resource(resource_identifier: &str) -> ApplyPendingMaintenanceActi
     ))
 }
 
-/// The message Amazon RDS reports an ARN naming a resource this endpoint does not hold with:
-/// the fixed text `Resource not found: `, then the resource the ARN ADDRESSES.
+/// The refusal a `ResourceIdentifier` that resolved to NOTHING earns: the parameter value it is
+/// ([`unresolved_resource`]), whatever the value names.
 ///
-/// The variable part is the resource's own identifier rather than the whole ARN: such a value is
-/// reported as the absent RESOURCE it names, and the identifier is what every other operation of
-/// this endpoint answers about.
-fn resource_not_found_message(identifier: &str) -> String {
-    format!("Resource not found: {identifier}")
-}
-
-/// The modelled `ResourceNotFoundFault` — HTTP 404, awsQuery code `ResourceNotFoundFault`,
-/// "The specified resource ID was not found." — for an RDS ARN naming a resource this endpoint
-/// does not hold.
-fn absent_resource(identifier: &str) -> ApplyPendingMaintenanceActionError {
-    ApplyPendingMaintenanceActionErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
-        message: Some(resource_not_found_message(identifier)),
-    })
-    .into()
-}
-
-/// The refusal a `ResourceIdentifier` that resolved to NOTHING earns, decided by what the value
-/// addresses: an Amazon RDS ARN is reported as the absent resource it names
-/// ([`absent_resource`]), every other value as the parameter value it is
-/// ([`unresolved_resource`]).
-///
-/// The value is read as an ARN through this service's own ARN reader
-/// ([`crate::state::parse_rds_resource_arn`]), so which resource a value addresses is decided
-/// here exactly as every other operation of this service decides it: that reader answers for an
-/// ARN of THIS service carrying both a resource type and an identifier, and for nothing else.
+/// This endpoint resolves the resource it acts on by the ARN its own member carries and by nothing
+/// else, so a value that resolves to none of them is a value the caller has to correct rather than
+/// a resource whose absence there is to report — an Amazon RDS ARN of this account among them.
 fn unresolved(resource_identifier: &str) -> ApplyPendingMaintenanceActionError {
-    match crate::state::parse_rds_resource_arn(resource_identifier.trim()) {
-        Some(arn) => absent_resource(arn.identifier),
-        None => unresolved_resource(resource_identifier),
-    }
+    unresolved_resource(resource_identifier)
 }
 
 /// The `ApplyPendingMaintenanceAction` operation.
@@ -327,129 +295,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 mod tests {
     use super::*;
 
-    /// What one refusal states, as the row expects it.
-    enum Sentence {
-        /// The absent RESOURCE an Amazon RDS ARN names, by the identifier the ARN carries.
-        AbsentResource(&'static str),
-        /// The PARAMETER VALUE the member carried, echoed whole.
-        UnknownResource,
-    }
-
-    /// RULE: a `ResourceIdentifier` that resolves to nothing is refused by what it ADDRESSES —
-    /// an Amazon RDS ARN as the absent resource it names (`Resource not found: ` then the
-    /// resource's own identifier), every other value as the parameter value it is (`Unknown
-    /// resource: ` then the value the member carried, whole and as the caller spelled it).
+    /// RULE: a `ResourceIdentifier` that resolves to nothing is refused as the PARAMETER VALUE it
+    /// is — `Unknown resource: ` then the value the member carried, whole and as the caller
+    /// spelled it — whatever that value addresses.
     #[test]
     fn each_unresolved_value_states_the_sentence_its_form_earns() {
         // The rows span what the rule generalises over: the ARN resource types that carry
         // pending maintenance actions and those that carry none, the fields around the type
         // (partition, Region, account), another vendor's ARN, an ARN carrying no identifier, and
         // values that are no ARN at all.
-        let rows: &[(&str, &str, Sentence)] = &[
+        let rows: &[(&str, &str)] = &[
             (
                 "a DB instance ARN",
                 "arn:aws:rds:us-west-2:000000000000:db:orders-1",
-                Sentence::AbsentResource("orders-1"),
             ),
             (
                 "a DB cluster ARN",
                 "arn:aws:rds:us-west-2:000000000000:cluster:orders-cluster",
-                Sentence::AbsentResource("orders-cluster"),
             ),
             (
                 "a DB instance ARN of another Region and account",
                 "arn:aws:rds:eu-west-1:210987654321:db:orders-1",
-                Sentence::AbsentResource("orders-1"),
             ),
             (
                 "a DB cluster ARN of the China partition",
                 "arn:aws-cn:rds:cn-north-1:000000000000:cluster:orders-cluster",
-                Sentence::AbsentResource("orders-cluster"),
             ),
             (
                 "a DB snapshot ARN, which carries no maintenance action",
                 "arn:aws:rds:us-west-2:000000000000:snapshot:orders-snap",
-                Sentence::AbsentResource("orders-snap"),
             ),
             (
                 "a DB proxy ARN, which carries none either",
                 "arn:aws:rds:us-west-2:000000000000:db-proxy:orders-proxy",
-                Sentence::AbsentResource("orders-proxy"),
             ),
             (
                 "another vendor's cluster ARN",
                 "arn:aws:redshift:us-west-2:000000000000:cluster:orders-cluster",
-                Sentence::UnknownResource,
             ),
             (
                 "another vendor's ARN",
                 "arn:aws:ec2:us-west-2:000000000000:instance:i-0a1b2c3d4e5f60718",
-                Sentence::UnknownResource,
             ),
             (
                 "a DB cluster ARN carrying no identifier",
                 "arn:aws:rds:us-west-2:000000000000:cluster:",
-                Sentence::UnknownResource,
             ),
             (
                 "a DB instance ARN carrying no identifier",
                 "arn:aws:rds:us-west-2:000000000000:db:",
-                Sentence::UnknownResource,
             ),
-            ("a bare identifier", "orders-1", Sentence::UnknownResource),
-            ("a bare cluster name", "orders-cluster", Sentence::UnknownResource),
-            ("no value at all", "", Sentence::UnknownResource),
+            ("a bare identifier", "orders-1"),
+            ("a bare cluster name", "orders-cluster"),
+            ("no value at all", ""),
         ];
-        for (case, value, sentence) in rows {
-            match sentence {
-                Sentence::AbsentResource(identifier) => {
-                    let message = resource_not_found_message(identifier);
-                    let expected = format!("Resource not found: {identifier}");
-                    assert_eq!(
-                        message, expected,
-                        "case {case:?}: expected the sentence {expected:?}, got {message:?}"
-                    );
-                    // The ARN this value is: the resource the refusal names is the one the ARN
-                    // addresses, read off the value rather than written by the row.
-                    let addressed =
-                        crate::state::parse_rds_resource_arn(value).map(|arn| arn.identifier);
-                    assert_eq!(
-                        addressed,
-                        Some(*identifier),
-                        "case {case:?}: expected {value:?} to address the resource \
-                         {identifier:?}, got {addressed:?}"
-                    );
-                }
-                Sentence::UnknownResource => {
-                    let message = unknown_resource_message(value);
-                    let expected = format!("Unknown resource: {value}");
-                    assert_eq!(
-                        message, expected,
-                        "case {case:?}: expected the sentence {expected:?}, got {message:?}"
-                    );
-                    // The value is echoed whole: no field of an ARN is parsed out of it, so the
-                    // last segment alone never stands in for what the caller sent.
-                    assert!(
-                        message.ends_with(*value),
-                        "case {case:?}: expected the sentence to end with the submitted value \
-                         {value:?}, got {message:?}"
-                    );
-                    // And no value of this half is an ARN of this service at all, so none of
-                    // them can reach the absent-resource half.
-                    assert!(
-                        crate::state::parse_rds_resource_arn(value).is_none(),
-                        "case {case:?}: expected {value:?} to address no resource of this service"
-                    );
-                }
-            }
+        for (case, value) in rows {
+            let message = unknown_resource_message(value);
+            let expected = format!("Unknown resource: {value}");
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the sentence {expected:?}, got {message:?}"
+            );
+            // The value is echoed whole: no field of an ARN is parsed out of it, so the
+            // last segment alone never stands in for what the caller sent.
+            assert!(
+                message.ends_with(*value),
+                "case {case:?}: expected the sentence to end with the submitted value \
+                 {value:?}, got {message:?}"
+            );
         }
     }
 
     /// RULE: the refusal a `ResourceIdentifier` that resolves to nothing earns is a CLASS, not
-    /// only a sentence — an Amazon RDS ARN naming a resource this endpoint does not hold renders
-    /// the modelled not-found fault (HTTP 404, wire code `ResourceNotFoundFault`), and every
-    /// other value is refused as a parameter value (HTTP 400, wire code
-    /// `InvalidParameterValue`).
+    /// only a sentence — every such value is refused as a parameter value (HTTP 400, wire code
+    /// `InvalidParameterValue`), whatever it addresses, so the modelled not-found fault is the
+    /// answer to no request of this operation.
     ///
     /// The status and the code are what a client branches on, so they are asserted off the
     /// error channel the handler returns, exactly as the framework's error tail reads them:
@@ -462,79 +382,44 @@ mod tests {
         // maintenance action and those that carry none, the fields around the type (partition,
         // Region, account), another vendor's ARN, an ARN carrying no identifier, and values
         // that are no ARN at all.
-        let rows: &[(&str, &str, u16, &str, String)] = &[
+        let rows: &[(&str, &str)] = &[
             (
                 "a DB instance ARN",
                 "arn:aws:rds:us-west-2:000000000000:db:orders-1",
-                404,
-                "ResourceNotFoundFault",
-                resource_not_found_message("orders-1"),
             ),
             (
                 "a DB instance ARN of another Region and account",
                 "arn:aws:rds:eu-west-1:210987654321:db:orders-1",
-                404,
-                "ResourceNotFoundFault",
-                resource_not_found_message("orders-1"),
             ),
             (
                 "a DB snapshot ARN, which carries no maintenance action",
                 "arn:aws:rds:us-west-2:000000000000:snapshot:orders-snap",
-                404,
-                "ResourceNotFoundFault",
-                resource_not_found_message("orders-snap"),
             ),
             (
                 "another vendor's cluster ARN",
                 "arn:aws:redshift:us-west-2:000000000000:cluster:orders-cluster",
-                400,
-                "InvalidParameterValue",
-                unknown_resource_message(
-                    "arn:aws:redshift:us-west-2:000000000000:cluster:orders-cluster",
-                ),
             ),
             (
                 "a DB cluster ARN carrying no identifier",
                 "arn:aws:rds:us-west-2:000000000000:cluster:",
-                400,
-                "InvalidParameterValue",
-                unknown_resource_message("arn:aws:rds:us-west-2:000000000000:cluster:"),
             ),
-            (
-                "a bare identifier, which is no ARN",
-                "orders-1",
-                400,
-                "InvalidParameterValue",
-                unknown_resource_message("orders-1"),
-            ),
-            (
-                "no value at all",
-                "",
-                400,
-                "InvalidParameterValue",
-                unknown_resource_message(""),
-            ),
+            ("a bare identifier, which is no ARN", "orders-1"),
+            ("no value at all", ""),
             (
                 "a DB cluster ARN",
                 "arn:aws:rds:us-west-2:000000000000:cluster:orders-cluster",
-                404,
-                "ResourceNotFoundFault",
-                resource_not_found_message("orders-cluster"),
             ),
             (
                 "a DB cluster ARN of the China partition",
                 "arn:aws-cn:rds:cn-north-1:000000000000:cluster:orders-cluster",
-                404,
-                "ResourceNotFoundFault",
-                resource_not_found_message("orders-cluster"),
             ),
         ];
-        for (case, value, status, code, sentence) in rows {
+        for (case, value) in rows {
             let error = unresolved(value);
             assert_eq!(
                 error.http_status(),
-                *status,
-                "case {case:?}: expected HTTP {status} for {value:?}, got {}",
+                400,
+                "case {case:?}: expected HTTP 400 for {value:?}, got {}",
                 error.http_status()
             );
             // The code the framework's error tail renders: the model's own awsQuery code where
@@ -543,9 +428,11 @@ mod tests {
                 .query_error_code()
                 .unwrap_or_else(|| error.shape_name());
             assert_eq!(
-                rendered, *code,
-                "case {case:?}: expected the wire code {code:?} for {value:?}, got {rendered:?}"
+                rendered, "InvalidParameterValue",
+                "case {case:?}: expected the wire code InvalidParameterValue for {value:?}, got \
+                 {rendered:?}"
             );
+            let sentence = unknown_resource_message(value);
             let carried = format!("{error:?}");
             assert!(
                 carried.contains(sentence.as_str()),

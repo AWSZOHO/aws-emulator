@@ -9,7 +9,10 @@
 //! part of the request:
 //!
 //! * a handle this queue never ISSUED — one the service never minted, one a caller mangled, one
-//!   another queue minted — is an invalid handle, however that value is written;
+//!   another queue minted — is an invalid handle, in the sentence the VALUE and the addressed
+//!   record path select: a value written as one of the opaque tokens a receive hands a handle out
+//!   as is quoted back, and every other value earns the fixed sentence that path words the fault
+//!   with;
 //! * a handle this queue DID issue whose record is no longer one a visibility change can reach —
 //!   the record was acknowledged, or the delivery the handle was issued for is over and a later
 //!   delivery carries its own handle ("A new receipt handle is issued each time the record is
@@ -52,9 +55,44 @@ const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 /// The modelled parameter error a handler refuses a `QueueARN` it cannot use with.
 const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 
-/// The sentence a handle this queue never issued earns — spelled out here, rather than borrowed
+/// The sentence a handle this queue never ISSUED earns on its DEAD-LETTER record path when the
+/// value is written as no handle of this service at all — spelled out here, rather than borrowed
 /// from the crate, so the case pins the WORDING a client matches on. Entirely fixed text.
 const HANDLE_NOT_VALID: &str = "The receipt handle is not valid.";
+
+/// The sentence the same kind of value earns on the queue's OWN record path. Entirely fixed text
+/// as well.
+const INPUT_HANDLE_INVALID: &str = "The input receipt handle is invalid.";
+
+/// The sentence a value WRITTEN as one of the opaque tokens a receive hands a handle out as earns
+/// on either path: the value quoted back, which is the one variable part of this one.
+fn not_a_valid_handle(value: &str) -> String {
+    format!("The input receipt handle \"{value}\" is not a valid receipt handle.")
+}
+
+/// Whether `value` is written as one of those tokens: non-empty and entirely in the alphabet the
+/// encoding a receive hands a handle out under draws on (ASCII alphanumerics plus `+`, `/`, `=`).
+/// Written out from the encoding rather than taken from the producer under test.
+fn written_as_a_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|at| at.is_ascii_alphanumeric() || matches!(at, '+' | '/' | '='))
+}
+
+/// The whole sentence a value this queue issued no handle under earns, by the rule above:
+/// quoted back where it is written as a token, and otherwise the sentence the addressed record
+/// path words that fault with.
+fn unissued_handle_sentence(value: &str, dead_letter: bool) -> String {
+    if written_as_a_token(value) {
+        return not_a_valid_handle(value);
+    }
+    if dead_letter {
+        HANDLE_NOT_VALID.to_string()
+    } else {
+        INPUT_HANDLE_INVALID.to_string()
+    }
+}
 
 /// The sentence a handle this queue DID issue whose record has left flight earns. Entirely fixed
 /// text as well: the entry reports the handle it carried in its own member.
@@ -281,7 +319,11 @@ fn unusable_handles(acknowledged: &[String], superseded: &str) -> Vec<(String, S
             aws_smithy_types::base64::encode("f".repeat(64)),
         ),
     ] {
-        rows.push((case.to_string(), value, HANDLE_NOT_VALID.to_string()));
+        rows.push((
+            case.to_string(),
+            value.clone(),
+            unissued_handle_sentence(&value, false),
+        ));
     }
     rows
 }
@@ -479,21 +521,21 @@ async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
     );
 
     // (the row, the entry's handle, the sentence it earns)
-    let rows: Vec<(&str, String, &str)> = vec![
+    let rows: Vec<(&str, String, String)> = vec![
         (
             "a dead-letter handle whose record was acknowledged",
             discarded.clone(),
-            RECORD_NOT_AVAILABLE,
+            RECORD_NOT_AVAILABLE.to_string(),
         ),
         (
             "a word no receive ever handed out",
             "handle-this-queue-never-issued".to_string(),
-            HANDLE_NOT_VALID,
+            HANDLE_NOT_VALID.to_string(),
         ),
         (
             "an encoded token no receive handed out",
             "Zm9yZ2VkLXR3bw==".to_string(),
-            HANDLE_NOT_VALID,
+            not_a_valid_handle("Zm9yZ2VkLXR3bw=="),
         ),
     ];
     let mut entries: Vec<Value> = rows
@@ -520,7 +562,7 @@ async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
             .map(|(_, handle, expected)| (
                 handle.clone(),
                 ENTRY_INVALID_ARGUMENT.to_string(),
-                (*expected).to_string(),
+                expected.clone(),
             ))
             .collect::<Vec<_>>(),
         "case {case:?}: expected each entry reported with its own sentence, got {answered}"
