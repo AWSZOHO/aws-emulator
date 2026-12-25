@@ -680,6 +680,13 @@ pub mod published_automation_runbooks;
 mod document_admission;
 pub use document_admission::*;
 
+/// What the document a write REQUIRES says about that write's content, in
+/// `state/application_configuration_schema.rs`: the JSON Schema an AppConfig configuration
+/// document is validated against, and the report a content that schema rejects is refused
+/// with. Re-exported, so every name stays reachable as `crate::state::<name>`.
+mod application_configuration_schema;
+pub use application_configuration_schema::*;
+
 /// What a `Policies` document's own attributes have to state, in `state/policy_attributes.rs`.
 /// Re-exported, so every name stays reachable as `crate::state::<name>`.
 mod policy_attributes;
@@ -2519,6 +2526,18 @@ pub fn document_not_in_account_message(name: &str) -> String {
 /// refused with, not to this one.
 pub fn document_version_not_found_message(name: &str, document_version: &str) -> String {
     format!("Document with name {name} with version {document_version} does not exist.")
+}
+
+/// How this service states that the `DocumentVersion` a READ asked for numbers no version the
+/// document ever minted: the number asked for, beside the version the document actually holds.
+///
+/// `InvalidDocumentVersion` is "the document version isn't valid or doesn't exist" (its own
+/// documentation), and the sentence a read states for a number OUT OF RANGE names both — the
+/// value the request carried and the latest version the store holds — so the caller is told
+/// which version to ask for. The ONE wording for that miss, so a read of a document and a
+/// service reading a document as a configuration source relay one sentence.
+pub fn invalid_document_version_message(document_version: &str, latest_version: u64) -> String {
+    format!("Document version: {document_version} is invalid, latest version is {latest_version}")
 }
 
 /// How this service states that the name a `CreateDocument` asked for is already held.

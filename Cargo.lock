@@ -26061,6 +26061,7 @@ dependencies = [
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "base64 0.22.1",
+ "boon",
  "brush-parser",
  "bumpalo",
  "bytes",

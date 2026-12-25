@@ -858,6 +858,11 @@ pub mod pattern_syntax_fault;
 /// line and column — for every service whose refusal carries its JSON parser's own
 /// diagnostic.
 pub mod json_parse_fault;
+/// The ONE application of a caller-stored JSON SCHEMA to a caller-supplied document — what
+/// the evaluation may resolve, how the document's shape is measured, and the wording of the
+/// violation report a refusal carries — for every service that gates a call on whether a
+/// document satisfies a schema another call stored.
+pub mod json_schema_check;
 /// The ONE spelling of a request member as an RFC 6901 JSON pointer, built from the
 /// dotted path the framework's constraint walk reports — for every service whose refusal
 /// addresses a failing input that way rather than by the dotted path.

@@ -149,6 +149,10 @@ hex = { workspace = true }
 # `iam_trust_policy`: an IAM trust policy IS a JSON document, so it is read with a
 # maintained JSON parser rather than by hand.
 serde_json = { workspace = true }
+# `json_schema_check`: applying a caller-stored JSON Schema to a caller-supplied document is
+# done by the maintained JSON Schema evaluator (draft 4 through 2020-12) rather than by a
+# keyword walk written here.
+boon = "0.6"
 # `catalog_table_rows`: the objects under a Data Catalog table's location are DELIMITED
 # TEXT, so the records and fields a read decodes out of them are read by the maintained
 # reader for that format rather than by a splitter written here — the separator, the
