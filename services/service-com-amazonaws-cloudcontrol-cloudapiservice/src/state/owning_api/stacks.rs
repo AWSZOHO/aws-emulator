@@ -58,8 +58,8 @@ use ::serde_json::{Map, Value};
 use ::service_common::relayed_refusal::{relayed_refusal_message, RelayedCall};
 
 use super::{
-    answered_error, count, flag, tag_entries, text, text_list, Progress, Refusal, MAX_OWNING_PAGES,
-    TAGS, TAG_KEY, TAG_VALUE,
+    answered_error, count, flag, in_process_cloudformation, tag_entries, text, text_list, Progress,
+    Refusal, MAX_OWNING_PAGES, TAGS, TAG_KEY, TAG_VALUE,
 };
 
 /// The owning service's SDK CLIENT this handler reports a CloudFormation error through, named
@@ -964,41 +964,6 @@ where
 /// back out of a message reads one form whichever emulated service relayed the call.
 fn relayed(reason: &str, status: u16) -> String {
     relayed_refusal_message(reason, RelayedCall::once(SDK_CLIENT, status))
-}
-
-/// A CloudFormation client whose transport is the framework's IN-PROCESS callback into this
-/// same emulator — the one way this crate reaches the service that owns this type.
-///
-/// The callback is the framework's documented seam for calling another emulated service: it
-/// dispatches to the service mounted beside this one INSIDE this process. No socket is
-/// opened, no host name is resolved, nothing outside this process is reachable through it,
-/// and nothing a request carries can steer it elsewhere — the endpoint URL exists because
-/// the SDK requires one, and the only part of it a caller contributes is the Region token
-/// its own credential scope named, which `crate::state::request_region` has already
-/// narrowed to the characters a Region name is made of. The credentials are the emulator's
-/// own; the caller's `Authorization` header is never forwarded.
-fn in_process_cloudformation(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-) -> ::aws_sdk_cloudformation::Client {
-    let config = ::aws_sdk_cloudformation::Config::builder()
-        .behavior_version(::aws_sdk_cloudformation::config::BehaviorVersion::latest())
-        .region(::aws_sdk_cloudformation::config::Region::new(
-            region.to_string(),
-        ))
-        .endpoint_url(format!("https://cloudformation.{region}.amazonaws.com"))
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        // The transport is in-process: nothing to retry, time out or watch for a stalled
-        // stream, and each would need a sleep implementation this client is not given.
-        .retry_config(::aws_sdk_cloudformation::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_cloudformation::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_cloudformation::config::IdentityCache::no_cache())
-        .stalled_stream_protection(
-            ::aws_sdk_cloudformation::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    ::aws_sdk_cloudformation::Client::from_conf(config)
 }
 
 #[cfg(test)]
