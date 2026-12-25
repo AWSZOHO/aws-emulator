@@ -233,19 +233,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // The RESOURCE this update addresses is resolved FIRST — the bucket, and then the
+        // What the request's own ARGUMENTS are, judged before the resource they would be
+        // applied to: a value that is wrong IN ITSELF — an ARN outside the form its member
+        // publishes, a pair of members one of which rules the other out — can never be carried
+        // out on any configuration, so S3 answers it rather than reporting what the bucket does
+        // or does not carry. Judged by the one place that rule lives
+        // ([`crate::state::metadata_table_encryption_argument_refusal`], which the create and
+        // the annotation table's update are judged by too). The rules a payload is judged
+        // AGAINST THE CONFIGURATION by (a member the state it asks for requires, the journal
+        // table's status) are below, on the far side of the resource.
+        if let Some(message) = crate::state::metadata_table_encryption_argument_refusal(
+            input
+                .inventory_table_configuration
+                .encryption_configuration
+                .as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
+        }
+
+        // The RESOURCE this update addresses is resolved next — the bucket, and then the
         // metadata configuration that bucket carries ("to use this operation, the bucket must
         // have an existing Amazon S3 Metadata configuration", this operation's own
         // documentation) — so a request about a configuration that is not there is answered
         // about THAT rather than about the state its document asks for a configuration there
         // is none of to be put in. Judged through the one reader the three table updates share
         // ([`crate::service::metadata_tables::addressed_configuration`]), and ahead of every
-        // rule below, which is what each of those rules is about: the payload of a call on a
-        // configuration that exists.
+        // rule below, which is what each of those rules is about: what a call on a configuration
+        // that exists asks that configuration to be put in.
         //
         // A value outside a set the PUBLISHED SCHEMA confines it to is refused before this
-        // handler runs at all (the request boundary words it), which is the one refusal of
-        // such a request that this ordering leaves ahead of the configuration.
+        // handler runs at all (the request boundary words it), which is ahead of the arguments
+        // above and so of the configuration too.
         match crate::service::metadata_tables::addressed_configuration(
             &*self.engine,
             &input.bucket,
@@ -275,9 +297,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Refused BEFORE anything is written, so a refused update leaves the bucket carrying
-        // exactly the configuration it carried: the one rule an encryption container is
-        // judged by, shared with every other write of a metadata table that carries one.
-        if let Some(message) = crate::state::metadata_table_encryption_refusal(
+        // exactly the configuration it carried: the member the algorithm an encryption container
+        // names REQUIRES, shared with every other write of a metadata table that carries one.
+        if let Some(message) = crate::state::metadata_table_encryption_requirement_refusal(
             input
                 .inventory_table_configuration
                 .encryption_configuration

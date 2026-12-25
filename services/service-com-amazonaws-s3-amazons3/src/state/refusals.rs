@@ -2425,7 +2425,7 @@ pub fn v1_metadata_apis_not_allowed_message(v2_operation: &str) -> String {
 /// `TableSseAlgorithm` publishes ([`METADATA_TABLE_SSE_KMS_ALGORITHM`] and the S3-managed
 /// `AES256`), with nothing of the request in it. One sentence for every table that carries
 /// that container, worded where the rule is decided
-/// ([`metadata_table_encryption_refusal`]).
+/// ([`metadata_table_encryption_requirement_refusal`]).
 pub const METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE: &str =
     "When sseAlgorithm is set to \"aws:kms\", you must specify a value for KmsKeyArn. Either \
      set sseAlgorithm to \"AES256\", or specify the KmsKeyArn value, and then try again.";
@@ -2443,6 +2443,23 @@ pub const METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE: &str =
 pub const METADATA_TABLE_ENCRYPTION_KEY_MALFORMED_MESSAGE: &str =
     "The specified KMS key ARN isn't valid. Double-check the format of your KMS key ARN, and \
      then try again.";
+
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a metadata table whose encryption
+/// names the S3-MANAGED algorithm and a KMS key ARN beside it.
+///
+/// "If server-side encryption with Key Management Service (KMS) keys (SSE-KMS) is specified,
+/// you must also specify the KMS key Amazon Resource Name (ARN)"
+/// (`MetadataTableEncryptionConfiguration$KmsKeyArn`) states which algorithm a key belongs to;
+/// the other value `TableSseAlgorithm` publishes
+/// ([`crate::state::METADATA_TABLE_S3_MANAGED_ALGORITHM`]) encrypts the table with a key S3
+/// owns, so a caller-supplied key is a value that algorithm rules out. This is the sentence S3
+/// states it in — FIXED text naming the combination refused and both ways out of it, with
+/// nothing of the request in it, so the key the caller sent is not echoed back. One sentence for
+/// every table that carries that container, worded where the rule is decided
+/// ([`metadata_table_encryption_argument_refusal`]).
+pub const METADATA_TABLE_ENCRYPTION_KEY_FORBIDDEN_MESSAGE: &str =
+    "When sseAlgorithm is set to \"AES256\", you can't specify a value for KmsKeyArn. Either \
+     set sseAlgorithm to \"aws:kms\", or remove the KmsKeyArn value, and then try again.";
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for an update that DISABLES one of an
 /// S3 Metadata configuration's tables while also carrying an encryption configuration for it.

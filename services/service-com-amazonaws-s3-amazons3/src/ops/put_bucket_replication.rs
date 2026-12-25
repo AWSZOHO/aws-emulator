@@ -336,7 +336,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that Amazon S3 assumes when replicating objects"
         // (`ReplicationConfiguration$Role`): a value that is not such an ARN is not valid
         // for the member carrying it, which is what `InvalidArgument` reports.
-        if !is_iam_role_arn(&configuration.role) {
+        if !crate::state::is_iam_role_arn(&configuration.role) {
 
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_ARGUMENT_CODE,
@@ -738,23 +738,6 @@ const DELETE_MARKER_REPLICATION_ELEMENT: &str = "DeleteMarkerReplication";
 
 /// See [`DELETE_MARKER_REPLICATION_ELEMENT`].
 const PRIORITY_ELEMENT: &str = "Priority";
-
-/// Whether `value` is the ARN of an IAM role:
-/// `arn:<partition>:iam::<account>:role/<name>`.
-///
-/// IAM is a global service, so the Region field of one of its ARNs is empty, and a role's
-/// resource part is `role/` followed by its path and its name — read through the crate's
-/// one ARN grammar, [`crate::state::is_arn_of`], which every member that takes an ARN is
-/// judged by.
-fn is_iam_role_arn(value: &str) -> bool {
-    crate::state::is_arn_of(
-        value,
-        "iam",
-        crate::state::ArnField::Empty,
-        crate::state::ArnField::Present,
-        "role/",
-    )
-}
 
 /// The HTTP status AWS answers `MalformedXML` with: 400, the status S3's error-responses
 /// list carries for it.

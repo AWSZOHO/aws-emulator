@@ -229,19 +229,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let updates = &input.annotation_table_configuration;
 
-        // The RESOURCE this update addresses is resolved FIRST — the bucket, and then the
+        // What the request's own ARGUMENTS are, judged before the resource they would be
+        // applied to: a value that is wrong IN ITSELF — an ARN outside the form its member
+        // publishes, a pair of members one of which rules the other out — can never be carried
+        // out on any configuration, so S3 answers it rather than reporting what the bucket does
+        // or does not carry. The rules a payload is judged AGAINST THE CONFIGURATION by (a
+        // member the state it asks for requires, the journal table's status) are below, on the
+        // far side of the resource.
+        //
+        // "The new IAM role ARN to apply" (`AnnotationTableConfigurationUpdates$Role`): a value
+        // outside that form names no role the annotation table could be managed through, judged
+        // through the one place that owns the rule
+        // ([`crate::state::metadata_annotation_role::role_form_refusal`], which the create that
+        // first records such a role is judged by too).
+        if let Some(message) =
+            crate::state::metadata_annotation_role::role_form_refusal(updates.role.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
+        }
+
+        // And whether its caller may hand that role to S3 Metadata at all: "if you are
+        // specifying or changing the IAM role, you must also have iam:PassRole permission for
+        // the role" (this operation's own documentation), which only the account owning the role
+        // can grant — judged through the one place that owns the rule
+        // ([`crate::state::metadata_annotation_role::names_another_accounts_role`]) and answered
+        // as the authorization failure it is, so a caller is told to fix its permissions rather
+        // than told about the configuration it addressed.
+        if crate::state::metadata_annotation_role::names_another_accounts_role(
+            updates.role.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                ACCESS_DENIED_CODE,
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED_MESSAGE,
+            ));
+        }
+
+        // And the VALUES of the encryption container this update carries, by the one place that
+        // rule lives ([`crate::state::metadata_table_encryption_argument_refusal`], which the
+        // create and the inventory table's update are judged by too).
+        if let Some(message) = crate::state::metadata_table_encryption_argument_refusal(
+            updates.encryption_configuration.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
+        }
+
+        // The RESOURCE this update addresses is resolved next — the bucket, and then the
         // metadata configuration that bucket carries ("to use this operation, the bucket must
         // have an existing Amazon S3 Metadata configuration", this operation's own
         // documentation) — so a request about a configuration that is not there is answered
         // about THAT rather than about the state its document asks for a configuration there
         // is none of to be put in. Judged through the one reader the three table updates share
         // ([`crate::service::metadata_tables::addressed_configuration`]), and ahead of every
-        // rule below, which is what each of those rules is about: the payload of a call on a
-        // configuration that exists.
+        // rule below, which is what each of those rules is about: what a call on a configuration
+        // that exists asks that configuration to be put in.
         //
         // A value outside a set the PUBLISHED SCHEMA confines it to is refused before this
-        // handler runs at all (the request boundary words it), which is the one refusal of
-        // such a request that this ordering leaves ahead of the configuration.
+        // handler runs at all (the request boundary words it), which is ahead of the arguments
+        // above and so of the configuration too.
         match crate::service::metadata_tables::addressed_configuration(
             &*self.engine,
             &input.bucket,
@@ -270,9 +323,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Refused BEFORE anything is written, so a refused update leaves the bucket carrying
-        // exactly the configuration it carried: the one rule an encryption container is
-        // judged by, shared with every other write of a metadata table that carries one.
-        if let Some(message) = crate::state::metadata_table_encryption_refusal(
+        // exactly the configuration it carried: the member the algorithm an encryption container
+        // names REQUIRES, shared with every other write of a metadata table that carries one.
+        if let Some(message) = crate::state::metadata_table_encryption_requirement_refusal(
             updates.encryption_configuration.as_ref(),
         ) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
