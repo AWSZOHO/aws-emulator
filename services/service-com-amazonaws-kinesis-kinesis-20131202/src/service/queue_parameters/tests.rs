@@ -288,21 +288,29 @@ fn a_receive_parameter_outside_its_range_is_stated_with_the_interval() {
 
 /// RULE: a `QueueARN` the member's own `@pattern` excludes is stated as the modelled parameter
 /// error naming the part of the queue ARN grammar it breaks on the DEAD-LETTER record operations,
-/// whose own layer reads that grammar, as far as the value can be READ as an ARN of this service
-/// naming a resource — and keeps the shared constraint envelope on the live-queue record
-/// operations and for every value no such ARN can be read out of.
+/// whose own layer reads that grammar — and keeps the shared constraint envelope on the live-queue
+/// record operations, whose layer reads no grammar at all.
 #[test]
 fn a_queue_arn_outside_its_expression_is_stated_by_the_layer_that_reads_the_grammar() {
     // Each row: an ARN the member's `@pattern` excludes, and the part of the grammar a dead-letter
-    // operation names for it — `None` where the value can be read as no ARN of this service naming
-    // a resource, which keeps the shared constraint envelope on every operation of the surface.
+    // operation names for it — `None` where the value breaks no part of the grammar this layer
+    // reads, which keeps the shared constraint envelope on every operation of the surface.
     let cases: &[(&str, Option<&str>)] = &[
-        ("not-an-arn", None),
-        ("arn:aws:firehose:us-west-2:000000000000:queue/q", None),
         (
-            // A resource segment naming no resource at all is as far as the value can be read.
+            // Too few components to read as an ARN at all: there is no segment to state a
+            // requirement about, so the count an ARN carries is what the sentence names.
+            "not-an-arn",
+            Some("expected at least 6 colon-separated components."),
+        ),
+        (
+            // The service is READ rather than judged, so an ARN of another service is still an ARN
+            // whose service segment can be named.
+            "arn:aws:firehose:us-west-2:000000000000:queue/q",
+            Some("service must be 'kinesis'."),
+        ),
+        (
             "arn:aws:kinesis:us-west-2:000000000000:a-queue",
-            None,
+            Some("resource must start with 'queue/'."),
         ),
         (
             "arn:aws:kinesis:us-west-2:0000000000000:queue/q",
@@ -323,6 +331,13 @@ fn a_queue_arn_outside_its_expression_is_stated_by_the_layer_that_reads_the_gram
         (
             "arn:aws:kinesis:us-west-2:000000000000:queue/a queue",
             Some("queue name contains invalid characters."),
+        ),
+        (
+            // The region a request was signed for is no part of THIS layer's reading: it holds the
+            // violations the walk found and not the request's region, so an ARN of another region
+            // is left to the handler, which knows it.
+            "arn:aws:kinesis:eu-west-3:000000000000:queue/q",
+            None,
         ),
     ];
     let operations: Vec<(&str, Stated)> = batch_operations()

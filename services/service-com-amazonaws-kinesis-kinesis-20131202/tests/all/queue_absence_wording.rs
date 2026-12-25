@@ -17,9 +17,10 @@
 //!   in the sentence this service words a missing resource of its own with, which names the
 //!   resource the ARN addressed and the account that holds none under it;
 //! * a `QueueARN` the member's own expression admits and this request cannot address a queue by
-//!   — one of another Region, or one the queue ARN grammar does not admit — is refused by a
-//!   HANDLER on its FORM, as `InvalidArgumentException`, naming the part of the grammar it
-//!   breaks, and quoting the ARN only where the defect is the queue NAME it carries;
+//!   — one the queue ARN grammar does not admit, or one of another Region, which is the
+//!   requirement held to once the value reads as a queue ARN at all — is refused by a HANDLER on
+//!   its FORM, as `InvalidArgumentException`, naming the part of the grammar it breaks and
+//!   quoting no part of the value;
 //! * a batch entry whose receipt handle is not one the queue holds a record under is reported
 //!   inside a 200 under `Failed`, with the `ErrorCode` of the four its own member documents that
 //!   is about the value the entry carried (`InvalidArgumentException`) and the sentence that
@@ -387,32 +388,43 @@ async fn a_held_queue_earns_no_not_found_refusal_from_any_queue_operation() {
 
 /// A `QueueARN` the member's own expression admits and this request cannot address a queue by
 /// never reaches a lookup: a handler of the record surface refuses it on its FORM, naming the
-/// part of the grammar it breaks and quoting the ARN only where the queue NAME is the defect.
+/// part of the grammar it breaks and quoting no part of the value — the value is the identifier
+/// the request could not be read as, every byte of it the caller's own.
+///
+/// The rows include an identifier that is malformed AND of another Region, which is answered for
+/// the identifier: the Region the request reached is a requirement on the REQUEST, held to once
+/// the value reads as a queue ARN at all.
 #[tokio::test]
 async fn a_malformed_queue_arn_is_refused_on_its_form() {
     let emulator = Emulator::new();
 
     // Each row: the case, an ARN inside `QueueARN`'s own `@length` and `@pattern` that names no
-    // queue this request could reach, the part of the grammar it breaks, and whether the sentence
-    // quotes the ARN back.
-    let cases: Vec<(&str, String, String, bool)> = vec![
+    // queue this request could reach, and the part of the grammar it breaks.
+    let cases: Vec<(&str, String, String)> = vec![
         (
             "an extra path segment after the queue's identifier",
             format!("{}/extra", queue_arn("0123456789abcdef")),
             "queue name contains invalid characters.".to_string(),
-            true,
         ),
         (
             "a resource identifier longer than a name of this service may be",
             queue_arn(&"q".repeat(MAX_QUEUE_NAME_LENGTH + 1)),
             "queue name contains invalid characters.".to_string(),
-            true,
+        ),
+        (
+            "an identifier longer than a name may be, in another Region",
+            queue_arn_of(
+                "aws",
+                ANOTHER_REGION,
+                engine::EMULATOR_ACCOUNT_ID,
+                &"q".repeat(MAX_QUEUE_NAME_LENGTH + 1),
+            ),
+            "queue name contains invalid characters.".to_string(),
         ),
         (
             "no Region at all",
             queue_arn_of("aws", "", engine::EMULATOR_ACCOUNT_ID, "a-queue"),
             "missing region.".to_string(),
-            false,
         ),
         (
             "another Region than the one the request was signed for",
@@ -423,7 +435,6 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
                 "0123456789abcdef",
             ),
             format!("region must be '{REGION}'."),
-            false,
         ),
         (
             "a resource that is not a queue's",
@@ -432,10 +443,9 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
                 account = engine::EMULATOR_ACCOUNT_ID
             ),
             "resource must start with 'queue/'.".to_string(),
-            false,
         ),
     ];
-    for (row, arn, reason, quotes_the_arn) in cases {
+    for (row, arn, reason) in cases {
         for (operation, template) in record_operations() {
             let case = format!("{operation}/{row}");
             let (status, response) = emulator.call(operation, &request(&template, &arn)).await;
@@ -448,11 +458,7 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
                 code, INVALID_ARGUMENT_EXCEPTION,
                 "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
             );
-            let expected = if quotes_the_arn {
-                format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
-            } else {
-                format!("Value for parameter QueueARN is invalid. Reason: {reason}")
-            };
+            let expected = format!("Value for parameter QueueARN is invalid. Reason: {reason}");
             let message = error_message(&response);
             assert_eq!(
                 message, expected,

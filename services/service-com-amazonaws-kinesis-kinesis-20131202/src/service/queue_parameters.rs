@@ -46,11 +46,10 @@
 //!   ([`crate::state::queue_arn_value_refusal`]) — the same sentence the handler behind this layer
 //!   states for an ARN the expression ADMITS and no queue can be resolved by
 //!   ([`crate::state::queue_arn_form_refusal`]), so one defect reads alike whichever layer sees
-//!   it — as far as the value can be READ as an ARN of this service naming a resource;
-//! * on the live-queue record operations, and for a value no ARN of this service can be read out
-//!   of, the modelled expression is what the value broke and the refusal keeps the shared
-//!   constraint envelope ([`super::validation`]), which names the member and the expression it had
-//!   to match and nothing of the value.
+//!   it;
+//! * on the live-queue record operations the modelled expression is what the value broke and the
+//!   refusal keeps the shared constraint envelope ([`super::validation`]), which names the member
+//!   and the expression it had to match and nothing of the value.
 //!
 //! What is ENFORCED is still the model's and still the framework's: the violations handed here
 //! are the ones that walk found ([`super::stated_refusal`]), so this cannot refuse a request
@@ -236,9 +235,8 @@ fn absent_parameter_refusal(parameter: &str) -> String {
 /// grammar the value breaks, with the value withheld
 /// ([`crate::state::queue_arn_value_refusal`]).
 ///
-/// `None` on the live-queue family, whose layer reads no queue ARN grammar at all, and `None` for
-/// a value no ARN of this service can be read out of: both keep the shared constraint envelope,
-/// which names the member and the expression it had to match.
+/// `None` on the live-queue family, whose layer reads no queue ARN grammar at all: it keeps the
+/// shared constraint envelope, which names the member and the expression it had to match.
 fn queue_arn_grammar(violation: &Violation, dead_letter: bool) -> Option<String> {
     if !dead_letter || violation.path != path::member(QUEUE_ARN) {
         return None;

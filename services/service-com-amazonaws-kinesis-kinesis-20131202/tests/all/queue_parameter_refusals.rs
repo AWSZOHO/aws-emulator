@@ -331,15 +331,14 @@ async fn a_queue_arn_outside_the_members_own_length_is_refused_for_that_bound() 
 }
 
 /// A `QueueARN` the member's own `@pattern` excludes is refused by the layer that reads the queue
-/// ARN grammar: the DEAD-LETTER record operations name the part of it the value breaks, as far as
-/// the value can be read as an ARN of this service naming a resource, while the live-queue record
-/// operations — and every value no such ARN can be read out of — keep the shared constraint
-/// envelope naming the member and the expression it had to match.
+/// ARN grammar: the DEAD-LETTER record operations name the part of it the value breaks, while the
+/// live-queue record operations keep the shared constraint envelope naming the member and the
+/// expression it had to match.
 ///
-/// The rows differ along which part of the ARN the value breaks — no ARN at all, another service's,
-/// a resource segment naming no resource, an account segment that is not 12 digits, a resource of
-/// another kind, a resource naming no queue, and a name carrying a separator — and every row is
-/// driven against every operation of the surface.
+/// The rows differ along which part of the ARN the value breaks — too few components to read as an
+/// ARN at all, another service, a resource segment naming no resource, an account segment that is
+/// not 12 digits, a resource of another kind, a resource naming no queue, and a name carrying a
+/// separator — and every row is driven against every operation of the surface.
 #[tokio::test]
 async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_the_grammar() {
     let emulator = Emulator::new();
@@ -348,17 +347,19 @@ async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_t
     // `None` where every operation of the surface keeps the constraint envelope.
     let cases: Vec<(&str, String, Option<&str>)> = vec![
         (
-            "a value that is no ARN at all",
+            "a value carrying too few components to read as an ARN",
             "not-an-arn".to_string(),
-            None,
+            Some("expected at least 6 colon-separated components."),
         ),
         (
+            // The service is READ rather than judged, so an ARN of another service is still an ARN
+            // whose service segment the sentence can name.
             "another service's ARN",
             format!(
                 "arn:aws:firehose:{REGION}:{}:queue/q",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            None,
+            Some("service must be 'kinesis'."),
         ),
         (
             "a resource segment naming no resource",
@@ -366,7 +367,7 @@ async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_t
                 "arn:aws:kinesis:{REGION}:{}:a-queue",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            None,
+            Some("resource must start with 'queue/'."),
         ),
         (
             "an account id of thirteen digits",

@@ -163,7 +163,7 @@ pub fn resource_arn_format_refusal(arn: &str) -> Option<String> {
 /// Split into exactly six, so a resource segment that carries `:` of its own — a consumer's
 /// ARN ends in `:<registration instant>` — keeps it.
 fn kinesis_arn_resource(arn: &str) -> Option<&str> {
-    let mut segments = arn.splitn(6, ':');
+    let mut segments = arn.splitn(ARN_COMPONENTS, ':');
     let scheme = segments.next()?;
     let partition = segments.next()?;
     let service = segments.next()?;
@@ -228,48 +228,14 @@ pub fn is_resource_name_character(character: char) -> bool {
 /// grammar that is about the REQUEST rather than about the value alone: the ARN has to name the
 /// region the request reached.
 ///
-/// The VALUE is echoed back only where the defect is in the resource NAME the ARN carries
-/// (`service_common::validation_message::parameter_value_refusal`), the one segment the service
-/// has already read the ARN down to; every other defect is in a segment it needs to tell what the
-/// value even addresses, and is answered without quoting it
-/// (`service_common::validation_message::withheld_parameter_value_refusal`), which is the form
-/// every refusal the request BOUNDARY states takes ([`queue_arn_value_refusal`]).
+/// NOTHING of the value is quoted, whichever part of the grammar it breaks
+/// (`service_common::validation_message::withheld_parameter_value_refusal`): the value is the
+/// identifier this request could not be read as, every byte of it the caller's own, so the
+/// sentence names the PARAMETER it arrived in and the part of the grammar instead — the one form
+/// a refusal of this member takes, whichever layer states it ([`queue_arn_value_refusal`]), so one
+/// defect reads alike wherever it is seen.
 pub fn queue_arn_form_refusal(request_region: &str, arn: &str) -> Option<String> {
     let reason = queue_arn_reason(Some(request_region), arn)?;
-    Some(if reason == QUEUE_NAME_CHARACTERS_REASON {
-        ::service_common::validation_message::parameter_value_refusal(
-            QUEUE_ARN_PARAMETER,
-            arn,
-            &reason,
-        )
-    } else {
-        ::service_common::validation_message::withheld_parameter_value_refusal(
-            QUEUE_ARN_PARAMETER,
-            &reason,
-        )
-    })
-}
-
-/// How the request BOUNDARY refuses a `QueueARN` the member's own `@pattern` excludes, where the
-/// operation it arrived at names the whole grammar: the parameter the value arrived in and the
-/// FIRST part of the queue ARN grammar it breaks ([`queue_arn_reason`]), with the value WITHHELD.
-///
-/// `None` for a value this layer cannot READ as an ARN of this service naming a resource
-/// ([`names_a_resource_of_this_service`]) — such a value breaks the member's expression and no
-/// requirement this service can name, so it keeps the shared constraint envelope — and for one
-/// that breaks no part of the grammar at all.
-///
-/// The same grammar the HANDLER reads ([`queue_arn_form_refusal`]), less the one requirement that
-/// is about the REQUEST rather than the value alone: this layer holds the violations the
-/// framework's walk found and not the region the request was signed for, so an ARN naming another
-/// region is left to the handler, which knows it. Nothing of the value is quoted here — the
-/// boundary refuses before an input is built, and the one thing already known about the value is
-/// that a caller chose every byte of it.
-pub fn queue_arn_value_refusal(arn: &str) -> Option<String> {
-    if !names_a_resource_of_this_service(arn) {
-        return None;
-    }
-    let reason = queue_arn_reason(None, arn)?;
     Some(
         ::service_common::validation_message::withheld_parameter_value_refusal(
             QUEUE_ARN_PARAMETER,
@@ -278,27 +244,27 @@ pub fn queue_arn_value_refusal(arn: &str) -> Option<String> {
     )
 }
 
-/// Whether `arn` can be READ as an ARN of this service naming a resource: the three fixed
-/// segments every one of them carries — `arn`, a partition of the AWS partitions, this service —
-/// a region and an account segment, and a resource segment that names a resource at all
-/// (`<resource type>/<name>`).
+/// How the request BOUNDARY refuses a `QueueARN` the member's own `@pattern` excludes, where the
+/// operation it arrived at names the whole grammar: the parameter the value arrived in and the
+/// FIRST part of the queue ARN grammar it breaks ([`queue_arn_reason`]), with the value WITHHELD.
 ///
-/// The reading a refusal at the request BOUNDARY needs, and weaker than
-/// [`kinesis_arn_resource`]'s on purpose: the region and the account are READ rather than judged,
-/// so a value whose account is no account id is still an ARN of this service whose account
-/// segment can be named, while a value that is no ARN of this service, one missing a segment and
-/// one whose resource segment names nothing are values this service can say no more about than
-/// that they break the member's own expression.
-fn names_a_resource_of_this_service(arn: &str) -> bool {
-    let mut segments = arn.splitn(6, ':');
-    segments.next() == Some(ARN_SCHEME)
-        && segments.next().is_some_and(is_partition)
-        && segments.next() == Some(super::SERVICE_ARN_NAMESPACE)
-        && segments.next().is_some()
-        && segments.next().is_some()
-        && segments
-            .next()
-            .is_some_and(|resource| resource.contains('/'))
+/// `None` only for a value that breaks no part of the grammar at all, which is one a queue can be
+/// resolved by somewhere and is left to the handler that knows the region the request reached.
+///
+/// The same grammar the HANDLER reads ([`queue_arn_form_refusal`]), less the one requirement that
+/// is about the REQUEST rather than the value alone: this layer holds the violations the
+/// framework's walk found and not the region the request was signed for, so an ARN naming another
+/// region is left to the handler, which knows it. Nothing of the value is quoted here — the
+/// boundary refuses before an input is built, and the one thing already known about the value is
+/// that a caller chose every byte of it.
+pub fn queue_arn_value_refusal(arn: &str) -> Option<String> {
+    let reason = queue_arn_reason(None, arn)?;
+    Some(
+        ::service_common::validation_message::withheld_parameter_value_refusal(
+            QUEUE_ARN_PARAMETER,
+            &reason,
+        ),
+    )
 }
 
 /// The parameter a queue operation addresses its queue by, as the API spells it — the model's
@@ -316,40 +282,51 @@ pub const QUEUE_ARN_PARAMETER: &str = "QueueARN";
 /// error of its own, the refusal names the PARAMETER and the part of the grammar the value broke
 /// ([`queue_arn_form_refusal`]).
 ///
-/// The ARN is read from the left and the FIRST part that is wrong is the one stated, so one
-/// sentence answers one defect however many a value carries. The grammar is the same one
+/// The value is read as an IDENTIFIER first and as this request's queue second. Its segments are
+/// read from the left and the FIRST part of the grammar that is wrong is the one stated, so one
+/// sentence answers one defect however many a value carries; the grammar is the same one
 /// [`kinesis_arn_resource`] reads — `arn`, a partition, this service, a region token, a 12-digit
 /// account, and `queue/<name>` with the name inside the charset and the length a name of this
 /// service is modelled with — so what resolves a queue and what this admits cannot drift apart.
 ///
-/// `request_region` adds the one requirement that is about the REQUEST rather than the value
+/// `request_region` adds the one requirement that is about the REQUEST rather than about the value
 /// alone: a queue "is scoped to the Amazon Web Services account and Region used by the request"
-/// (`CreateQueueInput$QueueName`), so an ARN naming another region addresses no queue this
-/// request could reach, and is refused for that region rather than resolved. It is read right
-/// after the region segment is there at all, so an ARN of another region is answered for its
-/// region however its remaining segments read. `None` is the reading of a layer that does not
-/// HOLD the region the request was signed for ([`queue_arn_value_refusal`]): every other part of
-/// the grammar is about the value alone and is read the same way there.
+/// (`CreateQueueInput$QueueName`), so an ARN naming another region addresses no queue this request
+/// could reach, and is refused for that region rather than resolved. It is held to LAST, once
+/// every part of the grammar has read: a value that is no well-formed queue ARN is answered for
+/// the part of the identifier that is wrong, whatever region it names, and only an identifier this
+/// service could resolve anywhere is then held to naming the region the request reached. `None` is
+/// the reading of a layer that does not HOLD the region the request was signed for
+/// ([`queue_arn_value_refusal`]): every other part of the grammar is about the value alone and is
+/// read the same way there.
 fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<String> {
-    let mut segments = arn.splitn(6, ':');
-    let kinesis = segments.next() == Some(ARN_SCHEME)
-        && segments.next().is_some_and(is_partition)
-        && segments.next() == Some(super::SERVICE_ARN_NAMESPACE);
-    if !kinesis {
+    let mut segments = arn.splitn(ARN_COMPONENTS, ':');
+    let (
+        Some(scheme),
+        Some(partition),
+        Some(service),
+        Some(region),
+        Some(account),
+        Some(resource),
+    ) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    )
+    else {
+        return Some(arn_components_reason());
+    };
+    if scheme != ARN_SCHEME || !is_partition(partition) {
         return Some(NOT_A_QUEUE_ARN_REASON.to_string());
     }
-    let (Some(region), Some(account), Some(resource)) =
-        (segments.next(), segments.next(), segments.next())
-    else {
-        return Some(NOT_A_QUEUE_ARN_REASON.to_string());
-    };
+    if service != super::SERVICE_ARN_NAMESPACE {
+        return Some(service_reason());
+    }
     if region.is_empty() {
         return Some(MISSING_REGION_REASON.to_string());
-    }
-    if let Some(request_region) =
-        request_region.filter(|request_region| region != *request_region)
-    {
-        return Some(region_reason(request_region));
     }
     if !is_account_id(account) {
         return Some(ACCOUNT_ID_REASON.to_string());
@@ -366,6 +343,12 @@ fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<String> {
     if !is_resource_name(name) {
         return Some(QUEUE_NAME_CHARACTERS_REASON.to_string());
     }
+    // The one requirement about the REQUEST, held to once the value is an identifier this service
+    // reads as a queue ARN at all.
+    if let Some(request_region) = request_region.filter(|request_region| region != *request_region)
+    {
+        return Some(region_reason(request_region));
+    }
     None
 }
 
@@ -373,6 +356,26 @@ fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<String> {
 /// refused with: the region it had to name, which is the one this request reached.
 fn region_reason(request_region: &str) -> String {
     format!("region must be '{request_region}'.")
+}
+
+/// The clause a queue ARN whose service segment is not this service's is refused with: the service
+/// every ARN this service resolves a resource by carries ([`super::SERVICE_ARN_NAMESPACE`], the
+/// `kinesis` every ARN member's modelled pattern spells in that position), stated as the
+/// requirement it is.
+fn service_reason() -> String {
+    format!("service must be '{}'.", super::SERVICE_ARN_NAMESPACE)
+}
+
+/// How many colon-separated components an ARN carries at least:
+/// `arn:<partition>:<service>:<region>:<account>:<resource>`, the resource keeping every further
+/// separator of its own.
+const ARN_COMPONENTS: usize = 6;
+
+/// The clause a value carrying too few colon-separated components to be read as an ARN at all is
+/// refused with: how many an ARN carries ([`ARN_COMPONENTS`]), because a value carrying fewer names
+/// no segment there is a requirement to state about.
+fn arn_components_reason() -> String {
+    format!("expected at least {ARN_COMPONENTS} colon-separated components.")
 }
 
 /// The clause a queue ARN carrying no region at all is refused with: the segment the grammar
@@ -398,9 +401,8 @@ const QUEUE_RESOURCE_REASON: &str = "resource must start with 'queue/'.";
 /// The clause a queue ARN whose resource segment names no queue at all is refused with.
 const MISSING_QUEUE_NAME_REASON: &str = "missing queue name.";
 
-/// The clause a value that is no ARN of this service at all is refused with: one whose fixed
-/// segments — the scheme, the partition, this service — are not this service's, where no one
-/// segment of the grammar is the thing to name.
+/// The clause a value whose scheme or partition is no ARN's is refused with, where no one segment
+/// of the grammar is the thing to name.
 const NOT_A_QUEUE_ARN_REASON: &str = "invalid ARN.";
 
 /// The scheme every ARN begins with.
@@ -668,13 +670,13 @@ mod tests {
     }
 
     /// A `QueueARN` the member's own expression ADMITS and no queue can be resolved by is refused
-    /// by the part of the grammar it breaks, quoting the ARN only where the defect is the queue
-    /// NAME it carries — every other defect is in a segment the service needs to tell what the
-    /// value addresses, and is stated without the value.
+    /// by the part of the grammar it breaks, with NOTHING of the value quoted: every defect is in
+    /// a segment the service needs to tell what the value addresses, and the value is the caller's
+    /// own, so the sentence names the parameter and the part of the grammar instead.
     ///
     /// The rows span the grammar rather than the one defect a report cited: the fixed segments
-    /// every ARN carries, the account id, the resource type, and the queue name's own charset
-    /// and length, with the ARN this service itself builds as the row that breaks nothing.
+    /// every ARN carries, the service, the account id, the resource type, and the queue name's own
+    /// charset and length, with the ARN this service itself builds as the row that breaks nothing.
     #[test]
     fn a_queue_arn_is_refused_by_the_part_of_the_grammar_it_breaks() {
         let held = super::super::queue_arn(
@@ -682,7 +684,7 @@ mod tests {
             "a-queue",
             ::std::time::SystemTime::UNIX_EPOCH,
         );
-        let cases: [(&str, String, Option<&str>); 14] = [
+        let cases: [(&str, String, Option<&str>); 17] = [
             ("the ARN this service builds", held.clone(), None),
             (
                 "another partition",
@@ -694,11 +696,30 @@ mod tests {
                 held.replacen("000000000000", "123456789012", 1),
                 None,
             ),
-            ("no ARN at all", "a-queue".to_string(), Some("invalid ARN.")),
+            (
+                "no ARN at all",
+                "a-queue".to_string(),
+                Some("expected at least 6 colon-separated components."),
+            ),
+            (
+                "an ARN missing a component",
+                held.replacen(":queue/", "/", 1),
+                Some("expected at least 6 colon-separated components."),
+            ),
+            (
+                "a scheme that is no ARN's",
+                format!("x{held}"),
+                Some("invalid ARN."),
+            ),
+            (
+                "a partition that is no AWS partition",
+                held.replacen("arn:aws:", "arn:gcp:", 1),
+                Some("invalid ARN."),
+            ),
             (
                 "another service",
                 held.replacen(":kinesis:", ":firehose:", 1),
-                Some("invalid ARN."),
+                Some("service must be 'kinesis'."),
             ),
             (
                 "a stream resource",
@@ -759,25 +780,28 @@ mod tests {
             ),
         ];
         for (case, arn, reason) in cases {
-            // The sentence quotes the ARN only for the queue NAME's own requirement.
             let refusal = queue_arn_form_refusal("us-west-2", &arn);
-            let expected = reason.map(|reason| {
-                if reason == QUEUE_NAME_CHARACTERS_REASON {
-                    format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
-                } else {
-                    format!("Value for parameter QueueARN is invalid. Reason: {reason}")
-                }
-            });
+            let expected = reason
+                .map(|reason| format!("Value for parameter QueueARN is invalid. Reason: {reason}"));
             assert_eq!(
                 refusal, expected,
                 "case {case:?}: expected {expected:?}, got {refusal:?}"
             );
+            if let Some(refusal) = refusal.as_deref() {
+                assert!(
+                    !refusal.contains(arn.as_str()),
+                    "case {case:?}: expected no part of the submitted value in {refusal:?}"
+                );
+            }
         }
     }
 
     /// A `QueueARN` naming a region other than the one the request was signed for addresses no
     /// queue that request could reach, so it is refused for the region it had to name — over
-    /// every region a request may be signed for, and whatever else the ARN carries.
+    /// every region a request may be signed for, and whatever else a WELL-FORMED queue ARN
+    /// carries. A value that is no well-formed queue ARN is answered for the part of the
+    /// identifier that is wrong instead, whatever region it names: the region the request reached
+    /// is a requirement on the request, held to once the value reads as a queue ARN at all.
     #[test]
     fn a_queue_arn_of_another_region_is_refused_for_the_region_the_request_reached() {
         for request_region in ["us-east-1", "eu-west-3", "ap-southeast-2"] {
@@ -786,13 +810,25 @@ mod tests {
                 "a-queue",
                 ::std::time::SystemTime::UNIX_EPOCH,
             );
-            // Each row: an ARN of `us-west-2`, which is another region for every row above.
-            let cases: [(&str, String); 3] = [
+            // Each row: a well-formed queue ARN of `us-west-2`, which is another region for every
+            // row above.
+            let cases: [(&str, String); 4] = [
                 ("the ARN this service builds", held.clone()),
-                ("an extra path segment", format!("{held}/extra")),
+                (
+                    "another partition",
+                    held.replacen("arn:aws:", "arn:aws-cn:", 1),
+                ),
                 (
                     "another account",
                     held.replacen("000000000000", "123456789012", 1),
+                ),
+                (
+                    "a name at the length a name may be",
+                    format!(
+                        "arn:aws:kinesis:us-west-2:{}:queue/{}",
+                        ::engine::emulator_account_id(),
+                        "q".repeat(MAX_RESOURCE_NAME_LENGTH)
+                    ),
                 ),
             ];
             for (case, arn) in cases {
@@ -810,6 +846,59 @@ mod tests {
                     in_region, expected,
                     "case {request_region}/{case:?}: expected no region refusal for an ARN of \
                      the region the request reached, got {in_region:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE, the order the two kinds of requirement are held to in: a value that is no well-formed
+    /// queue ARN is answered for the part of the IDENTIFIER that is wrong even when it also names
+    /// another region, because the region the request reached is a requirement on the REQUEST and
+    /// is held to only once the value reads as a queue ARN at all.
+    ///
+    /// The rows differ along which part of the identifier is wrong — the service, the account, the
+    /// resource type, the name's charset and the name's length — each carried by an ARN of a
+    /// region no request below was signed for.
+    #[test]
+    fn a_malformed_queue_arn_of_another_region_is_answered_for_the_identifier() {
+        let account = ::engine::emulator_account_id();
+        let elsewhere = |resource: &str| format!("arn:aws:kinesis:eu-west-3:{account}:{resource}");
+        let cases: [(&str, String, &str); 5] = [
+            (
+                "another service",
+                format!("arn:aws:firehose:eu-west-3:{account}:queue/a-queue"),
+                "service must be 'kinesis'.",
+            ),
+            (
+                "an account that is not 12 digits",
+                "arn:aws:kinesis:eu-west-3:12345:queue/a-queue".to_string(),
+                "account ID must be 12 digits.",
+            ),
+            (
+                "a resource that is not a queue's",
+                elsewhere("stream/a-stream"),
+                "resource must start with 'queue/'.",
+            ),
+            (
+                "a name carrying a separator",
+                elsewhere("queue/a-queue/extra"),
+                "queue name contains invalid characters.",
+            ),
+            (
+                "a name past the length a name may be",
+                elsewhere(&format!("queue/{}", "q".repeat(MAX_RESOURCE_NAME_LENGTH + 1))),
+                "queue name contains invalid characters.",
+            ),
+        ];
+        for (case, arn, reason) in cases {
+            for request_region in ["us-east-1", "us-west-2"] {
+                let refusal = queue_arn_form_refusal(request_region, &arn);
+                let expected =
+                    Some(format!("Value for parameter QueueARN is invalid. Reason: {reason}"));
+                assert_eq!(
+                    refusal, expected,
+                    "case {case:?} signed for {request_region}: expected {expected:?}, got \
+                     {refusal:?}"
                 );
             }
         }
