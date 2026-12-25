@@ -332,13 +332,14 @@ impl ComAmazonawsSqsAmazonsqsState {
     ///
     /// Every member is PROJECTED from the task record and `now`, the way
     /// [`Queue::reported_attributes`] projects a queue's reported attributes: the status
-    /// and the moved count are functions of the record and the clock, the to-move count
-    /// is the size the task was started over, and each ARN is the one the queue record
-    /// itself reports, so two readers cannot disagree about a task and nothing stores a
-    /// progress value it would have to keep up to date.
+    /// and the moved count are functions of the record and the clock, and the to-move count
+    /// is the size the task was started over, so two readers cannot disagree about a task and
+    /// nothing stores a progress value it would have to keep up to date.
     ///
-    /// A member the entry populates only in a stated condition is populated in THAT
-    /// condition and absent otherwise, so a reader can tell the condition from the reply:
+    /// The two ARNs are the ones the start request named for this task (see
+    /// [`MessageMoveTask`]), and everything else is projected: a member the entry populates
+    /// only in a stated condition is populated in THAT condition and absent otherwise, so a
+    /// reader can tell the condition from the reply:
     /// `TaskHandle` "is only populated for tasks that are in RUNNING status",
     /// `DestinationArn` is "the ARN of the destination queue IF IT HAS BEEN SPECIFIED in
     /// the StartMessageMoveTask request" and is NULL when the request specified none,
@@ -366,11 +367,8 @@ impl ComAmazonawsSqsAmazonsqsState {
                     task_handle: (status == MESSAGE_MOVE_RUNNING)
                         .then(|| task.task_handle.clone()),
                     status: Some(status.to_string()),
-                    source_arn: Some(self.reported_queue_arn(region, &task.source_queue_name)),
-                    destination_arn: task
-                        .destination_specified
-                        .then(|| task.destination_queue_name().unwrap_or_default())
-                        .map(|name| self.reported_queue_arn(region, name)),
+                    source_arn: Some(task.source_arn.clone()),
+                    destination_arn: task.specified_destination_arn.clone(),
                     max_number_of_messages_per_second: task.max_number_of_messages_per_second,
                     approximate_number_of_messages_moved: count_as_i64(task.messages_moved()),
                     approximate_number_of_messages_to_move: Some(count_as_i64(
@@ -381,15 +379,6 @@ impl ComAmazonawsSqsAmazonsqsState {
                 }
             })
             .collect()
-    }
-
-    /// The ARN to report for the queue called `name` in `region`: the one the queue record
-    /// carries, or the ARN that name resolves to in `region` when no queue answers to it
-    /// any more — a task record outlives the queues it names.
-    pub(super) fn reported_queue_arn(&self, region: &str, name: &str) -> String {
-        self.queue(region, name)
-            .map(|queue| queue.arn.clone())
-            .unwrap_or_else(|| queue_arn(region, name))
     }
 }
 
@@ -501,41 +490,44 @@ pub fn message_move_task_handle(task_id: &str, source_arn: &str) -> String {
 
 /// The fields the document inside a task handle carries: the task's own identity and the
 /// source queue it moves messages out of. Named once, so what mints a handle
-/// ([`message_move_task_handle`]) and what reads one ([`is_message_move_task_handle`])
-/// cannot spell them differently.
+/// ([`message_move_task_handle`]) and what reads one
+/// ([`message_move_task_handle_source_arn`]) cannot spell them differently.
 pub(super) const TASK_HANDLE_TASK_ID: &str = "taskId";
 pub(super) const TASK_HANDLE_SOURCE_ARN: &str = "sourceArn";
 
-/// Whether `task_handle` is a value of the FORM a message movement task handle has
-/// ([`message_move_task_handle`]): the encoded document naming a task — a `taskId` of the
-/// form this service mints an identifier in, and a `sourceArn` naming a queue of THIS
-/// account, which is the only kind of queue a task this service started takes messages from
-/// ([`queue_key_from_arn`], the one reading of what a queue ARN of this account is). The
-/// region that ARN names is not part of the question: a handle is read in the region the
-/// call addressed, and one naming another region's queue names a task that region holds and
-/// this one does not.
+/// The `sourceArn` the document inside `task_handle` carries, when the value is one this
+/// service can read as naming a task at all — the encoding it mints handles in
+/// ([`message_move_task_handle`]), carrying a `taskId` of the form it mints identifiers in
+/// and a `sourceArn` — and `None` when it is no handle of this service's.
 ///
 /// This is the line between a value that NAMES a task and one that is no handle at all,
 /// which is what decides which refusal a reader of a handle answers: a value this service
 /// cannot read as naming a task is a value the parameter does not accept, while one it can
 /// read names a task — and a named task no record answers to is a task that does not exist.
-/// Whether a task is RECORDED under the handle is a separate question, asked of the store
+/// Whose queue the ARN names and which region it lives in are not part of the question: a
+/// handle is read in the region the call addressed, and one naming another region's or
+/// another account's queue names a task that this region's store does not hold. Whether a
+/// task is RECORDED under the handle is a separate question, asked of the store
 /// ([`ComAmazonawsSqsAmazonsqsState::message_move_task`]).
-pub fn is_message_move_task_handle(task_handle: &str) -> bool {
-    let Some(decoded) = decoded_opaque_token(task_handle) else {
-        return false;
-    };
-    let Ok(named) = ::serde_json::from_str::<::serde_json::Value>(&decoded) else {
-        return false;
-    };
+///
+/// The ARN comes back WHATEVER its form, because what a reader of a handle has to tell the
+/// caller is which part of the opaque value is unusable: a handle that names a task whose
+/// source queue is not written as a queue ARN ([`is_queue_arn`], the one reading of what a
+/// queue ARN is) carries a fault in that embedded SourceArn, not in the handle's own
+/// encoding — a third case beside the two above.
+pub fn message_move_task_handle_source_arn(task_handle: &str) -> Option<String> {
+    let decoded = decoded_opaque_token(task_handle)?;
+    let named = ::serde_json::from_str::<::serde_json::Value>(&decoded).ok()?;
     let task_id = named
         .get(TASK_HANDLE_TASK_ID)
-        .and_then(::serde_json::Value::as_str);
-    let source_arn = named
+        .and_then(::serde_json::Value::as_str)?;
+    if !is_minted_identifier(task_id) {
+        return None;
+    }
+    named
         .get(TASK_HANDLE_SOURCE_ARN)
-        .and_then(::serde_json::Value::as_str);
-    task_id.is_some_and(is_minted_identifier)
-        && source_arn.is_some_and(|arn| queue_key_from_arn(arn).is_some())
+        .and_then(::serde_json::Value::as_str)
+        .map(str::to_string)
 }
 
 /// Where a message movement task delivers the messages it takes out of its source queue.
@@ -586,11 +578,17 @@ impl MoveDestination {
 
 /// One message movement task `StartMessageMoveTask` started.
 ///
-/// The record holds only what the start call RESOLVED — the queues it found, the rate and
-/// the depth it sized the move over — and nothing a request supplied verbatim: each queue
-/// is held as the `QueueName` its ARN resolved to, which is the identity every reader and
-/// every bound keys on, and the ARNs a reader reports are projected from those queue
-/// records rather than stored a second time.
+/// The record holds what the start call RESOLVED — the queues it found, the rate and the
+/// depth it sized the move over: each queue is held as the `QueueName` its ARN resolved to,
+/// which is the identity every reader and every bound keys on.
+///
+/// It also holds the ARNs that call was GIVEN, because they are part of the task a reader
+/// reports rather than a second spelling of its queues: `SourceArn` is "the ARN of the queue
+/// that contained the messages to be moved" and `DestinationArn` "the ARN of the destination
+/// queue if it has been specified in the StartMessageMoveTask request"
+/// (`ListMessageMoveTasksResultEntry`), so what a task reports for them is what the request
+/// that started it named — a queue has more than one ARN that names it, and the one the task
+/// was started with is the one its reader answers with.
 ///
 /// A task's PROGRESS is the moving itself: the messages it has taken out of its source
 /// queue, counted in [`moved_count`](Self::moved_count) as
@@ -608,13 +606,17 @@ pub struct MessageMoveTask {
     pub region: String,
     /// The name of the dead-letter queue the messages are taken from.
     pub source_queue_name: String,
+    /// The `SourceArn` the start request supplied for that queue, as it supplied it: the
+    /// value `ListMessageMoveTasksResultEntry$SourceArn` reports for this task.
+    pub source_arn: String,
     /// Where the messages are being delivered: one queue, or each message's own original
     /// source queue ([`MoveDestination`]).
     pub destination: MoveDestination,
-    /// Whether the start call SPECIFIED that destination, rather than leaving the field
-    /// blank for the messages to be "redriven back to their respective original source
-    /// queues": a reader reports `DestinationArn` only for a task whose request named one.
-    pub destination_specified: bool,
+    /// The `DestinationArn` the start call SPECIFIED, as it supplied it, or `None` for a
+    /// call that left the field blank for the messages to be "redriven back to their
+    /// respective original source queues": a reader reports `DestinationArn` only for a task
+    /// whose request named one.
+    pub specified_destination_arn: Option<String>,
     /// The message movement rate the caller fixed, or `None` when it left the rate to
     /// the service ("the system will optimize the rate based on the queue message
     /// backlog size").

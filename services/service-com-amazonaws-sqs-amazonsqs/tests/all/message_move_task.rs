@@ -201,10 +201,11 @@ async fn a_start_naming_no_queue_or_a_rate_outside_its_range_is_refused() {
     send_all(&router, &dead_letter_url, &bodies).await;
     send_all(&router, &plain_url, &bodies).await;
 
-    // (case, request, expected status, expected error code). A value that is not written as
-    // an ARN at all is a fault in that parameter's VALUE — refused `InvalidParameterValue`
-    // with the format an ARN has — while a well-formed ARN of another account or service
-    // names a resource that does not exist here. The rate rows
+    // (case, request, expected status, expected error code). A value that is not WRITTEN as
+    // an Amazon SQS queue ARN is a fault in that parameter's VALUE — refused
+    // `InvalidParameterValue` with the format an ARN has — while a value that IS written as
+    // one names a resource, so an ARN of another account, of another region or of a queue
+    // nothing holds names a resource that does not exist here. The rate rows
     // walk the member's own published bound: "the maximum value for messages per second is
     // 500" (StartMessageMoveTaskRequest$MaxNumberOfMessagesPerSecond).
     let rows: &[(&str, Value, u16, &str)] = &[
@@ -223,8 +224,8 @@ async fn a_start_naming_no_queue_or_a_rate_outside_its_range_is_refused() {
         (
             "a SourceArn naming another service",
             json!({"SourceArn": format!("arn:aws:sns:us-east-1:{}:refused", account())}),
-            404,
-            "ResourceNotFoundException",
+            400,
+            "InvalidParameterValue",
         ),
         (
             "a SourceArn that is not an ARN at all",
@@ -239,18 +240,18 @@ async fn a_start_naming_no_queue_or_a_rate_outside_its_range_is_refused() {
             "InvalidParameterValue",
         ),
         (
-            "a SourceArn with an empty region segment",
-            json!({"SourceArn": format!("arn:aws:sqs::{}:refused", account())}),
-            400,
-            "InvalidParameterValue",
+            "a SourceArn with an empty region segment, naming no queue",
+            json!({"SourceArn": format!("arn:aws:sqs::{}:refused-absent", account())}),
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "a SourceArn whose queue name is longer than a queue name may be",
             json!({
                 "SourceArn": format!("arn:aws:sqs:us-east-1:{}:{}", account(), "q".repeat(81)),
             }),
-            400,
-            "InvalidParameterValue",
+            404,
+            "ResourceNotFoundException",
         ),
         (
             "a source queue no other queue drives messages to",

@@ -104,14 +104,11 @@ pub(super) fn dead_letter_target_namespace_reason(
     target: &str,
     region: &str,
 ) -> Option<&'static str> {
-    let (service, named_region, account, _) = queue_arn_fields(target)?;
-    if service != ARN_SERVICE {
-        return None;
-    }
+    let (named_region, account, _) = queue_arn_fields(target)?;
     if account != ::engine::emulator_account_id() {
         return Some(DEAD_LETTER_TARGET_OWNER_REASON);
     }
-    (named_region != region).then_some(DEAD_LETTER_TARGET_REGION_REASON)
+    arn_names_another_region(named_region, region).then_some(DEAD_LETTER_TARGET_REGION_REASON)
 }
 
 /// Why the `RedrivePolicy` value `policy` cannot be stored on a queue of `region`, as the
@@ -529,9 +526,8 @@ pub fn redrive_allow_policy_document_refusal(
 /// Whether `arn` names an Amazon SQS queue of a region OTHER than `region` — the one thing
 /// [`redrive_allow_policy_document_refusal`] judges a listed source queue on.
 pub(super) fn source_queue_arn_of_another_region(arn: &str, region: &str) -> bool {
-    queue_arn_fields(arn).is_some_and(|(service, named_region, _, _)| {
-        service == ARN_SERVICE && named_region != region
-    })
+    queue_arn_fields(arn)
+        .is_some_and(|(named_region, _, _)| arn_names_another_region(named_region, region))
 }
 
 /// How a refusal of a `RedrivePolicy` VALUE names the policy it refused: the two parameters

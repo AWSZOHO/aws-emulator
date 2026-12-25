@@ -214,12 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // Both ARNs are classified BEFORE the store is reached: a value that is not written
-        // as an ARN at all is a fault in that parameter's VALUE, refused with the format an
-        // ARN has (`sqs::arn_format_message`), while a well-formed ARN of another account,
-        // another service or ANOTHER REGION names a resource that simply does not exist here
-        // — a task moves messages between two queues of the region the call addressed, so an
-        // ARN of another region names no queue this call can reach.
+        // Both ARNs are classified BEFORE the store is reached: a value that is not WRITTEN as
+        // an Amazon SQS queue ARN is a fault in that parameter's VALUE, refused with the
+        // format an ARN has (`sqs::arn_format_message`), while a value that IS written as one
+        // names a resource — and one of another account or ANOTHER REGION names a resource
+        // that simply does not exist here, since a task moves messages between two queues of
+        // the region the call addressed. An ARN carrying no region names no region of its
+        // own, so it is read in the region the call addressed like every other request-borne
+        // reference.
         let region = sqs::request_region(ctx.parts());
         let source_name = match sqs::parse_queue_arn(&input.source_arn, &region) {
             sqs::QueueArn::OfThisRegion(name) => name.to_string(),
@@ -238,11 +240,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ARN of the queue that receives the moved messages. ... If this field is
         // left blank, the messages will be redriven back to their respective original
         // source queues."
-        let named_destination = match input
+        let specified_destination_arn = input
             .destination_arn
             .as_deref()
             .map(str::trim)
-            .filter(|arn| !arn.is_empty())
+            .filter(|arn| !arn.is_empty());
+        let named_destination = match specified_destination_arn
             .map(|arn| sqs::parse_queue_arn(arn, &region))
         {
             Some(sqs::QueueArn::OfThisRegion(name)) => Some(name.to_string()),
@@ -337,11 +340,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which is the same answer per message; one shared by several source queues resolves
         // the destination per message, so the task is accepted and each message is returned
         // to its own source.
-        // Whether the request SPECIFIED the destination is part of the task's record: a
-        // reader reports `DestinationArn` for a task whose request named one and NULL for
-        // one that left the field blank, whichever queue this call resolved the messages
-        // back to.
-        let destination_specified = named_destination.is_some();
+        // The `DestinationArn` the request SPECIFIED is part of the task's record: a reader
+        // reports it for a task whose request named one and NULL for one that left the field
+        // blank, whichever queue this call resolved the messages back to.
         let destination = match named_destination {
             Some(name) if state.holds_queue(&region, &name) => sqs::MoveDestination::Queue(name),
             Some(_) => {
@@ -486,8 +487,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             task_handle: sqs::message_move_task_handle(&sqs::new_identifier(), &queue_arn),
             region: region.clone(),
             source_queue_name: source_name.clone(),
+            source_arn: input.source_arn.clone(),
             destination,
-            destination_specified,
+            specified_destination_arn: specified_destination_arn.map(str::to_string),
             max_number_of_messages_per_second: input.max_number_of_messages_per_second,
             started_at: now,
             sized_count: u64::try_from(sized_count).unwrap_or(u64::MAX),

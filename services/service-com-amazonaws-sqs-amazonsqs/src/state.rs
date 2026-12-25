@@ -21,8 +21,9 @@
 //! [`ComAmazonawsSqsAmazonsqsState::queues_in`] — so a call signed for one region resolves
 //! nothing another region holds, and the region the queue lives in is the one its ARN
 //! carries ([`queue_arn`]). An ARN a request supplies is read the same way
-//! ([`parse_queue_arn`]): one naming another region names no queue here, which is why
-//! neither a dead-letter target nor a message movement task can span two regions.
+//! ([`parse_queue_arn`]): one naming another region names no queue here, and one naming no
+//! region at all is read in the region the call addressed — which is why neither a
+//! dead-letter target nor a message movement task can span two regions.
 //!
 //! The record is the stored half; the wire half (the `Attributes` map
 //! `GetQueueAttributes` returns) is PROJECTED from it by
@@ -3282,22 +3283,28 @@ pub enum QueueArn<'a> {
 
 /// Classify the ARN a request supplied, as the region the request addressed sees it.
 ///
-/// A queue ARN is `arn:<partition>:sqs:<region>:<accountId>:<QueueName>`, and a queue
-/// name "can have up to 80 characters" (`CreateQueueRequest$QueueName`), so a value with
-/// another segment count, an empty segment or a longer last segment names no queue in any
-/// account. The service and account segments are what single out this account's queues,
-/// and the REGION segment is what says which namespace they are in: a queue belongs to the
-/// region its create addressed, so an ARN naming another region names a queue no call
-/// served here can resolve — which is what keeps a dead-letter link and a message movement
-/// task inside one region.
+/// Two questions in this order, because they are two different faults: is the value WRITTEN
+/// as a queue ARN at all ([`queue_arn_fields`]), and — if it is — which queue does it name?
+/// A value that is not written as one names no resource of any endpoint, so it is a fault in
+/// that parameter's VALUE ([`QueueArn::Malformed`], answered with [`arn_format_message`]);
+/// one that IS written as one names a resource, so whether that resource is here is decided
+/// by RESOLUTION and a miss is a resource that does not exist.
+///
+/// The account segment is what singles out this account's queues, and the REGION segment is
+/// what says which namespace they are in: a queue belongs to the region its create
+/// addressed, so an ARN naming another region names a queue no call served here can resolve
+/// — which is what keeps a dead-letter link and a message movement task inside one region.
+/// An ARN carrying NO region ("arn:<partition>:sqs::<account-id>:<QueueName>") names no
+/// region of its own, so it is read in the region the call addressed, like every other
+/// request-borne reference.
 pub fn parse_queue_arn<'a>(arn: &'a str, region: &str) -> QueueArn<'a> {
-    let Some((service, named_region, account, name)) = queue_arn_fields(arn) else {
+    let Some((named_region, account, name)) = queue_arn_fields(arn) else {
         return QueueArn::Malformed;
     };
-    if service != ARN_SERVICE || account != ::engine::emulator_account_id() {
+    if account != ::engine::emulator_account_id() {
         return QueueArn::Elsewhere;
     }
-    if named_region != region {
+    if arn_names_another_region(named_region, region) {
         return QueueArn::OfAnotherRegion {
             region: named_region,
             name,
@@ -3306,30 +3313,55 @@ pub fn parse_queue_arn<'a>(arn: &'a str, region: &str) -> QueueArn<'a> {
     QueueArn::OfThisRegion(name)
 }
 
-/// The `(service, region, account, resource)` fields of `arn` when it has the SHAPE of a
-/// queue ARN, and `None` when it has not.
+/// The `(region, account, resource)` fields of `arn` when it is WRITTEN as an Amazon SQS
+/// queue ARN, and `None` when it is not.
 ///
-/// A queue ARN is `arn:<partition>:sqs:<region>:<accountId>:<QueueName>`, and a queue name
-/// "can have up to 80 characters" (`CreateQueueRequest$QueueName`), so a value with another
-/// segment count, an empty segment or a longer last segment names no queue in any account.
-/// The one place those segments are read, so every reader of a queue ARN agrees on what
-/// one is.
-fn queue_arn_fields(arn: &str) -> Option<(&str, &str, &str, &str)> {
-    let segments: Vec<&str> = arn.split(':').collect();
-    let [prefix, partition, service, region, account, name] = segments[..] else {
-        return None;
-    };
-    if prefix != "arn"
-        || partition.is_empty()
-        || service.is_empty()
-        || region.is_empty()
-        || account.is_empty()
-        || name.is_empty()
-        || name.chars().count() > MAX_QUEUE_NAME_LENGTH
-    {
-        return None;
-    }
-    Some((service, region, account, name))
+/// A queue ARN is `arn:<partition>:sqs:<region>:<account-id>:<QueueName>`, so being written
+/// as one is a statement about that LAYOUT: the `arn` prefix, the six fields it has, and
+/// this service's own ARN namespace in the service field ([`ARN_SERVICE`]) — the parameters
+/// this is read for take the ARN of an Amazon SQS queue, so a value naming another service's
+/// resource is not one. The resource field is everything after the fifth colon, because the
+/// layout ends there.
+///
+/// What those fields SAY is not part of the layout: whose queue a value names, where it
+/// lives, and whether a queue could be there at all under the name it carries (one of a form
+/// no queue's name has, [`queue_name_refusal`], or no name at all) are things a value
+/// written as a queue ARN says — and a value saying something no queue answers to names a
+/// resource that does not exist rather than being written wrongly ([`parse_queue_arn`]).
+/// That is why the partition, region and account fields are read as they stand and may be
+/// empty: a field carrying nothing names nothing of its own, leaving the namespace of
+/// whoever reads the ARN.
+///
+/// The one place those segments are read, so every reader of a queue ARN agrees on what one
+/// is.
+fn queue_arn_fields(arn: &str) -> Option<(&str, &str, &str)> {
+    let mut fields = arn.splitn(ARN_FIELDS, ':');
+    let prefix = fields.next()?;
+    // The partition is one of the fields the layout has, and says nothing about which queue
+    // is named: it is read to be there, not for what it carries.
+    fields.next()?;
+    let service = fields.next()?;
+    let region = fields.next()?;
+    let account = fields.next()?;
+    let resource = fields.next()?;
+    (prefix == ARN_PREFIX && service == ARN_SERVICE).then_some((region, account, resource))
+}
+
+/// The first field of every ARN.
+const ARN_PREFIX: &str = "arn";
+
+/// How many colon-separated fields an ARN's layout has — `arn`, partition, service, region,
+/// account id and resource id — the last of which runs to the end of the value, colons and
+/// all.
+const ARN_FIELDS: usize = 6;
+
+/// Whether the region field of a queue ARN names a region OTHER than `region`.
+///
+/// An ARN carrying no region names no region of its own, so it names the region of the call
+/// that reads it rather than another one: the one reading of an empty region field, shared
+/// by every reader that scopes a queue ARN to a region.
+fn arn_names_another_region(named_region: &str, region: &str) -> bool {
+    !named_region.is_empty() && named_region != region
 }
 
 /// The key the store holds the queue a queue ARN of this account names under — the
@@ -3337,11 +3369,25 @@ fn queue_arn_fields(arn: &str) -> Option<(&str, &str, &str, &str)> {
 ///
 /// For a reader holding only an ARN and no request of its own (another service resolving a
 /// queue a configuration names): an ARN names the region its queue lives in, so it is
-/// resolved THERE rather than in some caller's region.
+/// resolved THERE rather than in some caller's region — and one carrying no region names no
+/// region for such a reader to resolve it in, so it resolves to no key at all. A reader
+/// serving a REQUEST reads it in that request's own region instead
+/// ([`parse_queue_arn`]).
 pub fn queue_key_from_arn(arn: &str) -> Option<(String, String)> {
-    let (service, region, account, name) = queue_arn_fields(arn)?;
-    (service == ARN_SERVICE && account == ::engine::emulator_account_id())
+    let (region, account, name) = queue_arn_fields(arn)?;
+    (!region.is_empty() && account == ::engine::emulator_account_id())
         .then(|| queue_key(region, name))
+}
+
+/// Whether `arn` is WRITTEN as an Amazon SQS queue ARN ([`queue_arn_fields`]) — whoever
+/// owns the queue it names and wherever it lives.
+///
+/// The line between a value that is a fault in the PARAMETER it was supplied for and one
+/// that names a resource, for a reader that only has to tell those two apart (a queue ARN
+/// carried inside another value, rather than one a request supplied for a parameter of its
+/// own).
+pub fn is_queue_arn(arn: &str) -> bool {
+    queue_arn_fields(arn).is_some()
 }
 
 /// The `QueueName` a queue ARN of this account addresses in `region`, or `None` for any

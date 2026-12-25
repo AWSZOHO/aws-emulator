@@ -208,7 +208,8 @@ pub const TASK_ALREADY_RUNNING: &str =
 pub const ONLY_ACTIVE_TASKS_CANCELLABLE: &str = "Only active tasks can be cancelled.";
 
 /// How a refusal states that the message movement task a handle NAMES is not one this
-/// service holds: the handle reads as naming a task ([`is_message_move_task_handle`]) and no
+/// service holds: the handle reads as naming a task ([`message_move_task_handle_source_arn`])
+/// and no
 /// record answers to it, so what the request asked about is a resource that does not exist.
 ///
 /// Fixed text, with no variable part: the task is the one resource the refusal is about, and
