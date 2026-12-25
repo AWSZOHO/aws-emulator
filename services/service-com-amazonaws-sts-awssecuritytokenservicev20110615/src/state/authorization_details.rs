@@ -5,15 +5,20 @@
 //!
 //! Almost every assume this service will not perform is answered with the one sentence naming
 //! the principal that signed, the action it asked to perform and the role the request
-//! addressed, and nothing after it — the service states WHAT it refused and never WHY. The one
-//! refusal class that hands the caller more is the one where the grant the decision could not
-//! find was narrowed by a `Condition` over one of the calling credential's MULTI-FACTOR claims
-//! while the request carries no value for them at all
+//! addressed, and nothing after it — the service states WHAT it refused and never WHY. The
+//! refusal classes that hand the caller more are the ones where the grant the decision could not
+//! find is BEYOND THAT CALLER'S REACH ([`points_at_its_detail`]): nothing the caller changes
+//! about the request, and nothing the account writes into a document of its own, brings the
+//! grant within reach, so there is a decision worth reading rather than a document to amend.
+//! Two things put it there. The grant was narrowed by a `Condition` over one of the calling
+//! credential's MULTI-FACTOR claims while the request carries no value for them at all
 //! ([`gated_on_an_unanswered_multi_factor_claim`]): such a claim "is present in the request
 //! context only when the principal uses temporary credentials" (AWS General Reference, *Global
 //! condition context keys*), so for a long-term access key the clause can never hold and no
 //! grant about the action is in force for that credential — which is the same line the identity
-//! service draws for a grant its caller's credential puts out of reach. Such a refusal closes
+//! service draws for a grant its caller's credential puts out of reach. Or the document that
+//! would have to carry the grant is one the account cannot write at all
+//! ([`trust_document_the_account_cannot_write`]). Such a refusal closes
 //! with the pointer at the detail of the decision, naming one authorization id minted for that
 //! request twice, so the caller can read what was decided.
 //!
@@ -66,6 +71,58 @@ pub fn gated_on_an_unanswered_multi_factor_claim(
         ]
         .iter()
         .any(|key| role.trust_policy_grant_turns_on(action, principals, key))
+}
+
+/// Whether the role a refused assume addressed carries a trust document the ACCOUNT cannot
+/// write: a role the identity service composed the document of and will not let any caller
+/// replace it on.
+///
+/// A service-linked role is that role: it is filed under the path the identity service reserves
+/// for roles linked to a service, its trust document is written by the create that linked it and
+/// names that service alone, and `iam:UpdateAssumeRolePolicy` refuses to replace it: such a role
+/// is a "protected Amazon Web Services resource" and "only the service that depends on the
+/// service-linked role can modify or delete the role" (AWS, *Using service-linked roles*). So an
+/// assume of it by anything but the service it is linked
+/// to can never be granted — not by amending the trust document, which nothing may amend, and
+/// not by granting the caller the action elsewhere, which does not make a resource-based
+/// document admit a principal it does not name. The same refusal on a role of the account's own
+/// names a document the account WRITES, so that caller is left the sentence alone: there is a
+/// policy to fix rather than a decision to read.
+///
+/// The path, and the reading of it, are the identity service's own
+/// ([`::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::is_service_linked_role_path`]):
+/// that service files the role and decides what a service-linked role is, so this asks it rather
+/// than spelling a path prefix again.
+#[must_use]
+pub fn trust_document_the_account_cannot_write(role: &ResolvedRole) -> bool {
+    ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::is_service_linked_role_path(
+        &role.path,
+    )
+}
+
+/// Whether a refusal of `action` on `role` CLOSES with the pointer at the authorization detail
+/// of the decision behind it, as against stating its sentence alone.
+///
+/// The one place the line is drawn, for every refusal a trust-policy decision reaches: the
+/// pointer closes a refusal whose grant is beyond the caller's reach — put there by a clause
+/// over a claim the calling credential answers nothing for
+/// ([`gated_on_an_unanswered_multi_factor_claim`]), or by a trust document the account cannot
+/// write ([`trust_document_the_account_cannot_write`]) — and every other refusal of an assume
+/// states the sentence alone.
+#[must_use]
+pub fn points_at_its_detail(
+    role: &ResolvedRole,
+    action: &str,
+    principals: &[String],
+    multi_factor_auth_present: Option<bool>,
+) -> bool {
+    trust_document_the_account_cannot_write(role)
+        || gated_on_an_unanswered_multi_factor_claim(
+            role,
+            action,
+            principals,
+            multi_factor_auth_present,
+        )
 }
 
 /// File the authorization detail of this refusal and answer the clause that points the caller

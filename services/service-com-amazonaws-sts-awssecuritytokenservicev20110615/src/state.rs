@@ -2009,6 +2009,10 @@ pub struct ResolvedRole {
     pub role_id: String,
     /// The role name in the case IAM holds it.
     pub role_name: String,
+    /// `Role$Path`, the path IAM filed the role under — which is what says whether the
+    /// account WROTE this role's trust document or the identity service composed it
+    /// ([`authorization_details::trust_document_the_account_cannot_write`]).
+    pub path: String,
     /// `Role$Arn`, the resource a trust-policy decision is made about.
     pub arn: String,
     /// The account the role belongs to.
@@ -2035,6 +2039,7 @@ pub fn resolve_role(iam: &IamState, role_arn: &str) -> Option<ResolvedRole> {
     Some(ResolvedRole {
         role_id: role.role_id.clone(),
         role_name: role.role_name.clone(),
+        path: role.path.clone(),
         arn: role.arn.clone(),
         account: named.account,
         trust_policy: role.assume_role_policy_document.clone(),

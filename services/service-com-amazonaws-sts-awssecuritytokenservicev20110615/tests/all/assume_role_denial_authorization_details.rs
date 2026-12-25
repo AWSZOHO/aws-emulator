@@ -10,12 +10,14 @@
 //! holds nothing for — and the refusal hands the caller no authorization id, console address or
 //! any other pointer at the decision behind it.
 //!
-//! The one class on the other side of that line is a grant narrowed by a `Condition` over the
-//! calling credential's MULTI-FACTOR claim, refused to a request that answers no value for that
-//! claim: no grant about the action is in force for such a credential at all, so AWS hands its
-//! caller the pointer at the decision's authorization detail. It is one row of this table, to
-//! keep both sides of the line in one place; the table for that class is
-//! `tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs`.
+//! The classes on the other side of that line are the ones whose grant is BEYOND the caller's
+//! reach, where AWS hands its caller the pointer at the decision's authorization detail: a grant
+//! narrowed by a `Condition` over the calling credential's MULTI-FACTOR claim, refused to a
+//! request that answers no value for that claim, and a grant that would have to be written into
+//! a trust document the account cannot write — a role the identity service linked to a service.
+//! One of each is driven here, to keep both sides of the line in one place; the tables for those
+//! classes are `tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs` and
+//! `tests/all/service_linked_role_assume_refusal_detail_pointer.rs`.
 //!
 //! The rows differ along what the rule generalises over: WHICH condition key the trust policy's
 //! grant was narrowed by (the global multi-factor key, the external id, the session name, the
@@ -583,9 +585,11 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
     }
 
     // The role IAM itself wrote the trust policy of: it admits the service the role is linked
-    // to and nothing else. Whether it is assumed by a session whose role's own policy SPELLS
-    // the assume, or with the account's own long-term key which no identity-based document
-    // bounds, the refusal is the same one sentence.
+    // to and nothing else, and no caller may replace that document — so the grant this refusal
+    // could not find is beyond every caller's reach and the refusal closes with the pointer at
+    // the decision's authorization detail, whether it is assumed by a session whose role's own
+    // policy SPELLS the assume or with the account's own long-term key. The table for that class
+    // is `tests/all/service_linked_role_assume_refusal_detail_pointer.rs`.
     let (case, role_arn) = service_linked;
     for (signer, signing_key, principal) in [
         (
@@ -609,10 +613,18 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
         let head = format!(
             "User: {principal} is not authorized to perform: {ASSUME} on resource: {role_arn}"
         );
-        let expected = denial_sentence_alone(&head, &message);
+        // The id is minted per refused request, so it is read back OUT of the message and the
+        // whole message compared against the sentence closed by the pointer naming it twice.
+        let id = authorization_id(&message).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the refusal to close with the pointer at its \
+                 authorization detail, got {message:?}"
+            )
+        });
         assert_eq!(
-            message, expected,
-            "case {case:?}: expected the refusal to state its sentence and stop there, got \
+            message,
+            format!("{head}{AUTHORIZATION_DETAILS_CONSOLE}{id}{AUTHORIZATION_DETAILS_API}{id}"),
+            "case {case:?}: expected the sentence closed by the pointer at its detail, got \
              {message:?}"
         );
     }
