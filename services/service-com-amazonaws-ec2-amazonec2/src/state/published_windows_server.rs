@@ -48,7 +48,7 @@ use super::{
 pub const WINDOWS_ALIAS_NAMESPACE: &str = "/aws/service/ami-windows-latest";
 
 /// The build date every Windows Server row of the catalog was published on, carried by its
-/// name — `Windows_Server-…-Base-<YYYY.MM.DD>` — as well as by its `CreationDate`, so the two
+/// name — `Windows_Server-…-<build date>` — as well as by its `CreationDate`, so the two
 /// cannot disagree.
 pub(super) const WINDOWS_BUILD_DATE: &str = "2024.11.13";
 
