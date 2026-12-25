@@ -167,6 +167,9 @@ mod data_shares;
 /// The internal producer datashare a namespace registration creates, and the
 /// authorization of it the clock owes.
 mod namespace_data_shares;
+/// The datashares a producer's DATABASE holds, which only SQL creates, read
+/// through the service that owns the engine those databases live in.
+mod producer_data_shares;
 /// The node configurations `DescribeNodeConfigurationOptions` offers for an
 /// action, computed from the published orderable catalog.
 mod node_configurations;
@@ -187,6 +190,7 @@ pub use endpoint_plane::*;
 pub use clusters::*;
 pub use data_shares::*;
 pub use namespace_data_shares::*;
+pub use producer_data_shares::*;
 pub use table_restores::*;
 pub use ec2_subnets::*;
 pub use derived::*;
