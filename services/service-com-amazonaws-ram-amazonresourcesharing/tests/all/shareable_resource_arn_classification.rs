@@ -18,7 +18,7 @@
 //!   and a resource of a service that shares OTHER types than the one named;
 //! * HOW a shareable ARN spells its type: leading the resource field, nested in it,
 //!   the whole field, hyphenated against the published spelling, with and without a
-//!   Region, in another account — and every type the catalog publishes;
+//!   Region — and every type the catalog publishes;
 //! * WHERE the entry sits in the list, and whether the store holds the named entity
 //!   anyway;
 //! * WHICH operation takes the member: the read of a resource's policies and the three
@@ -138,8 +138,12 @@ fn shareable_arns() -> Vec<ArnCase> {
             arn: format!("arn:aws:ec2::{ACCOUNT}:ipam-pool/ipam-pool-0a1b2c3d4e5f60718"),
         },
         ArnCase {
-            case: "the ARN names another account",
-            arn: format!("arn:aws:vpc-lattice:{REGION}:111122223333:servicenetwork/sn-0a1b2c3d"),
+            // A resource of ANOTHER account is not a form a share takes at all — RAM
+            // shares only what the calling account owns — so the account field is this
+            // account's here and the row varies the spelling of the resource code
+            // instead.
+            case: "the resource code is one word the catalog spells as two",
+            arn: format!("arn:aws:vpc-lattice:{REGION}:{ACCOUNT}:servicenetwork/sn-0a1b2c3d"),
         },
         ArnCase {
             case: "a type whose service shares several",

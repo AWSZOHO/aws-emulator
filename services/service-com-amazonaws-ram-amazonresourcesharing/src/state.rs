@@ -2605,6 +2605,35 @@ pub fn shareable_resource_arn_rejection(member: &str, arns: &[String]) -> Option
     })
 }
 
+/// Why a resource this call would put into a share is not one this account may share,
+/// or `None` when every entry names a resource of this account.
+///
+/// A share carries the resources of the account that owns the share: a principal gets
+/// access to what the sharing account owns, so RAM admits only a resource of that
+/// account into a share and refuses one whose ARN names another owner — another
+/// customer account, or Amazon Web Services itself for a resource it publishes — with
+/// `OperationNotPermittedException`. Ownership is read off the account field of the
+/// resource's own ARN ([`arn_account`]); an ARN that names no account places the
+/// resource with nobody, so it is left to the state question the caller's operation
+/// answers rather than refused here.
+pub fn unowned_resource_rejection(arns: &[String]) -> Option<String> {
+    let account = ::engine::emulator_account_id();
+    arns.iter()
+        .find(|arn| arn_account(arn).is_some_and(|owner| !owner.is_empty() && owner != account))
+        .map(|arn| unowned_resource_message(arn))
+}
+
+/// The message of the `OperationNotPermittedException` a call that would share a
+/// resource of another account is refused with: fixed text around the resource's ARN
+/// exactly as the request named it, which is the one thing that identifies the resource
+/// the caller must remove from the call.
+pub fn unowned_resource_message(arn: &str) -> String {
+    format!(
+        "You cannot share resources that are owned by other AWS accounts. Resource {arn} is not \
+         owned by your account. Remove the resource and try again."
+    )
+}
+
 /// Why a value this service expected to be an ARN cannot be read as one, as the
 /// message of the `MalformedArnException` that refuses it: one template for every
 /// member that takes an ARN, naming the member and the value it refused.
