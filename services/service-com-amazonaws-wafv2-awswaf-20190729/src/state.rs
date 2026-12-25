@@ -4247,16 +4247,34 @@ pub const LOG_DESTINATION_NAME_PREFIX: &str = "aws-waf-logs-";
 /// S3 bucket, a Firehose delivery stream — addresses the destination by its name in
 /// the LAST segment of the ARN's resource part, whether that part separates its
 /// segments with colons (`…:log-group:<name>`) or with a slash
-/// (`…:deliverystream/<name>`) or is the bare name (`arn:aws:s3:::<name>`). A
-/// log-group ARN written with the trailing `:*` that addresses every stream inside
-/// the group still resolves to the group's name: the wildcard is not a name of its
-/// own.
+/// (`…:deliverystream/<name>`). A log-group ARN written with the trailing `:*` that
+/// addresses every stream inside the group still resolves to the group's name: the
+/// wildcard is not a name of its own.
+///
+/// An Amazon S3 bucket is the one destination whose resource part is a KEY SPACE
+/// rather than a name: it is the bucket's own name followed by the optional key
+/// prefix the delivery writes its objects under (`arn:aws:s3:::<bucket>` and
+/// `arn:aws:s3:::<bucket>/<key prefix>` alike), so the destination is named by the
+/// FIRST segment of that part and everything after it addresses a place inside the
+/// destination rather than a destination of its own. A resource part of that service
+/// whose segments are separated with COLONS addresses something other than a bucket of
+/// objects, which is no destination at all — the same reading the resolution of a
+/// configured destination takes (`crate::service::logs::destinations::addressed`), so a
+/// destination this admits is one that resolves.
 pub fn log_destination_name(value: &str) -> Option<&str> {
     // The fields themselves come from the ONE parse this tree shares, which also holds
     // every form to a non-empty partition, service and resource.
     let arn = ::service_common::arn::parse(value)?;
-    let addressed = arn.resource.strip_suffix(":*").unwrap_or(arn.resource);
-    let name = addressed.split([':', '/']).next_back()?;
+    let name = if arn.vendor == GLOBAL_NAMESPACE_DESTINATION_SERVICE {
+        let bucket = arn.resource.split('/').next()?;
+        if bucket.contains(':') {
+            return None;
+        }
+        bucket
+    } else {
+        let addressed = arn.resource.strip_suffix(":*").unwrap_or(arn.resource);
+        addressed.split([':', '/']).next_back()?
+    };
     (!name.is_empty()).then_some(name)
 }
 

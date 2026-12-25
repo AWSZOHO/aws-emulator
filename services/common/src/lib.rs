@@ -1007,6 +1007,9 @@ pub mod invoking_service;
 /// The ONE construction of the in-process Amazon S3 client a service writing an object
 /// drives, so no two services configure that hop differently.
 pub mod s3_client;
+/// The permissions the LOG DELIVERY service needs on a destination bucket, written into that
+/// bucket's own policy by the service that accepts the destination.
+pub mod s3_log_delivery_grants;
 /// The WRITE a service POINTED AT an Amazon S3 location makes into it to establish it can store
 /// there: where the check object stands under the location's path, and what the store's answer to
 /// that write established.
