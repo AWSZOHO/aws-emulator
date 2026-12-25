@@ -1914,9 +1914,25 @@ impl StoredStack {
         // phase, ahead of the removals it covers ([`Self::walk_with_cleanup_phase`]).
         let walked = self.walk_with_cleanup_phase(transitions);
         let transitions = walked.as_slice();
+        // A pass that acted on NOTHING records no walk: there is no step to lay out, and the
+        // walk already in flight is what the operation is still doing — its resources held at
+        // a gate, their terminal events still owed. Replacing it here would force those
+        // events into the log at this instant, which would report every one of those
+        // resources as having finished before the answer it is held for arrived.
+        if transitions.is_empty() {
+            return;
+        }
         // Whatever an earlier walk of this stack still owed happened before this one: it is
         // recorded rather than dropped, and never after what follows it.
-        self.flush_resource_timeline(started_at);
+        //
+        // It is flushed at THIS instant and not at the one the operation began at: an earlier
+        // walk of the SAME operation is one that was HELD — at a provider's answer, at an
+        // owning service reporting a resource ready — and this walk is what that answer
+        // released, so what the held walk owed happened between the start and now. Stamping it
+        // at the start would report a resource as having finished before the answer that
+        // finished it arrived, which `StackEvent$Timestamp` ("Time the status was updated")
+        // must not say: a resource held open for a span would read as having taken none.
+        self.flush_resource_timeline(SystemTime::now().max(started_at));
         let gated = timeline::Gates {
             coming_up: self
                 .wait_conditions
@@ -2146,10 +2162,25 @@ impl StoredStack {
             .collect();
         // A resource held for its owning service to report it ready finished when that
         // service was first seen to report it: the instant the barrier was released.
+        //
+        // A logical id this operation is holding ANOTHER wait for coming up has NOT finished,
+        // whatever an earlier wait of it answered: a resource whose create was WITHHELD behind
+        // the resources it depends on is waited for twice — once for those, and then for the
+        // service, or the provider, that brings it up — so the wait that ended released the
+        // resource to be CREATED rather than reporting it created. Reading it as finished would
+        // stamp its terminal event before the answer that finishes it was even asked for.
+        let still_coming_up: BTreeSet<String> = self
+            .coming_up()
+            .filter(|barrier| !barrier.released())
+            .map(|barrier| barrier.logical_id.clone())
+            .collect();
         for barrier in self.coming_up() {
             let Some(ready_at) = barrier.released_at else {
                 continue;
             };
+            if still_coming_up.contains(&barrier.logical_id) {
+                continue;
+            }
             // A resource that waits for SIGNALS as well has not finished until both gates are
             // in: "CloudFormation doesn't proceed with a stack creation or update until
             // resources receive the required number of signals or the timeout period is

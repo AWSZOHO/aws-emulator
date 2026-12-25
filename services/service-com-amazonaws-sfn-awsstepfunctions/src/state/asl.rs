@@ -1966,6 +1966,21 @@ pub struct ParkedWait {
     /// state and carry on in the branch that waited while the branches that had finished
     /// keep what they produced.
     pub frames: Vec<ParkedFrame>,
+    /// How many attempts each retrier of the state has spent, for a suspension that is a
+    /// RETRY INTERVAL rather than a `Wait` state's span — in the order the state declares
+    /// its retriers.
+    ///
+    /// "IntervalSeconds — the number of seconds before the first retry attempt": the next
+    /// attempt of a state whose work failed happens at the END of the interval its retrier
+    /// declares, so the walk stops at the state exactly as it stops at a `Wait` and the
+    /// attempt is made by the continuation the clock starts — which is what makes a
+    /// definition that polls by retrying observe the world as that interval left it. The
+    /// budget a `Retry` gives is the STATE's rather than one attempt's, so it travels with
+    /// the suspension: the continuation seeds its retrier counts from this and the retrier
+    /// that has spent its `MaxAttempts` retries nothing further.
+    ///
+    /// EMPTY for a `Wait` state's own park, which spends no retrier.
+    pub retries_taken: Vec<u64>,
 }
 
 /// The task a `Task` state scheduled and SUSPENDED at, as the walk computed it:
@@ -3299,6 +3314,72 @@ pub fn resume_wait(
     })
 }
 
+/// Walk `definition` on from the state whose RETRY INTERVAL has RUN OUT, and report what
+/// happened.
+///
+/// "IntervalSeconds — the number of seconds before the first retry attempt": the walk that
+/// reached the state made an attempt that failed and stopped there, with the interval its
+/// retrier declares still ahead ([`ParkedWait::retries_taken`]); this is the walk that makes
+/// the NEXT attempt. It enters that same state again, with the raw input it was entered
+/// with, so the state's own members are evaluated again and its work is done again — and
+/// what that work observes is the world as the interval left it, which is what lets a
+/// definition that polls by retrying ever get through.
+///
+/// `retries_taken` is the budget the state's retriers have already spent, which seeds this
+/// walk's own retry loop so `MaxAttempts` counts every attempt the execution has made at the
+/// state rather than restarting at each interval.
+///
+/// `input`, `start`, `elapsed` and `entered_at` are read exactly as [`resume_wait`] reads
+/// them. `None` when the definition declares no such state any more.
+#[allow(clippy::too_many_arguments)]
+pub fn resume_retry(
+    definition: &str,
+    input: &str,
+    start: SystemTime,
+    context: &Context,
+    from: &RedriveStep,
+    frames: &[ParkedFrame],
+    entered_at: Option<i64>,
+    retries_taken: &[u64],
+    elapsed: Duration,
+    first_event_id: i64,
+    settle: Duration,
+    tasks: &dyn Tasks,
+) -> Option<Run> {
+    let state_input: Value = serde_json::from_str(&from.state_input).ok()?;
+    // Which state of the definition the walk begins at: the retried state itself for one at
+    // the top level, and the outermost concurrent state around it for one nested inside one.
+    let begins_at = frames
+        .first()
+        .map_or(from.state_name.as_str(), |frame| frame.state_name.as_str());
+    let declares_it = serde_json::from_str::<Value>(definition)
+        .ok()?
+        .get("States")?
+        .get(begins_at)
+        .is_some();
+    declares_it.then(|| {
+        interpret(
+            definition,
+            input,
+            start,
+            context,
+            Entry::AfterRetry(
+                frames.to_vec(),
+                from.state_name.clone(),
+                state_input,
+                entered_at,
+                retries_taken.to_vec(),
+            ),
+            elapsed,
+            first_event_id,
+            settle,
+            true,
+            tasks,
+        )
+        .0
+    })
+}
+
 /// Walk `definition` on from the `Map` state whose Map Run has FINISHED its items, and
 /// report what happened.
 ///
@@ -3546,6 +3627,15 @@ enum Entry {
     /// of the definition — which the walk re-enters and picks up at each of them
     /// ([`ParkedWait::frames`]), exactly as [`Entry::AtNested`] does.
     AfterWait(Vec<ParkedFrame>, String, Value, Option<i64>),
+    /// At the state whose RETRY INTERVAL has now run out, with the raw input it was
+    /// entered with: the state runs exactly as [`Entry::At`] runs one — this is its next
+    /// attempt, so its work is done again — and the retrier budget the suspension carried
+    /// seeds that state's own `Retry` ([`ParkedWait::retries_taken`]), so `MaxAttempts`
+    /// counts every attempt the execution has made at it.
+    ///
+    /// The frames are the concurrent states it sits inside, which the walk re-enters and
+    /// picks up at each of them, exactly as [`Entry::AfterWait`] does.
+    AfterRetry(Vec<ParkedFrame>, String, Value, Option<i64>, Vec<u64>),
     /// At the `Map` state whose MAP RUN has now finished its items: the state runs exactly
     /// as [`Entry::At`] runs one, and the frames are the concurrent states it sits inside —
     /// empty for one at the top level of the definition — which the walk re-enters and
@@ -4206,6 +4296,14 @@ struct Interpreter<'tasks> {
     /// and TAKEN there, so it seeds exactly the one state the answer resumes and no
     /// state the walk reaches afterwards.
     resumed_attempts: Option<Vec<u64>>,
+    /// The state whose RETRY INTERVAL this walk is CONTINUING from, with the budget its
+    /// retriers had spent when the interval was parked ([`Entry::AfterRetry`]): the state
+    /// runs again here, as its next attempt, and its retry loop takes that budget up
+    /// instead of restarting it.
+    ///
+    /// TAKEN by the retry loop of exactly the state it names, so no state the walk reaches
+    /// afterwards is seeded from it. `None` for every other walk.
+    resumed_retries: Option<(String, Vec<u64>)>,
     /// How many attempts each retrier of the state being run has spent so far, which
     /// the retry loop publishes as it goes: a state that SUSPENDS records it on the
     /// task, so the walk that continues from the answer can take the budget up again.

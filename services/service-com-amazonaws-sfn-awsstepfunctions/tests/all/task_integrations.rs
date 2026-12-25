@@ -245,8 +245,13 @@ impl Chain {
         .await
     }
 
-    /// The same, waiting a further `owed` for a definition whose own `Wait` or
-    /// `Retry` intervals push the outcome's due instant out by that much.
+    /// The same, where the definition's own `Wait` or `Retry` intervals push the
+    /// outcome's due instant out: `owed` is the span those intervals add, and the
+    /// execution is then LOOKED AT AGAIN until it has left `RUNNING` — the interval
+    /// before a retried state's next attempt is a span the clock carries the execution
+    /// through ([`crate::state::PlannedWait`]), so when the outcome lands is the host's
+    /// business and not this suite's. The deadline is generous: all it bounds is a run
+    /// that never settles at all.
     async fn run_after(
         &self,
         name: &str,
@@ -276,11 +281,30 @@ impl Chain {
             )
             .await;
         let execution = string(&started, "executionArn");
-        std::thread::sleep(PAST_THE_EXECUTION_DELAY.saturating_add(owed));
-        self.sfn("DescribeExecution", &json!({ "executionArn": execution }))
-            .await
+        let deadline = PAST_THE_EXECUTION_DELAY
+            .saturating_add(owed)
+            .saturating_add(SETTLE_PATIENCE);
+        let began = std::time::Instant::now();
+        loop {
+            let described = self
+                .sfn("DescribeExecution", &json!({ "executionArn": execution }))
+                .await;
+            if described.get("status").and_then(Value::as_str) != Some("RUNNING")
+                || began.elapsed() >= deadline
+            {
+                return described;
+            }
+            ::tokio::time::sleep(SETTLE_LOOK).await;
+        }
     }
 }
+
+/// How much longer than the spans a row's own definition declares a run is given to
+/// settle, and how often it is looked at while it has not. The deadline bounds a run
+/// that never settles; nothing here counts on either figure.
+const SETTLE_PATIENCE: Duration = Duration::from_secs(60);
+/// See [`SETTLE_PATIENCE`].
+const SETTLE_LOOK: Duration = Duration::from_millis(50);
 
 /// A `Task` state whose only member beyond the integration is where it goes next.
 fn task(resource: &str, parameters: Value) -> Value {
