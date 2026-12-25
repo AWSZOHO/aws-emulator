@@ -39,6 +39,11 @@ use smithy_server_runtime::MultiServiceRouter;
 #[path = "inference_pipeline/import_readiness.rs"]
 mod import_readiness;
 
+/// What the published recipe CATALOG reports, and which of its entries a listing
+/// enumerates. A child module for the same reason as the one above it.
+#[path = "inference_pipeline/recipe_catalog.rs"]
+mod recipe_catalog;
+
 /// The region every request is signed for, and every minted ARN is scoped to.
 const REGION: &str = "us-east-1";
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`).
@@ -2316,16 +2321,24 @@ fn recipe_entry_of(
 }
 
 /// The catalog's ARNs whose domain is `domain`, in the order a listing reports them (the
-/// ARNs' own).
+/// ARNs' own) — the ENUMERATED entries only, since a listing reports no entry the
+/// published listing leaves out.
 fn expected_recipe_arns(domain: Option<&str>) -> Vec<String> {
     let mut arns: Vec<String> =
         service_com_amazonaws_personalize_amazonpersonalize::state::pipeline::RECIPES
             .iter()
+            .filter(|entry| !unlisted_recipe_arns().contains(&entry.arn))
             .filter(|entry| domain.is_none_or(|domain| entry.domain == Some(domain)))
             .map(|entry| entry.arn.to_string())
             .collect();
     arns.sort();
     arns
+}
+
+/// The catalog entries the published listing does not enumerate, though the service still
+/// resolves their ARNs.
+fn unlisted_recipe_arns() -> &'static [&'static str] {
+    service_com_amazonaws_personalize_amazonpersonalize::state::pipeline::RECIPES_THE_LISTING_DOES_NOT_ENUMERATE
 }
 
 /// The refusal every operation resolving a `recipeArn` answers for an ARN naming no
@@ -2735,26 +2748,30 @@ async fn list_recipes_resumes_only_from_a_token_it_issued() {
 // of the published catalog rather than of this run or this read. Three rules follow, and
 // each is a table below:
 //
-//  * the listing reports every recipe the service publishes — so each of them is also one
-//    a describe resolves and a create may name;
+//  * the listing reports every recipe the published listing enumerates and nothing else —
+//    each of them is also one a describe resolves and a create may name, while an entry
+//    the published listing leaves out is resolvable without being listed (the cases in
+//    `recipe_catalog.rs`);
 //  * `creationDateTime` is the instant THAT recipe's entry was added to the catalog, so
-//    two recipes added in different releases report different instants, while
+//    entries added to the catalog apart report different instants, while
 //    `lastUpdatedDateTime` is the catalog's own last revision: one instant shared by every
 //    entry, later than each entry's own creation;
 //  * `description` is the text the catalog publishes for that recipe, so no two recipes
 //    report the same one.
 
-/// The recipes Amazon Personalize publishes, each with the `recipeType` and the `domain`
-/// its catalog entry carries. Hand-written: the model enumerates no recipe at all —
-/// `recipeArn` is a plain `Arn` and a summary carries only name/ARN/status/domain and the
-/// two dates (source: `smithy_query(query="shape", shape="RecipeSummary")`) — so the
-/// catalog's membership can only be the set the service publishes under
-/// `arn:aws:personalize:::recipe/`.
+/// The recipes Amazon Personalize's published listing enumerates, each with the
+/// `recipeType` and the `domain` its catalog entry carries. Hand-written: the model
+/// enumerates no recipe at all — `recipeArn` is a plain `Arn` and a summary carries only
+/// name/ARN/status/domain and the two dates (source:
+/// `smithy_query(query="shape", shape="RecipeSummary")`) — so the listing's membership can
+/// only be the set the service publishes under `arn:aws:personalize:::recipe/`.
 ///
-/// The rows span the catalog rather than restating one case: every recipe type, the
-/// user-segmentation and semantic-similarity recipes no campaign serves, and each domain's
-/// use cases — so entries no report cited (aws-sims, aws-trending-now,
-/// aws-vod-top-picks, …) are asserted beside the ones that were.
+/// The rows span the catalog rather than restating one case: every recipe type a listed
+/// recipe belongs to, the user-segmentation and semantic-similarity recipes no campaign
+/// serves, and each domain's use cases — so entries no report cited (aws-sims,
+/// aws-trending-now, aws-vod-top-picks, …) are asserted beside the ones that were. A
+/// recipe the published listing does NOT enumerate is a case of its own, in
+/// `recipe_catalog.rs`.
 const PUBLISHED_RECIPES: &[(&str, &str, Option<&str>)] = &[
     ("aws-user-personalization", "USER_PERSONALIZATION", None),
     ("aws-user-personalization-v2", "USER_PERSONALIZATION", None),
@@ -2765,10 +2782,8 @@ const PUBLISHED_RECIPES: &[(&str, &str, Option<&str>)] = &[
     ("aws-semantic-similarity", "RELATED_ITEMS", None),
     ("aws-personalized-ranking", "PERSONALIZED_RANKING", None),
     ("aws-personalized-ranking-v2", "PERSONALIZED_RANKING", None),
-    ("aws-next-best-action", "PERSONALIZED_ACTIONS", None),
     ("aws-item-affinity", "USER_SEGMENTATION", None),
     ("aws-item-attribute-affinity", "USER_SEGMENTATION", None),
-    ("aws-user-segmentation", "USER_SEGMENTATION", None),
     (
         "aws-ecomm-customers-who-viewed-x-also-viewed",
         "RELATED_ITEMS",
@@ -2821,21 +2836,25 @@ const PUBLISHED_RECIPES: &[(&str, &str, Option<&str>)] = &[
     ),
 ];
 
-/// Recipes the catalog gained in DIFFERENT releases, so no two of them may report the same
-/// `creationDateTime`: a recipe the catalog has carried since the service launched, the
-/// recipe that became the current User-Personalization one, a user-segmentation recipe, a
-/// next-generation one, and the newest entry.
+/// Recipes whose entries were added to the catalog APART, so no two of them may report the
+/// same `creationDateTime`: a recipe the catalog has carried since the service launched,
+/// the two user-segmentation entries (added weeks apart), a next-generation one, and the
+/// newest entry.
 const RECIPES_OF_DIFFERENT_RELEASES: &[&str] = &[
     "aws-sims",
-    "aws-user-personalization",
     "aws-item-affinity",
-    "aws-next-best-action",
+    "aws-item-attribute-affinity",
+    "aws-personalized-ranking-v2",
     "aws-semantic-similarity",
 ];
 
-/// Recipes the catalog has carried since the SAME release, which therefore report one
-/// `creationDateTime`: two of the recipes Amazon Personalize launched with.
-const RECIPES_OF_ONE_RELEASE: &[&str] = &["aws-sims", "aws-personalized-ranking"];
+/// Recipes whose entries the catalog has carried since the SAME release, which therefore
+/// report one `creationDateTime`: two of the recipes Amazon Personalize launched with, and
+/// the two next-generation entries added together.
+const RECIPES_OF_ONE_RELEASE: &[(&str, &str)] = &[
+    ("aws-sims", "aws-personalized-ranking"),
+    ("aws-user-personalization-v2", "aws-personalized-ranking-v2"),
+];
 
 /// The description the published catalog carries for the current User-Personalization
 /// recipe, byte for byte. It is fixed text of the catalog entry — nothing in it is taken
@@ -2996,13 +3015,14 @@ async fn recipe_dates_report_each_recipe_s_publication_and_the_catalog_s_last_re
             );
         }
     }
-    let [first, second] = [RECIPES_OF_ONE_RELEASE[0], RECIPES_OF_ONE_RELEASE[1]];
-    assert_eq!(
-        creation_of(first),
-        creation_of(second),
-        "case {first:?} against {second:?}: expected recipes of one release to report one \
-         creation instant"
-    );
+    for (first, second) in RECIPES_OF_ONE_RELEASE {
+        assert_eq!(
+            creation_of(first),
+            creation_of(second),
+            "case {first:?} against {second:?}: expected entries added to the catalog together \
+             to report one creation instant"
+        );
+    }
 
     // A describe of a recipe reports the same two instants the listing does, and a second
     // read reports them again: the dates belong to the catalog, not to the read.
