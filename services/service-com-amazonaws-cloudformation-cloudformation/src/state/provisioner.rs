@@ -616,7 +616,12 @@ use super::StoredResource;
 const S3_BUCKET: &str = "AWS::S3::Bucket";
 
 /// `AWS::IAM::Role`: "Ref returns the role name".
-const IAM_ROLE: &str = "AWS::IAM::Role";
+///
+/// Named for the rest of this service's state because the catalogue of the type's
+/// replacement-only properties reads it
+/// ([`super::template::replacement_properties`]): one spelling of the type, so the arm that
+/// provisions a role and the catalogue that says which change replaces one cannot disagree.
+pub(crate) const IAM_ROLE: &str = "AWS::IAM::Role";
 
 /// `AWS::IAM::InstanceProfile`: "Ref returns the instance profile name" — the handle every
 /// IAM call on one takes (`GetInstanceProfile$InstanceProfileName`) and the name an
@@ -634,7 +639,7 @@ const IAM_USER: &str = "AWS::IAM::User";
 /// [`super::template::identity_is_service_assigned`] names this type: the ARN carries the
 /// account and the path IAM built it from, and it is what a template passes to another
 /// resource's `ManagedPolicyArns` or `PermissionsBoundary`.
-const IAM_MANAGED_POLICY: &str = "AWS::IAM::ManagedPolicy";
+pub(crate) const IAM_MANAGED_POLICY: &str = "AWS::IAM::ManagedPolicy";
 
 /// `AWS::RDS::DBInstance`: "Ref returns the DBInstanceIdentifier", so a resource of this
 /// type is a DB instance of Amazon RDS addressed by its physical resource id.

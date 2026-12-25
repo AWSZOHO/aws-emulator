@@ -222,6 +222,26 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `crate::state::provisioner::iam_identities`'s
         // `INSTANCE_PROFILE_IN_PLACE_PROPERTIES`.)
         crate::state::provisioner::IAM_INSTANCE_PROFILE => &["Path"],
+        // An IAM ROLE keeps the PATH it was created under, for the same reason: the path is
+        // part of the role's ARN, `CreateRole` is the only call that sets it, and `UpdateRole`
+        // takes a role's description and its maximum session length and NOTHING else — IAM
+        // publishes no call that moves a role to another path — so a declaration stating a
+        // different one asks for a DIFFERENT role, which CloudFormation replaces. (Its
+        // `RoleName` is in that position through [`name_is_create_only`], and every other
+        // property of the type is one the arm that owns it applies to the role in place:
+        // `crate::state::provisioner::iam_identities`'s `ROLE_IN_PLACE_PROPERTIES`.)
+        crate::state::provisioner::IAM_ROLE => &["Path"],
+        // An IAM MANAGED POLICY keeps its PATH and its DESCRIPTION: the path is part of the
+        // policy's ARN and `CreatePolicy` is the only call that takes either — the calls IAM
+        // publishes on a policy that exists write a new VERSION of its document, set which
+        // version is in force, attach or detach it and delete it, and none of them moves a
+        // policy to another path or re-words it — so a declaration stating either differently
+        // asks for a DIFFERENT policy, which CloudFormation replaces. (Its
+        // `ManagedPolicyName` is in that position through [`name_is_create_only`], and the
+        // document and the three attachment lists are what the arm that owns it applies to the
+        // policy in place: `crate::state::provisioner::iam_identities`'s
+        // `MANAGED_POLICY_IN_PLACE_PROPERTIES`.)
+        crate::state::provisioner::IAM_MANAGED_POLICY => &["Description", "Path"],
         // An Amazon EventBridge PIPE keeps the SOURCE it reads: `CreatePipe$Source` is
         // `create-and-read` in that service's own model and `UpdatePipe` takes no `Source`
         // member at all — EventBridge Pipes publishes no call that re-points a pipe at another
