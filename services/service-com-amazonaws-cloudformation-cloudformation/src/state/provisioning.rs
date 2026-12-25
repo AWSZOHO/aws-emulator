@@ -3357,7 +3357,14 @@ pub async fn reconcile(
         // resource of that service: nothing of the stack's is released, and the create is made
         // beside the resource that exists like every other replacement's, for that service to
         // answer — by making the resource, or by refusing an identity it already holds.
+        //
+        // And only where the declaration being deployed does not RETAIN the resource it
+        // supersedes: nothing is asked of the owning service about a resource that attribute
+        // keeps, so there is no delete to address to anything and nothing to take down before
+        // the create ([`replacement_cleanup::replacement_retains_what_it_supersedes`] records
+        // the whole of that reading).
         let released = !deletes_first_by_type
+            && !replacement_cleanup::replacement_retains_what_it_supersedes(&resource)
             && superseded.as_ref().is_some_and(|replaced| {
                 replaced.materialised
                     && !super::template::identity_is_service_assigned(&resource.resource_type)
@@ -3438,16 +3445,6 @@ pub async fn reconcile(
         let in_force_record = superseded.clone().filter(|_| !deletes_first);
         let delete_first = superseded.filter(|_| deletes_first);
         if let Some(mut replaced) = delete_first {
-            // The attribute that governs the old physical resource is the one the template being
-            // DEPLOYED declares for the logical resource
-            // ([`replacement_policies_as_declared`]), which is what the disposal of a RELEASED
-            // resource — one nothing is asked of the owning service about — is reported under.
-            if released {
-                replacement_policies_as_declared(
-                    ::std::slice::from_mut(&mut replaced),
-                    ::std::slice::from_ref(&resource),
-                );
-            }
             match Box::pin(replacement_cleanup::take_down_replaced_resource(
                 ctx,
                 region,
@@ -4039,8 +4036,10 @@ pub async fn reconcile(
             // One this walk already took down to make room for its replacement is gone
             // ([`taken_down`]), so there is nothing left to ask its owning service for — and
             // neither is there anything to take down where the replacement IS the physical
-            // resource this record names
-            // ([`replacement_cleanup::replacement_keeps_the_physical_resource`]).
+            // resource this record names and the deployment deletes it
+            // ([`replacement_cleanup::replacement_keeps_the_physical_resource`], which leaves a
+            // record the deployed declaration RETAINS to be reported here like every other
+            // replaced one).
             records_a_resource(existing)
                 && !taken_down.contains(&existing.physical_resource_id)
                 && !withheld.contains(existing.logical_id.as_str())
