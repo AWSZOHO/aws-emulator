@@ -1795,7 +1795,38 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// [`Self::member_accounts`] and the scope in force through
     /// [`Self::governing_admin_scope`], both clock-derived: one request decides
     /// from ONE reading of a clock that is not monotonic.
+    ///
+    /// "All accounts" here is the accounts THIS store records as the
+    /// organisation's and no more. Membership of an organization is AWS
+    /// Organizations' own state, so a HANDLER resolving a request against a
+    /// policy's scope takes [`policy_scope_in_organization`], which weighs the
+    /// policy's scope against this store's records TOGETHER with the roster that
+    /// service holds ([`organization_member_accounts`]) — the one answer every
+    /// surface of this crate gives to "is this account a member account of the
+    /// organization?".
     pub fn policy_scope_accounts(&self, policy: &Policy, now: SystemTime) -> BTreeSet<String> {
+        self.policy_scope_accounts_within(policy, self.member_accounts(now), now)
+    }
+
+    /// [`Self::policy_scope_accounts`] with the organisation's accounts handed
+    /// in: the policy-scope rule itself, stated ONCE, over whatever set the
+    /// caller resolved "all accounts" to.
+    ///
+    /// `organization` is the accounts the caller's organization holds — for a
+    /// handler serving a request, this store's own records together with the
+    /// roster AWS Organizations holds ([`organization_member_accounts`]), which
+    /// has to be read before this store's guard is taken and so cannot be read
+    /// from here. Everything else about the scope — which map specifies it, which
+    /// values of a map name accounts, and how the administrative scope in force
+    /// narrows the result — is the rule documented on
+    /// [`Self::policy_scope_accounts`] and lives only here, so no two readers of
+    /// one policy can disagree about it.
+    pub fn policy_scope_accounts_within(
+        &self,
+        policy: &Policy,
+        organization: BTreeSet<String>,
+        now: SystemTime,
+    ) -> BTreeSet<String> {
         /// The account ids a scope map names, or none when it names no account.
         fn scoped_accounts(
             map: Option<&HashMap<String, Vec<String>>>,
@@ -1823,7 +1854,7 @@ impl ComAmazonawsFmsAwsfms20180101State {
             scoped_accounts(policy.include_map.as_ref())
         } else {
             let excluded = scoped_accounts(policy.exclude_map.as_ref());
-            self.member_accounts(now)
+            organization
                 .into_iter()
                 .filter(|account| !excluded.contains(account))
                 .collect()
@@ -1855,6 +1886,11 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// request decides from ONE reading of a clock that is not monotonic, so a
     /// handler cannot resolve a named account against one reading and the page it
     /// serves against another.
+    ///
+    /// Like [`Self::policy_scope_accounts`], this resolves the account against
+    /// the accounts THIS store records; a handler serving a request takes
+    /// [`policy_applies_to_organization_account`], which weighs it against the
+    /// organization's membership.
     pub fn policy_applies_to_account(
         &self,
         policy: &Policy,
