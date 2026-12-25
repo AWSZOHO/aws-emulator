@@ -106,6 +106,7 @@ pub mod python_program;
 /// store (an inherent `impl`), which every caller already reaches through the
 /// store itself, so there is no name to re-export.
 pub mod running_environment;
+pub mod sample_application;
 /// The limit the NAME a configuration option setting is set on is held to.
 pub mod scheduled_action_name;
 pub mod served_requests;
@@ -157,6 +158,7 @@ pub use platform_build::*;
 pub use platform_catalog::*;
 pub use procfile::*;
 pub use published_addresses::*;
+pub use sample_application::*;
 pub use scheduled_action_name::*;
 pub use served_requests::*;
 pub use stated_cname_prefix::*;
@@ -4090,7 +4092,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         let environment = self.environments.get(environment_id)?;
         let version_label = environment.version_label.clone()?;
         let generation = environment.app_process_generation;
-        self.application_of(environment_id, &version_label, generation)
+        self.application_of(environment_id, Some(version_label.as_str()), generation)
     }
 
     /// The application ONE request to the environment's address is served by: the
@@ -4103,6 +4105,14 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// answers both while the rollout runs, which is what a batched deployment
     /// looks like from outside. With no deployment in flight it is the one
     /// release the environment reports ([`Self::deployed_application`]).
+    ///
+    /// An environment whose launch named NO version serves the SAMPLE
+    /// APPLICATION: `CreateEnvironment$VersionLabel` documents "Default: If not
+    /// specified, Elastic Beanstalk attempts to deploy the sample application",
+    /// so the address such an environment publishes is answered by that
+    /// application ([`sample_application`]) — the instance starts it with the
+    /// first request it serves, exactly as it starts any application whose
+    /// process is not already standing.
     ///
     /// The one value this moves is the load balancer's own cursor over the
     /// instances ([`Environment::next_served_instance`]): no status, no quota and
@@ -4117,7 +4127,11 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             .environments
             .get(environment_id)?
             .served_release(ordinal, at);
-        self.application_of(environment_id, &release.version_label?, release.generation)
+        self.application_of(
+            environment_id,
+            release.version_label.as_deref(),
+            release.generation,
+        )
     }
 
     /// The application a deployment IN FLIGHT over the environment
@@ -4145,7 +4159,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             .clone()
             .or_else(|| environment.version_label.clone())?;
         let generation = environment.app_process_generation.saturating_add(1);
-        self.application_of(environment_id, &version_label, generation)
+        self.application_of(environment_id, Some(version_label.as_str()), generation)
     }
 
     /// The application the environment `environment_id` runs the version
@@ -4159,23 +4173,51 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// the process environment it is given — follows from the environment and
     /// that version.
     ///
+    /// A deployment that names no source of the CLIENT's own deploys the sample
+    /// application — `CreateEnvironment$VersionLabel` "Default: If not specified,
+    /// Elastic Beanstalk attempts to deploy the sample application", and
+    /// `CreateApplicationVersion$SourceBundle` "If neither `SourceBundle` nor
+    /// `SourceBuildInformation` are provided, Elastic Beanstalk uses a sample
+    /// application" — so such an environment runs that application
+    /// ([`sample_application`]) rather than nothing.
+    ///
     /// `None` for a version this service holds no readable bundle for, and for an
     /// environment that is not running at all — "Terminated: Environment is not
     /// running", so it runs no application either.
     fn application_of(
         &self,
         environment_id: &str,
-        version_label: &str,
+        version_label: Option<&str>,
         generation: u64,
     ) -> Option<DeployedApplication> {
         let environment = self.environments.get(environment_id)?;
         if environment.is_terminated() {
             return None;
         }
-        let version = self
-            .application_versions
-            .get(&(environment.application_name.clone(), version_label.to_string()))?;
-        let bundle = version.bundle.clone()?;
+        // The RELEASE this deployment carries, and the files it deploys: a version
+        // the client named carries its own archive, and a deployment that named
+        // none carries the sample application's, under the label this service
+        // gives it.
+        let (version_label, bundle) = match version_label {
+            Some(version_label) => {
+                let version = self
+                    .application_versions
+                    .get(&(environment.application_name.clone(), version_label.to_string()))?;
+                let bundle = match version.bundle.clone() {
+                    Some(bundle) => bundle,
+                    None if version.deploys_the_sample_application() => {
+                        sample_application_bundle()
+                    }
+                    None => return None,
+                };
+                (version_label.to_string(), bundle)
+            }
+            None => (
+                SAMPLE_APPLICATION_VERSION_LABEL.to_string(),
+                sample_application_bundle(),
+            ),
+        };
+        let version_label = version_label.as_str();
         // What the environment's platform starts that bundle from: the platform
         // version it runs decides, where this emulator embeds an engine for that
         // platform's own language ([`application_entry`]).

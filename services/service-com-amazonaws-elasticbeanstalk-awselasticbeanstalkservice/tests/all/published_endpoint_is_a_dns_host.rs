@@ -64,12 +64,13 @@ const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
 /// composes.
 const LOAD_BALANCER_SUFFIX: &str = "elb.amazonaws.com";
 
-/// What this emulator answers a request it SERVES whose environment runs no
-/// application: the status a proxy answers for a request it has no upstream for
-/// (`src/service/environment_plane.rs`, `NO_APPLICATION_STATUS`) — an answer FOR
-/// that environment, as opposed to the 404 a host no environment of this store
-/// answers at is given.
-const NO_APPLICATION_STATUS: u16 = 502;
+/// What this emulator answers a request it SERVES whose environment's launch named
+/// no application version: such an environment runs the SAMPLE APPLICATION
+/// (`CreateEnvironmentMessage$VersionLabel`: "Default: If not specified, Elastic
+/// Beanstalk attempts to deploy the sample application"), so that application
+/// answers — an answer FOR that environment, as opposed to the 404 a host no
+/// environment of this store answers at is given.
+const SAMPLE_APPLICATION_STATUS: u16 = 200;
 
 /// And the status a host no environment of this store answers at is given (same
 /// module, `NOT_SERVED_STATUS`).
@@ -294,12 +295,13 @@ async fn the_published_endpoint_is_the_host_of_what_answers_the_environment() {
         );
 
         // The value a client CONCATENATES a scheme onto: the URL it builds that way
-        // is answered for this environment, which runs no application here — while a
+        // is answered for this environment, which runs the sample application here —
+        // while a
         // host of the same shape that nothing of this store answers for is served
         // nothing, which is what makes the answer above this environment's.
         let answered = emulator.get_url(&format!("http://{endpoint}/")).await;
         assert_eq!(
-            answered.status, NO_APPLICATION_STATUS,
+            answered.status, SAMPLE_APPLICATION_STATUS,
             "case {case:?}: a request to http://{endpoint}/ must be answered for the environment \
              that published it, got {} and body {}",
             answered.status, answered.body
