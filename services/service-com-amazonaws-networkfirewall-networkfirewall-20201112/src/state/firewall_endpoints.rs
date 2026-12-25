@@ -505,8 +505,9 @@ async fn endpoint_placement(
     ))
 }
 
-/// Instantiate, in Amazon EC2, the firewall endpoints of every attachment whose instantiation
-/// the clock has already made due, and settle the attachments whose endpoint is in service.
+/// Instantiate, in Amazon EC2, the firewall endpoints of ONE firewall's attachments whose
+/// instantiation the clock has already made due, and settle the attachments whose endpoint is
+/// in service.
 ///
 /// The materialisation pass of [`crate::state::SyncStateRecord::placed_in_subnet`]: an
 /// attachment that has been `CREATING` for its firewall's provisioning span is owed its
@@ -517,6 +518,16 @@ async fn endpoint_placement(
 /// network traffic"). A firewall is the composite of its attachments, so it takes one span for
 /// its own provisioning and one for its endpoints' to be in service.
 ///
+/// `key` is the firewall the calling operation REPORTS, and the only one asked about: the
+/// change being materialised here is the one that firewall's own reader was owed, and the peer
+/// asks it costs are the price of answering that reader. Scoping them to it is what keeps the
+/// work one call does bounded — at most two asks per attachment, so at most two per
+/// Availability Zone the firewall spans ([`crate::state::MAX_AVAILABILITY_ZONES`]) — rather
+/// than growing with the number of firewalls the account happens to hold, each of which would
+/// add its own asks under the one bound an ask of a peer is awaited for
+/// ([`crate::state::peer_answers`]). Every other firewall's reader drives its own pass, so
+/// nothing is left unsettled.
+///
 /// Holds no store guard across a hop: what is due is read under the guard, the asks are made
 /// with none held, and what EC2 answered is written back under it again. Nothing is refused
 /// here — an ask EC2 does not answer leaves the attachment `CREATING`, the state it was
@@ -525,25 +536,21 @@ pub async fn settle_placements<Eng: ::std::marker::Send + ::std::marker::Sync + 
     ctx: &smithy_server_runtime::OperationContext<'_>,
     engine: &Eng,
     region: &str,
+    key: &str,
 ) {
     let Some(state) = crate::state::service_state(engine) else {
         return;
     };
     let now = ::std::time::SystemTime::now();
-    let due: Vec<(String, String, String)> = {
+    let due: Vec<(String, String)> = {
         let state = state.lock();
         state
             .firewalls
-            .iter()
-            .flat_map(|(key, record)| {
-                record
-                    .attachments_awaiting_placement(now)
-                    .into_iter()
-                    .map(|(subnet_id, endpoint_id)| (key.clone(), subnet_id, endpoint_id))
-            })
-            .collect()
+            .get(key)
+            .map(|record| record.attachments_awaiting_placement(now))
+            .unwrap_or_default()
     };
-    for (key, subnet_id, endpoint_id) in due {
+    for (subnet_id, endpoint_id) in due {
         let Some((endpoint_state, placed_in)) =
             endpoint_placement(ctx, region, &endpoint_id).await
         else {
@@ -559,7 +566,7 @@ pub async fn settle_placements<Eng: ::std::marker::Send + ::std::marker::Sync + 
             continue;
         }
         let mut state = state.lock();
-        if let Some(record) = state.firewalls.get_mut(&key) {
+        if let Some(record) = state.firewalls.get_mut(key) {
             record.placed_in_subnet(&subnet_id);
             record.settle(::std::time::SystemTime::now());
         }
