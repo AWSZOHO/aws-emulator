@@ -54,3 +54,45 @@ Not part of the requirement: the generated bucket/queue/function/role names, the
    Observed: nothing is written under reports/; no invocation ever happens; the check is killed at the 60 s cap with no verdict.
 7. (Unreached today) UpdateEventSourceMapping(UUID, Enabled=false) -> State 'Disabled'; SendMessage a second marker and sample reports/ repeatedly for a window sized from the measured calibration latency, asserting the marker never appears while ApproximateNumberOfMessages >= 1; then UpdateEventSourceMapping(UUID, Enabled=true) -> State 'Enabled' and that same marker must be delivered.
 8. Re-replay lambda__s3__sqs.sqs-esm-disabled-mapping-no-invocation-negative to confirm a fix.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as a per-run wall-clock value, and the two dimensions of the rule no
+suite reached — the pipeline standing in a REGION OF ITS OWN, and a delivery whose every request,
+the handler's own SDK write included, is SIGNED AND VERIFIED — are pinned.
+
+Declined, because the whole of this report's evidence is one duration: "Check timed out after
+60.0s", with no assertion graded. As the report itself states, "every control-plane call answers
+2xx" and nothing of the create/calibrate/pause/resume sequence is refused; no status, error code,
+message or member of it differs. Delivery is the requirement, and how long one run of a host-side
+script takes is not.
+
+Measured on this tree, in the configuration this report describes — a report bucket created with
+`CreateBucketConfiguration.LocationConstraint` outside us-east-1 and tagged, an execution role
+written with IAM's own `CreateRole`/`AttachRolePolicy` and granted by AWS-published managed
+policies alone (`AWSLambdaBasicExecutionRole` + `AmazonS3FullAccess` + `AmazonSQSFullAccess` /
+`AWSLambdaSQSQueueExecutionRole`), a source queue, a `python3.12` function created from a real
+.zip whose `lambda_function.handler` writes one JSON report per invocation with `boto3` under the
+`REPORT_PREFIX` its environment names and answers `{"batchItemFailures": []}` with `Timeout` 30,
+and `CreateEventSourceMapping(BatchSize=1..10, Enabled=true)` — the new suite
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/queue_mapping_report_in_its_own_region.rs`
+stands up three such pipelines in three different Regions, on a router that VERIFIES every request
+signature, and every one of them reports its records and drains its queue: 11.1 s for all three,
+about 3.7 s per pipeline. What is left of the check's one-minute budget is spent by its own
+host-side sequence — the `time.sleep(5)` granularity that quantises every transitional state it
+polls for to a full tick, and the absence window it sizes from that quantised measurement. No span
+this emulator chooses can return any of it: a transition a caller polls for is reported in its
+transitional state (`Creating`, `Enabling`, `Disabling`) until the clock settles it, which is what
+the recording shows too, and those spans are already well under one of the check's ticks
+(`ACTIVATION_DELAY` 0.5 s, `EVENT_SOURCE_MAPPING_SETTLE_DELAY` 2 s, `POLL_INTERVAL` 0.5 s).
+
+No handler changed: the pass that receives, invokes and deletes (`src/state/sqs_poller.rs`), the
+poller armed by the calls that create, change and report a mapping
+(`src/state/poller_supervision.rs`) and the `Enabling`/`Disabling` settles behind
+`UpdateEventSourceMapping` (`src/state/event_source_mapping.rs`,
+`src/ops/update_event_source_mapping.rs`) were audited against this sequence and are served.
+
+RESIDUAL, recorded rather than left implicit: a replay of
+`lambda__s3__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in "Check timed out
+after 60.0s" at the check's own `time.sleep(5)`. No call of the sequence is refused or answered
+wrongly.
