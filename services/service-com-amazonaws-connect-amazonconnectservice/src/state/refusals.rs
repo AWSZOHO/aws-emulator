@@ -129,6 +129,25 @@ pub fn storage_config_not_found() -> ResourceNotFoundException {
     }
 }
 
+/// The `Message` a Connect `ResourceNotFoundException` carries when an operation addressed to
+/// an AGENT cannot resolve the user account whose panel it was asked to act on: the user is
+/// named as the kind of resource that is missing.
+///
+/// Entirely fixed text — it quotes neither the `UserId` nor the `InstanceId` the request
+/// carried — and it is a DIFFERENT sentence from [`RESOURCE_NOT_FOUND_MESSAGE`], which the
+/// READS of a user state: as with the storage-config sentence above, which one an operation
+/// states follows the operation, and this is the one recorded for the dismissal of a contact
+/// from an agent's panel (`crate::ops::dismiss_user_contact`).
+pub const USER_NOT_FOUND_MESSAGE: &str = "User not found";
+
+/// Connect's refusal for a user account an operation addressed to that agent cannot resolve
+/// ([`USER_NOT_FOUND_MESSAGE`]).
+pub fn user_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(USER_NOT_FOUND_MESSAGE.to_string()),
+    }
+}
+
 /// Connect's refusal for a storage configuration whose `StorageType` does not store the
 /// resource type it was offered for: the modelled `InvalidRequestException` (HTTP 400)
 /// carrying `Storage type not supported for ResourceType: ` plus that resource type.

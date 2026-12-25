@@ -233,6 +233,7 @@ pub use refusals::{
     referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
     specified_resource_not_found, stated_constraint_violations, storage_config_not_found,
     storage_type_not_supported,
+    user_not_found,
     value_above_maximum_length,
     value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
@@ -249,6 +250,7 @@ pub use refusals::{
     SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
     RESOURCE_IN_USE_MESSAGE,
     STORAGE_CONFIG_NOT_FOUND_MESSAGE,
+    USER_NOT_FOUND_MESSAGE,
 };
 
 /// The dates the hours-of-operation plane reads its date parameters as, and the schedule it
@@ -381,6 +383,13 @@ pub use users::{
     IDENTITY_MANAGEMENT_CONNECT_MANAGED, IDENTITY_MANAGEMENT_SAML, USERS_PER_INSTANCE_QUOTA,
     USER_SEGMENT,
 };
+
+/// The contacts at an agent's Contact Control Panel and the dismissal that clears one of
+/// them: one concern of its own, so its own file, re-exported so a handler reaches it through
+/// `crate::state` like everything else here. The record hangs off the user whose panel it is,
+/// so it is dropped with that user.
+mod user_contacts;
+pub use user_contacts::{DismissRefusal, DISMISSED_CONTACTS_PER_USER};
 
 /// What a control-plane search admits a stored resource by — a string condition on the fields
 /// its resource publishes, the tag conditions a search filter carries, and the AND/OR tree
