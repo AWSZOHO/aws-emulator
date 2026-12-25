@@ -664,14 +664,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
-            // The load balancer the group would route its traffic through AFTER
-            // this update: the same precondition `CreateDeploymentGroup` applies
-            // ([`crate::state::load_balancer_gate`]), judged on the configuration
-            // the group would END UP with — the style and the load balancer this
-            // request names, or the ones the stored group keeps where it names
-            // none — so an update may not leave a group describing a traffic move
-            // it could never perform either. Ordered ahead of the `ecsServices`
-            // verdict for the reason the created group's is.
+            // The style the group would HAVE after this update: the member the
+            // request names replaces the stored one, so this is the style every
+            // precondition below reads the group's deployment off.
             let style_after_update = match input.deployment_style.clone() {
                 Some(style) => crate::state::effective_deployment_style(Some(style)),
                 None => stored.deployment_style.clone(),
@@ -722,21 +717,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             }
-            if let Some(message) = crate::state::load_balancer_gate::load_balancer_refusal(
-                &stored.compute_platform,
-                style_after_update.as_ref(),
-                input
-                    .load_balancer_info
-                    .as_ref()
-                    .or(stored.load_balancer_info.as_ref()),
-            ) {
+            // And what becomes of the ORIGINAL environment the group's blue/green
+            // deployment would replace after this update: the same precondition
+            // `CreateDeploymentGroup` applies
+            // ([`crate::state::blue_green_configuration_gate`]), read off the style
+            // the group would HAVE and the configuration this update WRITES — an
+            // update that writes none leaves the group's configuration where it was
+            // and is judged for nothing.
+            if let Some(message) =
+                crate::state::blue_green_configuration_gate::blue_green_termination_refusal(
+                    style_after_update.as_ref(),
+                    input.blue_green_deployment_configuration.as_ref(),
+                )
+            {
                 return Err(
-                    UpdateDeploymentGroupErrorModeled::InvalidLoadBalancerInfoException(
-                        InvalidLoadBalancerInfoException {
-                            message: Some(message),
+                    UpdateDeploymentGroupErrorModeled::InvalidBlueGreenDeploymentConfigurationException(
+                        InvalidBlueGreenDeploymentConfigurationException {
+                            message: Some(message.to_string()),
                         },
                     ),
                 );
+            }
+            // The load balancer specification this update WRITES: a
+            // `loadBalancerInfo` the request names replaces the stored one whole, so
+            // the specification the request states is the one the group would end up
+            // with, and it is judged by the same precondition
+            // `CreateDeploymentGroup` applies
+            // ([`crate::state::load_balancer_gate`]) — an update may not put a
+            // specification naming no load balancer on a group that routes its
+            // traffic behind one. An update that writes NO specification is judged
+            // for none: it leaves the group's load balancing exactly as it was, and
+            // CodeDeploy asks a group to name a load balancer where that load
+            // balancing is WRITTEN, which is why a recorded update that moves a
+            // group onto the traffic-controlled option without restating
+            // `loadBalancerInfo` is served. Ordered ahead of the `ecsServices`
+            // verdict for the reason the created group's is.
+            if input.load_balancer_info.is_some() {
+                if let Some(message) = crate::state::load_balancer_gate::load_balancer_refusal(
+                    &stored.compute_platform,
+                    style_after_update.as_ref(),
+                    input.load_balancer_info.as_ref(),
+                ) {
+                    return Err(
+                        UpdateDeploymentGroupErrorModeled::InvalidLoadBalancerInfoException(
+                            InvalidLoadBalancerInfoException {
+                                message: Some(message),
+                            },
+                        ),
+                    );
+                }
             }
             // And the SIZE of each list this update would store: the same bounds
             // `CreateDeploymentGroup` applies, read off the configuration the
