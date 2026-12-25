@@ -2119,6 +2119,35 @@ pub(super) enum Provisioner {
     /// records. Each value names which of the four the declaration is, so the one set of arms
     /// serves them all ([`appstream_resources`]).
     AppStreamResource(appstream_resources::Resource),
+    /// One of the five `AWS::ImageBuilder::*` types a template declares in the EC2 Image
+    /// Builder control plane: the COMPONENT a recipe installs, the CONTAINER RECIPE that
+    /// describes the image, the INFRASTRUCTURE CONFIGURATION the build runs on, the
+    /// DISTRIBUTION CONFIGURATION the output is published through and the IMAGE PIPELINE that
+    /// ties them together. That service MINTS the ARN every call on one of them takes — it
+    /// carries a normalized form of the name beside the semantic version, and a component's
+    /// also the build number that service counted — so each resource's identity is the ARN its
+    /// create answered with, while the create carries the NAME CloudFormation decided. Each
+    /// value names which of the five the declaration is, so the one set of arms serves them all
+    /// ([`imagebuilder_resources`]).
+    ImageBuilderResource(imagebuilder_resources::Resource),
+    /// `AWS::EC2::InstanceConnectEndpoint`: the EC2 Instance Connect Endpoint
+    /// `CreateInstanceConnectEndpoint` makes in the subnet the declaration names, which
+    /// `DescribeInstanceConnectEndpoints` reports and `DeleteInstanceConnectEndpoint` takes
+    /// away. Amazon EC2 MINTS the `eice-…` id every call on one takes — the id this type's
+    /// `Ref` returns — so that id is the resource's physical id. The create leaves the endpoint
+    /// `create-in-progress` and the delete leaves it `delete-in-progress`, so the resource's
+    /// creation and its deletion are each held open on that service's own report of it
+    /// ([`ec2_instance_connect_endpoints`]).
+    Ec2InstanceConnectEndpoint,
+    /// One of the three further `AWS::ServiceCatalog::*` types a template declares: the TAG
+    /// OPTION that service's own `CreateTagOption` makes, the binding of one to a portfolio or
+    /// a product its `AssociateTagOptionWithResource` records, and the access to a portfolio
+    /// its `AssociatePrincipalWithPortfolio` grants. Service Catalog MINTS the tag option's
+    /// `Id` — the handle every call on one takes, which that type's `Ref` returns — while each
+    /// association is identified by what it binds. Each value names which of the three the
+    /// declaration is, so the one set of arms serves them all
+    /// ([`service_catalog_tag_options`]).
+    ServiceCatalogTagOptionResource(service_catalog_tag_options::Resource),
     /// `AWS::HealthLake::FHIRDatastore`: the FHIR-enabled data store AWS HealthLake's own
     /// `CreateFHIRDatastore` makes and `DeleteFHIRDatastore` removes. That service MINTS the
     /// `DatastoreId` the type's `Ref` returns, and the ARN and the FHIR endpoint built around
@@ -3680,6 +3709,45 @@ pub(in crate::state) mod appstream_resources;
 use appstream_resources::{
     appstream_readiness, create_appstream_resource, delete_appstream_resource,
     describe_appstream_resource,
+};
+/// The EC2 Image Builder arms: the component, the container recipe, the infrastructure
+/// configuration, the distribution configuration and the image pipeline a template declares,
+/// each created in the service that owns it so a client's own `GetComponent`,
+/// `GetContainerRecipe`, `GetInfrastructureConfiguration`, `GetDistributionConfiguration` and
+/// `GetImagePipeline` resolve the ARNs the stack published. Visible to the rest of this
+/// service's state because the catalogue of declarable types, the naming rules and the
+/// service-assigned identities each key an entry for the types these arms provision, and
+/// because the `Resource` these arms are reached through travels on the `Provisioner` variant
+/// the catalogue decides.
+pub(in crate::state) mod imagebuilder_resources;
+use imagebuilder_resources::{
+    create_imagebuilder_resource, delete_imagebuilder_resource, describe_imagebuilder_resource,
+};
+/// The Amazon EC2 INSTANCE CONNECT ENDPOINT arm: the endpoint a template declares, created in
+/// the service that owns it so a client's own `DescribeInstanceConnectEndpoints` resolves the
+/// id the stack published. Visible to the rest of this service's state because the catalogue of
+/// declarable types and the service-assigned identities each key an entry for the type this arm
+/// provisions.
+pub(in crate::state) mod ec2_instance_connect_endpoints;
+use ec2_instance_connect_endpoints::{
+    create_instance_connect_endpoint, delete_instance_connect_endpoint,
+    describe_instance_connect_endpoint, instance_connect_endpoint_readiness,
+    instance_connect_endpoint_ready_attributes, instance_connect_endpoint_removal,
+};
+/// The further AWS Service Catalog arms: the tag option, the binding of one to a resource and
+/// the access a portfolio grants a principal, each applied in the service that owns it so a
+/// client's own `DescribeTagOption`, `ListResourcesForTagOption` and
+/// `ListPrincipalsForPortfolio` resolve what the stack recorded. Visible to the rest of this
+/// service's state because the catalogue of declarable types and the service-assigned
+/// identities each key an entry for the types these arms provision, and because the `Resource`
+/// these arms are reached through travels on the `Provisioner` variant the catalogue decides.
+pub(in crate::state) mod service_catalog_tag_options;
+use service_catalog_tag_options::{
+    associate_service_catalog_principal, associate_service_catalog_tag_option,
+    create_service_catalog_tag_option, delete_service_catalog_tag_option,
+    describe_service_catalog_principal_association, describe_service_catalog_tag_option,
+    describe_service_catalog_tag_option_association, disassociate_service_catalog_principal,
+    disassociate_service_catalog_tag_option,
 };
 use backup_gateway_hypervisors::*;
 /// The other five AWS Backup arms: the logically air-gapped vault, the audit report plan, the
