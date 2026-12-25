@@ -605,7 +605,7 @@ pub enum CreateRefusal {
     /// modelled 402.
     QuotaExceeded { limit: usize },
     /// A name the account, or the pool, already holds: the modelled 409.
-    NameTaken { name: String, resource_id: String },
+    NameTaken { name: String },
     /// A `clientToken` already used with other parameters: the modelled 400.
     IdempotentParameterMismatch { client_token: String },
     /// The parent pool's current status cannot accept a provider: the modelled 409.
@@ -672,7 +672,7 @@ pub enum UpdateRefusal {
     /// The identifier names no resource this account holds: the modelled 404.
     Missing,
     /// The new name is one a sibling resource already holds: the modelled 409.
-    NameTaken { name: String, resource_id: String },
+    NameTaken { name: String },
     /// The resource's current status cannot serve the request: the modelled 409.
     /// `resource_type` says WHICH resource the conflict is about, so a provider's
     /// own conflict is never reported as its pool's.
@@ -960,10 +960,9 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
                 };
             }
         }
-        if let Some(held) = self.pools.values().find(|pool| pool.name == new_pool.name) {
+        if self.pools.values().any(|pool| pool.name == new_pool.name) {
             return Err(CreateRefusal::NameTaken {
                 name: new_pool.name,
-                resource_id: held.id.clone(),
             });
         }
         // The account's quota is checked after the replay and the name, so a retry
@@ -1048,10 +1047,9 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
                 };
             }
         }
-        if let Some(held) = pool.provider_named(&new_provider.name) {
+        if pool.provider_named(&new_provider.name).is_some() {
             return Err(CreateRefusal::NameTaken {
                 name: new_provider.name,
-                resource_id: held.id.clone(),
             });
         }
         if pool.providers.len() >= PROVIDERS_PER_POOL_QUOTA {
@@ -1114,14 +1112,13 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             return Err(UpdateRefusal::Missing);
         }
         if let Some(name) = update.name.as_deref() {
-            if let Some(held) = self
+            if self
                 .pools
                 .values()
-                .find(|pool| pool.name == name && pool.id != pool_id)
+                .any(|pool| pool.name == name && pool.id != pool_id)
             {
                 return Err(UpdateRefusal::NameTaken {
                     name: name.to_string(),
-                    resource_id: held.id.clone(),
                 });
             }
         }
@@ -1211,14 +1208,13 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             "a configuration of another provider type is refused before it is stored"
         );
         if let Some(name) = update.name.as_deref() {
-            if let Some(sibling) = pool
+            if pool
                 .providers
                 .values()
-                .find(|provider| provider.name == name && provider.id != provider_id)
+                .any(|provider| provider.name == name && provider.id != provider_id)
             {
                 return Err(UpdateRefusal::NameTaken {
                     name: name.to_string(),
-                    resource_id: sibling.id.clone(),
                 });
             }
         }
@@ -1558,21 +1554,27 @@ pub fn invalid_resource_arn(resource_arn: &str) -> Option<ValidationException> {
 
 /// The `ConflictException` for a pool name the account already holds: the create
 /// "may require different input (for example a name that is not already taken)".
-pub fn pool_name_taken(name: &str, pool_id: &str) -> ConflictException {
+///
+/// `resourceId` and `resourceType` stay unset: an already-exists conflict is
+/// attributed to the NAME the request asked for, not to the resource that happens to
+/// hold it, and both members are reported only when the service attributes the failure
+/// to a single resource.
+pub fn pool_name_taken(name: &str) -> ConflictException {
     ConflictException {
         message: format!("CredentialProviderPool with name [{name}] already exists"),
-        resource_id: Some(pool_id.to_string()),
-        resource_type: Some(POOL_ARN_TYPE.to_string()),
+        resource_id: None,
+        resource_type: None,
         reason: REASON_RESOURCE_ALREADY_EXISTS.to_string(),
     }
 }
 
-/// The `ConflictException` for a provider name the pool already holds.
-pub fn provider_name_taken(name: &str, pool_id: &str, provider_id: &str) -> ConflictException {
+/// The `ConflictException` for a provider name the pool already holds, attributed to
+/// the name and the pool it was asked for in for the reason [`pool_name_taken`] gives.
+pub fn provider_name_taken(name: &str, pool_id: &str) -> ConflictException {
     ConflictException {
         message: format!("Credential provider [{name}] in pool [{pool_id}] already exists"),
-        resource_id: Some(provider_id.to_string()),
-        resource_type: Some(PROVIDER_ARN_TYPE.to_string()),
+        resource_id: None,
+        resource_type: None,
         reason: REASON_RESOURCE_ALREADY_EXISTS.to_string(),
     }
 }
@@ -1740,11 +1742,9 @@ impl CreateRefusal {
             Self::QuotaExceeded { limit } => {
                 RefusedCreate::Quota(quota_exceeded(resource_type, limit))
             }
-            Self::NameTaken { name, resource_id } => match pool_id {
-                Some(pool_id) => {
-                    RefusedCreate::Conflict(provider_name_taken(&name, pool_id, &resource_id))
-                }
-                None => RefusedCreate::Conflict(pool_name_taken(&name, &resource_id)),
+            Self::NameTaken { name } => match pool_id {
+                Some(pool_id) => RefusedCreate::Conflict(provider_name_taken(&name, pool_id)),
+                None => RefusedCreate::Conflict(pool_name_taken(&name)),
             },
             Self::IdempotentParameterMismatch { .. } => {
                 RefusedCreate::Validation(idempotent_parameter_mismatch(operation))
