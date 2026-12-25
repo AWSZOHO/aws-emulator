@@ -690,7 +690,7 @@ impl GuestAwsCli {
                 let contents = files
                     .read_bytes(path)
                     .ok_or_else(|| format!("The user-provided path {path} does not exist."))?;
-                self.put(destination, &contents, region)?;
+                self.put(destination, &contents, region, Some(path))?;
                 Ok(None)
             }
             (Location::Object(source), Location::Local(path)) => {
@@ -706,7 +706,7 @@ impl GuestAwsCli {
             (Location::Stream, Location::Object(destination)) => {
                 let contents = standard_input
                     .ok_or_else(|| "The command was given no standard input to upload.".to_string())?;
-                self.put(destination, contents.as_bytes(), region)?;
+                self.put(destination, contents.as_bytes(), region, None)?;
                 Ok(None)
             }
             // A download TO it answers the object's own text, which the caller writes onto that
@@ -742,7 +742,17 @@ impl GuestAwsCli {
     }
 
     /// Write `contents` as the object at `address`, up to the same bound.
-    fn put(&self, address: &ObjectAddress, contents: &[u8], region: &str) -> Result<(), String> {
+    ///
+    /// `carrying` is the name of the FILE those bytes came from, which is what the object's
+    /// media type is guessed from ([`::service_common::aws_s3_cli::put_object_write`]); `None`
+    /// for an upload from the command's own standard input, which names no file.
+    fn put(
+        &self,
+        address: &ObjectAddress,
+        contents: &[u8],
+        region: &str,
+        carrying: Option<&str>,
+    ) -> Result<(), String> {
         self.carried_out(
             &ApiOperation::PutObject {
                 target: address.clone(),
@@ -755,7 +765,8 @@ impl GuestAwsCli {
             address,
             region,
             |client| async move {
-                cli::put_object_write(&client, address, contents, MAX_TRANSFERRED_BYTES).await
+                cli::put_object_write(&client, address, contents, MAX_TRANSFERRED_BYTES, carrying)
+                    .await
             },
         )
     }

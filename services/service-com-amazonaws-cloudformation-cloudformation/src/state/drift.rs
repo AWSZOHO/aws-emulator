@@ -321,8 +321,13 @@ pub async fn detect(
                         (
                             status.to_string(),
                             Some(ResourceDriftDetail {
-                                expected_properties: properties_text(&resource.properties),
-                                actual_properties: properties_text(&actual),
+                                expected_properties: properties_text(&reported_properties(
+                                    resource,
+                                    &resource.properties,
+                                )),
+                                actual_properties: properties_text(&reported_properties(
+                                    resource, &actual,
+                                )),
                                 differences,
                                 reason: None,
                             }),
@@ -347,7 +352,10 @@ pub async fn detect(
                                 // The expected configuration is known — it is the
                                 // template's — and nothing was read back, so "the reason
                                 // for the drift status" is the refusal that stopped it.
-                                expected_properties: properties_text(&resource.properties),
+                                expected_properties: properties_text(&reported_properties(
+                                    resource,
+                                    &resource.properties,
+                                )),
                                 actual_properties: None,
                                 differences: Vec::new(),
                                 reason: Some(reason),
@@ -374,6 +382,19 @@ pub async fn detect(
 /// an absent member rather than as an empty one.
 fn properties_text(value: &Value) -> Option<String> {
     (!value.is_null()).then(|| value.to_string())
+}
+
+/// One side of the comparison as a drift report CARRIES it: the document as a READ of the
+/// resource can report it ([`super::template::readable_properties`]).
+///
+/// A write-only member is one no read of the resource answers, so it is no part of the actual
+/// configuration and is not reported as part of the expected one either — the property that
+/// carried it stays, because that property is one the type has, and a property every member of
+/// which is write-only reads as the empty document on each side. The same projection is what
+/// the COMPARISON is made of ([`resource_differences`]), so what a report shows and what it
+/// compared are the same two documents.
+fn reported_properties<'a>(resource: &StoredResource, properties: &'a Value) -> ::std::borrow::Cow<'a, Value> {
+    super::template::readable_properties(&resource.resource_type, properties)
 }
 
 /// One value as the single text a `PropertyValue` carries it in: a scalar's own spelling,
@@ -516,11 +537,13 @@ pub async fn drifted(
 ///
 /// The same walk as [`differences`], with the resource's own IDENTITY left out of it
 /// ([`identity_property`]), because the read that reported the resource was ADDRESSED by
-/// that identity.
+/// that identity — and over the two documents a drift report carries
+/// ([`reported_properties`]), so a member the type's schema marks write-only is compared on
+/// neither side.
 pub fn resource_differences(resource: &StoredResource, actual: &Value) -> Vec<PropertyDiff> {
     differences_beside(
-        &resource.properties,
-        actual,
+        &reported_properties(resource, &resource.properties),
+        &reported_properties(resource, actual),
         identity_property(resource).as_deref(),
     )
 }

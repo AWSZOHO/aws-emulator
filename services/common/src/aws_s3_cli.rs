@@ -1027,11 +1027,20 @@ pub async fn get_object_text(
 }
 
 /// Write `bytes` as the object at `address`, up to the caller's `max_bytes`.
+///
+/// `carrying` is the NAME of the file whose bytes these are, which is what the object's media
+/// type is guessed from ([`guessed_content_type`]): the CLI "attempts to guess the content type"
+/// of an upload from the file's own name, so an object carried up from `index.html` is held as
+/// `text/html` and a client reading it back is answered that type rather than the store's
+/// fallback. `None` for a write whose bytes came from the command's own standard input, which
+/// names no file at all, and for one whose file name the caller does not know — a guess has
+/// nothing to read then, and the store's own default is what the object carries.
 pub async fn put_object_write(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
     bytes: &[u8],
     max_bytes: usize,
+    carrying: Option<&str>,
 ) -> Result<(), String> {
     if bytes.len() > max_bytes {
         return Err(format!(
@@ -1042,11 +1051,24 @@ pub async fn put_object_write(
         .put_object()
         .bucket(&address.bucket)
         .key(&address.key)
+        .set_content_type(carrying.and_then(guessed_content_type).map(str::to_string))
         .body(::aws_sdk_s3::primitives::ByteStream::from(bytes.to_vec()))
         .send()
         .await
         .map(|_written| ())
         .map_err(|error| store_answered("PutObject", &error))
+}
+
+/// The media type the CLI gives an object it uploads, guessed from the name of the file it
+/// carries — and `None` for a name whose suffix the guess knows no type for, which is an upload
+/// that states no type at all and leaves the object with the store's own default.
+///
+/// The guess itself is the maintained media-type table (`mime_guess`), which is the same
+/// suffix-to-type mapping the CLI's own guess reads, so neither this emulator nor a client has
+/// a second table to keep.
+#[must_use]
+pub fn guessed_content_type(file_name: &str) -> Option<&'static str> {
+    ::mime_guess::from_path(file_name).first_raw()
 }
 
 /// [`put_object_write`] with `contents` as the bytes written, for a caller whose own storage
@@ -1056,8 +1078,9 @@ pub async fn put_object_text(
     address: &ObjectAddress,
     contents: &str,
     max_bytes: usize,
+    carrying: Option<&str>,
 ) -> Result<(), String> {
-    put_object_write(client, address, contents.as_bytes(), max_bytes).await
+    put_object_write(client, address, contents.as_bytes(), max_bytes, carrying).await
 }
 
 /// Copy the object at `source` to `destination`, in the store itself — the one transfer whose
@@ -1096,14 +1119,45 @@ pub async fn delete_object(
 #[cfg(test)]
 mod tests {
     use super::{
-        object_shown, requested, requested_api, requested_region, ApiCall, ApiOperation, Location,
-        ObjectAddress, Requested, WritePreconditions,
+        guessed_content_type, object_shown, requested, requested_api, requested_region, ApiCall,
+        ApiOperation, Location, ObjectAddress, Requested, WritePreconditions,
     };
 
     /// The words of a command line after the program name, as a session hands them to a
     /// program.
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(ToString::to_string).collect()
+    }
+
+    /// RULE: the media type of an upload is guessed from the NAME of the file it carries, and a
+    /// name whose suffix the table knows no type for is an upload that states none.
+    ///
+    /// The rows span what the rule generalises over: the suffixes a published tree is made of
+    /// (markup, a stylesheet, a document, plain text, an archive, an image), a name carrying a
+    /// path and several dots, a suffix spelled in upper case, a name with no suffix at all, and
+    /// one whose suffix no table carries.
+    #[test]
+    fn an_uploads_media_type_is_guessed_from_its_file_name() {
+        // (case, the file name, the media type the guess answers).
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            ("markup", "index.html", Some("text/html")),
+            ("a stylesheet", "/tmp/contents/css/site.css", Some("text/css")),
+            ("a document", "data/report.json", Some("application/json")),
+            ("plain text", "hello.txt", Some("text/plain")),
+            ("an archive", "/tmp/source.zip", Some("application/zip")),
+            ("an image", "pictures/logo.png", Some("image/png")),
+            ("a name carrying several dots", "site.min.css", Some("text/css")),
+            ("a suffix in upper case", "README.TXT", Some("text/plain")),
+            ("a name with no suffix at all", "/tmp/archive", None),
+            ("a suffix no table carries", "payload.unknownsuffix", None),
+        ];
+        for (case, file_name, expected) in rows {
+            let guessed = guessed_content_type(file_name);
+            assert_eq!(
+                guessed, *expected,
+                "case {case:?}: expected {expected:?} for {file_name:?}, got {guessed:?}"
+            );
+        }
     }
 
     /// RULE: `aws s3 cp|mv|rm` over the operands those commands take is what this program

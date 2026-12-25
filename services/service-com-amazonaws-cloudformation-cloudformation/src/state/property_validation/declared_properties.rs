@@ -259,6 +259,28 @@ pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
         resource_type: "AWS::CloudFormation::WaitConditionHandle",
         declared: &[],
     },
+    // `AWS::Lambda::LayerVersion`: the `PublishLayerVersion` members the type passes straight
+    // through ([`crate::state::provisioning::lambda_layer_version`] maps them) — the archive the
+    // version is published from, the sentence describing it, the runtimes and architectures it
+    // is compatible with and its licence — beside the `LayerName` that ADDRESSES that call, and
+    // the read-only `LayerVersionArn`, which is the identifier AWS Lambda minted and a
+    // declaration may carry while a deployment ignores it
+    // ([`crate::state::template::READ_ONLY_PROPERTIES`]). The type publishes no `Tags`: AWS
+    // Lambda tags a FUNCTION and a layer as a whole, not one published version of a layer, and
+    // `PublishLayerVersion` takes no tags either — so a declaration stating them states a member
+    // this type does not have.
+    DeclaredProperties {
+        resource_type: crate::state::provisioning::lambda_layer_version::LAMBDA_LAYER_VERSION,
+        declared: &[
+            "CompatibleArchitectures",
+            "CompatibleRuntimes",
+            "Content",
+            "Description",
+            "LayerName",
+            "LayerVersionArn",
+            "LicenseInfo",
+        ],
+    },
 ];
 
 /// `Some(failure)` for a resource whose property document carries a member its type's schema
@@ -430,6 +452,25 @@ mod tests {
                 "a type this stage knows no complete property set of",
                 "AWS::SNS::Topic",
                 json!({"NotATopicProperty": "x"}),
+                None,
+            ),
+            (
+                "a layer version carrying the tags its type publishes no property for",
+                "AWS::Lambda::LayerVersion",
+                json!({"LayerName": "shared", "Content": {"S3Bucket": "b", "S3Key": "k"},
+                       "Tags": [{"Key": "team", "Value": "ops"}]}),
+                Some("Tags"),
+            ),
+            (
+                "a layer version carrying every member its schema states, the read-only one \
+                 among them",
+                "AWS::Lambda::LayerVersion",
+                json!({"LayerName": "shared", "Content": {"S3Bucket": "b", "S3Key": "k"},
+                       "CompatibleArchitectures": ["x86_64"],
+                       "CompatibleRuntimes": ["python3.12"], "Description": "d",
+                       "LicenseInfo": "MIT",
+                       "LayerVersionArn":
+                           "arn:aws:lambda:us-east-1:000000000000:layer:shared:1"}),
                 None,
             ),
         ];
