@@ -387,12 +387,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Services account. If you try to submit a URL that has already been used for an
         // OpenID Connect provider in the Amazon Web Services account, you will get an
         // error" (`$Url`) — the URL is the provider's identity, and its ARN is derived from
-        // it, so a held ARN is a held URL.
+        // it, so a held ARN is a held URL. The refusal is IAM's own sentence for that
+        // collision, which names the URL the request carried and says what to do about it
+        // (`crate::state::open_id_connect_provider_already_exists`): the code
+        // `EntityAlreadyExists` is shared by every IAM entity, so the message is what tells
+        // a client which duplicate it hit.
         if store.open_id_connect_providers.contains_key(&arn) {
             return Err(
                 CreateOpenIDConnectProviderErrorModeled::EntityAlreadyExistsException(
                     EntityAlreadyExistsException {
-                        message: Some(format!("Provider with url {} already exists.", input.url)),
+                        message: Some(
+                            crate::state::open_id_connect_provider_already_exists(&input.url),
+                        ),
                     },
                 )
                 .into(),

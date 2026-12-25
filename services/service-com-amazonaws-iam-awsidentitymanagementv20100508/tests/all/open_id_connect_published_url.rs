@@ -220,7 +220,10 @@ async fn the_registered_issuer_is_the_providers_identity() {
         "a second create for the same issuer must be refused, got {status}: {refused}"
     );
     let message = element(&refused, "Message");
-    let expected = format!("Provider with url {issuer} already exists.");
+    let expected = format!(
+        "An OIDC provider with the URL {issuer} already exists. Review the existing providers \
+         and resolve the duplicate before trying again."
+    );
     assert_eq!(
         message, expected,
         "expected the refusal to name the issuer the request carried, got {message:?}"

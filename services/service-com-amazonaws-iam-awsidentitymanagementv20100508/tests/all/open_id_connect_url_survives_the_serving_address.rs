@@ -182,7 +182,10 @@ async fn the_registered_issuer_collides_whatever_address_serves_the_second_creat
                  same issuer must be refused, got {status}: {refused}"
             );
             let message = element(&refused, "Message");
-            let expected = format!("Provider with url {registered} already exists.");
+            let expected = format!(
+                "An OIDC provider with the URL {registered} already exists. Review the existing \
+                 providers and resolve the duplicate before trying again."
+            );
             assert_eq!(
                 message, expected,
                 "created at {created_at:?}, retried at {retried_at:?}: expected the refusal to \

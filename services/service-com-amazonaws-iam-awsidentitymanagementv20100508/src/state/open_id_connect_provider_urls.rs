@@ -68,6 +68,29 @@ pub fn registered_open_id_connect_url(url: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host_and_path)
 }
 
+/// The message IAM refuses a SECOND registration of a URL the account already holds a
+/// provider for with — the `EntityAlreadyExistsException` message, whose fixed text is
+/// `An OIDC provider with the URL ` and ` already exists. Review the existing providers and
+/// resolve the duplicate before trying again.` around the `Url` the request carried.
+///
+/// The URL in the middle is the REQUESTED one, character for character, not the stored
+/// host-and-path: the sentence names back the value the caller submitted, which is what a
+/// client matching the refusal compares against its own input.
+///
+/// A sentence of its own rather than the `… with name … already exists.` family every other
+/// entity of this account is refused with ([`super::workload_identity_providers`]), because
+/// a provider is keyed on its URL rather than on a name and IAM's own refusal says so, and
+/// it carries the remediation clause that family does not: the code
+/// `EntityAlreadyExists` is shared by every IAM entity, so the message is what tells a
+/// client or a runbook WHICH duplicate it hit and what to do about it.
+#[must_use]
+pub fn open_id_connect_provider_already_exists(url: &str) -> String {
+    format!(
+        "An OIDC provider with the URL {url} already exists. Review the existing providers \
+         and resolve the duplicate before trying again."
+    )
+}
+
 impl OpenIdConnectProviderRecord {
     /// "The URL that the IAM OIDC provider resource object is associated with"
     /// (`GetOpenIDConnectProvider$Url`), as a read of this provider reports it: the

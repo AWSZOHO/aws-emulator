@@ -246,7 +246,10 @@ async fn a_second_create_for_a_registered_issuer_is_refused_and_changes_nothing(
             "case {case:?}: expected EntityAlreadyExists, got {refused}"
         );
         let message = element(&refused, "Message");
-        let expected = format!("Provider with url {registered} already exists.");
+        let expected = format!(
+            "An OIDC provider with the URL {registered} already exists. Review the existing \
+             providers and resolve the duplicate before trying again."
+        );
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
