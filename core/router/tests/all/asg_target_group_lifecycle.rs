@@ -227,9 +227,26 @@ async fn security_group(
     )
 }
 
+/// The program the guest of every instance below runs at boot: it installs the Apache package
+/// of the Amazon Linux family, starts its unit and writes the document a health check's own
+/// default path asks for, and then serves a directory of its own with the interpreter's HTTP
+/// server module on the other ports the rows check — so every instance of this suite is LISTENING
+/// on the port its target group's checks connect to, and what a row varies is the FIREWALL alone
+/// (`elbv2`'s own `all/instance_target_health_check_port.rs` tables which ports a check is judged
+/// against).
+const SERVING_USER_DATA: &str = "#!/bin/bash\n\
+                                 yum install -y httpd\n\
+                                 echo ASG-LIFECYCLE-GUEST > /var/www/html/index.html\n\
+                                 systemctl enable --now httpd\n\
+                                 mkdir -p /srv/site\n\
+                                 echo ASG-LIFECYCLE-GUEST > /srv/site/index.html\n\
+                                 python3 -m http.server 4000 --directory /srv/site\n\
+                                 python3 -m http.server 8080 --directory /srv/site\n";
+
 /// Create one launch template naming `security_groups` and answer nothing: the group names it
 /// by name.
 async fn launch_template(router: &MultiServiceRouter, name: &str, security_groups: &[&str]) {
+    let encoded = aws_smithy_types::base64::encode(SERVING_USER_DATA);
     let mut params: Vec<(String, String)> = vec![
         ("LaunchTemplateName".to_string(), name.to_string()),
         (
@@ -240,6 +257,9 @@ async fn launch_template(router: &MultiServiceRouter, name: &str, security_group
             "LaunchTemplateData.InstanceType".to_string(),
             INSTANCE_TYPE.to_string(),
         ),
+        // "User data must be base64-encoded" (`RequestLaunchTemplateData$UserData`), which is
+        // what an SDK does to the program a launch template carries.
+        ("LaunchTemplateData.UserData".to_string(), encoded),
     ];
     for (index, group) in security_groups.iter().enumerate() {
         params.push((

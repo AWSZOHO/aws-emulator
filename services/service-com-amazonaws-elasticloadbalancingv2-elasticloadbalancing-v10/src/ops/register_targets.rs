@@ -345,11 +345,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // service: it is checked from now rather than removed when the drain it
                     // was in runs out.
                     draining_until: None,
-                    // The first check of it is owed one health-check interval into its
-                    // checking, and every later one comes one interval after the last — so
-                    // the run of consecutive checks a verdict takes takes that many
-                    // intervals, and the `initial` it reports while the load balancer is
-                    // still determining its health lasts for the whole of that run.
+                    // The first check of it is owed at the span this emulator settles its own
+                    // transitions in, and every later one comes one interval after the last —
+                    // so the run of consecutive checks a verdict takes takes one interval per
+                    // check after the first, and the `initial` it reports while the load
+                    // balancer is still determining its health lasts for the whole of that run.
                     checks_due_at: first_check,
                     // No check has observed this registration yet, so it starts with the
                     // verdict the clock owes it ([`crate::state::target_health`]).
