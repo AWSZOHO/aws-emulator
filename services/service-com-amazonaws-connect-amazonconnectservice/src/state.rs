@@ -239,6 +239,7 @@ pub use refusals::{
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
     not_null_rule, page_size_below_minimum, prompt_not_found, quoted_constraint_violation_clause,
     referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
+    resource_not_found_without_a_sentence,
     specified_resource_not_found, stated_constraint_violations, storage_config_not_found,
     storage_type_not_supported,
     user_not_found,

@@ -58,6 +58,12 @@ mod unreadable_body;
 /// its own, and the one this service answers before any operation is named.
 pub mod absent_required_query_parameter;
 
+/// The requests this SERVICE refuses for a mandatory parameter their BODY carries no value for.
+/// Its own file because it is one concern of its own: the parameter half of what is decided about
+/// a body before the operation behind it runs, where [`unreadable_body`] carries the half the
+/// gateway in front of it owns.
+mod absent_mandatory_parameter;
+
 /// The type modules this crate writes by hand rather than rendering from the model.
 ///
 /// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model update may
@@ -173,6 +179,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // ([`unreadable_body`]).
         if unreadable_body::refuses(self, req) {
             return Some(&unreadable_body::UNREADABLE_BODY);
+        }
+        // A parameter the addressed operation cannot act without that the body carries NO VALUE
+        // for is this SERVICE's refusal rather than that gateway's, and it is answered before the
+        // operation runs: the codec reads what the body holds for such a member as the empty form
+        // of its modelled type, so neither the handler behind it nor the refusal seam
+        // — which is handed the violations alone — could tell it from a value the caller sent
+        // ([`absent_mandatory_parameter`]).
+        if absent_mandatory_parameter::refuses(self, req) {
+            return Some(&absent_mandatory_parameter::ABSENT_MANDATORY_PARAMETER);
         }
         // The operations whose wire this service states a fact about are answered through the
         // layer that states it (`wire`); every other request resolves through the generated

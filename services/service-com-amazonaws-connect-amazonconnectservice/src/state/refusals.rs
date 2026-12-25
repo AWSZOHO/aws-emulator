@@ -103,6 +103,21 @@ pub fn resource_not_found() -> ResourceNotFoundException {
     }
 }
 
+/// Connect's refusal for a request an operation whose plane supplies NO TEXT for that class
+/// could not resolve a resource for: the same modelled `ResourceNotFoundException` (HTTP 404),
+/// carrying no sentence at all.
+///
+/// Which operations those are is a fact of the plane that fronts them rather than of the model,
+/// so it is stated where every other fact of their wire is
+/// ([`crate::service::wire::SHAPE_IN_THE_HEADER_ALONE_OPERATIONS`]): the class of the refusal
+/// reaches the client in `x-amzn-errortype`, and the document carries the error shape's own
+/// members — of which the service filled in none — so nothing of this refusal varies with the
+/// request. Every operation whose plane DOES state a sentence for a missing resource words it
+/// through [`resource_not_found`] and the sentences beside it.
+pub fn resource_not_found_without_a_sentence() -> ResourceNotFoundException {
+    ResourceNotFoundException { message: None }
+}
+
 /// The `Message` a Connect `ResourceNotFoundException` carries when an operation that
 /// MUTATES an instance's storage configuration cannot resolve the association it was asked
 /// to act on: the configuration is named as the kind of resource that is missing.
