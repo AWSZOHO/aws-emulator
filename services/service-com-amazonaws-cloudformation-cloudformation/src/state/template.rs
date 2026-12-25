@@ -2802,11 +2802,17 @@ const RDS_DB_INSTANCE_TYPE: &str = "AWS::RDS::DBInstance";
 ///
 /// Read off [`conditionally_replacing_paths`] — the property is the first member of the path
 /// to that value — so the catalogue of such properties and the catalogue of the conditions
-/// they are subject to cannot disagree about which types have one.
+/// they are subject to cannot disagree about which types have one; and off
+/// [`unclearable_properties`], whose own condition is the declaration dropping the property
+/// rather than a value inside it changing.
 pub fn conditionally_replacing(resource_type: &str, property: &str) -> bool {
     conditionally_replacing_paths(resource_type)
         .iter()
         .any(|path| path.first() == Some(&property))
+        // A property the owning service cannot take back off the resource is in that position
+        // too, under a condition of its own: the recreation follows from the declaration DROPPING
+        // it rather than from any value it states ([`unclearable_properties`]).
+        || unclearable_properties(resource_type).contains(&property)
 }
 
 /// The create-only VALUE inside each property whose change recreates a resource of this type

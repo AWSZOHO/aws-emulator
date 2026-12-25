@@ -2244,6 +2244,51 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
     }
 }
 
+/// The properties of this type the OWNING SERVICE cannot take back OFF a resource that already
+/// exists: a declaration that DROPS one asks for a resource the one in force cannot become — no
+/// call of that service clears it — so the deployment replaces the resource, while a declaration
+/// that states it DIFFERENTLY is a change that service's update call applies to the resource the
+/// stack has.
+///
+/// This is the other half of [`replacement_properties`], which holds the properties no NEW VALUE
+/// of which a resource can take at all: there the recreation follows from any change, here only
+/// from the property going away. A change to such a property is `Conditionally` recreating
+/// rather than `Always` — "a change to this property causes the resource to be recreated… [t]o
+/// determine the conditions for a `Conditionally` recreation, see the update behavior for that
+/// property" — the condition being that the declaration no longer states it
+/// ([`removal_replaces`]).
+///
+/// A type with no entry has no such property: each of its own is either create-only, updatable
+/// to any value, or one the owning service can clear.
+pub fn unclearable_properties(resource_type: &str) -> &'static [&'static str] {
+    match resource_type {
+        // An AWS Lambda FUNCTION cannot be UN-configured for durable execution: `DurableConfig`
+        // is "configuration settings for durable functions", and AWS Lambda publishes no call
+        // that takes that configuration off a function — an `UpdateFunctionConfiguration` that
+        // names it changes only the members it names, and one that does not name it leaves the
+        // configuration exactly where it was
+        // (`service_com_amazonaws_lambda_awsgirapiservice::state::effective_durable_config`). So
+        // a declaration that drops it asks for a function the one that exists cannot become, and
+        // CloudFormation replaces the function; a declaration that states other durability
+        // settings is applied to the function the stack already has
+        // ([`crate::state::provisioning::lambda_function::update`]).
+        "AWS::Lambda::Function" => &["DurableConfig"],
+        _ => &[],
+    }
+}
+
+/// Whether the declaration `now` asks for a resource the one `before` deployed cannot become by
+/// DROPPING a property the owning service cannot clear ([`unclearable_properties`]).
+///
+/// The ONE reading of that condition, so the deployment's replacement decision
+/// ([`crate::state::stack::declares_the_same_replacing_properties`]) and a change set's
+/// `RequiresRecreation` detail cannot disagree about it.
+pub fn removal_replaces(resource_type: &str, before: &Value, now: &Value) -> bool {
+    unclearable_properties(resource_type)
+        .iter()
+        .any(|property| before.get(property).is_some() && now.get(property).is_none())
+}
+
 /// The create-only properties of the AWS Service Catalog types, which
 /// [`replacement_properties`] above reads rather than listing inline.
 ///
