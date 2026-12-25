@@ -240,6 +240,10 @@ pub mod catalog_authorization;
 /// Whether Lake Formation lets the caller read a Data Catalog table, and which cells of it.
 pub mod lake_formation;
 
+/// The metadata a data catalog's own connector function serves, and the requests it is read
+/// with.
+pub mod federated_metadata;
+
 /// Which Athena resource an ARN names, and the tags that resource holds.
 mod resource_tags;
 pub use resource_tags::*;
@@ -1160,8 +1164,12 @@ pub enum MetadataSource {
     /// A Glue Data Catalog this emulator holds, under this `CatalogId` — the account's
     /// own, which a registered `GLUE` catalog may name a second time.
     GlueDataCatalog(String),
-    /// A registered catalog whose metadata an external metastore or a connector function
-    /// serves, carrying that catalog's `DataCatalogType`.
+    /// A registered catalog whose metadata the CONNECTOR FUNCTION its own parameters name
+    /// serves, carrying that function and the catalog it is asked about
+    /// ([`federated_metadata`]).
+    ConnectorFunction(federated_metadata::ConnectorCatalog),
+    /// A registered catalog whose metadata an external metastore serves, carrying that
+    /// catalog's `DataCatalogType`.
     ExternalMetastore(String),
     /// A registered `GLUE` catalog naming the Data Catalog of ANOTHER account, carrying
     /// that `CatalogId`. The obstacle is the catalog it names rather than an external
@@ -1180,9 +1188,12 @@ pub enum MetadataSource {
 /// Catalog the `catalog-id` parameter its type documents names ([`PARAMETER_CATALOG_ID`])
 /// — so one naming the catalog this emulator holds is that same catalog under a second
 /// Athena name, while one naming another account's names a Data Catalog this emulator
-/// does not hold ([`MetadataSource::ForeignGlueCatalog`]); a `HIVE`, `LAMBDA` or
-/// `FEDERATED` catalog reads through an external Hive metastore or a connector function,
-/// which this emulator does not host.
+/// does not hold ([`MetadataSource::ForeignGlueCatalog`]); a `LAMBDA` catalog names the
+/// CONNECTOR FUNCTION its metadata is served by invoking
+/// ([`MetadataSource::ConnectorFunction`], which
+/// [`federated_metadata::connector_catalog`] reads off the record); and a `HIVE` or
+/// `FEDERATED` catalog reads through an external Hive metastore or a Glue connection, which
+/// this emulator does not host.
 pub fn metadata_source(
     catalogs: &BTreeMap<String, DataCatalogRecord>,
     catalog_name: &str,
@@ -1194,6 +1205,9 @@ pub fn metadata_source(
     let Some(record) = catalogs.get(catalog_name) else {
         return MetadataSource::Unregistered;
     };
+    if let Some(connector) = federated_metadata::connector_catalog(record) {
+        return MetadataSource::ConnectorFunction(connector);
+    }
     if record.catalog_type != DATA_CATALOG_TYPE_GLUE {
         return MetadataSource::ExternalMetastore(record.catalog_type.clone());
     }
@@ -1229,10 +1243,11 @@ pub fn metadata_catalog_not_found(catalog_name: &str) -> String {
 /// The refusal message for a metadata read of a registered catalog whose metastore this
 /// emulator does not host.
 ///
-/// Athena reads such a catalog by calling that catalog's own metastore or connector
-/// function, so a metastore that answers nothing is what `MetadataException` reports; the
-/// sentence names the catalog the request addressed and the type that decides where its
-/// metadata lives.
+/// Athena reads such a catalog by calling that catalog's own metastore, so a metastore that
+/// answers nothing is what `MetadataException` reports; the sentence names the catalog the
+/// request addressed and the type that decides where its metadata lives. A catalog whose
+/// metadata a CONNECTOR FUNCTION serves is not one of these: that function is invoked and
+/// its own answer is what the read reports ([`federated_metadata`]).
 pub fn metastore_unreachable(catalog_name: &str, catalog_type: &str) -> String {
     format!(
         "Catalog {catalog_name} is a {catalog_type} data catalog, whose metadata is served \
