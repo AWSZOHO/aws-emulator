@@ -7,6 +7,42 @@ Issue-Finder-Service: com.amazonaws.s3#AmazonS3
 Issue-Trace-Services: com.amazonaws.rds#AmazonRDSv19 com.amazonaws.s3#AmazonS3
 Issue-Commit: 311fedcd6186988f3967b19a2454ef8277d39615
 
+## Fix record
+
+- Cause 1 of 2 — DECLINED: the reported behaviour is not this emulator's. Measured against the
+  ASSEMBLED emulator (`aws_emulator_router::build_router`, every service on one engine), a
+  `CreateStack` whose template declares an `AWS::S3::Bucket`, two `AWS::IAM::Role`s carrying the
+  SAME S3 policy and different trust documents, and an Aurora PostgreSQL `AWS::RDS::DBCluster`
+  reaches the terminal `CREATE_COMPLETE` and publishes every declared output; `AddRoleToDBCluster`
+  then associates the role that grants `sts:AssumeRole` to the Amazon RDS service principal
+  (reported `ACTIVE` by `DescribeDBClusters`) and refuses the one that does not with HTTP 400
+  `InvalidParameterValue` and the role-integration sentence, on every attempt and with no
+  association recorded. The whole chain is about 2.4 s of emulator work
+  (`core/router/tests/all/rds_cluster_mixed_trust_role_association.rs`, three tests). What
+  exhausts the check's 60 s process budget is the check's own final hold: it re-offers the
+  mistrusted role for `max(120.0, 3 x good_latency_s)` seconds before it can pass, which exceeds
+  the harness budget by construction whatever the emulator answers — the same measurement this
+  repository already recorded in
+  `issues/things-that-now-work/20261128T162723Z-rds-s3-the-rollback-reason-for-an-inline.md`.
+- Cause 2 of 2 — DECLINED, for the reason already measured and recorded in
+  `issues/things-that-now-work/20261222T223826Z-rds-s3-a-cloudformation-stack-carrying-an-rds.md`:
+  the stack declaring an `AWS::RDS::DBInstance` beside its export role, KMS key and destination
+  bucket settles at `CREATE_COMPLETE`, the instance becomes `available`, the manual snapshot
+  leaves `creating` for `available` and `StartExportTask` is decided on the call — a destination
+  the object store holds no bucket under refused `InvalidS3BucketFault` (HTTP 400) with no task
+  recorded, the stack's own bucket accepted
+  (`core/router/tests/all/cloudformation_rds_s3_export_estate_chain.rs`,
+  `core/router/tests/all/cloudformation_rds_stack_settles_without_being_read.rs`). The budget goes
+  on the client's own poll intervals over statuses AWS itself reports non-terminal on a first read.
+- What this change adds is the one axis none of the existing suites covered, and the one the
+  recorded client takes: the estate deployed from a PARAMETERISED template — the cluster
+  identifier, both role names and the master password supplied as stack `Parameters`, the bucket's
+  name once passed and once left to the template's own `Default`, each role's S3 policy addressing
+  the declared bucket through `Fn::Sub` over the template's pseudo parameters, and both
+  `CAPABILITY_IAM` and `CAPABILITY_NAMED_IAM` acknowledged. See
+  `core/router/tests/all/rds_cluster_mixed_trust_role_association.rs`
+  (`a_parameterised_aurora_estate_settles_and_keeps_its_trust_differential`).
+
 # rds__s3: CloudFormation stacks carrying RDS resources never reach a terminal status, so two RDS negative checks are killed at their 60s budget
 
 > _Note: this issue was identified against the code base at commit `311fedcd6186988f3967b19a2454ef8277d39615`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
