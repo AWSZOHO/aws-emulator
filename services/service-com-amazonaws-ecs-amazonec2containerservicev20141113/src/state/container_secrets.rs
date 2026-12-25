@@ -94,6 +94,11 @@ use ::service_com_amazonaws_secretsmanager_secretsmanager::state::secret_retriev
 
 use super::*;
 
+/// The other values a container definition has the agent fetch before it starts: the variables
+/// the Amazon S3 objects its `environmentFiles` names state.
+mod environment_files;
+pub use environment_files::*;
+
 /// One value a container definition has the agent fetch for it.
 #[derive(Debug, Clone)]
 pub struct ContainerSecret {

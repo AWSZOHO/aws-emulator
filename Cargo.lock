@@ -16612,6 +16612,7 @@ dependencies = [
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-secretsmanager-secretsmanager",
  "service-com-amazonaws-servicediscovery-route53autonaming-v20170314",
  "service-com-amazonaws-sqs-amazonsqs",
