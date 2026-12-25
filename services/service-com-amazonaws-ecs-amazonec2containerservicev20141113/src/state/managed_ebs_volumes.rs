@@ -295,6 +295,40 @@ pub fn volume_configuration_violation(
         .map(|configuration| unmatched_volume_configuration_message(&configuration.name))
 }
 
+/// The refusal a SERVICE's own `volumeConfigurations` earns for a `roleArn` this account's IAM
+/// holds no role under, or `None` when every configuration it carries names a role the account
+/// holds (and when there is no IAM store to ask).
+///
+/// THE RULE: `ServiceManagedEBSVolumeConfiguration$roleArn` is "the ARN of the IAM role that
+/// Amazon ECS assumes to create and manage the Amazon EBS volume" — Amazon ECS has to ACT AS
+/// that role to create one volume per task of the service, so the reference is resolved against
+/// the account's own IAM records while the call that configures it is answered: an ARN naming no
+/// role of the account names nothing Amazon ECS could create the volume as, and the call is
+/// refused with [`unable_to_assume_infrastructure_role_message`] naming that role rather than
+/// accepted and failed later, at a volume attachment no caller is there to be told about. The
+/// same question, against the same records and through the same one reading of a role reference
+/// ([`super::requested_role_arn`]), as the launch takes for the roles a task runs under
+/// ([`super::execution_role_trust`]).
+///
+/// Read out of the IAM store under THAT store's own lock, with no guard of this service's store
+/// held — the lock order every cross-store step of this crate keeps — and bounded by
+/// [`MAX_VOLUME_CONFIGURATIONS`], the one volume a service configures at launch, so a longer
+/// list costs no more lookups.
+pub fn unheld_volume_role<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    configurations: &[ServiceVolumeConfiguration],
+) -> Option<String> {
+    configurations
+        .iter()
+        .take(MAX_VOLUME_CONFIGURATIONS)
+        .filter_map(|configuration| configuration.managed_ebs_volume.as_ref())
+        .find_map(|managed| {
+            let role_arn = super::requested_role_arn(Some(&managed.role_arn))?;
+            super::unheld_provided_role(engine, Some(&role_arn))
+        })
+        .map(|role_arn| super::unable_to_assume_infrastructure_role_message(&role_arn))
+}
+
 /// The tags one managed-volume configuration asks for: the entries of every tag
 /// specification that names the volume resource type, which is the only resource one of
 /// these configurations tags.

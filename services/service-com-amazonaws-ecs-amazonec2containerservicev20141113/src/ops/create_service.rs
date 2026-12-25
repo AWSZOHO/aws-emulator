@@ -840,6 +840,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             &crate::state::configured_subnets(input.network_configuration.as_ref()),
         );
+        // The role a managed Amazon EBS volume configuration names is the role Amazon ECS
+        // creates and manages that volume AS, so it is resolved against the account's own IAM
+        // records here, before this service's store is locked (the same lock order)
+        // ([`crate::state::unheld_volume_role`]). A create that configures no volume names no
+        // role, so nothing is asked for it.
+        let unheld_volume_role = crate::state::unheld_volume_role(
+            &*self.engine,
+            input.volume_configurations.as_deref().unwrap_or_default(),
+        );
 
         // The capacity the account's Amazon EC2 instances owe their clusters: an instance
         // launched into a cluster was registered by the agent on it, whether or not anybody
@@ -1042,6 +1051,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // created, so the service is refused and nothing is stored
             // ([`crate::state::misplaced_network_resource_refusal`]).
             if let Some(message) = misplaced_network_resource {
+                return Err(CreateServiceErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And the role a managed Amazon EBS volume configuration names has to be a role
+            // this account holds: Amazon ECS creates and manages that volume AS it, so a
+            // service configuring a volume with a role IAM has no record of is refused and
+            // nothing is stored ([`crate::state::unheld_volume_role`]).
+            if let Some(message) = unheld_volume_role {
                 return Err(CreateServiceErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(message),

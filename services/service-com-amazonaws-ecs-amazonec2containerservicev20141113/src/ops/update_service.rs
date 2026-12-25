@@ -670,6 +670,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::configured_subnets(input.network_configuration.as_ref()),
         );
 
+        // The role a managed Amazon EBS volume configuration names is the role Amazon ECS
+        // creates and manages that volume AS, so it is resolved against the account's own IAM
+        // records here, before this service's store is locked (the same lock order)
+        // ([`crate::state::unheld_volume_role`]). An update that configures no volume names no
+        // role, so nothing is asked for it.
+        let unheld_volume_role = crate::state::unheld_volume_role(
+            &*self.engine,
+            input.volume_configurations.as_deref().unwrap_or_default(),
+        );
+
         // The capacity the account's Amazon EC2 instances owe their clusters, in place
         // before the scheduler looks for it ([`crate::state::settle_ec2_capacity`]) and with
         // NO guard of this store held, since it reads the Amazon EC2 store under that
@@ -1062,6 +1072,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+        // And the role a managed Amazon EBS volume configuration names has to be a role this
+        // account holds: Amazon ECS creates and manages that volume AS it, so an update
+        // configuring a volume with a role IAM has no record of is refused and nothing of it is
+        // written ([`crate::state::unheld_volume_role`]).
+        if let Some(message) = unheld_volume_role {
+            return Err(UpdateServiceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
         // A CODE_DEPLOY-controlled service shifts traffic between two target groups, so it
         // has to stay BEHIND a load balancer — whether it already deploys through that
