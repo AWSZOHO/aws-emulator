@@ -473,11 +473,19 @@ async fn a_designation_is_independent_of_the_regions_detectors() {
     let router = new_router();
 
     for (case, region, admin, detector_first) in DETECTOR_ROWS {
-        // The detector store starts empty, and holds the row's detector when the
-        // row asks for one.
+        // GuardDuty is enabled for the account, so the Region starts with the one
+        // detector it has there; a row that asks for no detector disables GuardDuty
+        // in that Region first, which a later read does not undo.
+        let discovered = detector_ids(&router, region, case).await;
+        assert_eq!(
+            discovered.len(),
+            1,
+            "case {case:?}: expected the account's one detector before the row begins, got {discovered:?}"
+        );
         let before = if detector_first {
-            vec![create_detector_in(&router, region, case).await]
+            discovered
         } else {
+            delete_detector_in(&router, region, &discovered[0], case).await;
             Vec::new()
         };
         assert_eq!(

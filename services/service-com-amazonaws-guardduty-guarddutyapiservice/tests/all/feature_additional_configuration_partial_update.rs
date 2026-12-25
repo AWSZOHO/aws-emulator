@@ -724,11 +724,28 @@ async fn every_operation_carrying_the_list_refuses_an_unsupported_configuration(
     )
     .await;
     assert_unsupported(status, &body, &case);
+    // A refused create configures nothing. GuardDuty is enabled for the account, so
+    // the Region's endpoint serves the one detector the account has there whether or
+    // not this create was accepted; what the refusal must leave behind is no second
+    // detector and no configuration of its own on that one.
     let (status, listed) = call(&router, "GET", "/detector", None).await;
+    let ids: Vec<String> = listed["detectorIds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect();
     assert_eq!(
-        (status, &listed["detectorIds"]),
-        (200, &json!([])),
-        "case {case:?}: a refused create must store no detector, got {listed:?}"
+        (status, ids.len()),
+        (200, 1),
+        "case {case:?}: a refused create must mint no detector, got {listed:?}"
+    );
+    let read = get_detector(&router, &ids[0], &case).await;
+    assert_eq!(
+        reported_additional(&read, RUNTIME, &case),
+        Vec::new(),
+        "case {case:?}: a refused create must configure nothing, got {read:?}"
     );
 
     // UpdateMemberDetectors.

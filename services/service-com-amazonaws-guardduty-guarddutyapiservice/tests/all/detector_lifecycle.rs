@@ -246,6 +246,46 @@ pub(crate) async fn create_detector(router: &Router, body: Value) -> (u16, Value
     call(router, "POST", "/detector", Some(body)).await
 }
 
+/// The `DetectorId`s a `ListDetectors` response reports, in the order it reports
+/// them. Lives beside [`call`] because several suites read the Region's detectors
+/// this way — GuardDuty is enabled for the account, so the listing is where its own
+/// detector is discovered.
+pub(crate) fn listed_detector_ids(listed: &Value) -> Vec<String> {
+    listed["detectorIds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect()
+}
+
+/// Disable GuardDuty in `region`: discover the detector the account has there through
+/// `ListDetectors` and delete it, which is how an account turns GuardDuty off in a
+/// Region. Lives beside [`call`] because the suites that drive an endpoint holding NO
+/// detector have to put it in that state first.
+pub(crate) async fn disable_guardduty_in(router: &Router, region: &str) {
+    let (status, listed) = call_in(router, region, "GET", "/detector", None).await;
+    assert_eq!(
+        status, 200,
+        "list-detectors in {region}: got {status} {listed:?}"
+    );
+    for id in listed_detector_ids(&listed) {
+        let (status, body) =
+            call_in(router, region, "DELETE", &format!("/detector/{id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "delete-detector {id} in {region}: got {status} {body:?}"
+        );
+    }
+    let (_, listed) = call_in(router, region, "GET", "/detector", None).await;
+    assert_eq!(
+        listed["detectorIds"],
+        json!([]),
+        "GuardDuty must be off in {region} afterwards, got {listed:?}"
+    );
+}
+
 /// Create an enabled detector and return its id, failing the test if the create did
 /// not succeed.
 pub(crate) async fn enabled_detector(router: &Router) -> String {
@@ -351,7 +391,20 @@ pub(crate) async fn as_delegated_admin(router: &Router, region: &str) {
 async fn the_detector_lifecycle_is_observable_through_stored_state() {
     let router = new_router();
 
-    // Before any create, the list is empty — not absent, not canned.
+    // GuardDuty is enabled for the account, so before any create the Region's
+    // endpoint already serves the one detector the account has there. This suite
+    // drives a detector of its own through its whole lifecycle, so it disables
+    // GuardDuty in the Region first: a deleted detector is not materialised again.
+    let (status, body) = call(&router, "GET", "/detector", None).await;
+    assert_eq!(status, 200, "list-detectors before any create: got {status} {body:?}");
+    let enabled = listed_detector_ids(&body);
+    assert_eq!(
+        enabled.len(),
+        1,
+        "list-detectors before any create: expected the account's one detector, got {body:?}"
+    );
+    let (status, dropped) = call(&router, "DELETE", &format!("/detector/{}", enabled[0]), None).await;
+    assert_eq!(status, 200, "delete-detector on the account's own detector: got {status} {dropped:?}");
     let (status, body) = call(&router, "GET", "/detector", None).await;
     assert_eq!(status, 200, "list-detectors on an empty store: got {status} {body:?}");
     assert_eq!(
@@ -696,16 +749,26 @@ async fn a_feature_list_the_service_cannot_accept_is_refused() {
         "InvalidInputException",
         "create-detector with both runtime features: got {body:?}"
     );
+    // A refused create stores nothing of its own: the Region's endpoint serves the
+    // account's own detector — GuardDuty is enabled for the account — and that
+    // detector carries neither of the two features the refused list asked for
+    // together, Runtime Monitoring being off by default.
     let (_, listed) = call(&router, "GET", "/detector", None).await;
+    let ids = listed_detector_ids(&listed);
     assert_eq!(
-        listed["detectorIds"],
-        json!([]),
-        "a refused create must store nothing: got {listed:?}"
+        ids.len(),
+        1,
+        "a refused create must mint no detector: got {listed:?}"
+    );
+    let id = ids[0].clone();
+    let (_, before) = call(&router, "GET", &format!("/detector/{id}"), None).await;
+    assert_eq!(
+        feature_status(&before, "RUNTIME_MONITORING"),
+        "DISABLED",
+        "a refused create must store nothing of what it asked for: got {before:?}"
     );
 
     // The same rule on update, and a refused update must not change the detector.
-    let id = enabled_detector(&router).await;
-    let (_, before) = call(&router, "GET", &format!("/detector/{id}"), None).await;
     let (status, body) = call(
         &router,
         "POST",
