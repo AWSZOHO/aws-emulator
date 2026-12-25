@@ -134,6 +134,9 @@ pub struct ClusterParameterSpec {
     pub allowed_values: &'static str,
     /// The value the engine runs with until a caller sets one.
     pub default_value: &'static str,
+    /// Whether the published list PINS [`Self::default_value`] for this parameter at all; see
+    /// [`Self::published_default`].
+    pub publishes_default: bool,
     /// `Parameter$IsModifiable`.
     pub is_modifiable: bool,
     /// `Parameter$MinimumEngineVersion`.
@@ -143,6 +146,22 @@ pub struct ClusterParameterSpec {
 }
 
 impl ClusterParameterSpec {
+    /// `Parameter$ParameterValue` for this entry — "the value of the parameter" — as a report of
+    /// the engine's own defaults carries it: the value the published list pins, and `None` where
+    /// it pins none.
+    ///
+    /// The two are different facts a list writes with the same empty column, which is why the
+    /// entry states which of them it means ([`Self::publishes_default`]). A parameter the engine
+    /// AUTOSIZES at startup, or whose value one of its releases settles per connection, has no
+    /// value pinned for it and the member is left out, since an empty value would say the engine
+    /// runs the setting at the empty value. A parameter whose pinned value IS the empty one — a
+    /// configuration document, an endpoint, a role, a feature selection that the engine runs
+    /// without until a caller writes one — reports that empty value, because a caller reading the
+    /// member to learn the default must not have to tell an absent member from an empty default.
+    pub fn published_default(&self) -> Option<&'static str> {
+        self.publishes_default.then_some(self.default_value)
+    }
+
     /// The `<low>-<high>` halves of a range [`Self::allowed_values`], or `None` when the
     /// entry is not a range at all (a single admitted value).
     ///
@@ -346,6 +365,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         // none of them.
         allowed_values: "enabled,disabled,ddl,dml_read,dml_write,all,none",
         default_value: "disabled",
+        publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
         description: "Enables auditing on cluster.",
@@ -358,6 +378,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         // stream log is kept.
         allowed_values: "3600-604800",
         default_value: "10800",
+        publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
         description: "Duration of time in seconds that the change stream log is retained and \
@@ -369,6 +390,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         data_type: "string",
         allowed_values: "enabled,disabled",
         default_value: "disabled",
+        publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
         description: "Enables database profiler.",
@@ -379,6 +401,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         data_type: "float",
         allowed_values: "0.0-1.0",
         default_value: "1.0",
+        publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
         description: "Fraction of slow operations that should be profiled or logged.",
@@ -389,6 +412,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         data_type: "integer",
         allowed_values: "50-2147483646",
         default_value: "100",
+        publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
         description: "Operations taking longer than profiler_threshold_ms are logged or \
@@ -406,6 +430,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         // disagree about either the set or its order.
         allowed_values: "disabled,enabled,fips-140-3,tls1.2+,tls1.3+",
         default_value: "enabled",
+        publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "3.6.0",
         description: "TLS Settings",
@@ -416,6 +441,7 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         data_type: "string",
         allowed_values: "enabled,disabled",
         default_value: "enabled",
+        publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "3.6.0",
         description: "Enables TTL Monitoring",
@@ -468,9 +494,16 @@ pub const NEPTUNE_QUERY_TIMEOUT_DESCRIPTION: &str = "Graph query timeout (ms).";
 /// parameter a caller really has.
 ///
 /// A setting the engine bounds by no published domain — a configuration document, an endpoint,
-/// a role ARN, a feature list, a cache whose default is per DB instance class — publishes
-/// empty `allowed_values` and `default_value` columns and reports those two members as absent,
-/// the same reading the relational catalogs' role-ARN entries get.
+/// a role ARN, a feature list, a cache whose default is per DB instance class — publishes an
+/// empty `allowed_values` column and reports that member as absent, the same reading the
+/// relational catalogs' role-ARN entries get.
+///
+/// Its VALUE is a different matter: this list pins one for every entry it carries
+/// ([`ClusterParameterSpec::published_default`]), and the value it pins for such a setting is
+/// the EMPTY one — the engine runs with no document, no endpoint, no role and no feature
+/// selected until a caller writes one — so the report carries an empty `ParameterValue` rather
+/// than leaving the member out. The `description` of each entry is the engine's own published
+/// text for that parameter, reported byte for byte.
 pub const NEPTUNE_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
     neptune_parameter(
         // The read replicas a cluster scales out to are configured by a configuration
@@ -483,7 +516,7 @@ pub const NEPTUNE_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         DATA_TYPE_STRING,
         "",
         "",
-        "Autoscaling configuration for the read replicas of the cluster",
+        "Reader Configs for Autoscaled Readers",
     ),
     neptune_parameter(
         "neptune_enable_audit_log",
@@ -502,7 +535,7 @@ pub const NEPTUNE_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         DATA_TYPE_BOOLEAN,
         SWITCH_VALUES,
         SWITCH_OFF,
-        "Toggle inline server generated edge ids",
+        "Toggle inline server generated edge id",
     ),
     neptune_parameter(
         // The engine starts writing the slow-query log as soon as the parameter changes, so
@@ -525,7 +558,7 @@ pub const NEPTUNE_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         DATA_TYPE_STRING,
         "",
         "",
-        "Toggle Neptune lab mode features",
+        "Enables Neptune engine experimental features",
     ),
     neptune_parameter(
         // The cache is built as an instance starts, so turning it on or off takes a reboot.
@@ -615,7 +648,7 @@ pub const NEPTUNE_DB_PARAMETERS: &[ClusterParameterSpec] = &[
         DATA_TYPE_STRING,
         "enabled,viaQueryHint",
         "viaQueryHint",
-        "Toggle DFE query engine",
+        "DFE engine settings",
     ),
     neptune_parameter(
         // A change to it takes effect only once the DB instance is rebooted, which is what
@@ -638,7 +671,7 @@ pub const NEPTUNE_DB_PARAMETERS: &[ClusterParameterSpec] = &[
         DATA_TYPE_BOOLEAN,
         SWITCH_VALUES,
         SWITCH_OFF,
-        "Enable or disable caching of query results",
+        "Enable or disable Result Cache feature",
     ),
 ];
 
@@ -649,7 +682,9 @@ pub const NEPTUNE_DB_PARAMETERS: &[ClusterParameterSpec] = &[
 ///
 /// Every parameter those tables carry is modifiable, and the engine publishes no
 /// `MinimumEngineVersion` for one — its parameter table states a setting's own introduction
-/// nowhere — so the member is reported as absent rather than guessed at.
+/// nowhere — so the member is reported as absent rather than guessed at. Each table PINS a
+/// value for every entry it carries, the empty one included
+/// ([`ClusterParameterSpec::published_default`]).
 const fn neptune_parameter(
     name: &'static str,
     apply_type: &'static str,
@@ -664,6 +699,7 @@ const fn neptune_parameter(
         data_type,
         allowed_values,
         default_value,
+        publishes_default: true,
         is_modifiable: true,
         minimum_engine_version: "",
         description,
@@ -1144,6 +1180,7 @@ mod tests {
                 data_type: "integer",
                 allowed_values,
                 default_value: inside,
+                publishes_default: true,
                 is_modifiable: true,
                 minimum_engine_version: "",
                 description: "a parameter under test",
@@ -1305,6 +1342,7 @@ mod tests {
             data_type,
             allowed_values,
             default_value: "",
+            publishes_default: false,
             is_modifiable: true,
             minimum_engine_version: "",
             description: "a parameter under test",

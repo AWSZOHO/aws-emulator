@@ -2010,7 +2010,7 @@ impl DbClusterParameterGroupRecord {
 pub fn engine_default_parameter_to_shape(family: &str, spec: &ClusterParameterSpec) -> Parameter {
     Parameter {
         parameter_name: Some(spec.name.to_string()),
-        parameter_value: Some(spec.default_value.to_string()),
+        parameter_value: spec.published_default().map(str::to_string),
         description: Some(spec.description.to_string()),
         source: Some(DOCDB_PUBLISHED_PARAMETER_SOURCE.to_string()),
         apply_type: Some(spec.apply_type.to_string()),
