@@ -85,6 +85,11 @@ pub(crate) use pattern_classes::*;
 mod detail_contracts;
 pub use detail_contracts::*;
 
+/// Which stored record a resource ARN names, decided in one place for every
+/// surface addressed by one.
+mod held_record;
+pub use held_record::*;
+
 /// The only catalog this service serves.
 ///
 /// Every operation's `Catalog` member documents "Fixed value: AWSMarketplace",
@@ -2532,16 +2537,6 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         self.entities.get(entity_id_of(identifier))
     }
 
-    /// Whether this store holds the resource a resource ARN named.
-    ///
-    /// An entity's ARN names its `EntityType` as well as its id, so a record
-    /// whose type is not the one the ARN carries is NOT the resource that ARN
-    /// names.
-    pub fn holds_resource(&self, resource: &CatalogResource) -> bool {
-        self.held_resource(resource.id())
-            .is_some_and(|held| &held == resource)
-    }
-
     /// The resource this catalog holds a record of under `id`, of whatever kind
     /// that record is — the record any resource ARN carrying that id is read
     /// against.
@@ -2617,83 +2612,6 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
             return None;
         }
         resource.policy_key()
-    }
-
-    /// The ARN the stored record carries for the resource a resource ARN named,
-    /// which is what an operation reporting the resource reports — never the
-    /// ARN the request was written with.
-    pub fn stored_resource_arn(&self, resource: &CatalogResource) -> Option<&str> {
-        match resource {
-            CatalogResource::Entity { entity_type, id } => self
-                .entities
-                .get(id)
-                .filter(|held| &held.entity_type == entity_type)
-                .map(|held| held.arn.as_str()),
-            CatalogResource::ChangeSet { id } => {
-                self.change_sets.get(id).map(|held| held.arn.as_str())
-            }
-            CatalogResource::Assessment { id } => {
-                self.assessments.get(id).map(|held| held.arn.as_str())
-            }
-        }
-    }
-
-    /// The tags the stored record carries for the resource a resource ARN
-    /// named: the one copy `StartChangeSet` wrote and `TagResource` updates,
-    /// held as the SET [`merge_tags`] keeps — one value per key.
-    pub fn resource_tags(&self, resource: &CatalogResource) -> Option<&[Tag]> {
-        match resource {
-            CatalogResource::Entity { entity_type, id } => self
-                .entities
-                .get(id)
-                .filter(|held| &held.entity_type == entity_type)
-                .map(|held| held.tags.as_slice()),
-            CatalogResource::ChangeSet { id } => {
-                self.change_sets.get(id).map(|held| held.tags.as_slice())
-            }
-            CatalogResource::Assessment { id } => {
-                self.assessments.get(id).map(|held| held.tags.as_slice())
-            }
-        }
-    }
-
-    /// Those same tags, for writing — beside the instant the record reports as
-    /// its last modification, so a tag write restamps the record it modifies
-    /// ([`ResourceTagsWrite::store`]).
-    pub fn resource_tags_write(
-        &mut self,
-        resource: &CatalogResource,
-    ) -> Option<ResourceTagsWrite<'_>> {
-        match resource {
-            CatalogResource::Entity { entity_type, id } => self
-                .entities
-                .get_mut(id)
-                .filter(|held| &held.entity_type == entity_type)
-                .map(|held| ResourceTagsWrite {
-                    tags: &mut held.tags,
-                    last_modified_date: Some(&mut held.last_modified_date),
-                }),
-            CatalogResource::ChangeSet { id } => {
-                self.change_sets.get_mut(id).map(|held| ResourceTagsWrite {
-                    tags: &mut held.tags,
-                    // A change set reports `StartTime` and `EndTime`, the
-                    // instants of the run it is: it publishes no member saying
-                    // when it was last modified, so tagging one moves no
-                    // timestamp of it.
-                    last_modified_date: None,
-                })
-            }
-            CatalogResource::Assessment { id } => {
-                self.assessments.get_mut(id).map(|held| ResourceTagsWrite {
-                    tags: &mut held.tags,
-                    // An assessment reports `CreatedAt` and `ExpiresAt`, the
-                    // instants of the evaluation it is: like a change set it
-                    // publishes no last-modified member, so tagging one moves
-                    // no timestamp of it.
-                    last_modified_date: None,
-                })
-            }
-        }
     }
 
     /// Materialise every change the clock owes: a change set past its due
