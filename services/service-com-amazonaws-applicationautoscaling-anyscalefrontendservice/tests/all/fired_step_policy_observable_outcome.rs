@@ -13,7 +13,8 @@
 //!   simple description of what action the scaling activity intends to accomplish" naming the
 //!   capacity the step landed on, whose `Cause` is "a simple description of what caused the
 //!   scaling activity to happen" naming the alarm and the policy, and whose `StatusCode`
-//!   reaches the terminal `Successful` once the owning service holds that capacity
+//!   reaches the terminal `Successful` once the owning service holds the work that capacity asked
+//!   it for
 //!   (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#ScalingActivity")`);
 //! * the service that OWNS the scaled resource reports that capacity on the property the
 //!   dimension scales ("ecs:service:DesiredCount - The task count of an ECS service",
@@ -32,9 +33,10 @@
 //! The rows differ along what the rule generalises over: the DIRECTION the step moves the
 //! capacity, whether the capacity it asks for lands inside the registered window or is held at
 //! one of its bounds (including a registered floor of zero), the side of the threshold the
-//! breaching datapoint falls on, the comparison the alarm makes, and whether the cluster the
-//! tasks would run on has any capacity at all — because what the owning service does with the
-//! count it holds is its own work and no part of what the activity waits on.
+//! breaching datapoint falls on, and the comparison the alarm makes. Every row's estate holds the
+//! work the count its step lands on asks for — a floor of zero is held by a cluster with no
+//! container instance too, there being no task to place — because a count whose work the owning
+//! service cannot place is a change that has not landed, which `crate::movement_fulfilment` owns.
 //!
 //! Beside the sibling suites, which own the ledger leg: `crate::alarm_breach_activity_count`
 //! counts every record one settled execution left on both drives, including at a floor of zero,
@@ -124,14 +126,16 @@ struct Row {
     /// The value published for the series the alarm watches.
     value: f64,
     /// Whether the cluster has a container instance to place the tasks the count asks for. A
-    /// cluster with none holds the count all the same — the placement is the owning service's own
-    /// work — so the rule holds on both estates.
+    /// cluster with none places no task for a count above zero, so its movement goes on reporting
+    /// the change as outstanding — which is why a row whose step lands above zero is given
+    /// capacity.
     cluster_has_capacity: bool,
 }
 
 /// The recorded shape: a scale-in held at a registered floor of ZERO, asked for by a datapoint AT
 /// the threshold of an inclusive comparison, on a cluster the EC2 launch type has nowhere to run a
-/// task on.
+/// task on — which holds the work a count of zero asks for all the same, there being no task to
+/// place for it.
 const FLOOR_OF_ZERO: Row = Row {
     case: "a scale-in to a registered floor of zero on a cluster with no container instance",
     starting: 1,
@@ -158,10 +162,10 @@ const INSIDE_THE_WINDOW: Row = Row {
     cluster_has_capacity: true,
 };
 
-/// The mirror direction, held at the registered CEILING, on a cluster with nowhere to place the
-/// tasks the new count asks for.
+/// The mirror direction, held at the registered CEILING, on a cluster that can run the tasks the
+/// new count asks for.
 const CEILING: Row = Row {
-    case: "a scale-out held at the registered ceiling on a cluster with no container instance",
+    case: "a scale-out held at the registered ceiling on a cluster with capacity",
     starting: 3,
     window: (1, 4),
     adjustment: 5,
@@ -169,7 +173,7 @@ const CEILING: Row = Row {
     breach_above: true,
     comparison_operator: "GreaterThanThreshold",
     value: THRESHOLD + 25.0,
-    cluster_has_capacity: false,
+    cluster_has_capacity: true,
 };
 
 /// A scale-out landing inside the window on a cluster that can place the tasks.
