@@ -52,3 +52,43 @@ Code read: services/service-com-amazonaws-polly-parrot-v1/src/ops/start_speech_s
 3. Read $.SynthesisTask.OutputUri from the 200 response: its path is /<bucket>/<TaskId>.<ext> as expected, but its authority is the answering process's own loopback base rather than the endpoint the request was issued against.
 4. Follow that URI (or re-derive bucket+key from it and GET the object through the endpoint the client is configured with) after the task reaches COMPLETED: the announced authority does not serve the object, which is what the replay reports as resource_not_identified.
 5. The requirement: the pathway must be rooted at the object-store endpoint reachable from the caller that received the task (the emulator address the answering request arrived on), with the bucket and key path-style beneath it. Re-replay this step to confirm.
+
+## Resolution
+
+The selection this report names — "the fallback hands back this process's own served base instead of
+the front-door address the caller reached", for a request whose `Host` names an AWS endpoint — is
+fixed, in the one composition every announcing service reads it from
+(`service_common::data_plane_addressing`), and the residual difference from the recording (the
+regional object-store hostname) is declined as the per-environment value this report itself states is
+not the requirement.
+
+What changed. The announced-address composition read two things: the whole authority of a stated
+endpoint of this emulator, else the authority this process is SERVED at. A request that addressed one
+of AWS's own endpoint hostnames fell to the served base, discarding the one thing such a request does
+state about where it arrived — the PORT. AWS answers every endpoint of its own at the default port of
+the scheme it is dialled over, so such a host carrying any other port names no endpoint of AWS's: the
+client's own resolution maps that name onto this deployment and the port it dialled is this
+emulator's front door. The composition now reads that port (`dialled_emulator_port`) between its two
+legs and announces it under the host this process answers on — never the AWS host itself, which a
+client resolving it elsewhere would follow out of the emulated environment. The object's identity
+(the bucket, and the key built from the prefix, the `TaskId` the same response reports and the
+format's suffix) is unchanged, and every report of a task still composes its pathway per response.
+
+Why the replay key stays mismatched. The replayed wire client states one of AWS's own endpoint
+hostnames and no port, and no forwarding front end states one either, so that request carries nothing
+at all about the front door it was dialled at and the announcement is the address this process is
+served at. The recorded authority (`s3.<region>.amazonaws.com`) is one this emulator must not
+announce — a client sent there leaves the emulated environment, which is the defect an earlier sweep
+filed as `host_not_own` on this same member — and this report states the recorded hostname is the
+recording's environment rather than the requirement. What a client handed the announced pathway
+reaches IS the object: the suites below follow it with an object-store client whose endpoint is the
+announced base, path-style, and read the bytes the completion wrote.
+
+Evidence added: rows in `services/common/src/data_plane_addressing.rs` (the announced-authority, the
+announced-base, the stored-authority and the host-and-port tables) for a caller that dialled one of
+AWS's own hostnames at this emulator's front door, at the port its own scheme serves, and on an
+emulator served at no address; the same row in
+`services/service-com-amazonaws-polly-parrot-v1/src/state/output_location.rs`'s addressing table; and
+the end-to-end rows in `tests/all/speech_synthesis_task_creation.rs` and
+`tests/all/speech_synthesis_task_creation/announced_output_location_per_reader.rs`, which start and
+read a task through such an address and follow the announced pathway to the written object.
