@@ -579,6 +579,79 @@ async fn a_miss_entry_echoes_the_requested_name_and_names_no_catalog() {
     }
 }
 
+/// A batch in which EVERY entry names a connection the catalog does not hold is still a
+/// 200 whose `Errors` map reports each name on its own: the per-entry sentence is built
+/// from THAT entry's name, so a request carrying many misses carries as many distinct
+/// sentences, each the delete's fixed text plus its own name, and the body as a whole
+/// names no account.
+///
+/// The rows differ along how many names the all-absent request carries, over the member's
+/// published range: one name, a few, and the maximum of 25
+/// (`DeleteConnectionNameList`, length 0..25, from
+/// `smithy_query(query="shape",shape="DeleteConnectionNameList")`), with the empty list —
+/// the range's other bound, which reports nothing at all — served by the table above.
+#[tokio::test]
+async fn every_entry_of_an_all_absent_batch_is_worded_from_its_own_name() {
+    // (case, how many absent names the one request carries)
+    for (case, count) in [
+        ("one absent name", 1usize),
+        ("three absent names", 3),
+        ("25 absent names, the member's upper bound", MAX_NAMES),
+    ] {
+        let router = emulator();
+        // A connection the batch never names, so the catalog is not empty: a miss is a
+        // miss of THAT name and not of an empty catalog.
+        given_connection(&router, "bystander").await;
+        let requested: Vec<String> = (0..count).map(|at| format!("gone-{at:02}")).collect();
+
+        let (succeeded, errors) = batch_delete(&router, case, &requested).await;
+        assert!(
+            succeeded.is_empty(),
+            "case {case:?}: nothing was held, so Succeeded must be empty, got {succeeded:?}"
+        );
+        let mut expected_names = requested.clone();
+        expected_names.sort();
+        let reported: Vec<String> = errors.keys().cloned().collect();
+        assert_eq!(
+            reported, expected_names,
+            "case {case:?}: every requested name must be reported under Errors, got \
+             {reported:?}"
+        );
+        for (name, (code, message)) in &errors {
+            assert_eq!(
+                code, MISS_ERROR_CODE,
+                "case {case:?}: entry {name:?} must carry this batch's per-entry code, got \
+                 {code:?}"
+            );
+            assert_eq!(
+                message,
+                &expected_miss(name),
+                "case {case:?}: entry {name:?} must carry the connection-miss wording {:?}, \
+                 got {message:?}",
+                expected_miss(name)
+            );
+            assert!(
+                !message.contains(ACCOUNT_ID),
+                "case {case:?}: entry {name:?} must not name the account whose catalog was \
+                 searched, got {message:?}"
+            );
+        }
+        // Each sentence is built from its OWN entry's name, so no two entries of one
+        // response share a sentence.
+        let distinct: std::collections::BTreeSet<&String> =
+            errors.values().map(|(_, message)| message).collect();
+        assert_eq!(
+            distinct.len(),
+            errors.len(),
+            "case {case:?}: each entry must be worded from its own name, got {errors:?}"
+        );
+        assert!(
+            is_stored(&router, "bystander").await,
+            "case {case:?}: a batch of misses must delete nothing"
+        );
+    }
+}
+
 /// A `CatalogId` naming ANOTHER account is refused as unauthorized, before any entry is
 /// looked up: nothing of this account's catalog is deleted and no per-entry miss is
 /// reported for a catalog the caller holds no grant on.
