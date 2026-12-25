@@ -403,7 +403,7 @@ pub fn collapse_shared_start_timestamps<'a>(
         let at = epoch_millis(origin.of(fragment));
         match held_at.get(&at).copied() {
             Some(index) => {
-                if numeric_order(&fragment.fragment_number, &kept[index].fragment_number)
+                if fragment_number_order(&fragment.fragment_number, &kept[index].fragment_number)
                     == std::cmp::Ordering::Less
                 {
                     kept[index] = fragment;
@@ -1888,7 +1888,7 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
         let at = stream
             .fragments
             .binary_search_by(|held| {
-                numeric_order(&held.fragment_number, &fragment.fragment_number)
+                fragment_number_order(&held.fragment_number, &fragment.fragment_number)
             })
             .unwrap_or_else(|insertion_point| insertion_point);
         stream.fragments.insert(at, fragment);
@@ -2134,19 +2134,30 @@ fn same_token(held: &str, presented: &str) -> bool {
         ))
 }
 
-/// Order two fragment numbers the way ingestion order does: numerically when
-/// both are decimal (the model's `^[0-9]+$`), lexicographically otherwise, so a
-/// non-decimal number still sorts deterministically instead of panicking.
+/// Order two fragment numbers as a stream's numbering orders them: by the VALUE
+/// of the decimal number each spells.
 ///
-/// The stream's LIVE read plane orders the same numbers the same way, where it
-/// answers a session's chunks in the order `GetMedia` documents for them
-/// (`service_com_amazonaws_kinesisvideomedia_awsacuityinletservice`'s
-/// `fragment_number_order`): one stream's numbering is one order, so if either of
-/// the two is ever changed the other has to change with it.
-fn numeric_order(a: &str, b: &str) -> std::cmp::Ordering {
-    match (a.parse::<u128>(), b.parse::<u128>()) {
-        (Ok(a), Ok(b)) => a.cmp(&b),
-        _ => a.cmp(b),
+/// The ONE statement of that order, for every plane that reads a stream: one
+/// ingest records one fragment on both read planes of a stream, so the archive's
+/// ingestion order (where it holds its fragments) and the live plane's documented
+/// chunk order are the same numbering read the same way, stated here once and
+/// called from the live plane rather than compared a second time there.
+///
+/// A fragment number is a decimal string of up to 128 digits (the modelled
+/// `FragmentNumberString`, `^[0-9]+$`), which is wider than any integer type this
+/// platform has, so the spellings are compared by how many significant digits each
+/// carries and then byte by byte — which for decimal text is numeric order, at the
+/// whole modelled width. Any other text is compared as it stands, so the result is
+/// a total order over whatever is held rather than a panic.
+#[must_use]
+pub fn fragment_number_order(left: &str, right: &str) -> std::cmp::Ordering {
+    fn digits(number: &str) -> Option<&str> {
+        (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| number.trim_start_matches('0'))
+    }
+    match (digits(left), digits(right)) {
+        (Some(left), Some(right)) => left.len().cmp(&right.len()).then_with(|| left.cmp(right)),
+        _ => left.cmp(right),
     }
 }
 
@@ -2232,9 +2243,10 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::{
-        epoch_millis, from_epoch_millis, out_of_retention_end_message, ResolvedStream,
-        StoredFragment, TimestampOrigin, MILLIS_PER_HOUR,
+        epoch_millis, fragment_number_order, from_epoch_millis, out_of_retention_end_message,
+        ResolvedStream, StoredFragment, TimestampOrigin, MILLIS_PER_HOUR,
     };
+    use std::cmp::Ordering;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// One stream the retention rows below read: `retention_hours` of retention,
@@ -2455,6 +2467,116 @@ mod tests {
                 "case {case:?}: expected {millis} ms from the epoch or the epoch itself, got \
                  {actual}"
             );
+        }
+    }
+
+    /// A decimal number of `digits` digits whose leading digit is `leading`: the rest
+    /// are zeros, so its VALUE is decided by its width and that digit alone.
+    fn wide(leading: char, digits: usize) -> String {
+        format!("{leading}{}", "0".repeat(digits - 1))
+    }
+
+    /// RULE: two fragment numbers are ordered by the VALUE of the decimal number each
+    /// spells, over the whole modelled width — `FragmentNumberString` is 1 to 128 digits
+    /// matching `^[0-9]+$` (`smithy_query(query="shape",
+    /// shape="FragmentNumberString")`), which no integer type on this platform holds — and
+    /// any other text is ordered as it stands, so the comparison is total.
+    ///
+    /// The rows span what the order generalises over: the widths (one digit, the width a
+    /// minted number reaches, the widest value a 128-bit integer holds, past it, the
+    /// modelled maximum), a pair that crosses a digit boundary, leading zeros, equality,
+    /// and text the pattern does not admit.
+    #[test]
+    fn fragment_numbers_are_ordered_by_the_value_they_spell_at_the_modelled_width() {
+        // (case, the smaller value, the larger value, how they compare)
+        let rows: Vec<(String, String, String, Ordering)> = vec![
+            (
+                "two single digits".to_string(),
+                "7".to_string(),
+                "8".to_string(),
+                Ordering::Less,
+            ),
+            (
+                "across a digit boundary, where spelling order is not value order".to_string(),
+                "9".to_string(),
+                "10".to_string(),
+                Ordering::Less,
+            ),
+            (
+                "the same value spelled with leading zeros".to_string(),
+                "0007".to_string(),
+                "7".to_string(),
+                Ordering::Equal,
+            ),
+            (
+                "zero spelled two ways".to_string(),
+                "0".to_string(),
+                "000".to_string(),
+                Ordering::Equal,
+            ),
+            (
+                "two numbers of the width an ingest mints".to_string(),
+                "9134385233318143200".to_string(),
+                "9134385233318143201".to_string(),
+                Ordering::Less,
+            ),
+            (
+                "a 39-digit number against a 40-digit one, past a 128-bit integer".to_string(),
+                wide('9', 39),
+                wide('1', 40),
+                Ordering::Less,
+            ),
+            (
+                "a 40-digit number against a wider one whose leading digit is smaller"
+                    .to_string(),
+                wide('9', 40),
+                wide('1', 41),
+                Ordering::Less,
+            ),
+            (
+                "the modelled maximum width against one digit fewer".to_string(),
+                wide('9', 127),
+                wide('1', 128),
+                Ordering::Less,
+            ),
+            (
+                "two numbers at the modelled maximum width".to_string(),
+                format!("{}1", wide('1', 127)),
+                format!("{}2", wide('1', 127)),
+                Ordering::Less,
+            ),
+            (
+                "text the pattern does not admit, ordered as it stands".to_string(),
+                "fragment-a".to_string(),
+                "fragment-b".to_string(),
+                Ordering::Less,
+            ),
+        ];
+        for (case, smaller, larger, expected) in rows {
+            let actual = fragment_number_order(&smaller, &larger);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: {smaller:?} against {larger:?} expected {expected:?}, got \
+                 {actual:?}"
+            );
+            // The order is antisymmetric, so the same pair read the other way round is the
+            // reverse comparison.
+            let reversed = fragment_number_order(&larger, &smaller);
+            assert_eq!(
+                reversed,
+                expected.reverse(),
+                "case {case:?}: {larger:?} against {smaller:?} expected {:?}, got {reversed:?}",
+                expected.reverse()
+            );
+            // And reflexive: a number is equal to itself whatever its width.
+            for number in [&smaller, &larger] {
+                let same = fragment_number_order(number, number);
+                assert_eq!(
+                    same,
+                    Ordering::Equal,
+                    "case {case:?}: {number:?} against itself expected Equal, got {same:?}"
+                );
+            }
         }
     }
 }
