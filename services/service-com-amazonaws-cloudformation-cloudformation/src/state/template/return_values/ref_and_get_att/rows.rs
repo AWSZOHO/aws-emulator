@@ -296,9 +296,14 @@ pub(crate) fn return_values(
         // (`crate::state::provisioner::s3_bucket_address_attributes`) so the value resolved
         // before the bucket exists and the one its create reports are the same address. An
         // Amazon S3 bucket ARN carries neither a region nor an account id
-        // (`arn:aws:s3:::<bucket>`).
+        // (`arn:aws:s3:::<bucket>`), read through the ONE spelling of that form beside those
+        // addresses (`crate::state::provisioner::s3_bucket_arn`), so the attribute resolved
+        // before the bucket exists and the one its READ MODEL reports are one value.
         S3_BUCKET => {
-            attributes.insert("Arn".to_string(), format!("arn:{PARTITION}:s3:::{name}"));
+            attributes.insert(
+                "Arn".to_string(),
+                crate::state::provisioner::s3_bucket_arn(name),
+            );
             attributes.extend(crate::state::provisioner::s3_bucket_address_attributes(
                 region, name,
             ));

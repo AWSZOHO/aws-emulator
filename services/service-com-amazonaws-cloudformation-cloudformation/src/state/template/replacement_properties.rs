@@ -501,6 +501,13 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // resource, while the DOCUMENT itself is what `PutFileSystemPolicy` "creates or
         // replaces" in place.
         s3files_resources::S3FILES_FILE_SYSTEM_POLICY => &["FileSystemId"],
+        // An Amazon S3 BUCKET keeps the NAMESPACE it was created in: `BucketNamespace` is what
+        // `CreateBucket` takes as the namespace the bucket's name is allocated from
+        // (`smithy_query(query="shape", shape="BucketNamespace")` of the `s3` model), and Amazon
+        // S3 publishes no call that moves a bucket from one namespace to the other — a bucket's
+        // name is allocated once, when the bucket is made — so a declaration restating it asks
+        // for a DIFFERENT bucket, which CloudFormation replaces.
+        crate::state::template::S3_BUCKET => &["BucketNamespace"],
         // An Amazon S3 BUCKET POLICY is the same case: the policy IS the document on one bucket
         // — `PutBucketPolicy` "applies an Amazon S3 bucket policy to an Amazon S3 bucket",
         // `GetBucketPolicy` reads it and `DeleteBucketPolicy` removes it, each addressing it by

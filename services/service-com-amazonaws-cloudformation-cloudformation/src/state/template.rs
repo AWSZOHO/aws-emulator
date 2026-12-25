@@ -2710,15 +2710,26 @@ fn physical_name(
         // and a name the owning service refuses is reported as the failure that service
         // answers rather than silently rewritten into a different resource than the one
         // the template asked for.
-        Some(name) => name,
+        //
+        // ...with the one exception a NAMESPACE makes: where the declaration asks for a bucket
+        // of the caller's own account regional namespace, the name it states is the PREFIX of
+        // the bucket's name and the namespace's own suffix completes it
+        // ([`namespaced_bucket_name`]) — the prefix alone names no bucket in that namespace, so
+        // passing it through would ask for a bucket Amazon S3 refuses.
+        Some(name) => namespaced_bucket_name(name, declared, naming, budget),
         // A GENERATED name is held to the naming rules of the service that owns the type,
         // because a name that service would refuse could not be provisioned at all — the
         // suffix the declared VARIANT's name has to carry among them.
-        None => generated_name(
-            &declared.resource_type,
-            &declared.logical_id,
-            naming.stack,
-            required_name_suffix(declared, naming, budget),
+        None => namespaced_bucket_name(
+            generated_name(
+                &declared.resource_type,
+                &declared.logical_id,
+                naming.stack,
+                required_name_suffix(declared, naming, budget),
+            ),
+            declared,
+            naming,
+            budget,
         ),
     }
 }
@@ -4878,6 +4889,11 @@ mod return_values;
 mod conditions;
 mod naming_rules;
 mod resource_attributes;
+/// The NAMESPACE an `AWS::S3::Bucket` declares its bucket in, which decides whether the name
+/// the declaration states is the bucket's name or the PREFIX of one — a concern of its own,
+/// beside the naming rules that read it.
+mod bucket_namespace;
+pub(crate) use bucket_namespace::*;
 mod replacement_properties;
 mod read_only_properties;
 mod write_only_properties;

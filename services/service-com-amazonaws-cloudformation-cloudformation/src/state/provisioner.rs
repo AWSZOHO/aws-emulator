@@ -3862,6 +3862,12 @@ pub(in crate::state) use data_and_storage::{
     LIFECYCLE_CONFIGURATION, METRICS_CONFIGURATIONS, NOTIFICATION_CONFIGURATION,
     OWNERSHIP_CONTROLS, PUBLIC_ACCESS_BLOCK_CONFIGURATION, REPLICATION_CONFIGURATION,
 };
+// ...and the SECURITY CONTROLS that same type declares, for the same half
+// ([`data_and_storage::bucket_security_controls`] states what each of them is).
+pub(in crate::state) use data_and_storage::{
+    declared_abac_status, declared_canned_acl, declared_object_lock_configuration, put_bucket_abac,
+    ABAC_STATUS, ACCESS_CONTROL, OBJECT_LOCK_CONFIGURATION,
+};
 // The bucket POLICY type and the property naming the bucket whose policy it is, re-exported for
 // the catalogue of create-only properties ([`crate::state::template::replacement_properties`]):
 // that catalogue says a policy cannot be moved to another bucket, and it names the property
@@ -4204,7 +4210,7 @@ pub(in crate::state) use data_and_storage::{declared_website_configuration, WEBS
 /// that creates the bucket and reports them: the naming rules that resolve an `Fn::GetAtt` of one
 /// before the bucket exists ([`super::template::return_values`]) read the same rule, so a stack
 /// cannot publish two different addresses for one bucket.
-pub(in crate::state) use data_and_storage::s3_bucket_address_attributes;
+pub(in crate::state) use data_and_storage::{s3_bucket_address_attributes, s3_bucket_arn};
 
 /// The TRANSFER ACCELERATION state and the SERVER ACCESS LOGGING an `AWS::S3::Bucket` declares,
 /// read by that same UPDATE half and by the schema catalogue that judges which members those

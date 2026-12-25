@@ -55,7 +55,8 @@ pub struct WriteOnlyProperties {
     /// Every property its schema lists under `writeOnlyProperties`, in the order that list
     /// publishes them — a nested member as the path to it under the property that carries it
     /// (`Code/S3Bucket`), which is the schema's own pointer with the `/properties/` prefix
-    /// dropped.
+    /// dropped, and a member of every element of a LIST with that list's own step in it
+    /// (`LifecycleConfiguration/Rules/*/Transitions`).
     pub write_only: &'static [&'static str],
 }
 
@@ -116,6 +117,29 @@ pub const WRITE_ONLY_PROPERTIES: &[WriteOnlyProperties] = &[
             "Code/ZipFile",
         ],
     },
+    // `AWS::S3::Bucket`: the canned ACL the bucket is created with, the NAMESPACE its name is
+    // allocated from, and the members of a LIFECYCLE RULE Amazon S3 answers under another name or
+    // not at all. `GetBucketAcl` reports the GRANTS an ACL stands for rather than the canned name
+    // that asked for them and `CreateBucket` is the only call that takes either the ACL or the
+    // namespace, so no read of the bucket answers either; and
+    // `GetBucketLifecycleConfiguration` answers a rule's transitions in the containers that
+    // service nests them in, never the singular `Transition`/`NoncurrentVersionTransition`, the
+    // flat `NoncurrentVersionExpirationInDays` or the delete-marker expiry a declaration may
+    // state. The rule's own `Rules` list is stepped through by the pointer, since a member of a
+    // rule is a member of each of them.
+    WriteOnlyProperties {
+        resource_type: super::S3_BUCKET,
+        write_only: &[
+            "AccessControl",
+            "BucketNamespace",
+            "LifecycleConfiguration/Rules/*/ExpiredObjectDeleteMarker",
+            "LifecycleConfiguration/Rules/*/NoncurrentVersionExpirationInDays",
+            "LifecycleConfiguration/Rules/*/NoncurrentVersionTransition",
+            "LifecycleConfiguration/Rules/*/NoncurrentVersionTransitions",
+            "LifecycleConfiguration/Rules/*/Transition",
+            "LifecycleConfiguration/Rules/*/Transitions",
+        ],
+    },
 ];
 
 /// The properties of `resource_type` its schema marks write-only
@@ -174,6 +198,10 @@ pub fn readable_properties<'a>(
     ::std::borrow::Cow::Owned(projected)
 }
 
+/// The pointer segment that steps THROUGH a list: the schema's own spelling for "every element
+/// of this list", which is how a member of each rule of a rule set is named.
+const EVERY_ELEMENT: &str = "*";
+
 /// Take the member `pointer` names out of `document`, following the path one segment at a time.
 ///
 /// A path whose last segment names no member leaves the document as it is. A path whose
@@ -181,21 +209,42 @@ pub fn readable_properties<'a>(
 /// the empty document: that property is one the type has, and a document carrying none of its
 /// members is what a read able to report none of them reports it as. A carrier the document
 /// carries as something that is no document at all is left exactly as it is.
+///
+/// A segment of [`EVERY_ELEMENT`] steps through a LIST instead: the rest of the pointer names a
+/// member of each element of it. Nothing is created for a pointer that steps through one, at any
+/// segment of it — a list states its own elements, so a document that carries no such list
+/// carries no member the pointer could name and has nothing to report as unreadable.
 fn remove_at(document: &mut ::serde_json::Value, pointer: &str) {
-    let mut segments = pointer.split(POINTER_SEPARATOR).peekable();
-    let mut held = document;
-    while let Some(segment) = segments.next() {
-        let Some(members) = held.as_object_mut() else {
-            return;
-        };
-        if segments.peek().is_none() {
-            members.remove(segment);
-            return;
+    let Some((segment, rest)) = pointer.split_once(POINTER_SEPARATOR) else {
+        if let Some(members) = document.as_object_mut() {
+            members.remove(pointer);
         }
-        let next = members
-            .entry(segment.to_string())
-            .or_insert_with(|| ::serde_json::Value::Object(::serde_json::Map::new()));
-        held = next;
+        return;
+    };
+    if segment == EVERY_ELEMENT {
+        if let Some(elements) = document.as_array_mut() {
+            for element in elements {
+                remove_at(element, rest);
+            }
+        }
+        return;
+    }
+    let Some(members) = document.as_object_mut() else {
+        return;
+    };
+    let steps_through_a_list = rest
+        .split(POINTER_SEPARATOR)
+        .any(|segment| segment == EVERY_ELEMENT);
+    let next = match steps_through_a_list {
+        true => members.get_mut(segment),
+        false => Some(
+            members
+                .entry(segment.to_string())
+                .or_insert_with(|| ::serde_json::Value::Object(::serde_json::Map::new())),
+        ),
+    };
+    if let Some(next) = next {
+        remove_at(next, rest);
     }
 }
 
