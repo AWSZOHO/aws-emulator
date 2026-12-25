@@ -40,6 +40,8 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+mod collection_clauses;
+
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
 };
@@ -160,6 +162,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `@pattern` requirement as the expression itself, without the anchors a
         // whole-value pattern wraps it in.
         //
+        // One further grouping: a constraint declared on the ELEMENT shape of a
+        // COLLECTION — a list's member, a map's value — is stated at the COLLECTION
+        // MEMBER, with that shape's whole declared constraint set nested in brackets and
+        // with no element position, no key and no value, so one offending collection is
+        // ONE validation error ([`collection_clauses`], which reads the sets off this
+        // service's own input schemas).
+        //
         // The envelope, the member paths, the clause count and every requirement stay
         // the framework's shared wording, so a constraint class it gains later cannot
         // arrive here with a sentence of this crate's own. The ONE exception is the
@@ -168,9 +177,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // may tag at all is decided from the context those keys ARE — so the sentence
         // belongs to that earlier decision rather than to the bound the empty list also
         // falls outside of.
-        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
+        ::service_common::validation_message::aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
             refusal,
+            ::service_common::validation::unanchored,
+            // A clause of this service quotes no value, so a grouped one quotes no
+            // collection either.
+            |_| None,
             |_| true,
+            collection_clauses::list_element_set,
+            collection_clauses::map_value_clause,
         )
     }
 
