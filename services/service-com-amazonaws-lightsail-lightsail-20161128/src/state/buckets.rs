@@ -460,10 +460,9 @@ pub struct StoredBucket {
     /// ([`backing_bucket_store_id`]) — minted when the bucket was created and
     /// kept for its lifetime.
     ///
-    /// It is what this record's [`StoredBucket::support_code`] is keyed to and
-    /// what the operation-log entries of the calls that plane serves detail, so
-    /// neither of those members republishes the bucket name the caller already
-    /// holds.
+    /// It is what this record's [`StoredBucket::support_code`] names and what the
+    /// operation-log entries of the calls that plane serves detail, so neither of
+    /// those members republishes the bucket name the caller already holds.
     pub store_id: String,
     pub support_code: String,
     pub created_at_ms: i64,

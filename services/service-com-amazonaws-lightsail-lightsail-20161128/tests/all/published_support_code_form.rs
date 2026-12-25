@@ -15,11 +15,15 @@
 //!   resource in Lightsail. This code enables our support team to look up your
 //!   Lightsail information" (`Disk$supportCode`, and the same sentence on every
 //!   resource that carries one; `Bucket$supportCode` names a bucket instead) — is
-//!   an OPAQUE code: the one thing a caller does with it is quote it back to the
-//!   service, so the published value carries no field a client reads a resource,
-//!   an account or a name out of. It is keyed to the AWS resource behind the
-//!   record, through a one-way digest, so one record reports one code for its
-//!   whole lifetime and no two records share one.
+//!   the ADDRESS of the AWS resource that BACKS the record: the account the
+//!   service holds that resource in, a `/`, and the identifier the service that
+//!   runs it knows it by. So the published value carries neither the account the
+//!   call was signed for nor the record's own id, every record of one account
+//!   names the one account, one record reports one code for its whole lifetime,
+//!   and no two records share one. WHICH identifier each kind's code names is the
+//!   sibling suites' rule (`published_identity_members.rs`,
+//!   `support_code_names_the_backing_resource.rs`,
+//!   `support_code_published_form.rs`); the form a client reads is this one's.
 //! * `Operation$operationDetails` (string) — "Details about the operation
 //!   (Debian-1GB-Ohio-1)" — is a member BESIDE `Operation$resourceName`, which
 //!   already names the resource the entry is keyed to. The entries the
@@ -72,8 +76,12 @@ const BUNDLE: &str = "nano_3_0";
 const BUCKET_BUNDLE: &str = "small_1_0";
 
 /// How many hexadecimal characters an opaque code carries, and the widths of the
-/// fields they are cut into — the form `crate::state::support_code` publishes.
+/// fields they are cut into — the form the handle a bucket's store is held under,
+/// which `Operation$operationDetails` reports, is published in.
 const CODE_FIELD_WIDTHS: [usize; 5] = [8, 4, 4, 4, 12];
+
+/// How many decimal digits the account a support code names carries.
+const ACCOUNT_DIGITS: usize = 12;
 
 /// Whether `value` is an opaque code of this service's form: lowercase
 /// hexadecimal characters in fields of [`CODE_FIELD_WIDTHS`] joined by `-`, and
@@ -88,6 +96,28 @@ fn is_opaque_code(value: &str) -> bool {
             .all(|(field, width)| {
                 field.len() == width && field.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
             })
+}
+
+/// Assert `code` is a support code of the published form — an account of
+/// [`ACCOUNT_DIGITS`] decimal digits, a `/`, and the identifier the service that
+/// runs the backing resource knows it by, which is a value of at least one
+/// character holding no whitespace (`supportCode` targets a string, and
+/// `Bucket$supportCode` a `NonEmptyString` matching `\S`) — and answer the account
+/// it names, so one account can be asserted across the rows.
+fn account_of_support_code(case: &str, code: &str) -> String {
+    let (account, backing) = code
+        .split_once('/')
+        .unwrap_or_else(|| panic!("case {case}: expected '<account>/<identifier>', got {code:?}"));
+    assert!(
+        account.len() == ACCOUNT_DIGITS && account.chars().all(|c| c.is_ascii_digit()),
+        "case {case}: expected an account of {ACCOUNT_DIGITS} decimal digits, got {account:?}"
+    );
+    assert!(
+        !backing.is_empty() && !backing.chars().any(char::is_whitespace),
+        "case {case}: expected the identifier the backing service knows the resource by, got \
+         {backing:?}"
+    );
+    account.to_string()
 }
 
 /// One resource kind that publishes a support code.
@@ -221,16 +251,19 @@ impl Row {
     }
 }
 
-/// RULE: whatever resource publishes it, a support code is an opaque code of this
-/// service's one form — nothing a client can read an account, a name or the
-/// record's own id out of — and one resource reports one code however often it is
-/// read, while no two resources share one.
+/// RULE: whatever resource publishes it, a support code is the address of the AWS
+/// resource behind the record — the account the service holds that resource in, a
+/// `/`, and the identifier that service knows it by — so it carries neither the
+/// account the call was signed for nor the record's own id, every record of one
+/// account names the one account, one resource reports one code however often it
+/// is read, and no two resources share one.
 #[tokio::test]
-async fn every_published_support_code_is_an_opaque_code_of_one_form() {
+async fn every_published_support_code_addresses_the_resource_behind_the_record() {
     // ONE account holding every row, so the uniqueness assertion below is made
     // over resources that really coexist.
     let emulator = Emulator::new();
     let mut codes: BTreeSet<String> = BTreeSet::new();
+    let mut accounts: BTreeSet<String> = BTreeSet::new();
 
     for row in ROWS {
         let case = row.case;
@@ -241,18 +274,11 @@ async fn every_published_support_code_is_an_opaque_code_of_one_form() {
             .unwrap_or_else(|| panic!("case {case}: expected a supportCode, got {record:?}"))
             .to_string();
 
-        assert!(
-            is_opaque_code(&code),
-            "case {case}: expected an opaque code of this service's form, got {code:?}"
-        );
+        accounts.insert(account_of_support_code(case, &code));
         assert!(
             !code.contains(ACCOUNT),
-            "case {case}: an opaque code publishes no account, and least of all the one the call \
-             was signed for, got {code:?}"
-        );
-        assert!(
-            !code.contains(row.name),
-            "case {case}: the name the caller chose belongs to the name member, got {code:?}"
+            "case {case}: a code names the account the service holds the backing resource in, \
+             never the one the call was signed for, got {code:?}"
         );
         let arn = record["arn"]
             .as_str()
@@ -280,6 +306,13 @@ async fn every_published_support_code_is_an_opaque_code_of_one_form() {
              {again:?}"
         );
     }
+
+    assert_eq!(
+        accounts.len(),
+        1,
+        "expected every backing resource to be held in the ONE account the service holds them \
+         in, got {accounts:?}"
+    );
 }
 
 /// RULE: every entry the object-storage plane writes details the store it acted

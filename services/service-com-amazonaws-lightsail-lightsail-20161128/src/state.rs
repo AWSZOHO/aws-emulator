@@ -4836,8 +4836,8 @@ pub use subdomains::*;
 mod account;
 pub use account::*;
 
-/// The opaque codes published for the AWS resources behind a Lightsail resource:
-/// the support code every record reports and a bucket's store handle.
+/// The codes published for the AWS resources behind a Lightsail resource: the
+/// support code every record reports and a bucket's store handle.
 mod support_codes;
 pub use support_codes::*;
 

@@ -13,17 +13,17 @@
 //! this code in your email to support when you have questions about an instance
 //! or another resource in Lightsail. This code enables our support team to look
 //! up your Lightsail information" (`StaticIp$supportCode`, and the same sentence
-//! on every resource that carries one) — is an OPAQUE code, keyed to the AWS
-//! resource that BACKS the Lightsail resource by the identifier the service
-//! running that resource addresses it by. A static IP IS the reservation of one
-//! public address ("allocates a static IP address"), and the service that hands
-//! public addresses out addresses a reservation by the ADDRESS itself, so the
-//! code is keyed to the address the record reports as its `ipAddress`. It
-//! therefore follows the ADDRESS and not the record — a name reallocated onto
-//! another address reports another code — publishes neither the account the call
-//! was signed for nor the Lightsail record's own identifier nor the address
-//! itself, is the same on every read of one reservation and on the listing as on
-//! the singular read, and no two reservations share one.
+//! on every resource that carries one) — is the ADDRESS of the AWS resource that
+//! BACKS the Lightsail resource: the account the service holds that resource in,
+//! a `/`, and the identifier the service running it addresses it by. A static IP
+//! IS the reservation of one public address ("allocates a static IP address"),
+//! and the service that hands public addresses out addresses a reservation by the
+//! ADDRESS itself, so the code names the address the record reports as its
+//! `ipAddress`. It therefore follows the ADDRESS and not the record — a name
+//! reallocated onto another address reports another code — publishes neither the
+//! account the call was signed for nor the Lightsail record's own identifier, is
+//! the same on every read of one reservation and on the listing as on the
+//! singular read, and no two reservations share one.
 //!
 //! The HTTP harness and the address shape check are the ones this test target
 //! already publishes: this suite carries no second copy of either.
@@ -36,8 +36,8 @@ use crate::instance_lifecycle::{is_modelled_ipv4, Emulator};
 use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
-/// carries — and which a support code, an opaque code naming no account at all,
-/// must not carry.
+/// carries — and which a support code, naming the account the SERVICE holds the
+/// backing resource in, must not carry.
 const ACCOUNT: &str = "000000000000";
 
 /// The region a request that carries no SigV4 credential scope is served in
@@ -175,9 +175,11 @@ fn record_id(case: &str, region: &str, record: &Value) -> String {
         .to_string()
 }
 
-/// RULE: a static IP's support code is the opaque code keyed to the public
-/// address the reservation holds, on every read of it, and publishes neither the
-/// account the call was signed for nor the record's own id.
+/// RULE: a static IP's support code names the public address the reservation
+/// holds — the value the service that hands those addresses out addresses the
+/// reservation by — in the account that service holds it in, on every read of it,
+/// and publishes neither the account the call was signed for nor the record's own
+/// id.
 #[tokio::test]
 async fn a_static_ip_publishes_the_support_code_of_the_address_it_reserves() {
     // ONE account holding every row, so the uniqueness assertion below is made
@@ -197,18 +199,18 @@ async fn a_static_ip_publishes_the_support_code_of_the_address_it_reserves() {
         assert_eq!(
             code,
             state::support_code(&reserved),
-            "case {case}: expected the support code keyed to the address this reservation holds \
+            "case {case}: expected the support code of the address this reservation holds \
              ({reserved:?}), got {code:?}"
         );
         assert!(
             !code.contains(ACCOUNT),
-            "case {case}: a support code publishes no account, and least of all the one the call \
-             was signed for, got {code:?}"
+            "case {case}: a support code names the account the service holds the reservation in, \
+             and least of all the one the call was signed for, got {code:?}"
         );
         assert!(
-            !code.contains(&reserved),
-            "case {case}: the code is KEYED to the reserved address {reserved:?} and publishes \
-             none of it, got {code:?}"
+            code.ends_with(&format!("/{reserved}")),
+            "case {case}: the code names the reserved address {reserved:?} the backing service \
+             addresses this reservation by, got {code:?}"
         );
         assert!(
             !code.contains(&id),

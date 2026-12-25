@@ -1344,48 +1344,76 @@ fn is_opaque_code(value: &str) -> bool {
             })
 }
 
-/// RULE: a resource's support code is an OPAQUE code keyed to the AWS resource
-/// that BACKS the record — nothing a client can read an account, a name or the
-/// record's own id out of — so one record always reports the same code and no two
-/// records share one.
+/// Whether `value` is the form a support code is published in: an account number
+/// of [`ACCOUNT_DIGITS`] decimal digits, a `/`, and the identifier the service
+/// that runs the backing resource knows it by ([`crate::state::support_code`]).
+fn is_support_code(value: &str, backing: &str) -> bool {
+    let Some((account, named)) = value.split_once('/') else {
+        return false;
+    };
+    account.len() == ACCOUNT_DIGITS
+        && account.chars().all(|c| c.is_ascii_digit())
+        && named == backing
+}
+
+/// How many decimal digits the account a support code names carries.
+const ACCOUNT_DIGITS: usize = 12;
+
+/// RULE: a resource's support code is the ADDRESS of the AWS resource that BACKS
+/// the record, in the account the service holds that resource in: the account
+/// number, a `/`, and the identifier the service that runs that resource knows it
+/// by — so one record always reports the same code, every record of one account
+/// names the one account, no two records share a code, and neither the account
+/// the call was signed for nor the record's own id is composed into it.
 ///
-/// The rows are every kind of backing resource this store identifies by an
-/// identifier of its own, each over two record ids, plus the kinds the backing
-/// service addresses by a value the record already carries (a key pair's name, a
-/// static IP's address), which are keyed through the same helper.
+/// The rows are every kind of backing resource this store identifies by an id of
+/// its own, each over two record ids, plus the kinds the backing service
+/// addresses by a value the record carries instead (a key pair's name, a domain's
+/// DNS zone) and the handle the object-storage plane holds a bucket's store
+/// under — all keyed through the one helper.
 #[test]
-fn a_support_code_is_an_opaque_code_keyed_to_the_backing_resource() {
+fn a_support_code_names_the_backing_resource_in_the_account_that_holds_it() {
     /// One kind of backing resource: the case and the helper that identifies the
-    /// resource behind a record.
-    type Kind = (&'static str, fn(&str) -> String);
+    /// resource behind the record `id`, the `which`th of [`RECORD_IDS`].
+    type Kind = (&'static str, fn(&str, usize) -> String);
 
     let kinds: [Kind; 7] = [
-        ("the volume a disk is", backing_volume_id),
-        ("the volume snapshot a disk snapshot is", backing_snapshot_id),
-        ("the machine an instance runs as", backing_instance_id),
-        ("the image an instance snapshot is", backing_image_id),
-        ("the store a bucket is held in", backing_bucket_store_id),
-        // The kinds whose backing service addresses the resource by a NAME the
-        // Lightsail record itself carries: the code is keyed to it just the same,
-        // and publishes none of it.
-        ("the key pair an account holds, by name", |id| {
-            format!("key-pair-{id}")
+        ("the volume a disk is", |id, _| backing_volume_id(id)),
+        ("the volume snapshot a disk snapshot is", |id, _| {
+            backing_snapshot_id(id)
         }),
-        ("the DNS zone a domain is, by name", |id| {
-            format!("{id}.example")
+        ("the machine an instance runs as", |id, _| {
+            backing_instance_id(id)
+        }),
+        ("the image an instance snapshot is", |id, _| {
+            backing_image_id(id)
+        }),
+        ("the store a bucket is held in", |id, _| {
+            backing_bucket_store_id(id)
+        }),
+        // The kinds the backing service addresses by a value the Lightsail record
+        // itself carries: an EC2 key pair by the name the account holds it under,
+        // a DNS zone by the domain name it is a zone for.
+        ("the key pair an account holds, by name", |_, which| {
+            format!("key-pair-{which}")
+        }),
+        ("the DNS zone a domain is, by name", |_, which| {
+            format!("zone-{which}.example")
         }),
     ];
 
     let mut codes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut accounts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (kind, identify) in kinds {
-        for (record, id) in RECORD_IDS {
+        for (which, (record, id)) in RECORD_IDS.iter().enumerate() {
             let case = format!("{kind}, {record}");
-            let backing = identify(id);
+            let backing = identify(id, which);
             let code = support_code(&backing);
 
             assert!(
-                is_opaque_code(&code),
-                "case {case}: expected an opaque code of this service's own form, got {code:?}"
+                is_support_code(&code, &backing),
+                "case {case}: expected the account the service holds {backing:?} in, a '/' and \
+                 that identifier, got {code:?}"
             );
             assert!(
                 !code.contains(::engine::EMULATOR_ACCOUNT_ID),
@@ -1397,14 +1425,9 @@ fn a_support_code_is_an_opaque_code_keyed_to_the_backing_resource() {
                 "case {case}: the record's own id belongs to its arn and to nothing else, got \
                  {code:?} beside the id {id:?}"
             );
-            assert!(
-                !code.contains(&backing),
-                "case {case}: the code is KEYED to the backing resource and publishes none of \
-                 it, got {code:?} beside {backing:?}"
-            );
 
             assert_eq!(
-                support_code(&identify(id)),
+                support_code(&identify(id, which)),
                 code,
                 "case {case}: expected one record to report one support code"
             );
@@ -1413,8 +1436,20 @@ fn a_support_code_is_an_opaque_code_keyed_to_the_backing_resource() {
                 "case {case}: expected a support code no other record holds, got the \
                  already-used {code:?}"
             );
+            accounts.insert(
+                code.split_once('/')
+                    .map(|(account, _)| account.to_string())
+                    .unwrap_or_default(),
+            );
         }
     }
+
+    assert_eq!(
+        accounts.len(),
+        1,
+        "expected every backing resource to be held in the ONE account the service holds them \
+         in, got {accounts:?}"
+    );
 }
 
 /// RULE: the handle the object-storage plane holds a bucket's store under is an

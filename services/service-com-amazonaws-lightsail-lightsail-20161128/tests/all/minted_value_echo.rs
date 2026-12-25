@@ -3,12 +3,13 @@
 //! Whether a value the SERVICE minted publishes a string the CALLER chose — and
 //! how a suite states that it does not.
 //!
-//! The payload of a support code is a one-way digest of the identifier the
-//! service minted for the resource behind the record, published as this
-//! service's opaque code form: `crate::state::support_code` over
-//! `crate::state::backing_bucket_store_id`. The record id that digest is cut from
-//! is drawn per process, so the digest's characters differ on every run of a
-//! suite. Searching such a value for a caller-chosen name therefore answers two
+//! A support code names the resource behind the record: the account the service
+//! holds that resource in, a `/`, and the identifier that service knows it by,
+//! which for a bucket's store is the handle the object-storage plane holds it
+//! under — `crate::state::support_code` over
+//! `crate::state::backing_bucket_store_id`, a one-way digest of a record id drawn
+//! per process, so the digest's characters differ on every run of a suite.
+//! Searching such a value for a caller-chosen name therefore answers two
 //! different things: for a name the digest's alphabet cannot spell it answers
 //! "never", and for one that alphabet CAN spell it answers "whichever digest this
 //! run drew" — a three-character name of nothing but hexadecimal digits turns up
@@ -36,11 +37,12 @@ use crate::instance_lifecycle::Emulator;
 /// Whether a hexadecimal digest can spell `value`, so finding `value` inside one
 /// says nothing about where it came from.
 ///
-/// The alphabet is the digest's own: a support code is a hex-encoded digest
-/// written in the ten digits and `a`..`f` in lower case, cut into fields joined
-/// by `-`. A value carrying any other character — a letter past `f`, an
-/// upper-case letter — is one no code holds. The empty value is spelled by every
-/// digest.
+/// The alphabet is the digest's own: the handle a bucket's support code names is
+/// a hex-encoded digest written in the ten digits and `a`..`f` in lower case, cut
+/// into fields joined by `-`. A value carrying any other character — a letter
+/// past `f`, an upper-case letter — is one no handle holds, and no bucket name
+/// carries the `/` the code's account field is followed by. The empty value is
+/// spelled by every digest.
 pub(crate) fn a_digest_can_spell(value: &str) -> bool {
     value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f' | '-'))
 }

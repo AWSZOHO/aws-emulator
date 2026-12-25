@@ -17,13 +17,14 @@
 //!   support when you have questions about an instance or another resource in
 //!   Lightsail. This code enables our support team to look up your Lightsail
 //!   information" (`Disk$supportCode`, and the same sentence on every resource
-//!   that carries one) — is an OPAQUE code, keyed to the AWS resource that BACKS
-//!   the Lightsail resource (the volume a disk is, the snapshot a disk snapshot
-//!   is, the machine an instance runs as, the public ADDRESS a static IP
-//!   reserves, and the resource's own NAME where the backing service addresses it
-//!   by name). It therefore publishes neither the account the call was signed for
-//!   nor the Lightsail record's own identifier, it is the same on every read of
-//!   one resource, and no two resources share one.
+//!   that carries one) — is the ADDRESS of the AWS resource that BACKS the
+//!   Lightsail resource: the account the service holds that resource in, a `/`,
+//!   and the identifier the service running it knows it by (the volume a disk is,
+//!   the snapshot a disk snapshot is, the machine an instance runs as, the public
+//!   ADDRESS a static IP reserves, and the resource's own NAME where the backing
+//!   service addresses it by name). It therefore publishes neither the account the
+//!   call was signed for nor the Lightsail record's own identifier, it is the same
+//!   on every read of one resource, and no two resources share one.
 //! * `KeyPair$fingerprint` — "The RSA fingerprint of the key pair" — is the
 //!   SHA-1 digest of the key's DER-encoded public half, in the colon-separated
 //!   hexadecimal an AWS key pair fingerprint is published in, and a pair whose
@@ -50,8 +51,8 @@ use crate::key_pair_create::{
 use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
-/// carries — and that a support code, an opaque code naming no account at all,
-/// must NOT carry.
+/// carries — and that a support code, naming the account the SERVICE holds the
+/// backing resource in, must NOT carry.
 const ACCOUNT: &str = "000000000000";
 
 /// A Region every row below is created in, and two zones of it, so a rule that
@@ -63,7 +64,7 @@ const ZONE_A: &str = "us-west-2a";
 const ZONE_B: &str = "us-west-2b";
 
 // ---------------------------------------------------------------------------
-// The opaque support code
+// The support code the backing resource is addressed by
 // ---------------------------------------------------------------------------
 
 /// How the AWS resource that BACKS a Lightsail resource is identified, which is
@@ -373,7 +374,8 @@ async fn every_resource_publishes_the_support_code_of_its_backing_resource() {
             "case {case}: expected a uuid-shaped resource id in the arn, got {id:?}"
         );
 
-        // The code is the opaque one keyed to the resource that backs this one.
+        // The code names the resource that backs this one, in the account the
+        // service holds that resource in.
         assert_eq!(
             support_code,
             state::support_code(&row.backing.identifier(row.name, id, &listed_entry)),
