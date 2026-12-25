@@ -101,3 +101,32 @@ Smithy cited: CreateProjectOutput/GetProjectOutput.environmentDeploymentDetails 
 6. Cause 4: fixture datazone-domain-tags-added-overwritten-and-removed, step task#10 — GET /v2/domains/{domainId} and read the same portalUrl.
 7. Cause 5: fixture datazone-search-types-managed-catalog-in-new-domain, step task#6 — POST /v2/domains/{domainId}/types-search with maxResults=51. The 400 message inserts "'51' " after "Value"; AWS omits the value.
 8. Re-replay all five fixture steps to confirm the fix.
+
+## Resolution
+
+Cause 5 (the `@range` clause of `SearchTypes`) is FIXED: which of the two recorded wordings a
+`@range` violation gets is a property of the OPERATION, not of the binding that carried the
+value. The corpus records the same member of the same shape (`maxResults` -> `MaxResults`,
+`@range` 1..50) both ways from the request BODY — stated for the search over user profiles,
+withheld for the search over types — so only the searches over a domain's user and group
+profiles are served through the front that states a refused range value; every other
+operation names the member alone, which is what the generated walk and the shared refusal
+wording already do.
+
+Causes 1 and 2 (`CreateProject`/`GetProject`) were already FIXED by the time this issue was
+picked up: the deployment a profile-backed project records starts PENDING_DEPLOYMENT and
+settles on the clock, `environmentFailureReasons` is always serialized with the deployment,
+and `projectType` is the project's own kind. Pinned by
+`tests/all/project_environment_deployment.rs` and `tests/all/project_wire_form.rs`; the
+replayed bound step no longer diverges.
+
+Causes 3 and 4 (the domain's `portalUrl`) are DECLINED again, for the reason the same two
+Issue-Keys were declined before (see
+20261213T202615Z-datazone-domain-portalurl-and-validationexception-message-text-do.md): the
+recorded host is an environment value, and this emulator's environment is the endpoint the
+caller is talking to. A URL an operation hands a caller to follow has to lead back to this
+emulator (AGENTS.md), which is what the current value does and what this emulator actually
+serves that address from (`src/service/data_portal.rs`). The recorded
+`<domainId>.datazone.<region>.on.aws` host was itself filed and fixed as a defect
+(`host_not_own`) in 20261109T180500Z-datazone-domain-responses-return-a-portalurl-on-the.md,
+so no one value satisfies both findings.
