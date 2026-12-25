@@ -98,3 +98,46 @@ Boot the emulator and replay the five checks listed in trace_ids from suite simp
 5. Cause 3: run_job_flow with StepConcurrencyLevel=2 and Instances={"InstanceCount":1,"MasterInstanceType":"m5.xlarge","KeepJobFlowAliveWhenNoSteps":true,"TerminationProtected":false,"Ec2SubnetId":<subnet>}; once WAITING, add_job_flow_steps two shell steps and poll describe_step. AWS: both reach COMPLETED with StartDateTime/EndDateTime and overlapping intervals; after modify_cluster(StepConcurrencyLevel=1) two more steps are COMPLETED with disjoint ordered intervals. Emulator: no step ever reaches a terminal state.
 6. Cause 4: on a WAITING cluster call set_termination_protection(JobFlowIds=[<id>], TerminationProtected=true), confirm describe_cluster reports TerminationProtected true, then terminate_job_flows(JobFlowIds=[<id>]). AWS: HTTP 400 with an EMR cluster-validation code and the message "Could not shut down one or more job flows since they are termination protected."; the cluster stays WAITING with TerminationProtected true and no USER_REQUEST StateChangeReason; set_termination_protection(false) then lets the identical terminate_job_flows succeed. Emulator: the flow never gets far enough to answer, and the check is killed at its budget.
 7. Re-replay the five checks in trace_ids to confirm the fix.
+
+## Resolution: the provisioning walk is paced for the client that watches it; the three clamped windows are DECLINED as per-run client budgets
+
+Cause 1 is FIXED, and its check passes on re-replay. Coming up is a WALK whose phases each wait on
+a different thing — the cluster's Amazon EC2 capacity being provisioned (`STARTING`), and then the
+actions that prepare that capacity running (`BOOTSTRAPPING`) — so each phase is one clock-owed span
+and the bring-up is the two in turn, rather than one span split in half. The span is longer than the
+cadence a client watching the walk polls `DescribeCluster` at, so no phase can fall between two of
+its reads: a client reading every two seconds from the instant its launch answered reads the cluster
+coming up at least three times, `BOOTSTRAPPING` among them, with a step submitted into that window
+`PENDING`, carrying `Timeline.CreationDateTime` and no `StartDateTime`, and `ListClusters` naming the
+cluster under the state `DescribeCluster` reports at every point of the walk. Pinned over the wire by
+`tests/all/cluster_provisioning_walk_is_observable.rs`.
+
+Cause 3's step side was already served and its replay key has MOVED past the step-terminal poll: every
+submitted step runs to a terminal `StepState` with its own `StartDateTime`/`EndDateTime` whether or not
+anybody polls, at most `StepConcurrencyLevel` at a time. What was not pinned is that the level in force
+when a step is submitted — the one `ModifyCluster` last wrote — is what shapes the queue's timeline;
+`tests/all/step_concurrency_level_in_force.rs` now pins it (two slots: overlapping intervals; one slot
+written by `ModifyCluster`: disjoint intervals in submission order; every step `COMPLETED`).
+
+The remaining windows of causes 2 and 4 are DECLINED as the per-run client budgets this report itself
+calls no part of any requirement. Both `_wait_for` checks clamp their provisioning wait to a remaining
+budget of under a second and so require the cluster to be past provisioning on the single read that
+follows the launch; that cannot be served without a first phase of zero length, which is exactly what
+cause 1 forbids (three pre-ready reads two seconds apart) and what a transition the clock owes never
+has. Measured against the assembled router, nothing of this emulator's stands in front of those
+checks: `CreateVpc` 22 ms, `CreateSubnet` 5 ms, `CreateVpcEndpoint` 22 ms, the four IAM prerequisite
+calls 200 ms together, `RunJobFlow` 94 ms, each `DescribeCluster` 8-20 ms, and the cluster reaches
+`BOOTSTRAPPING` 3 s after the launch and `RUNNING`/`WAITING` 6 s after it with no call of the
+caller's. Cause 4's 180 s effect-absent hold likewise cannot fit inside a 60 s per-check budget. The
+behaviours those two causes are about are served and pinned where they can be judged: the ready state
+for a launch carrying steps (`RUNNING`) and for a keep-alive launch with none (`WAITING`) and the
+`ListClusters` projection by `tests/all/cluster_provisioning_walk_is_observable.rs` beside
+`tests/all/cluster_bring_up_span.rs`; the cancel of a running step and the return to `WAITING` by
+`tests/all/cancelled_step_stops_its_work.rs`; the on-cluster application-UI enum refusal
+(`400 ValidationException`, "OnClusterAppUIType '<value>' is not valid.") and the https presigned URL
+by `tests/all/on_cluster_app_ui_type_value_set.rs`; and the termination-protection refusal
+("Could not shut down one or more job flows since they are termination protected.", the cluster
+holding `WAITING` with the lock still true and no `USER_REQUEST` reason, the identical call succeeding
+once the lock is cleared) by `tests/all/terminate_job_flows_protection.rs`,
+`tests/all/termination_protection.rs` and
+`core/router/tests/all/emr_termination_protection_lifecycle.rs`.

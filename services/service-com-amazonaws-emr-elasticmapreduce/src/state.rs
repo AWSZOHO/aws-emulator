@@ -1893,27 +1893,39 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// observes the transient state, and it is stored as a due instant — nothing sleeps.
 pub const TRANSITION_SPAN: Duration = Duration::from_millis(500);
 
-/// How long a new cluster takes to come up ALTOGETHER: the whole walk from the launch to the
-/// cluster reporting itself ready, through the two phases of coming up — `STARTING` while its
+/// The cadence a client watching a cluster come up reads `DescribeCluster` at: the interval
+/// between two consecutive reads of a client that polls while the cluster provisions.
+///
+/// CHOSEN as the finest cadence such a client polls at — a console, a CLI waiter or a script
+/// rendering the walk looks every couple of seconds — and it is what the two phases below are
+/// measured against: a phase shorter than one of these intervals is a phase a client reading on
+/// this cadence can miss entirely, which is the whole point of reporting it.
+pub const CLUSTER_PROVISIONING_POLL_CADENCE: Duration = Duration::from_secs(2);
+
+/// How long a new cluster spends in EACH of the two phases of coming up — `STARTING` while its
 /// Amazon EC2 capacity is provisioned, and then `BOOTSTRAPPING` while its bootstrap actions run
 /// ("a list of bootstrap actions to run before Hadoop starts on the cluster nodes",
-/// `RunJobFlow$BootstrapActions` doc, Smithy model) — after which its steps can run.
+/// `RunJobFlow$BootstrapActions` doc, Smithy model).
 ///
-/// CHOSEN, not documented: the real service spends minutes on it, since it acquires real
-/// instances. It is ONE span for the whole bring-up, because that is the single transition the
-/// clock owes a launch and the one a client polls for, and the capacity it waits on is up a far
-/// shorter span after the launch ([`TRANSITION_SPAN`], what one instance group, fleet and
-/// instance takes): a cluster that spent this span in each phase in turn would take twice the
-/// transition it owes, and a client polling inside its own window would not see it leave
-/// provisioning. Stored as a due instant — nothing sleeps.
-pub const CLUSTER_BRING_UP_SPAN: Duration = Duration::from_secs(3);
+/// CHOSEN, not documented: the real service spends minutes in each, since it acquires real
+/// instances and then runs real scripts on them. A phase is ONE span because each waits on a
+/// different thing — the second cannot start until the capacity the first acquires is up, which
+/// is what makes coming up a walk rather than one transition — and it is longer than the cadence
+/// a client watching the walk polls at ([`CLUSTER_PROVISIONING_POLL_CADENCE`]), so neither phase
+/// is skipped by such a client: every state the model names for the way up
+/// (`com.amazonaws.emr#ClusterState`) is read at least once by the client that is watching for
+/// it. Stored as a due instant — nothing sleeps.
+pub const CLUSTER_PHASE_SPAN: Duration = Duration::from_secs(3);
 
-/// How long a new cluster spends in EACH of those two phases: half the bring-up, so a client
-/// polling `DescribeCluster` right after `RunJobFlow` observes the cluster coming up through
-/// both states the model names for it — neither phase is zero — and the two together are the
-/// one span the whole bring-up takes ([`CLUSTER_BRING_UP_SPAN`]).
-pub const CLUSTER_PHASE_SPAN: Duration =
-    Duration::from_millis(CLUSTER_BRING_UP_SPAN.as_millis() as u64 / 2);
+/// How long a new cluster takes to come up ALTOGETHER: the whole walk from the launch to the
+/// cluster reporting itself ready, after which its steps can run.
+///
+/// The two phases in turn ([`CLUSTER_PHASE_SPAN`]), because the cluster is ready only once
+/// both the capacity it was launched with and the actions that prepare that capacity are
+/// done with — so a client polling at its own cadence
+/// ([`CLUSTER_PROVISIONING_POLL_CADENCE`]) reads the cluster coming up several times over
+/// before it reports itself ready. Stored as a due instant — nothing sleeps.
+pub const CLUSTER_BRING_UP_SPAN: Duration = CLUSTER_PHASE_SPAN.saturating_mul(2);
 
 /// The least a step occupies one of its cluster's concurrency slots for: the span between the
 /// `Status.Timeline.StartDateTime` and the `EndDateTime` of a step whose own work states no
