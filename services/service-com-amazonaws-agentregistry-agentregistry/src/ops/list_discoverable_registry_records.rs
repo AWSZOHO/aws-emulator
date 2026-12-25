@@ -308,9 +308,12 @@ const PAGE_SIZE_BOUNDS: crate::state::PageSizeBounds = crate::state::PageSizeBou
     default: DEFAULT_MAX_RESULTS,
 };
 
-/// Version tag inside the opaque pagination token, so a token in any other shape is
-/// refused rather than misread as a record id.
-const TOKEN_PREFIX: &str = "v1:";
+/// How many fields a position of this walk is framed over: the registry the walk belongs
+/// to, and the record its page stopped on. The framing itself — the version tag, the
+/// separator and the verdict for a payload carrying any other number of fields — belongs to
+/// both paginated reads of this service, so it is stated once
+/// ([`crate::state::page_tokens::framed`] / [`crate::state::page_tokens::framed_payload`]).
+const POSITION_FIELDS: usize = 2;
 
 /// The `recordType` member of `RegistryRecordFilterName`, as the entry of
 /// [`RECORD_FILTER_DIMENSIONS`] a filter spelling it resolves to.
@@ -332,7 +335,7 @@ fn encode_next_token(
     registry_id: &str,
     last_record_id: &str,
 ) -> String {
-    crate::state::page_tokens::mint(key, &format!("{TOKEN_PREFIX}{registry_id}:{last_record_id}"))
+    crate::state::page_tokens::framed(key, &[registry_id, last_record_id])
 }
 
 /// The record id a `nextToken` resumes after, or WHY it names no page of this registry's
@@ -346,30 +349,29 @@ fn encode_next_token(
 /// ([`TokenRefusal::OtherRegistry`]): the token is a well-formed position, just not one of
 /// this walk.
 ///
-/// A payload the store wrote for the sibling search read is neither: both reads mint under
-/// the same version tag, so what tells this read's position from that one is its SHAPE — a
-/// registry id and one record of it ([`is_registry_id`], and no further field) — and a payload
-/// of any other shape names no position of this walk at all.
+/// A payload the store wrote for the sibling search read is neither: the framing both reads
+/// write is one rule of this service, and a position of this walk is the [`POSITION_FIELDS`]
+/// fields framed below — so a payload framed over any other number of fields, the search
+/// read's among them, names no position of this walk at all, decided by the framing itself
+/// rather than by what the other module spells.
 ///
-/// Splitting the payload at its first `:` is unambiguous because a registry id is
-/// modelled `^[a-zA-Z0-9]{12,16}$` (`RegistryIdentifier`), so it can carry no `:`.
+/// The first field is read back as a registry id, which the model bounds
+/// (`^[a-zA-Z0-9]{12,16}$`, `RegistryIdentifier`), so it carries no field separator and a
+/// position of one registry can name no other.
 fn decode_next_token(
     key: &crate::state::page_tokens::PageTokenKey,
     token: &str,
     registry_id: &str,
 ) -> Result<String, TokenRefusal> {
-    let decoded = crate::state::page_tokens::payload(key, token).ok_or(TokenRefusal::NotIssued)?;
-    let (named_registry, record_id) = decoded
-        .strip_prefix(TOKEN_PREFIX)
-        .and_then(|position| position.split_once(':'))
-        .ok_or(TokenRefusal::NotIssued)?;
-    if !is_registry_id(named_registry) || record_id.contains(':') {
+    let [named_registry, record_id] =
+        crate::state::page_tokens::framed_payload::<POSITION_FIELDS>(key, token)?;
+    if !is_registry_id(&named_registry) {
         return Err(TokenRefusal::NotIssued);
     }
     if named_registry != registry_id {
         return Err(TokenRefusal::OtherRegistry);
     }
-    Ok(record_id.to_string())
+    Ok(record_id)
 }
 
 /// The fewest and the most characters a registry id has: `RegistryIdentifier` is modelled
@@ -394,6 +396,14 @@ enum TokenRefusal {
     /// The token was issued, for a walk over another registry's records: the resuming request
     /// names a registry other than the one the token's position belongs to.
     OtherRegistry,
+}
+
+impl From<crate::state::page_tokens::NotIssued> for TokenRefusal {
+    /// A value that frames no position of this walk is no token this read issued, which is
+    /// the one verdict both paginated reads of this service take from the framing they share.
+    fn from(_: crate::state::page_tokens::NotIssued) -> Self {
+        Self::NotIssued
+    }
 }
 
 /// The rule a request replaying a token this read issued for another registry broke: the

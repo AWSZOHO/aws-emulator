@@ -2369,3 +2369,105 @@ fn one_class_of_refused_token_takes_one_shape_whichever_read_answers_it() {
         );
     }
 }
+
+/// Both paginated reads frame the position inside their `nextToken` by ONE rule — a version
+/// tag, then the fields of the position — and each read un-frames its own position by the
+/// number of fields it writes, so a payload framed over any other count names no position of
+/// it. That is what tells one read's position from its sibling's, and it is decided by the
+/// framing the two share rather than by a layout either module declares for itself.
+///
+/// Every row below is a position framed through that shared rule under the store's OWN key,
+/// so the authenticator accepts all of them and what each read answers is decided by the
+/// framing alone. The rows span what the rule generalises over: the field count framed (what
+/// the list read writes, what the search read writes, fewer, and more). Each count is sent to
+/// BOTH reads, so the one it belongs to serves it and the other answers the single
+/// `CannotParse` verdict the framing gives.
+#[tokio::test]
+async fn a_position_framed_over_another_field_count_names_no_page_of_either_read() {
+    let (router, engine) = seeded_router_with_engine();
+    let key = store_token_key(&engine);
+
+    // The search the rows resume, at a page well inside the documented lifetime — so a row
+    // the search read refuses is refused for its framing and not for its expiry.
+    let fingerprint =
+        SearchFingerprint::of(BULK_QUERY, &[BULK_REGISTRY.to_string()], None, KEYWORD);
+    let expires_at =
+        (search_page::now_secs() + search_page::TOKEN_LIFETIME.as_secs() / 2).to_string();
+    let served = BULK_PAGE.to_string();
+    let mut search_request = search_body(BULK_REGISTRY, BULK_QUERY, Some(KEYWORD));
+    search_request["maxResults"] = json!(BULK_PAGE);
+
+    // The fields each read frames a position of its own over: the registry a walk belongs to
+    // and the record its page stopped on, and a search's expiry, served count and digest.
+    let list_position: [&str; 2] = [REGISTRY, DISCOVERABLE[0]];
+    let search_position: [&str; 3] = [
+        expires_at.as_str(),
+        served.as_str(),
+        fingerprint.as_str(),
+    ];
+    let fewer: [&str; 1] = [REGISTRY];
+    let more: [&str; 4] = [REGISTRY, DISCOVERABLE[0], expires_at.as_str(), "0"];
+
+    let framings: [(&str, &[&str]); 4] = [
+        ("a position of two fields", &list_position),
+        ("a position of three fields", &search_position),
+        ("a position of one field", &fewer),
+        ("a position of four fields", &more),
+    ];
+
+    for (case, fields) in framings {
+        let token = page_tokens::framed(&key, fields);
+
+        let (status, body) = post(
+            &router,
+            &list_path(REGISTRY),
+            &json!({ "nextToken": token, "maxResults": 1 }),
+        )
+        .await;
+        if fields.len() == list_position.len() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the list read frames its position over {} fields, so it must \
+                 resume this one, got {status}: {body}",
+                list_position.len()
+            );
+            assert_eq!(
+                record_ids(case, &body),
+                vec![DISCOVERABLE[1].to_string()],
+                "case {case:?}: the walk must resume after the record the position names, got \
+                 {body}"
+            );
+        } else {
+            assert_token_refused(
+                &format!("the list read sent {case}"),
+                TokenClass::NotIssued,
+                status,
+                &body,
+            );
+        }
+
+        let mut request = search_request.clone();
+        request["nextToken"] = json!(token);
+        let (status, response) = post(&router, SEARCH_PATH, &request).await;
+        if fields.len() == search_position.len() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the search read frames its position over {} fields, so it must \
+                 resume this one, got {status}: {response}",
+                search_position.len()
+            );
+            assert!(
+                !record_ids(case, &response).is_empty(),
+                "case {case:?}: a resumed search page carries the records after the ones already \
+                 served, got {response}"
+            );
+        } else {
+            assert_token_refused(
+                &format!("the search read sent {case}"),
+                TokenClass::NotIssued,
+                status,
+                &response,
+            );
+        }
+    }
+}
