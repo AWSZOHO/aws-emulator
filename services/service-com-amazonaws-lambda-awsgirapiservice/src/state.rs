@@ -4826,6 +4826,15 @@ pub use function_configuration::*;
 mod durable_execution_arn;
 pub use durable_execution_arn::*;
 
+/// What DURABILITY fixes about a function — the property no update may introduce, and the
+/// asynchronous-invocation destination such a function does not take; see the module's own
+/// header.
+mod durable_function_support;
+pub use durable_function_support::{
+    durable_config_addition_refusal, durable_destination_refusal,
+    DURABLE_CONFIG_NOT_ADDABLE_MESSAGE, DURABLE_DESTINATION_UNSUPPORTED_MESSAGE,
+};
+
 /// The settings a function the CREATE configures for DURABLE EXECUTION starts at — the
 /// per-invocation timeout its execution timeout comes to, and the structured log format its
 /// records are written in; see the module's own header.
