@@ -4592,7 +4592,7 @@ pub fn keep_empty_folders<'a>(
 #[macro_export]
 macro_rules! trigger_refusal {
     ($modeled:ident, $problem:expr) => {{
-        let problem: $crate::state::TriggerProblem = $problem;
+        let problem: $crate::state::TriggerProblem<'_> = $problem;
         let message = Some(problem.message());
         match problem {
             $crate::state::TriggerProblem::TooManyTriggers => {
@@ -4636,6 +4636,7 @@ macro_rules! trigger_refusal {
                 )
             }
             $crate::state::TriggerProblem::EventsInvalid
+            | $crate::state::TriggerProblem::EventNotAllowed(_)
             | $crate::state::TriggerProblem::EventsAllCombined => {
                 $modeled::InvalidRepositoryTriggerEventsException(
                     $crate::ops::types::InvalidRepositoryTriggerEventsException { message },
