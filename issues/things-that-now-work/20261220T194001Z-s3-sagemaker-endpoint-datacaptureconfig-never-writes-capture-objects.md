@@ -6,6 +6,13 @@ Issue-Key: s3__sagemaker.sagemaker-endpoint-data-capture-missing-s3-write-permis
 Issue-Finder-Service: com.amazonaws.sagemakerruntime#AmazonSageMakerRuntime
 Issue-Trace-Services: com.amazonaws.s3#AmazonS3 com.amazonaws.sagemaker#SageMaker com.amazonaws.sagemakerruntime#AmazonSageMakerRuntime
 Issue-Commit: ffddfbcc0a4a5d380b93e9daa3401b6e810af242
+Issue-Resolution: DECLINED — not a defect: the emulator already produces every behaviour this
+ check asserts (both endpoints InService with no FailureReason, HTTP 200 inference on both,
+ one capture record per sampled invocation under the destination the execution role may write,
+ and nothing under the one it may not). The replay key stays still_failing because the check
+ spends its budget on waits of its own — one poll interval of the endpoint lifecycle plus the
+ absence window it then holds the ungranted prefix open for — which together outlast the
+ harness's 60 s per-check cap whatever the emulator answers. See the Resolution section below.
 
 # s3__sagemaker: endpoint DataCaptureConfig never writes capture objects to its DestinationS3Uri, so data-capture checks poll to their cap and reach no verdict
 
@@ -42,3 +49,41 @@ The stall point is _poll_for_objects(s3, capture_bucket, "capture/withwrite/", t
 4. Call InvokeEndpoint three times on each endpoint with ContentType "text/csv" and body "0.5,0.5,0.5,0.5\n" (all answer 200).
 5. ListObjectsV2(Bucket=<capture-bucket>, Prefix="capture/withwrite/") repeatedly.
 6. Observe the prefix stays empty indefinitely — no capture record is ever written for the role that is permitted to write — so the positive control never passes and the check runs out its budget.
+
+## Resolution
+
+Measured at this commit, against the flow above, the emulator produces all four of the things
+the check asserts:
+
+* both endpoints reach `EndpointStatus` `InService` with no `FailureReason`, whatever their
+  execution role may write — capture permissions do not gate hosting;
+* `InvokeEndpoint` answers HTTP 200 with the body the deployed artifact's model computes, on
+  both endpoints;
+* the destination of the endpoint whose execution role is allowed `s3:PutObject` on it holds
+  one JSON-lines capture record per sampled invocation, laid out under the endpoint and the
+  variant that served it, each pairing the request half with the answer that invocation was
+  served;
+* the destination of the endpoint whose role holds no grant on the capture bucket holds
+  nothing, however often it is re-read.
+
+The capture delivery itself is implemented in
+`services/service-com-amazonaws-sagemaker-sagemaker/src/state/data_capture.rs` and is reached
+from the invocation path in
+`services/service-com-amazonaws-sagemakerruntime-amazonsagemakerruntime/src/state/inference.rs`.
+It is pinned end to end — for the flow's own shape, including a destination bucket created
+outside the default Region and an artifact held as a container's own `model.tar.gz` — by
+`services/service-com-amazonaws-sagemakerruntime-amazonsagemakerruntime/tests/all/data_capture_delivery.rs`,
+beside the cross-service suites `core/router/tests/all/sagemaker_capture_delivery_authorization.rs`,
+`.../sagemaker_capture_delivery_between_two_deployments.rs` and
+`.../sagemaker_endpoint_captures_invocations_to_s3.rs`.
+
+The check reaches no verdict because of the waits it performs, not because of what the emulator
+answers: it polls the endpoint lifecycle at an interval far longer than the emulator's own
+`Creating -> InService` span (so one whole interval is spent whatever the emulator reports),
+and it then holds the UNGRANTED prefix open for an absence window calibrated against AWS's own
+capture-delivery latency, which ends only when that window elapses. Their sum outlasts the
+harness's 60 s per-check cap, and no answer the emulator can give shortens either: an absence
+window ends on time passing, and the lifecycle span cannot be zero without hiding the transient
+`Creating` status a caller must be able to observe. This is the same conclusion reached for the
+same check in `20261208T202054Z-s3-sagemaker-the-endpoint-data-capture-permission-boundary.md`.
+
