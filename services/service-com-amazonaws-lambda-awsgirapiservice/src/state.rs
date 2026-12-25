@@ -2857,6 +2857,7 @@ pub use event_source_mapping::{
     stream_source_only_refusal, supports_at_timestamp,
     supports_starting_position, takes_starting_position,
     unsupported_parameter_for_source_message, unsupported_starting_position_message,
+    ABSENT_STARTING_POSITION_TIMESTAMP_MESSAGE,
     BISECT_BATCH_ON_FUNCTION_ERROR_MEMBER,
     DEFAULT_BATCHING_WINDOW_SECONDS,
     DEFAULT_BATCH_SIZE_QUEUE, DEFAULT_BATCH_SIZE_STREAM, DEFAULT_PARALLELIZATION_FACTOR,
@@ -2898,6 +2899,7 @@ pub use event_source_request::{
     DATABASE_NAME_MEMBER, DOCUMENT_DB_EVENT_SOURCE_CONFIG_MEMBER, FIFO_BATCHING_WINDOW_MESSAGE,
     INVALID_FILTER_PATTERN_MESSAGE, MAX_FILTER_CRITERIA_FILTERS,
     MAX_QUEUE_BATCH_SIZE_WITHOUT_WINDOW, QUEUE_BATCH_WINDOW_MESSAGE, QUEUE_SOURCE_READ_CALL,
+    UNRECOGNIZED_EVENT_SOURCE_MESSAGE,
 };
 
 /// Whether the SECRET an Amazon DocumentDB mapping authenticates to its cluster with is one
