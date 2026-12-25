@@ -570,14 +570,15 @@ async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
 }
 
 /// RULE: every clause of the `QueueARN` grammar a handler of the record surface refuses an
-/// identifier by states the parameter and the requirement the value broke, and WITHHOLDS the value
-/// — so no clause of the member is worded differently from the rest, and the refusal of a long
-/// identifier does not grow by the caller's own text.
+/// identifier by states the parameter and the requirement the value broke, and the clause decides
+/// whether the sentence reproduces the submitted identifier: the clause faulting the queue NAME the
+/// ARN carries reproduces it, and every clause faulting a segment of the ARN's structure — a segment
+/// absent, or carrying what no queue ARN of this service carries — withholds it.
 ///
 /// The rows sit at the member's published `@length` bound and one past it (where the request
 /// boundary answers the length clause) and span the clauses a shorter identifier breaks.
 #[tokio::test]
-async fn every_queue_arn_clause_withholds_the_submitted_identifier() {
+async fn every_queue_arn_clause_states_its_own_form_of_the_refusal() {
     let emulator = Emulator::new();
     let case = "the queue ARN grammar";
     let stream_arn = on_demand_stream(&emulator, case, "queue-arn-clauses").await;
@@ -643,17 +644,25 @@ async fn every_queue_arn_clause_withholds_the_submitted_identifier() {
             code, INVALID_ARGUMENT_EXCEPTION,
             "case {case:?}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
         );
-        let expected = format!("Value for parameter QueueARN is invalid. Reason: {clause}");
+        let quotes_value = clause == "queue name contains invalid characters.";
+        let expected = if quotes_value {
+            format!("Value {identifier} for parameter QueueARN is invalid. Reason: {clause}")
+        } else {
+            format!("Value for parameter QueueARN is invalid. Reason: {clause}")
+        };
         let message = error_message(&response);
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"
         );
-        // The same requirement read the other way: no part of the submitted identifier reaches the
-        // answer, whatever its length.
-        assert!(
-            !message.contains(&identifier),
-            "case {case:?}: expected the submitted identifier withheld, got {message:?}"
+        // The same requirement read the other way: a structural clause reflects no part of the
+        // submitted identifier, whatever its length, and the name clause reproduces the whole of
+        // it.
+        assert_eq!(
+            message.contains(&identifier),
+            quotes_value,
+            "case {case:?}: expected the submitted identifier {}, got {message:?}",
+            if quotes_value { "reproduced" } else { "withheld" }
         );
     }
 

@@ -417,8 +417,9 @@ async fn a_held_queue_earns_no_not_found_refusal_from_any_queue_operation() {
 
 /// A `QueueARN` the member's own expression admits and this request cannot address a queue by
 /// never reaches a lookup: a handler of the record surface refuses it on its FORM, naming the
-/// part of the grammar it breaks and quoting no part of the value — the value is the identifier
-/// the request could not be read as, every byte of it the caller's own.
+/// part of the grammar it breaks — reproducing the submitted identifier for the clause that faults
+/// the queue NAME it carries, and quoting no part of it for every clause that faults a segment of
+/// the ARN's structure, where the value could not be read as an identifier at all.
 ///
 /// The rows include an identifier that is malformed AND of another Region, which is answered for
 /// the identifier: the Region the request reached is a requirement on the REQUEST, held to once
@@ -487,17 +488,25 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
                 code, INVALID_ARGUMENT_EXCEPTION,
                 "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
             );
-            let expected = format!("Value for parameter QueueARN is invalid. Reason: {reason}");
+            let quotes_value = reason == "queue name contains invalid characters.";
+            let expected = if quotes_value {
+                format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
+            } else {
+                format!("Value for parameter QueueARN is invalid. Reason: {reason}")
+            };
             let message = error_message(&response);
             assert_eq!(
                 message, expected,
                 "case {case}: expected {expected:?}, got {message:?}"
             );
-            // The same requirement read the other way: no clause of this member reflects the
-            // identifier the caller submitted back to it.
-            assert!(
-                !message.contains(&arn),
-                "case {case}: expected the submitted value to be withheld, got {message:?}"
+            // The same requirement read the other way: a clause faulting the ARN's structure
+            // reflects no part of the submitted identifier back, and the clause faulting the queue
+            // name reproduces the whole of it.
+            assert_eq!(
+                message.contains(&arn),
+                quotes_value,
+                "case {case}: expected the submitted value {}, got {message:?}",
+                if quotes_value { "reproduced" } else { "withheld" }
             );
         }
     }

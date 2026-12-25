@@ -21,6 +21,11 @@
 //! lookup miss as success and stops retrying — and the sentence that states it names no
 //! resource, no account and nothing from the request, so no slice of a submitted value is
 //! reflected back and no stored state is leaked.
+//!
+//! The queue record surface states that same grammar in the OTHER rendering its recordings show,
+//! naming the parameter the value arrived in and the clause of the grammar it broke
+//! ([`queue_arn_form_refusal`]); there, whether the sentence reproduces the submitted value is a
+//! fact of the CLAUSE ([`QueueArnDefect`]) rather than of the layer that states it.
 
 use super::is_region_name;
 
@@ -275,25 +280,16 @@ pub fn is_resource_name_character(character: char) -> bool {
 /// grammar that is about the REQUEST rather than about the value alone: the ARN has to name the
 /// region the request reached.
 ///
-/// NOTHING of the value is quoted, whichever part of the grammar it breaks
-/// (`service_common::validation_message::withheld_parameter_value_refusal`): the value is the
-/// identifier this request could not be read as, every byte of it the caller's own, so the
-/// sentence names the PARAMETER it arrived in and the part of the grammar instead — the one form
-/// a refusal of this member takes, whichever layer states it ([`queue_arn_value_refusal`]), so one
-/// defect reads alike wherever it is seen.
+/// Whether the sentence reproduces the submitted ARN is the CLAUSE's and not the layer's
+/// ([`QueueArnDefect`]), so one defect reads alike whichever layer states it
+/// ([`queue_arn_value_refusal`]).
 pub fn queue_arn_form_refusal(request_region: &str, arn: &str) -> Option<String> {
-    let reason = queue_arn_reason(Some(request_region), arn)?;
-    Some(
-        ::service_common::validation_message::withheld_parameter_value_refusal(
-            QUEUE_ARN_PARAMETER,
-            &reason,
-        ),
-    )
+    Some(queue_arn_reason(Some(request_region), arn)?.refusal(arn))
 }
 
 /// How the request BOUNDARY refuses a `QueueARN` the member's own `@pattern` excludes, on an
 /// operation whose own layer names this grammar: the parameter the value arrived in and the
-/// FIRST part of the queue ARN grammar it breaks ([`queue_arn_reason`]), with the value WITHHELD.
+/// FIRST part of the queue ARN grammar it breaks ([`queue_arn_reason`]).
 ///
 /// `None` only for a value that breaks no part of the grammar at all, which is one a queue can be
 /// resolved by somewhere and is left to the handler that knows the region the request reached.
@@ -301,17 +297,67 @@ pub fn queue_arn_form_refusal(request_region: &str, arn: &str) -> Option<String>
 /// The same grammar the HANDLER reads ([`queue_arn_form_refusal`]), less the one requirement that
 /// is about the REQUEST rather than the value alone: this layer holds the violations the
 /// framework's walk found and not the region the request was signed for, so an ARN naming another
-/// region is left to the handler, which knows it. Nothing of the value is quoted here — the
-/// boundary refuses before an input is built, and the one thing already known about the value is
-/// that a caller chose every byte of it.
+/// region is left to the handler, which knows it. The sentence a clause earns is that clause's own
+/// ([`QueueArnDefect`]) and not this layer's, so one defect reads alike whichever of the two layers
+/// the member's published expression happens to send it to.
 pub fn queue_arn_value_refusal(arn: &str) -> Option<String> {
-    let reason = queue_arn_reason(None, arn)?;
-    Some(
-        ::service_common::validation_message::withheld_parameter_value_refusal(
-            QUEUE_ARN_PARAMETER,
-            &reason,
-        ),
-    )
+    Some(queue_arn_reason(None, arn)?.refusal(arn))
+}
+
+/// A part of the queue ARN grammar a submitted `QueueARN` breaks, and the form the sentence
+/// stating it takes.
+///
+/// A refusal of this parameter is recorded in TWO forms — one reproducing the submitted value
+/// between "Value" and "for parameter"
+/// (`service_common::validation_message::parameter_value_refusal`), one stating the same sentence
+/// without it (`…::withheld_parameter_value_refusal`) — and which form a refusal takes is a fact
+/// of the CLAUSE rather than of the operation, the layer or the request: a clause faulting the
+/// queue NAME the ARN carries, the one part of the value the caller supplied as a name of a
+/// resource, reproduces the ARN as submitted, so a caller that sent several identifiers reads
+/// which one it was; a clause faulting the ARN's STRUCTURE — a segment of the grammar that is
+/// absent, or that carries something no queue ARN of this service carries — names the parameter
+/// and the requirement alone, because the fault is that the value could not be read as an
+/// identifier at all and no segment of it is the thing to quote.
+struct QueueArnDefect {
+    /// The clause naming the part of the grammar the value broke.
+    clause: String,
+    /// Whether the sentence reproduces the submitted value.
+    quotes_value: bool,
+}
+
+impl QueueArnDefect {
+    /// A defect of the ARN's STRUCTURE: the sentence names the parameter and the requirement,
+    /// with the submitted value withheld.
+    fn structural(clause: impl Into<String>) -> Self {
+        Self {
+            clause: clause.into(),
+            quotes_value: false,
+        }
+    }
+
+    /// A defect of the queue NAME the ARN carries: the sentence reproduces the submitted value.
+    fn in_the_queue_name(clause: impl Into<String>) -> Self {
+        Self {
+            clause: clause.into(),
+            quotes_value: true,
+        }
+    }
+
+    /// The sentence this defect is stated in for the submitted `arn`.
+    fn refusal(&self, arn: &str) -> String {
+        if self.quotes_value {
+            ::service_common::validation_message::parameter_value_refusal(
+                QUEUE_ARN_PARAMETER,
+                arn,
+                &self.clause,
+            )
+        } else {
+            ::service_common::validation_message::withheld_parameter_value_refusal(
+                QUEUE_ARN_PARAMETER,
+                &self.clause,
+            )
+        }
+    }
 }
 
 /// The parameter a queue operation addresses its queue by, as the API spells it — the model's
@@ -346,7 +392,11 @@ pub const QUEUE_ARN_PARAMETER: &str = "QueueARN";
 /// the reading of a layer that does not HOLD the region the request was signed for
 /// ([`queue_arn_value_refusal`]): every other part of the grammar is about the value alone and is
 /// read the same way there.
-fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<String> {
+///
+/// Each clause carries the form its sentence takes ([`QueueArnDefect`]): the one clause that faults
+/// the queue NAME the ARN carries reproduces the submitted value, every clause that faults a
+/// segment of the ARN's structure withholds it.
+fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<QueueArnDefect> {
     let mut segments = arn.splitn(ARN_COMPONENTS, ':');
     let (
         Some(scheme),
@@ -364,37 +414,39 @@ fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<String> {
         segments.next(),
     )
     else {
-        return Some(arn_components_reason());
+        return Some(QueueArnDefect::structural(arn_components_reason()));
     };
     if scheme != ARN_SCHEME || !is_partition(partition) {
-        return Some(NOT_A_QUEUE_ARN_REASON.to_string());
+        return Some(QueueArnDefect::structural(NOT_A_QUEUE_ARN_REASON));
     }
     if service != super::SERVICE_ARN_NAMESPACE {
-        return Some(service_reason());
+        return Some(QueueArnDefect::structural(service_reason()));
     }
     if region.is_empty() {
-        return Some(MISSING_REGION_REASON.to_string());
+        return Some(QueueArnDefect::structural(MISSING_REGION_REASON));
     }
     if !is_account_id(account) {
-        return Some(ACCOUNT_ID_REASON.to_string());
+        return Some(QueueArnDefect::structural(ACCOUNT_ID_REASON));
     }
     let Some((resource_type, name)) = resource.split_once('/') else {
-        return Some(QUEUE_RESOURCE_REASON.to_string());
+        return Some(QueueArnDefect::structural(QUEUE_RESOURCE_REASON));
     };
     if resource_type != QUEUE_RESOURCE_TYPE {
-        return Some(QUEUE_RESOURCE_REASON.to_string());
+        return Some(QueueArnDefect::structural(QUEUE_RESOURCE_REASON));
     }
     if name.is_empty() {
-        return Some(MISSING_QUEUE_NAME_REASON.to_string());
+        return Some(QueueArnDefect::structural(MISSING_QUEUE_NAME_REASON));
     }
     if !is_resource_name(name) {
-        return Some(QUEUE_NAME_CHARACTERS_REASON.to_string());
+        return Some(QueueArnDefect::in_the_queue_name(
+            QUEUE_NAME_CHARACTERS_REASON,
+        ));
     }
     // The one requirement about the REQUEST, held to once the value is an identifier this service
     // reads as a queue ARN at all.
     if let Some(request_region) = request_region.filter(|request_region| region != *request_region)
     {
-        return Some(region_reason(request_region));
+        return Some(QueueArnDefect::structural(region_reason(request_region)));
     }
     None
 }
@@ -717,9 +769,11 @@ mod tests {
     }
 
     /// A `QueueARN` the member's own expression ADMITS and no queue can be resolved by is refused
-    /// by the part of the grammar it breaks, with NOTHING of the value quoted: every defect is in
-    /// a segment the service needs to tell what the value addresses, and the value is the caller's
-    /// own, so the sentence names the parameter and the part of the grammar instead.
+    /// by the part of the grammar it breaks: the sentence names the parameter the value arrived in
+    /// and the clause it broke, and it reproduces the submitted value for the clause that faults
+    /// the queue NAME the ARN carries — the part of the value the caller supplied as a name — and
+    /// withholds it for every clause that faults a segment of the ARN's structure, where the value
+    /// could not be read as an identifier at all.
     ///
     /// The rows span the grammar rather than the one defect a report cited: the fixed segments
     /// every ARN carries, the service, the account id, the resource type, and the queue name's own
@@ -828,16 +882,32 @@ mod tests {
         ];
         for (case, arn, reason) in cases {
             let refusal = queue_arn_form_refusal("us-west-2", &arn);
-            let expected = reason
-                .map(|reason| format!("Value for parameter QueueARN is invalid. Reason: {reason}"));
+            let expected = reason.map(|reason| {
+                if reason == "queue name contains invalid characters." {
+                    // The one clause that faults the queue NAME the ARN carries, which the
+                    // sentence reproduces the submitted value for.
+                    format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
+                } else {
+                    format!("Value for parameter QueueARN is invalid. Reason: {reason}")
+                }
+            });
             assert_eq!(
                 refusal, expected,
                 "case {case:?}: expected {expected:?}, got {refusal:?}"
             );
-            if let Some(refusal) = refusal.as_deref() {
-                assert!(
-                    !refusal.contains(arn.as_str()),
-                    "case {case:?}: expected no part of the submitted value in {refusal:?}"
+            if let (Some(refusal), Some(reason)) = (refusal.as_deref(), reason) {
+                // A structural clause quotes no slice of the value at all, not merely not the
+                // whole of it.
+                let quotes_value = reason == "queue name contains invalid characters.";
+                assert_eq!(
+                    refusal.contains(arn.as_str()),
+                    quotes_value,
+                    "case {case:?}: expected the submitted value {}, got {refusal:?}",
+                    if quotes_value {
+                        "reproduced"
+                    } else {
+                        "withheld"
+                    }
                 );
             }
         }
@@ -940,8 +1010,11 @@ mod tests {
         for (case, arn, reason) in cases {
             for request_region in ["us-east-1", "us-west-2"] {
                 let refusal = queue_arn_form_refusal(request_region, &arn);
-                let expected =
-                    Some(format!("Value for parameter QueueARN is invalid. Reason: {reason}"));
+                let expected = Some(if reason == "queue name contains invalid characters." {
+                    format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
+                } else {
+                    format!("Value for parameter QueueARN is invalid. Reason: {reason}")
+                });
                 assert_eq!(
                     refusal, expected,
                     "case {case:?} signed for {request_region}: expected {expected:?}, got \

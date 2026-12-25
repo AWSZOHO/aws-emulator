@@ -362,7 +362,14 @@ fn a_queue_arn_outside_its_expression_is_stated_with_the_part_of_the_grammar_it_
             let actual = stated(&violations);
             let expected = part.map(|reason| Refused {
                 code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
-                message: format!("Value for parameter QueueARN is invalid. Reason: {reason}"),
+                // The one clause that faults the queue NAME the ARN carries reproduces the
+                // submitted value; every clause faulting a segment of the ARN's structure
+                // withholds it.
+                message: if reason == "queue name contains invalid characters." {
+                    format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
+                } else {
+                    format!("Value for parameter QueueARN is invalid. Reason: {reason}")
+                },
             });
             assert_eq!(
                 actual, expected,

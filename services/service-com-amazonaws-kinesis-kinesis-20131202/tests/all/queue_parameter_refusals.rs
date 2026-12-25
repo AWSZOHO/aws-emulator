@@ -88,10 +88,20 @@ fn range_message(parameter: &str, value: i64, min: i64, max: i64) -> String {
     )
 }
 
-/// AWS's sentence for a `QueueARN` refused on its form at the request BOUNDARY, where the member's
-/// own `@length` excludes the value: the parameter and the reason, with no value.
+/// AWS's sentence for a `QueueARN` refused on its form, in the form a clause faulting a segment of
+/// the ARN's STRUCTURE takes: the parameter and the reason, with no value.
 fn arn_form_message(reason: &str) -> String {
     format!("Value for parameter QueueARN is invalid. Reason: {reason}")
+}
+
+/// The clause of the queue ARN grammar whose sentence reproduces the submitted value: the one that
+/// faults the queue NAME the ARN carries, the part of the value the caller supplied as a name.
+const QUEUE_NAME_CLAUSE: &str = "queue name contains invalid characters.";
+
+/// AWS's sentence for a `QueueARN` refused on the queue NAME it carries: the submitted ARN between
+/// "Value" and "for parameter", reproduced as the request carried it.
+fn arn_value_message(arn: &str, reason: &str) -> String {
+    format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
 }
 
 /// A queue ARN in the form the model's own expression admits
@@ -408,7 +418,7 @@ async fn a_queue_arn_outside_its_expression_is_refused_with_the_part_of_the_gram
                 "arn:aws:kinesis:{REGION}:{}:queue/a queue",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            "queue name contains invalid characters.",
+            QUEUE_NAME_CLAUSE,
         ),
     ];
     for (case, arn, part) in cases {
@@ -431,7 +441,8 @@ async fn a_queue_arn_outside_its_expression_is_refused_with_the_part_of_the_gram
 }
 
 /// That one refusal, asserted as this surface words it: the modelled parameter error, the part of
-/// the grammar the value broke, and nothing of the identifier the request carried.
+/// the grammar the value broke, and the submitted identifier reproduced for the clause that faults
+/// the queue NAME and withheld for every clause that faults the ARN's structure.
 fn assert_refused_with_the_grammar(
     case: &str,
     status: u16,
@@ -439,7 +450,12 @@ fn assert_refused_with_the_grammar(
     part: &str,
     arn: &str,
 ) {
-    let expected = arn_form_message(part);
+    let quotes_value = part == QUEUE_NAME_CLAUSE;
+    let expected = if quotes_value {
+        arn_value_message(arn, part)
+    } else {
+        arn_form_message(part)
+    };
     assert_eq!(
         status, 400,
         "case {case}: expected the refusal, got {status} with body {response}"
@@ -454,9 +470,11 @@ fn assert_refused_with_the_grammar(
         message, expected,
         "case {case}: expected {expected:?}, got {message:?}"
     );
-    assert!(
-        !message.contains(arn),
-        "case {case}: expected the submitted value to be withheld, got {message:?}"
+    assert_eq!(
+        message.contains(arn),
+        quotes_value,
+        "case {case}: expected the submitted value {}, got {message:?}",
+        if quotes_value { "reproduced" } else { "withheld" }
     );
 }
 
