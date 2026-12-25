@@ -552,6 +552,119 @@ async fn an_issuer_publishing_no_discovery_document_is_refused_and_changes_nothi
     }
 }
 
+/// The sentence this service states for an issuer whose OpenID Connect discovery document it
+/// could not read: fixed text apart from the issuer, quoted, which is the `IssuerUrl` the
+/// request stated. Written out here rather than read from the crate, as
+/// [`not_configured_message`] below, so a change of the wording is caught rather than
+/// followed.
+fn discovery_failure_message(issuer_url: &str) -> String {
+    format!(
+        "OIDC discovery failed for issuer '{issuer_url}'. Ensure the issuer URL responds to \
+         .well-known/openid-configuration within 3 seconds."
+    )
+}
+
+/// RULE 2, in the WORDING of the refusal: a request that leaves an endpoint out and names an
+/// issuer publishing no discovery document is refused with the operation's modelled
+/// `ValidationException` (400) carrying the one sentence this service states for a failed
+/// discovery — the request's own `IssuerUrl` quoted in its only variable slot, and the
+/// well-known path and the bound the issuer has to answer within as fixed text — whatever the
+/// issuer is and whichever endpoint the request left out.
+#[tokio::test]
+async fn a_failed_discovery_says_the_issuer_must_serve_its_well_known_document() {
+    let emulator = Emulator::new();
+    let deleted_pool = emulator.create_pool("idp-wording-pool").await;
+    // A pool holding a hosted domain refuses deletion until that domain is deleted.
+    emulator
+        .cognito(
+            "DeleteUserPoolDomain",
+            &json!({"UserPoolId": &deleted_pool, "Domain": "idp-wording-pool"}),
+        )
+        .await
+        .ok("DeleteUserPoolDomain");
+    emulator
+        .cognito("DeleteUserPool", &json!({"UserPoolId": deleted_pool}))
+        .await
+        .ok("DeleteUserPool");
+
+    /// One refused write: the issuer it names and the endpoints it states, if any.
+    struct Row {
+        case: &'static str,
+        app_name: &'static str,
+        issuer: String,
+        stated_authorization: Option<&'static str>,
+        stated_token: Option<&'static str>,
+    }
+
+    // The rows differ along what the rule generalises over: which issuer publishes no
+    // document (a pool this emulator served until it was deleted, an id no pool of this
+    // Region ever had, a provider outside this emulator, one carrying a port and a deep
+    // path) and which endpoint the request left for discovery to supply.
+    let rows = [
+        Row {
+            case: "neither endpoint stated, the issuer of a pool that was deleted",
+            app_name: "idp-wording-deleted",
+            issuer: pool_issuer(&deleted_pool),
+            stated_authorization: None,
+            stated_token: None,
+        },
+        Row {
+            case: "only the authorization endpoint stated, an issuer whose pool id no pool \
+                   ever had",
+            app_name: "idp-wording-unknown",
+            issuer: pool_issuer(&format!("{REGION}_nosuchpool")),
+            stated_authorization: Some("https://stated.example.test/authorize"),
+            stated_token: None,
+        },
+        Row {
+            case: "only the token endpoint stated, an issuer outside this emulator",
+            app_name: "idp-wording-foreign",
+            issuer: "https://login.example.test/oidc".to_string(),
+            stated_authorization: None,
+            stated_token: Some("https://stated.example.test/token"),
+        },
+        Row {
+            case: "neither endpoint stated, an issuer carrying a port and a deep path",
+            app_name: "idp-wording-deep",
+            issuer: "https://login.example.test:8443/tenants/one/oidc".to_string(),
+            stated_authorization: None,
+            stated_token: None,
+        },
+    ];
+
+    for Row {
+        case,
+        app_name,
+        issuer,
+        stated_authorization,
+        stated_token,
+    } in &rows
+    {
+        emulator.create_app(app_name).await;
+        let mut config = json!({
+            "IssuerUrl": issuer,
+            "ClientId": "client-for-wording",
+            "ClientSecret": "secret-for-wording",
+        });
+        if let Some(endpoint) = stated_authorization {
+            config["AuthorizationEndpoint"] = json!(endpoint);
+        }
+        if let Some(endpoint) = stated_token {
+            config["TokenEndpoint"] = json!(endpoint);
+        }
+
+        let refusal = emulator.put_oidc(app_name, "PoolSignIn", config).await;
+        refusal.refused(case, 400, "ValidationException");
+        let actual = refusal.message();
+        assert_eq!(
+            actual,
+            discovery_failure_message(issuer),
+            "case {case:?}: expected the sentence for an issuer serving no discovery \
+             document, got {actual:?}"
+        );
+    }
+}
+
 /// RULE 3: `TokenType`, `GrantType` and `RefreshTokenStrategy` a request does not state
 /// resolve to this service's own defaults; ones it states are stored as stated.
 ///

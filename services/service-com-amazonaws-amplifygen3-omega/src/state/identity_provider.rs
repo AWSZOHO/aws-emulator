@@ -62,6 +62,17 @@ const AUTHORIZATION_ENDPOINT_MEMBER: &str = "authorization_endpoint";
 /// "token_endpoint"), which is the one a relying party exchanges a code at.
 const TOKEN_ENDPOINT_MEMBER: &str = "token_endpoint";
 
+/// The path, relative to the issuer, an OpenID Connect provider publishes its discovery
+/// document at: the well-known URI OpenID Connect Discovery reserves for it (RFC 8414 §3,
+/// `/.well-known/openid-configuration`). The refusal for an issuer that serves no document
+/// names this path, because it is the address the issuer has to answer at.
+const DISCOVERY_DOCUMENT_PATH: &str = ".well-known/openid-configuration";
+
+/// How long an issuer has to answer the read of its discovery document before this service
+/// treats the issuer as serving none. Stated in the refusal for an unresolvable issuer, so a
+/// caller is told the bound its issuer has to meet rather than a bound it has to guess.
+const ISSUER_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Which token of the provider's an app reads its user's identity out of when the request
 /// states no `TokenType`: the ID token, the one OpenID Connect defines for exactly that
 /// (`AccessControlTokenType`'s values are `ID` and `ACCESS`,
@@ -338,10 +349,17 @@ pub fn identity_provider_not_found_message(app_name: &str) -> String {
 
 /// The `ValidationException` message for an issuer whose OpenID Connect discovery document
 /// could not be read, so an endpoint the request left out has nothing to come from.
+///
+/// The sentence states that discovery failed and names what a usable issuer has to do: serve
+/// its document at the well-known path ([`DISCOVERY_DOCUMENT_PATH`]) within the time this
+/// service waits for it ([`ISSUER_DISCOVERY_TIMEOUT`]). Both are the rule the service states
+/// rather than anything one request carried; the issuer, quoted, is the one variable part and
+/// is the `IssuerUrl` the request stated, verbatim.
 pub fn issuer_not_discoverable_message(issuer_url: &str) -> String {
+    let seconds = ISSUER_DISCOVERY_TIMEOUT.as_secs();
     format!(
-        "Could not retrieve the OpenID Connect configuration from issuer '{issuer_url}'. Verify \
-         the issuer URL, or specify AuthorizationEndpoint and TokenEndpoint in the request."
+        "OIDC discovery failed for issuer '{issuer_url}'. Ensure the issuer URL responds to \
+         {DISCOVERY_DOCUMENT_PATH} within {seconds} seconds."
     )
 }
 
