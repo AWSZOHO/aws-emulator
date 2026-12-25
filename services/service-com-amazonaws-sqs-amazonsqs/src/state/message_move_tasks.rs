@@ -204,11 +204,14 @@ impl ComAmazonawsSqsAmazonsqsState {
                 continue;
             };
             // What the copy is deduplicated under, on a FIFO destination: the identity of the
-            // message it was MADE from. A redrive delivers a fresh copy whatever the
-            // destination's deduplication window still holds, so the copy needs a token of
-            // its own, and the one it carries is the id of the message it recovers — so two
-            // redrives of one message inside that window name one send, where a producer's
-            // own resend under a live token is still answered with the original send's id.
+            // message it was MADE from. A task DELIVERS a fresh message of the destination
+            // queue — a `MessageId` of its own, none of the delivery history — so the copy
+            // needs a token of its own, and the one it carries is the id of the message it
+            // recovers: two redrives of one message inside that window name one send, where a
+            // producer's own resend under a live token is still answered with the original
+            // send's id. (A dead-letter move is the other case: it enqueues the SAME message,
+            // identity and all, so the sender's own value travels with it —
+            // [`ComAmazonawsSqsAmazonsqsState::dead_letter_due`].)
             let deduplication_id = queue
                 .is_fifo()
                 .then(|| message.message_id.clone())
