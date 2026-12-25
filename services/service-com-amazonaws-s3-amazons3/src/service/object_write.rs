@@ -21,17 +21,15 @@
 //!    (`crate::service::METADATA_DIRECTIVE_HEADER` and its two siblings), then
 //! 3. the STORAGE CLASS it names ([`rejected_storage_class`] for a value the member does not
 //!    publish, [`storage_class_refusal`] for a published one the bucket cannot host), then
-//! 4. the VALUES its CHECKSUM headers carry — the algorithm named for the object and the type
-//!    it is to be composed as ([`rejected_checksum_header`] for a value outside the published
-//!    set), the pair's own compatibility
-//!    (`crate::state::settle_multipart_checksum_type`) and the shape of a declared
-//!    digest (`crate::state::declared_integrity_shape`) — then
+//! 4. the VALUES its CHECKSUM headers carry — the algorithm named for the object
+//!    ([`rejected_checksum_algorithm_header`] for a value outside the published set) and the
+//!    shape of a declared digest (`crate::state::declared_integrity_shape`) — then
 //! 5. the TAG SET it states (`crate::state::inline_tagging_header_is_well_formed`, and the
 //!    limits `crate::state::tag_set_from_header` judges the set against), then
 //! 6. the canned ACL it asks the object to be stored with
 //!    (`crate::service::wire::rejected_canned_acl`), then
-//! 7. the ENCRYPTION it asks for ([`rejected_encryption_method`] and the members that
-//!    qualify it), then
+//! 7. the ENCRYPTION it asks for ([`rejected_encryption_method`], the members that
+//!    qualify it and the customer-provided key it supplies), then
 //! 8. the checksum TYPE that arrived with no algorithm beside it, which states the
 //!    composition of a checksum the write named nothing to compute — the one checksum
 //!    statement judged after the encryption rather than with the values above (recorded
@@ -40,11 +38,22 @@
 //!    published set, `crate::state::requested_object_lock` for the period the members
 //!    describe).
 //!
+//! A multipart INITIATION is the one write that judges the ENCRYPTION (7) ahead of its tag set
+//! and canned ACL (5 and 6), with what it states about the VALUE of its checksum TYPE — a
+//! value outside the published set ([`rejected_checksum_type_header`]) and a type the algorithm
+//! beside it does not admit (`crate::state::settle_multipart_checksum_type`) — between the two:
+//! that is what the recorded responses pairing a tag-set header outside its grammar with either
+//! of them answer. Its statement 8 stays where it is, after both, because what that one reports
+//! is a header MISSING rather than a value the request got wrong.
+//!
 //! Only after all of them come the statements a write makes about its PAYLOAD and about the
 //! state it writes into: the comparison of a declared digest against the bytes received
 //! (`crate::state::declared_integrity_digests`) and the evaluation of the preconditions the
 //! request carries (`crate::state::unmet_copy_source_precondition`,
-//! `crate::state::unmet_write_precondition`).
+//! `crate::state::unmet_write_precondition`) — and, for a copy, the resolution against KMS of
+//! the key its destination would be encrypted under (`crate::state::sse_kms::write_key`),
+//! which is a fault of the REQUEST and so comes before those preconditions are evaluated
+//! (recorded response).
 //!
 //! Stated here once and followed by each handler in that order, so a client repairing one
 //! header at a time is told about the header S3 would name.
@@ -269,16 +278,48 @@ pub fn is_acl_statement_refusal<E: ::smithy_server_runtime::OperationError>(
 ///
 /// The envelope is the boundary's own ([`crate::service::withheld_header_refusal`] builds it
 /// from the published table), so only the moment the refusal is made is the handler's.
+///
+/// A write that judges the two at DIFFERENT moments asks for each half on its own
+/// ([`rejected_checksum_algorithm_header`] and [`rejected_checksum_type_header`]).
 pub fn rejected_checksum_header<E>(
     parts: &::http::request::Parts,
     input_schema: &::aws_smithy_schema::Schema,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
-    [
+    rejected_checksum_algorithm_header(parts, input_schema)
+        .or_else(|| rejected_checksum_type_header(parts, input_schema))
+}
+
+/// The refusal the checksum ALGORITHM header of an object write earns for naming a value
+/// outside the set its own member publishes, or `None` for a published one — the half of step
+/// 4 that is about the algorithm the object's checksum is computed under.
+pub fn rejected_checksum_algorithm_header<E>(
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    crate::service::withheld_header_refusal(
+        parts,
+        input_schema,
         crate::service::wire::OBJECT_CHECKSUM_ALGORITHM_HEADER,
+    )
+}
+
+/// The refusal the checksum TYPE header of an object write earns for naming a value outside
+/// the set its own member publishes, or `None` for a published one.
+///
+/// Asked beside the other statement about that VALUE — a type the algorithm beside it does not
+/// admit (`crate::state::settle_multipart_checksum_type`) — where the write that binds the
+/// member judges them: a multipart initiation answers both after the ENCRYPTION it asks for
+/// and before its tag set (recorded responses), while the statement that the ALGORITHM header
+/// is missing altogether stays at step 8 of the order this module's header states.
+pub fn rejected_checksum_type_header<E>(
+    parts: &::http::request::Parts,
+    input_schema: &::aws_smithy_schema::Schema,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    crate::service::withheld_header_refusal(
+        parts,
+        input_schema,
         crate::service::wire::CHECKSUM_TYPE_HEADER,
-    ]
-    .into_iter()
-    .find_map(|header| crate::service::withheld_header_refusal(parts, input_schema, header))
+    )
 }
 
 /// The refusal the ENCRYPTION a write asks for earns for naming a method S3 does not

@@ -234,6 +234,11 @@ use quick_xml::{Reader, Writer};
 mod request_document;
 pub use request_document::*;
 
+/// The headers that QUALIFY a COPY SOURCE, and which of them the operation being served takes
+/// — see the file's header.
+mod copy_source_headers;
+pub(crate) use copy_source_headers::*;
+
 /// The `xmlns` every S3 response document carries, from the model's own
 /// `@xmlNamespace` (`smithy_query(query="service_info")` reports
 /// `xmlNamespace.uri`). The framework stamps it on an enveloped response's root; an
