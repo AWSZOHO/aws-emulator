@@ -314,7 +314,9 @@ const PACIFIC_NORTHWEST_TIER_4: CatalogFlatRateMode = CatalogFlatRateMode {
 /// nearer tier's fee covers.
 ///
 /// The widest fee is still a band and not a catalog of every Region: it names the
-/// Regions left over once tiers 1 to 4 have taken theirs.
+/// Regions left over once tiers 1 to 4 have taken theirs — ALL of them, the Middle
+/// East's newest Region included, because a band publishes every Region its own fee
+/// covers and a Region left out of the band it belongs to is named by no fee at all.
 const PACIFIC_NORTHWEST_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
     billing_mode: "FlatRateTier5",
     included_regions: &[
@@ -325,6 +327,7 @@ const PACIFIC_NORTHWEST_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
         "me-central-1",
         "ap-south-2",
         "ap-southeast-5",
+        "me-west-1",
         "ap-east-2",
     ],
 };
@@ -410,7 +413,8 @@ const US_WEST_1_NEAREST_TIER_4: CatalogFlatRateMode = CatalogFlatRateMode {
 };
 
 /// Tier 5 of that band set: recorded — the farthest band, the Regions no
-/// nearer tier's fee covers.
+/// nearer tier's fee covers, every one of them, the Middle East's newest Region
+/// among them.
 const US_WEST_1_NEAREST_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
     billing_mode: "FlatRateTier5",
     included_regions: &[
@@ -420,6 +424,7 @@ const US_WEST_1_NEAREST_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
         "ap-southeast-3",
         "me-central-1",
         "ap-southeast-5",
+        "me-west-1",
         "ap-east-2",
     ],
 };

@@ -357,6 +357,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
                     "ap-southeast-3",
                     "me-central-1",
                     "ap-southeast-5",
+                    "me-west-1",
                     "ap-east-2",
                 ],
             },
@@ -497,6 +498,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
                     "me-central-1",
                     "ap-south-2",
                     "ap-southeast-5",
+                    "me-west-1",
                     "ap-east-2",
                 ],
             },
@@ -583,6 +585,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
                     "me-central-1",
                     "ap-south-2",
                     "ap-southeast-5",
+                    "me-west-1",
                     "ap-east-2",
                 ],
             },
@@ -657,6 +660,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
                     "ap-southeast-3",
                     "me-central-1",
                     "ap-southeast-5",
+                    "me-west-1",
                     "ap-east-2",
                 ],
             },
@@ -2934,6 +2938,7 @@ async fn a_published_element_carries_its_own_identity_and_values_at_its_own_posi
                             "ap-southeast-3",
                             "me-central-1",
                             "ap-southeast-5",
+                            "me-west-1",
                             "ap-east-2",
                         ],
                     },
@@ -3013,6 +3018,7 @@ async fn a_published_element_carries_its_own_identity_and_values_at_its_own_posi
                             "ap-southeast-3",
                             "me-central-1",
                             "ap-southeast-5",
+                            "me-west-1",
                             "ap-east-2",
                         ],
                     },
@@ -3075,5 +3081,173 @@ async fn a_published_element_carries_its_own_identity_and_values_at_its_own_posi
         "case {:?}: a shared ladder is not a shared port-speed set, got {:?}",
         "the ports those two land",
         locations.get(8).map(|location| location["availablePortSpeeds"].clone())
+    );
+}
+
+/// One row of the farthest-band table: the case, the `locationCode`, and the Regions
+/// that location's farthest flat-rate band publishes, in published order — empty where
+/// its ladder stops short of that band.
+type FarthestBandRow<'a> = (&'a str, &'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn the_farthest_band_names_every_region_its_fee_covers() {
+    // The rule: a flat-rate tier publishes the WHOLE band of Regions that tier's fee
+    // covers, in the order the catalog publishes them, so a Region whose transfer the
+    // fee covers is named by that band rather than left out of it — and because the
+    // band belongs to the metro's band set, every location measured from that set
+    // publishes it unchanged.
+    //
+    // Source: the recorded `DescribeLocations` response for `us-west-2`, which
+    // publishes two five-tier band sets in that Region — the set whose nearest band is
+    // the Region next door and the set whose nearest band is the location's own Region.
+    // The rows span every location of that Region publishing the farthest band (both
+    // band sets; whole buildings, a metro site landing nothing faster than 10G, a
+    // building landing no 1G port and one publishing no MACsec at all) and one whose
+    // ladder stops short of that band.
+    let us_west_1_nearest: &[&str] = &[
+        "ap-southeast-6",
+        "me-south-1",
+        "ap-southeast-7",
+        "ap-southeast-3",
+        "me-central-1",
+        "ap-southeast-5",
+        "me-west-1",
+        "ap-east-2",
+    ];
+    let pacific_northwest: &[&str] = &[
+        "ap-southeast-6",
+        "me-south-1",
+        "ap-southeast-7",
+        "ap-southeast-3",
+        "me-central-1",
+        "ap-south-2",
+        "ap-southeast-5",
+        "me-west-1",
+        "ap-east-2",
+    ];
+    let rows: &[FarthestBandRow<'_>] = &[
+        ("the Las Vegas building", "SNAP", us_west_1_nearest),
+        ("the Denver building", "CSDE1", us_west_1_nearest),
+        ("the Southern California building", "T5aLA", us_west_1_nearest),
+        ("the second Las Vegas building", "DBLV1", us_west_1_nearest),
+        ("the Hillsboro building", "ECPO1", pacific_northwest),
+        ("the Seattle metro site", "TPS19", pacific_northwest),
+        ("the Portland building", "PEH51", pacific_northwest),
+        ("a ladder stopping short of the farthest band", "T5PDX", &[]),
+    ];
+
+    let dx = Emulator::in_region("us-west-2");
+    let (status, locations) = describe_locations(&dx).await;
+    assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
+
+    for (case, code, band) in rows {
+        let answered = billing_modes_of(&locations, code)
+            .into_iter()
+            .find(|mode| mode["billingMode"] == json!("FlatRateTier5"))
+            .map(|mode| strings_of(&mode["includedRegions"]))
+            .unwrap_or_default();
+        let expected: Vec<String> = band.iter().map(|region| (*region).to_string()).collect();
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: at {code} the farthest band publishes {expected:?}, got {answered:?}"
+        );
+
+        // Each Region of that band is covered by the farthest tier and by no nearer
+        // one, so the band is a fee's own list rather than a tail of another tier's.
+        for region in *band {
+            let tiers = tiers_covering(&locations, code, region);
+            assert_eq!(
+                tiers,
+                vec!["FlatRateTier5".to_string()],
+                "case {case:?}: at {code} the fee covering {region} is the farthest tier alone, got {tiers:?}"
+            );
+        }
+    }
+
+    // A location whose ladder stops short of the farthest band names none of that
+    // band's Regions: a band is published where the catalog publishes it, not wherever
+    // a Region could be appended.
+    for case in ["me-west-1", "ap-east-2"] {
+        let tiers = tiers_covering(&locations, "T5PDX", case);
+        assert!(
+            tiers.is_empty(),
+            "case {case:?}: a ladder stopping short of the farthest band covers it at no tier, got {tiers:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_complete_ladder_bands_the_same_regions() {
+    // A complete five-tier ladder is one measurement of ONE fee schedule from one
+    // metro, so two complete ladders band the same Regions — each into the band its own
+    // distance from that metro puts it in — and every Region a published band names
+    // anywhere in the catalog is named by exactly one band of each complete ladder. A
+    // Region dropped from the band it belongs to is caught here even where the metros
+    // band it differently, and the check runs over every Region the catalog holds.
+    let mut complete: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut complete_ladders: BTreeSet<Vec<(u64, Vec<String>)>> = BTreeSet::new();
+    let mut named_anywhere: BTreeSet<String> = BTreeSet::new();
+
+    for region in catalog_regions() {
+        let dx = Emulator::in_region(&region);
+        let (status, locations) = describe_locations(&dx).await;
+        assert_eq!(
+            status, 200,
+            "case {region:?}: expected 200, got {status} with {locations:?}"
+        );
+
+        for location in &locations {
+            let code = location["locationCode"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let case = format!("{region} {code}");
+            // The per-port flat-rate family: the port-pair family is a ladder of its
+            // own, measured on its own fee, so the two are not one ladder.
+            let Some(ladder) = ladders_of(location).remove("flat-rate") else {
+                continue;
+            };
+
+            let mut covered: BTreeSet<String> = BTreeSet::new();
+            for (tier, included) in &ladder {
+                for named in included {
+                    named_anywhere.insert(named.clone());
+                    assert!(
+                        covered.insert(named.clone()),
+                        "case {case:?}: tier {tier} names {named:?}, which a nearer band of this ladder already covers"
+                    );
+                }
+            }
+            if ladder.len() == 5 {
+                complete.insert(code, covered);
+                complete_ladders.insert(ladder);
+            }
+        }
+    }
+
+    let published: Vec<&String> = complete.keys().collect();
+    assert!(
+        complete.len() >= 2,
+        "the catalog must publish at least two complete ladders for this rule to be observable, got {published:?}"
+    );
+    assert!(
+        complete_ladders.len() >= 2,
+        "the complete ladders must differ tier for tier, or one shared band set would satisfy this vacuously, got {complete_ladders:?}"
+    );
+
+    let banded: BTreeSet<&BTreeSet<String>> = complete.values().collect();
+    assert_eq!(
+        banded.len(),
+        1,
+        "expected every complete ladder to band one set of Regions, got {complete:?}"
+    );
+    let one_set = complete
+        .values()
+        .next()
+        .expect("a complete ladder bands Regions");
+    let unbanded: Vec<&String> = named_anywhere.difference(one_set).collect();
+    assert!(
+        unbanded.is_empty(),
+        "expected each Region a published fee covers to be banded by every complete ladder, got {unbanded:?} named by no band of one"
     );
 }
