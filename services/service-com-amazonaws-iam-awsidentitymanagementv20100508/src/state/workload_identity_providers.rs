@@ -25,13 +25,27 @@
 use super::*;
 use crate::ops::types::{
     WorkloadIdentityJwtOutboundSignerDetail, WorkloadIdentityJwtSignerConfiguration,
-    WorkloadIdentityOutboundSigners,
+    WorkloadIdentityOutboundSigners, WorkloadIdentityProviderListEntry,
 };
 
 /// The resource type a workload identity provider's ARN carries:
 /// "arn:aws:iam::111122223333:workload-identity-provider/PaymentsProd"
 /// (`CreateWorkloadIdentityProviderResponse$Arn`).
 pub const WORKLOAD_IDENTITY_PROVIDER_RESOURCE_TYPE: &str = "workload-identity-provider";
+
+/// The marker scope of ONE collection's workload identity provider listing, which
+/// `ListWorkloadIdentityProviders` pages over. The COLLECTION follows it
+/// ([`workload_identity_providers_marker_scope`]), so a marker issued while paging an
+/// account's providers names no position in an organization's — the two are distinct
+/// collections, selected by the same request member.
+pub const MARKER_SCOPE_WORKLOAD_IDENTITY_PROVIDERS: &str = "workload-identity-providers";
+
+/// The marker scope of the provider collection `collection` holds. See
+/// [`MARKER_SCOPE_WORKLOAD_IDENTITY_PROVIDERS`].
+#[must_use]
+pub fn workload_identity_providers_marker_scope(collection: &str) -> String {
+    format!("{MARKER_SCOPE_WORKLOAD_IDENTITY_PROVIDERS}:{collection}")
+}
 
 /// How IAM names this entity inside the sentence of a refusal: its own resource name, spaced
 /// and in title case, as the model spells it in prose ("IAM creates one JSON Web Token (JWT)
@@ -191,6 +205,29 @@ impl WorkloadIdentityProviderRecord {
             oidc_issuer_uri: Some(issuer),
         }
     }
+
+    /// The entry a listing of the provider's collection reports it as, held under `arn`.
+    ///
+    /// `WorkloadIdentityProviderListEntry` carries the identity and the naming of the
+    /// provider — its ARN, name, id, scope, scheme, domain, description and creation instant —
+    /// and no signing material, since "to see every entry … call
+    /// ListWorkloadIdentityProviderOutboundSigners" (`$OutboundSigners`). Every member is
+    /// taken from the SAME record `GetWorkloadIdentityProvider` reports, so a listed provider
+    /// and a read of it cannot disagree, and the optional members keep the record's absence:
+    /// a provider created without a description, or claiming no domain, reports neither.
+    #[must_use]
+    pub fn list_entry(&self, arn: &str) -> WorkloadIdentityProviderListEntry {
+        WorkloadIdentityProviderListEntry {
+            arn: arn.to_string(),
+            provider_name: self.provider_name.clone(),
+            provider_id: self.provider_id.clone(),
+            resource_scope: self.resource_scope.clone(),
+            scheme: self.scheme.clone(),
+            description: self.description.clone(),
+            workload_identity_domain: self.workload_identity_domain.clone(),
+            create_date: self.create_date,
+        }
+    }
 }
 
 /// The ARN of a workload identity provider named `provider_name` in the collection
@@ -276,13 +313,35 @@ pub const ORGANIZATION_LEVEL_RESOURCES_NOT_ENABLED: &str =
     "The request was rejected because your organization has not enabled organization-level \
      resources.";
 
-/// The message a read addressing an ARN the collection holds no workload identity provider
-/// under is refused with — the `NoSuchEntityException` message, whose fixed text closes on the
-/// ARN the request carried, as this service's other provider readers word theirs
-/// (`OpenIDConnect Provider not found for arn ` …).
+/// The message a request addressing an ARN the collection holds no workload identity provider
+/// under is refused with — the `NoSuchEntityException` message.
+///
+/// IAM states an absent entity as `The <Entity> with name <name> cannot be found.`: the
+/// entity's own resource name, spaced and in title case
+/// ([`WORKLOAD_IDENTITY_PROVIDER_ENTITY_NAME`]), then the NAME of the resource the request
+/// addressed and a closing period — the form this service's other absent-entity refusals are
+/// worded in (`The role with name … cannot be found.`, `The Server Certificate with name …
+/// cannot be found.`, and the sibling
+/// [`crate::state::workload_identity_template_not_found`]). The name is read off the ARN the
+/// request carried ([`workload_identity_provider_name_addressed`]), so the sentence carries
+/// nothing of the collection the ARN names — which is environment-specific — and nothing of
+/// the ARN's form.
 #[must_use]
 pub fn workload_identity_provider_not_found(arn: &str) -> String {
-    format!("Workload identity provider not found for arn {arn}")
+    let name = workload_identity_provider_name_addressed(arn);
+    format!("The {WORKLOAD_IDENTITY_PROVIDER_ENTITY_NAME} with name {name} cannot be found.")
+}
+
+/// The provider NAME the ARN `arn` addresses: the leaf of its resource part, since the name
+/// "becomes the resource name segment of the provider's ARN"
+/// (`CreateWorkloadIdentityProviderRequest$ProviderName`) and
+/// [`workload_identity_provider_arn`] is what put it there.
+///
+/// A value carrying no resource part at all is its own leaf: there is no name to read out of
+/// it, and the refusal still states the value the request addressed rather than nothing.
+#[must_use]
+pub fn workload_identity_provider_name_addressed(arn: &str) -> &str {
+    arn.rsplit_once('/').map_or(arn, |(_, name)| name)
 }
 
 /// Why a create cannot be served the `WorkloadIdentityDomain` it did or did not carry, or
