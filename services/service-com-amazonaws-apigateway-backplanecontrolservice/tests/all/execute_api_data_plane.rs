@@ -1579,9 +1579,10 @@ async fn a_customized_gateway_response_is_what_the_refused_caller_sees() {
             customization: None,
             path: "/prod/nope",
             expected_status: 403,
-            // The uncustomized body of this response type: the rendered document, which is
-            // where the body ends, as it does for every customized row below.
-            expected_body: "{\"message\":\"Missing Authentication Token\"}",
+            // The uncustomized body of this response type: the rendered document and the
+            // single line feed that terminates this one type's own default body, where every
+            // customized row below ends at the template's own rendering.
+            expected_body: "{\"message\":\"Missing Authentication Token\"}\n",
         },
         Case {
             name: "the refused type's own customization",
