@@ -203,10 +203,17 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
     // One name the holder keeps, so a pair can fail by naming the WRONG pool for
     // a domain that does exist.
     create_domain(&router, &holder, "held-prefix", false).await;
-    // A pool that is deleted outright, domain and all: the pair's pool half is
-    // gone rather than never minted.
+    // A pool that is deleted outright: its domain goes first, since a pool
+    // holding one refuses the delete until it is removed, and then the pool
+    // itself — so the pair's pool half is gone rather than never minted.
     let dropped = pool(&router, "not-found-dropped").await;
     create_domain(&router, &dropped, "dropped-prefix", false).await;
+    ok(
+        &router,
+        "DeleteUserPoolDomain",
+        &json!({ "UserPoolId": dropped, "Domain": "dropped-prefix" }),
+    )
+    .await;
     ok(
         &router,
         "DeleteUserPool",

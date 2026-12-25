@@ -3519,18 +3519,20 @@ const CSV_HEADER_TRAILING_COLUMNS: [&str; 3] = [
 /// verification messages carry a six-digit code.
 const VERIFICATION_CODE_LENGTH: usize = 6;
 
-/// How many digits a minted email one-time password carries: Amazon Cognito's
-/// `EMAIL_OTP` sign-in challenge delivers an eight-digit one-time password.
-const EMAIL_OTP_CODE_LENGTH: usize = 8;
+/// How many digits a minted sign-in one-time password carries: Amazon Cognito's
+/// `EMAIL_OTP` and `SMS_OTP` challenges deliver an eight-digit one-time
+/// password.
+const SIGN_IN_OTP_CODE_LENGTH: usize = 8;
 
 /// A fresh verification code: [`VERIFICATION_CODE_LENGTH`] decimal digits.
 pub fn new_verification_code() -> String {
     new_numeric_code(VERIFICATION_CODE_LENGTH)
 }
 
-/// A fresh email one-time password: [`EMAIL_OTP_CODE_LENGTH`] decimal digits.
-pub fn new_email_otp_code() -> String {
-    new_numeric_code(EMAIL_OTP_CODE_LENGTH)
+/// A fresh sign-in one-time password: [`SIGN_IN_OTP_CODE_LENGTH`] decimal
+/// digits.
+pub fn new_sign_in_otp_code() -> String {
+    new_numeric_code(SIGN_IN_OTP_CODE_LENGTH)
 }
 
 /// A fresh code of `digits` decimal digits, which satisfies

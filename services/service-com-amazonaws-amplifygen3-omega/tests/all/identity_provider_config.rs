@@ -474,6 +474,15 @@ async fn unstated_oidc_endpoints_come_from_the_issuers_discovery_document() {
 async fn an_issuer_publishing_no_discovery_document_is_refused_and_changes_nothing() {
     let emulator = Emulator::new();
     let deleted_pool = emulator.create_pool("idp-deleted-pool").await;
+    // A pool holding a hosted domain refuses deletion until that domain is deleted, so the
+    // domain the pool was created with goes first.
+    emulator
+        .cognito(
+            "DeleteUserPoolDomain",
+            &json!({"UserPoolId": &deleted_pool, "Domain": "idp-deleted-pool"}),
+        )
+        .await
+        .ok("DeleteUserPoolDomain");
     emulator
         .cognito("DeleteUserPool", &json!({"UserPoolId": deleted_pool}))
         .await
