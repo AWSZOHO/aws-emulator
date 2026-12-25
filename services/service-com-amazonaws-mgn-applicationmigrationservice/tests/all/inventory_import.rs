@@ -75,11 +75,7 @@ impl Imports {
     /// object store holds [`BUCKET`].
     pub(crate) async fn new() -> Self {
         let emulator = Self::fresh().await;
-        let (status, body) = emulator.call("InitializeService", &json!({})).await;
-        assert_eq!(
-            status, 204,
-            "InitializeService: expected 204, got {status} with {body:?}"
-        );
+        emulator.initialize().await;
         emulator
     }
 
@@ -314,6 +310,17 @@ impl Imports {
         assert!(
             stored,
             "registering {source_server_id:?} must store it (the store bound was not reached)"
+        );
+    }
+
+    /// Record the onboarding of the account this emulator serves through the client's own
+    /// `InitializeService` call — the ONE seam every suite of this target onboards an account
+    /// with, and the call `Self::new` makes for the emulators it hands back.
+    pub(crate) async fn initialize(&self) {
+        let (status, body) = self.call("InitializeService", &json!({})).await;
+        assert_eq!(
+            status, 204,
+            "InitializeService: expected 204, got {status} with {body:?}"
         );
     }
 
