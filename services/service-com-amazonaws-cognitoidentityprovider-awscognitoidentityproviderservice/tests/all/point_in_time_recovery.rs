@@ -1188,3 +1188,229 @@ async fn every_initiation_is_answered_with_one_modelled_outcome() {
         }
     }
 }
+
+/// How many initiations overlap in one row of the race below: a lone caller, a
+/// pair, and more callers than a pool's day of previews admits.
+const OVERLAPPING_INITIATIONS: [usize; 3] = [1, 2, 5];
+
+/// The sentence a `LimitExceededException` carries for the pool's standing
+/// recovery: "A user pool can have only one active recovery at a time"
+/// (`InitiatePointInTimeRecovery` in this service's model).
+const ONE_ACTIVE_RECOVERY: &str = "A user pool can have only one active recovery at a time.";
+
+/// One emulator shared by every racer, so the overlapping calls reach one store.
+fn shared_router() -> (Arc<MultiServiceRouter>, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = router_and_engine();
+    (Arc::new(router), engine)
+}
+
+/// RULE: `InitiatePointInTimeRecovery` completes INSIDE the request that
+/// carries it, so every request is answered exactly once however many arrive at
+/// the same time: overlapping initiations of ONE pool are serialized — one is
+/// served the recovery it minted and each of the others is refused with the
+/// modelled error for the recovery the pool holds — and the pool afterwards
+/// holds exactly the one recovery that was served.
+///
+/// The rows differ along how many callers overlap. Nothing here waits for a
+/// span: every racer's answer is awaited, and what is asserted is which answers
+/// came back, never how long they took.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_initiations_of_one_pool_are_each_answered_and_mint_one_recovery() {
+    for racers in OVERLAPPING_INITIATIONS {
+        let case = format!("{racers} initiations of one pool arriving at once");
+        let (router, engine) = shared_router();
+        let user_pool_id = aged_pool(&router, &engine, "pitr-overlapping", "PLUS", 10 * DAY).await;
+        let point = json!(unix_seconds(SystemTime::now() - HOUR));
+
+        let mut tasks = Vec::new();
+        for racer in 0..racers {
+            let router = Arc::clone(&router);
+            let body = json!({ "UserPoolId": user_pool_id, "RestoreTimestamp": point });
+            tasks.push(tokio::spawn(async move {
+                (
+                    racer,
+                    call(&router, "InitiatePointInTimeRecovery", &body).await,
+                )
+            }));
+        }
+
+        let mut minted: Vec<String> = Vec::new();
+        for task in tasks {
+            let (racer, (status, payload)) =
+                task.await.expect("a racing initiation must not panic");
+            match status {
+                200 => {
+                    let restore_id = payload["Restoration"]["RestoreId"]
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "case {case}: racer {racer} was served without a recovery id, \
+                                 got {payload}"
+                            )
+                        });
+                    assert!(
+                        is_restore_id_shaped(restore_id),
+                        "case {case}: racer {racer} expected a UUID-shaped RestoreId, \
+                         got {restore_id:?}"
+                    );
+                    minted.push(restore_id.to_string());
+                }
+                400 => {
+                    assert_eq!(
+                        error_code(&payload),
+                        "LimitExceededException",
+                        "case {case}: racer {racer} expected LimitExceededException for the \
+                         recovery the pool already holds, got {payload}"
+                    );
+                    assert_eq!(
+                        error_message(&payload),
+                        ONE_ACTIVE_RECOVERY,
+                        "case {case}: racer {racer} expected the message \
+                         {ONE_ACTIVE_RECOVERY:?}, got {payload}"
+                    );
+                }
+                other => panic!(
+                    "case {case}: racer {racer} expected either the recovery it minted or a \
+                     modelled refusal, got {other} with {payload}"
+                ),
+            }
+        }
+
+        assert_eq!(
+            minted.len(),
+            1,
+            "case {case}: expected exactly one of the overlapping initiations to be served, \
+             got the ids {minted:?}"
+        );
+        let listed = ok(
+            &router,
+            "ListPointInTimeRecoveries",
+            &json!({ "UserPoolId": user_pool_id }),
+        )
+        .await;
+        assert_eq!(
+            listed_ids(&listed),
+            vec![minted[0].clone()],
+            "case {case}: expected the pool to hold exactly the recovery the served initiation \
+             minted ({minted:?}), got {listed}"
+        );
+
+        // The served answer is the STORED record: the describe of that id reads
+        // the recovery this race minted back.
+        let read = describe(&router, &user_pool_id, &minted[0]).await;
+        assert_eq!(
+            read["RestoreId"],
+            json!(minted[0]),
+            "case {case}: expected the describe of {:?} to read that recovery back, got {read}",
+            minted[0]
+        );
+        let reported = read["RestoreStatus"].as_str().unwrap_or("<none>");
+        assert!(
+            PREVIEW_STATUSES.contains(&reported),
+            "case {case}: expected one of {PREVIEW_STATUSES:?}, got {read}"
+        );
+    }
+}
+
+/// How many pools are initiated at once in the race below.
+const OVERLAPPING_POOLS: usize = 4;
+
+/// RULE: a recovery holds the pool it recovers and no other, so initiations of
+/// DIFFERENT pools that arrive at the same time are ALL served, each with a
+/// recovery of its own, and each pool afterwards holds exactly that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_initiations_of_different_pools_are_all_served() {
+    let case = format!("{OVERLAPPING_POOLS} pools initiated at once");
+    let (router, engine) = shared_router();
+    let mut pools = Vec::new();
+    for index in 0..OVERLAPPING_POOLS {
+        pools.push(
+            aged_pool(
+                &router,
+                &engine,
+                &format!("pitr-parallel-{index}"),
+                "PLUS",
+                10 * DAY,
+            )
+            .await,
+        );
+    }
+    let point = json!(unix_seconds(SystemTime::now() - HOUR));
+
+    let mut tasks = Vec::new();
+    for user_pool_id in pools {
+        let router = Arc::clone(&router);
+        let body = json!({ "UserPoolId": user_pool_id, "RestoreTimestamp": point });
+        tasks.push(tokio::spawn(async move {
+            (
+                user_pool_id,
+                call(&router, "InitiatePointInTimeRecovery", &body).await,
+            )
+        }));
+    }
+
+    let mut minted: Vec<(String, String)> = Vec::new();
+    for task in tasks {
+        let (user_pool_id, (status, payload)) =
+            task.await.expect("a racing initiation must not panic");
+        assert_eq!(
+            status, 200,
+            "case {case}: nothing holds {user_pool_id}, so its initiation must be served, \
+             got {status} with {payload}"
+        );
+        let restore_id = payload["Restoration"]["RestoreId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {case}: {user_pool_id} was served without a recovery id, got {payload}")
+            })
+            .to_string();
+        assert!(
+            is_restore_id_shaped(&restore_id),
+            "case {case}: {user_pool_id} expected a UUID-shaped RestoreId, got {restore_id:?}"
+        );
+        minted.push((user_pool_id, restore_id));
+    }
+
+    for (user_pool_id, restore_id) in &minted {
+        let listed = ok(
+            &router,
+            "ListPointInTimeRecoveries",
+            &json!({ "UserPoolId": user_pool_id }),
+        )
+        .await;
+        assert_eq!(
+            listed_ids(&listed),
+            vec![restore_id.clone()],
+            "case {case}: expected {user_pool_id} to hold exactly the recovery its own \
+             initiation minted ({restore_id:?}), got {listed}"
+        );
+    }
+
+    let mut ids: Vec<&str> = minted.iter().map(|(_, id)| id.as_str()).collect();
+    ids.sort_unstable();
+    let served = ids.len();
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        served,
+        "case {case}: expected every pool's recovery to carry an id of its own, got {ids:?}"
+    );
+}
+
+/// The `RestoreId` of every recovery a listing reports, in the order the
+/// listing reports them.
+fn listed_ids(listed: &Value) -> Vec<String> {
+    listed["Restorations"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    row["RestoreId"]
+                        .as_str()
+                        .unwrap_or("<no RestoreId>")
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
