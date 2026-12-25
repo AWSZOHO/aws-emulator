@@ -110,18 +110,38 @@ pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
         ],
     },
     // The three resources that ARE one resource policy, each stating the document and the
-    // resources it is installed on, and nothing else.
+    // resources it is installed on. The two whose document covers a LIST of resources state one
+    // member besides: the read-only `Id` CloudFormation assigns the policy resource itself,
+    // which a declaration may carry and a deployment ignores
+    // ([`crate::state::template::READ_ONLY_PROPERTIES`]). The BUCKET policy states no such
+    // member — its two properties are the whole of the type
+    // ([`crate::state::provisioner::data_and_storage::S3_BUCKET_POLICY_PROPERTIES`]).
     DeclaredProperties {
-        resource_type: "AWS::SNS::TopicPolicy",
-        declared: &["PolicyDocument", "Topics"],
+        resource_type: crate::state::template::SNS_TOPIC_POLICY,
+        declared: &["Id", "PolicyDocument", "Topics"],
     },
     DeclaredProperties {
-        resource_type: "AWS::SQS::QueuePolicy",
-        declared: &["PolicyDocument", "Queues"],
+        resource_type: crate::state::template::SQS_QUEUE_POLICY,
+        declared: &["Id", "PolicyDocument", "Queues"],
     },
     DeclaredProperties {
         resource_type: "AWS::S3::BucketPolicy",
         declared: &["Bucket", "PolicyDocument"],
+    },
+    // The two INLINE policy types beside them, each the policy of the ONE resource its
+    // declaration names: the document, and the member naming that resource — the topic's ARN or
+    // the queue's url, which is the whole of the type's primary identifier and what its `Ref`
+    // returns ([`crate::state::template::composite_identity_properties`]). Neither schema states
+    // anything else: a policy is no resource of the owning service to TAG, so neither type
+    // publishes a `Tags` property, and neither publishes an `Id` either, what identifies one
+    // being the resource it is on.
+    DeclaredProperties {
+        resource_type: crate::state::template::SNS_TOPIC_INLINE_POLICY,
+        declared: &["PolicyDocument", "TopicArn"],
+    },
+    DeclaredProperties {
+        resource_type: crate::state::template::SQS_QUEUE_INLINE_POLICY,
+        declared: &["PolicyDocument", "Queue"],
     },
     // `AWS::ApiGatewayV2::Api`: the api's own configuration — the `CreateApi` members the
     // type passes straight through, the four that belong to the OpenAPI definition an api is
@@ -403,6 +423,35 @@ mod tests {
                 "AWS::SQS::QueuePolicy",
                 json!({"PolicyDocument": {"Version": "2012-10-17"}, "Queues": ["q"],
                        "Topics": ["t"]}),
+                Some("Topics"),
+            ),
+            (
+                "a topic policy carrying the read-only id CloudFormation assigns it",
+                "AWS::SNS::TopicPolicy",
+                json!({"PolicyDocument": {"Version": "2012-10-17"}, "Topics": ["t"],
+                       "Id": "an-id-the-template-chose"}),
+                None,
+            ),
+            (
+                "a queue inline policy carrying the tags its type publishes no property for",
+                "AWS::SQS::QueueInlinePolicy",
+                json!({"Queue": "https://example.invalid/000/q",
+                       "PolicyDocument": {"Version": "2012-10-17"},
+                       "Tags": [{"Key": "team", "Value": "ops"}]}),
+                Some("Tags"),
+            ),
+            (
+                "a queue inline policy carrying only members its schema states",
+                "AWS::SQS::QueueInlinePolicy",
+                json!({"Queue": "https://example.invalid/000/q",
+                       "PolicyDocument": {"Version": "2012-10-17"}}),
+                None,
+            ),
+            (
+                "a topic inline policy carrying the member the plural policy type states",
+                "AWS::SNS::TopicInlinePolicy",
+                json!({"TopicArn": "arn:aws:sns:us-east-1:000000000000:t",
+                       "PolicyDocument": {"Version": "2012-10-17"}, "Topics": ["t"]}),
                 Some("Topics"),
             ),
             (
