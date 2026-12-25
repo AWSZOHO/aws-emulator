@@ -620,7 +620,7 @@ const LABEL_ROWS: &[LabelRow] = &[
         member: "ConnectionProperties",
         key: "JDBC_ENFORCE_SSL",
         display_name: "Jdbc Enforce SSL",
-        data_type: "BOOLEAN",
+        data_type: "STRING",
     },
     LabelRow {
         case: "a stream property whose values are the boolean literals",
@@ -628,13 +628,13 @@ const LABEL_ROWS: &[LabelRow] = &[
         member: "ConnectionProperties",
         key: "KAFKA_SSL_ENABLED",
         display_name: "Kafka SSL Enabled",
-        data_type: "BOOLEAN",
+        data_type: "STRING",
     },
 ];
 
-/// A property's label is composed from its own name and the type of its value from the
-/// values it admits, so the key a request sends a value under and the label a console
-/// renders can never name different properties.
+/// A property's label is composed from its own name, and the type of its value is the text
+/// type every value of this document is carried as, so the key a request sends a value under
+/// and the label a console renders can never name different properties.
 #[tokio::test]
 async fn a_propertys_label_and_data_type_are_composed_from_its_name_and_values() {
     let router = emulator();

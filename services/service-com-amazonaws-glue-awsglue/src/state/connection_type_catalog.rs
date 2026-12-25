@@ -113,6 +113,11 @@ pub const OAUTH2_GRANT_AUTHORIZATION_CODE: &str = "AUTHORIZATION_CODE";
 /// than a user records as its own ([`ConnectorProfile::grant`]).
 pub const OAUTH2_GRANT_CLIENT_CREDENTIALS: &str = "CLIENT_CREDENTIALS";
 
+/// The OAuth2 grant that obtains an access token by presenting a refresh token the provider
+/// issued earlier, one of the modelled `OAuth2GrantType` values: the grant a connector whose
+/// provider hands the caller such a token records as its own ([`ConnectorProfile::grant`]).
+pub const OAUTH2_GRANT_REFRESH_TOKEN: &str = "REFRESH_TOKEN";
+
 /// The member of the OAuth2 configuration a conditional requirement is decided by, which is
 /// the key such a condition names the grant under: `OAuth2Properties$OAuth2GrantType`, "the
 /// OAuth2 grant type", so a client reading a condition addresses the same member a create
@@ -126,23 +131,19 @@ const OAUTH2_GRANTS: &[&str] = &[
     OAUTH2_GRANT_AUTHORIZATION_CODE,
     OAUTH2_GRANT_CLIENT_CREDENTIALS,
     "JWT_BEARER",
-    "REFRESH_TOKEN",
+    OAUTH2_GRANT_REFRESH_TOKEN,
 ];
 
-/// The type of a property's VALUE where that value is text, named by the modelled
-/// `FieldDataType` values ([`crate::ops::types::FIELD_DATA_TYPE_VALUES`]) — the one
-/// vocabulary this service names data types in. A property takes text unless the values it
-/// admits are the two boolean literals ([`DATA_TYPE_BOOLEAN`]), whichever part of the catalog
-/// publishes the descriptor: the type named is the type of the VALUE, so a shared descriptor
-/// and a connector's own descriptor of the same kind of value name the same type
-/// (`crate::state::PropertySpec::property`).
+/// The type of a property's VALUE, named by the modelled `FieldDataType` values
+/// ([`crate::ops::types::FIELD_DATA_TYPE_VALUES`]) — the one vocabulary this service names data
+/// types in. Every property of this document carries its value as TEXT, whichever part of the
+/// catalog publishes the descriptor and whichever values it admits: the values a create and a
+/// job state are the strings of a property map, so a descriptor admitting the two boolean
+/// literals publishes those literals as the text it admits and this type beside them.
 pub const DATA_TYPE_STRING: &str = "STRING";
 
-/// The type of a property's value where the descriptor admits the two boolean literals
-/// alone. See [`DATA_TYPE_STRING`].
-pub const DATA_TYPE_BOOLEAN: &str = "BOOLEAN";
-
-/// The two values a BOOLEAN property admits, which is what makes a descriptor one.
+/// The two values a property that takes a boolean admits, which is what such a descriptor
+/// publishes as the text its value may be written as.
 const BOOLEAN_VALUES: [&str; 2] = ["true", "false"];
 
 /// A validation that matches a property's value against patterns: the kind of check the
@@ -1117,7 +1118,11 @@ impl ConnectionFamily {
                         connection_property_name_overrides: reported_name_overrides(
                             &environment_property_name_overrides(self, published, environment),
                         ),
-                        connection_option_name_overrides: HashMap::new(),
+                        connection_option_name_overrides: reported_name_overrides(
+                            &published
+                                .map(EnvironmentProfile::option_name_overrides)
+                                .unwrap_or_default(),
+                        ),
                         connection_properties_required_overrides: Vec::new(),
                         physical_connection_properties_required: Some(
                             self.physical_placement_required(),
@@ -1372,7 +1377,8 @@ pub fn authentication_configuration(
 
     Some(AuthConfiguration {
         authentication_type: supplied_at_credential_phase(authentication_type),
-        secret_arn: takes_stored_credentials(authentication_types).then(secret_arn_property),
+        secret_arn: takes_stored_credentials(authentication_types)
+            .then(|| secret_arn_property(profile.is_some_and(|profile| profile.secret_required))),
         o_auth2_properties: supports(AUTHENTICATION_TYPE_OAUTH2)
             .then(|| at_credential_phase(oauth2_properties(profile))),
         basic_authentication_properties: supports(AUTHENTICATION_TYPE_BASIC)
@@ -1388,11 +1394,19 @@ pub fn authentication_configuration(
 /// has a FORM, so it is the one that carries a validation, published at the position the
 /// catalog presents it at within the authentication configuration
 /// ([`SECRET_ARN_ORDER`]).
-fn secret_arn_property() -> Property {
-    let mut property = supplied_at_credential_phase(labelled(
-        optional_input("SecretArn", SECRET_ARN_DESCRIPTION),
-        SECRET_ARN_DISPLAY_NAME,
-    ));
+///
+/// `due_of_every_create` is whether the catalog records that a create of this type NAMES the
+/// secret ([`ConnectorProfile::secret_required`]), which is recorded per connector: a type the
+/// catalog records nothing of the kind for publishes the secret as the alternative to carrying
+/// the credentials on the connection itself, which is what makes it optional.
+fn secret_arn_property(due_of_every_create: bool) -> Property {
+    let stated = property(
+        "SecretArn",
+        SECRET_ARN_DESCRIPTION,
+        due_of_every_create,
+        PROPERTY_TYPE_USER_INPUT,
+    );
+    let mut property = supplied_at_credential_phase(labelled(stated, SECRET_ARN_DISPLAY_NAME));
     property.validations = Some(vec![regex_validation(
         SECRET_ARN_PATTERN,
         SECRET_ARN_VALIDATION_DESCRIPTION,
@@ -1796,7 +1810,7 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
         ),
         required_for_grants(
             optional_secret("REFRESH_TOKEN", REFRESH_TOKEN_DESCRIPTION),
-            &["REFRESH_TOKEN"],
+            &[OAUTH2_GRANT_REFRESH_TOKEN],
         ),
         required_for_grants(
             optional_secret("JWT_TOKEN", JWT_TOKEN_DESCRIPTION),
@@ -2543,12 +2557,8 @@ pub fn allowed_value(value: &str, description: Option<String>) -> AllowedValue {
     }
 }
 
-/// The same property, with the values it admits. A property admitting the two boolean
-/// literals and nothing else takes a BOOLEAN value, which is what its data type then says.
+/// The same property, with the values it admits.
 fn allowing(mut property: Property, values: &[&str]) -> Property {
-    if admits_the_boolean_literals(values) {
-        property.data_type = Some(DATA_TYPE_BOOLEAN.to_string());
-    }
     property.allowed_values = Some(
         values
             .iter()
@@ -2556,19 +2566,6 @@ fn allowing(mut property: Property, values: &[&str]) -> Property {
             .collect(),
     );
     property
-}
-
-/// Whether a descriptor admitting exactly `values` describes a BOOLEAN: the two boolean
-/// literals and nothing else ([`BOOLEAN_VALUES`]), whichever order they are listed in.
-///
-/// The one place the catalog decides it, so a shared descriptor and a descriptor a connector
-/// publishes (`crate::state::PropertySpec::property`) cannot disagree about the type of the
-/// same kind of value.
-pub(super) fn admits_the_boolean_literals(values: &[&str]) -> bool {
-    values.len() == BOOLEAN_VALUES.len()
-        && BOOLEAN_VALUES
-            .iter()
-            .all(|literal| values.contains(literal))
 }
 
 /// The same property, with the value it takes when the caller sets none.

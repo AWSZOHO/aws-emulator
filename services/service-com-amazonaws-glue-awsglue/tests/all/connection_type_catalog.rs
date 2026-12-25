@@ -79,7 +79,7 @@ const CATALOG_ROWS: &[CatalogRow] = &[
     CatalogRow {
         connection_type: "STRIPE",
         source: "Stripe",
-        authentication_types: &["BASIC"],
+        authentication_types: &["CUSTOM"],
     },
     // A relational engine, a document store, a record stream and a file transfer endpoint.
     CatalogRow {
@@ -235,12 +235,12 @@ async fn types_reached_the_same_way_differ_where_their_catalog_entries_differ() 
     let adobe = describe(&router, "ADOBEANALYTICS").await;
     let servicenow = describe(&router, "SERVICENOW").await;
     let datadog = describe(&router, "DATADOG").await;
-    let stripe = describe(&router, "STRIPE").await;
+    let mixpanel = describe(&router, "MIXPANEL").await;
 
     for (case, first, second) in [
         ("ADOBEANALYTICS / SERVICENOW", &adobe, &servicenow),
         ("SERVICENOW / DATADOG", &servicenow, &datadog),
-        ("DATADOG / STRIPE", &datadog, &stripe),
+        ("DATADOG / MIXPANEL", &datadog, &mixpanel),
     ] {
         assert_ne!(
             supported_authentication_types(first),

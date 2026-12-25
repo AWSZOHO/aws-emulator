@@ -491,15 +491,12 @@ async fn an_option_a_connector_publishes_names_each_value_it_admits() {
             "case {option}: an option of a connector published as read-only applies to its \
              reads, got {descriptor}"
         );
-        // The type published for a value is the type of the VALUE: an option admitting the two
-        // boolean literals and nothing else describes a boolean.
+        // The type published for a value is the type of the VALUE, and every value of this
+        // document is carried as text — the two boolean literals an option admits included,
+        // because what a job states under the option's key is one of those strings.
         assert_eq!(
             descriptor["DataType"].as_str(),
-            Some(if expected == vec!["true", "false"] {
-                "BOOLEAN"
-            } else {
-                "STRING"
-            }),
+            Some("STRING"),
             "case {option}: the type published is the type of the value, got {descriptor}"
         );
     }
@@ -592,27 +589,28 @@ async fn every_published_default_is_one_of_the_values_its_descriptor_admits() {
 }
 
 /// The type of a value is the type of THAT value, whichever part of the catalog publishes the
-/// descriptor: a descriptor admitting the two boolean literals alone — an option a connector
-/// publishes as much as a shared descriptor of the catalog's own — takes a boolean, while one
-/// admitting values of any other kind takes text.
+/// descriptor: every property of this document carries its value as TEXT — a connector's own
+/// option as much as a shared descriptor of the catalog's own, and a descriptor admitting the
+/// two boolean literals alone as much as one admitting values of any other kind, because what
+/// a create or a job states under the key is a string of its property map either way.
 #[tokio::test]
 async fn the_type_of_a_value_is_the_type_of_that_value() {
     let router = emulator();
 
     // Two connectors' own boolean-valued options, one of a SaaS product and one of an Amazon
     // Web Services service client, beside two of their text-valued ones.
-    for (connection_type, option, data_type) in [
-        ("SALESFORCE", "ALLOW_SKIP_COMPOUND_FIELDS", "BOOLEAN"),
-        ("DYNAMODB", "dynamodb.use.dataframe", "BOOLEAN"),
-        ("SALESFORCE", "TRANSFER_MODE", "STRING"),
-        ("DYNAMODB", "dynamodb.splits", "STRING"),
+    for (connection_type, option) in [
+        ("SALESFORCE", "ALLOW_SKIP_COMPOUND_FIELDS"),
+        ("DYNAMODB", "dynamodb.use.dataframe"),
+        ("SALESFORCE", "TRANSFER_MODE"),
+        ("DYNAMODB", "dynamodb.splits"),
     ] {
         let read = describe(&router, connection_type).await;
         let descriptor = &read["ConnectionOptions"][option];
         assert_eq!(
             descriptor["DataType"].as_str(),
-            Some(data_type),
-            "case {connection_type}/{option}: expected the type {data_type}, got {descriptor}"
+            Some("STRING"),
+            "case {connection_type}/{option}: expected the type STRING, got {descriptor}"
         );
     }
 
@@ -625,9 +623,9 @@ async fn the_type_of_a_value_is_the_type_of_that_value() {
         let descriptor = &read["ConnectionProperties"][property];
         assert_eq!(
             descriptor["DataType"].as_str(),
-            Some("BOOLEAN"),
+            Some("STRING"),
             "case {connection_type}/{property}: a descriptor admitting the boolean literals \
-             alone takes a boolean, got {descriptor}"
+             alone carries its value as text too, got {descriptor}"
         );
     }
 }

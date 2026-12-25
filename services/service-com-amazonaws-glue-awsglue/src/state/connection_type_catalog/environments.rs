@@ -34,6 +34,10 @@ pub struct EnvironmentProfile {
     /// The keys this environment addresses the CREATE's properties by, where they are not the
     /// keys the create states them under.
     pub property_name_overrides: &'static [(&'static str, &'static str)],
+    /// The keys this environment's driver addresses the type's OPTIONS by, where they are not
+    /// the keys a job states them under: the same rule the create's properties follow, for the
+    /// options a script passes the source rather than the properties the connection carries.
+    pub option_name_overrides: &'static [(&'static str, &'static str)],
     /// The create properties this environment does not take at all, because its own driver
     /// addresses them under no key of its own.
     pub property_exclusions: &'static [&'static str],
@@ -47,6 +51,7 @@ const fn environment(environment: &'static str) -> EnvironmentProfile {
         connection_properties: &[],
         connection_options: &[],
         property_name_overrides: &[],
+        option_name_overrides: &[],
         property_exclusions: &[],
     }
 }
@@ -67,6 +72,15 @@ impl EnvironmentProfile {
     /// The same row, whose environment addresses the create's properties by these keys.
     const fn addressing(mut self, renamed: &'static [(&'static str, &'static str)]) -> Self {
         self.property_name_overrides = renamed;
+        self
+    }
+
+    /// The same row, whose environment's driver addresses the type's options by these keys.
+    const fn addressing_options(
+        mut self,
+        renamed: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        self.option_name_overrides = renamed;
         self
     }
 
@@ -113,6 +127,19 @@ impl EnvironmentProfile {
             .collect()
     }
 
+    /// The keys this environment's driver addresses the type's OPTIONS by, keyed by the
+    /// option's own key as the catalog records the pair — the same orientation the create's
+    /// properties are recorded in ([`Self::name_overrides`]), so one function turns either kind
+    /// into the orientation a REPORTED configuration carries
+    /// (`crate::state::connection_type_catalog::reported_name_overrides`).
+    #[must_use]
+    pub fn option_name_overrides(&self) -> HashMap<String, String> {
+        self.option_name_overrides
+            .iter()
+            .map(|(option, key)| ((*option).to_string(), (*key).to_string()))
+            .collect()
+    }
+
     /// The create properties this environment does not take, as the configuration reports
     /// them, or `None` where it takes every one of them — an environment the catalog records
     /// no exclusion for states none rather than an empty list.
@@ -151,28 +178,33 @@ pub const EXPORTING_WAREHOUSE_ENVIRONMENTS: &[EnvironmentProfile] = &[
         // its own.
         .addressing(&[("HOST", "host"), ("PORT", "port"), ("DATABASE", "db")])
         .excluding(VENDOR_DRIVER_EXCLUSIONS),
-    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(&[
-        PropertySpec::new(
-            "export_bucket",
-            "The Amazon S3 bucket the engine exports a queried result set to.",
-        )
-        .required()
-        .matching(S3_BUCKET_NAME_PATTERN, S3_BUCKET_NAME_VALIDATION),
-        PropertySpec::new(
-            "spill_prefix",
-            "The prefix within that bucket a query's spilled rows are written under.",
-        ),
-        PropertySpec::new(
-            "spill_kms_key_id",
-            "The KMS key the spilled rows are encrypted with.",
-        ),
-        PropertySpec::new(
-            "disable_spill_encryption",
-            "Whether the spilled rows are written unencrypted.",
-        )
-        .admitting(BOOLEAN_CHOICES)
-        .defaulting_to("false"),
-    ]),
+    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(EXPORTED_QUERY_SPILL_PROPERTIES),
+];
+
+/// What the engine running a federated query over an EXPORTING warehouse hands its connector:
+/// the location the warehouse exports a queried result set to — a bucket, or a path within one,
+/// which is why the form that value takes admits the prefixes under it as well — and, beside it,
+/// the spill every federated query is configured with.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the export
+/// location is the warehouse's to write and the query reads it, so a create that names none is
+/// served by the connector's own default rather than refused, which is what makes the property
+/// optional.
+pub const EXPORTED_QUERY_SPILL_PROPERTIES: &[PropertySpec] = &[
+    PropertySpec::new(
+        "export_bucket",
+        "The Amazon S3 bucket the engine exports a queried result set to.",
+    )
+    .matching(S3_EXPORT_LOCATION_PATTERN, S3_EXPORT_LOCATION_VALIDATION),
+    PropertySpec::new(
+        "spill_prefix",
+        "The prefix within that bucket a query's spilled rows are written under.",
+    ),
+    PropertySpec::new(
+        "spill_kms_key_id",
+        "The KMS key the spilled rows are encrypted with.",
+    ),
+    SPILL_ENCRYPTION_SWITCH,
 ];
 
 /// The compute environments of the analytics engine whose Spark connector WRITES through a
@@ -435,6 +467,63 @@ const WHOLE_SECONDS_VALIDATION: &str = "Entry must be a whole number of seconds"
 /// connection ([`ENFORCE_SSL_PROPERTY`]), which a vendor's own driver addresses under no key
 /// of its own.
 const VENDOR_DRIVER_EXCLUSIONS: &[&str] = &[ENFORCE_SSL_PROPERTY];
+
+/// The compute environments of the WAREHOUSE whose Spark connector addresses the warehouse by
+/// the connector's own `sf`-prefixed keys: the connector is handed the account's own address,
+/// the database, the schema and the warehouse a statement runs on under those keys, it takes
+/// the database and the schema a job reads as options of its own beside them, and it names the
+/// time zone of a transfer by a key of its own too. The engine running a FEDERATED QUERY reads
+/// the warehouse by exporting a queried result set, which is what that environment is
+/// configured with ([`EXPORTED_QUERY_SPILL_PROPERTIES`]).
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const EXPORTING_WAREHOUSE_SF_ENVIRONMENTS: &[EnvironmentProfile] = &[
+    environment(COMPUTE_ENVIRONMENT_SPARK)
+        .options(&[
+            PropertySpec::new(
+                "sfDatabase",
+                "The database of the warehouse a job reads or writes.",
+            ),
+            PropertySpec::new(
+                "sfSchema",
+                "The schema of that database a job reads or writes.",
+            ),
+            // The connector evaluates as much of a job's query as it can IN the warehouse
+            // unless a job turns that off, and it names the two states the way its own driver
+            // writes them rather than as the boolean literals.
+            PropertySpec::new(
+                "autopushdown",
+                "Whether the parts of a job's query the warehouse can evaluate are pushed down \
+                 to it.",
+            )
+            .admitting(&[value("on"), value("off")])
+            .defaulting_to("on"),
+        ])
+        .addressing(SF_DRIVER_KEYS)
+        .addressing_options(SF_DRIVER_OPTION_KEYS),
+    environment(COMPUTE_ENVIRONMENT_ATHENA).properties(EXPORTED_QUERY_SPILL_PROPERTIES),
+];
+
+/// The keys that connector's driver is handed the connection's own properties under; see
+/// [`EXPORTING_WAREHOUSE_SF_ENVIRONMENTS`].
+const SF_DRIVER_KEYS: &[(&str, &str)] = &[
+    (HOST_PROPERTY, "sfUrl"),
+    (DATABASE_PROPERTY, "sfDatabase"),
+    ("SCHEMA", "sfSchema"),
+    ("WAREHOUSE", "sfWarehouse"),
+];
+
+/// The key it addresses the type's own option under; see
+/// [`EXPORTING_WAREHOUSE_SF_ENVIRONMENTS`].
+const SF_DRIVER_OPTION_KEYS: &[(&str, &str)] = &[("TIMEZONE", "sfTimezone")];
+
+/// The form the catalog publishes for an EXPORT LOCATION: a bucket name, or a bucket name
+/// followed by the path within it the result set is exported under, written as the characters
+/// such a name and path are written with. See [`EXPORTED_QUERY_SPILL_PROPERTIES`].
+const S3_EXPORT_LOCATION_PATTERN: &str = r"^[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$";
+
+/// What that form requires of the value.
+const S3_EXPORT_LOCATION_VALIDATION: &str = "Entry must be in S3 bucket or prefix format";
 
 /// The form the catalog publishes for a bucket name: the labels an Amazon S3 bucket name is
 /// written as, between three and sixty-three characters long. The published form is the

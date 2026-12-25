@@ -136,6 +136,10 @@ pub struct PropertySpec {
     /// publishes a place for it (the modelled `PropertyLocation`): the body of the request a
     /// credential or a scope is exchanged in, say. `None` where the catalog publishes none.
     pub property_location: Option<&'static str>,
+    /// The position the catalog presents the property at within the map it is published in,
+    /// where it records one of its own for it rather than the position the list it belongs to
+    /// is published in ([`published_in_order`]).
+    pub order: Option<i32>,
     /// Whether the catalog documents the property on the section of this service's own
     /// connection-properties documentation that describes the connection type
     /// ([`connection_properties_section_url`]).
@@ -167,6 +171,7 @@ impl PropertySpec {
             phase: None,
             validation: None,
             property_location: None,
+            order: None,
             documented: false,
         }
     }
@@ -250,6 +255,14 @@ impl PropertySpec {
         self
     }
 
+    /// The same descriptor, presented at this position within the map it is published in: the
+    /// position the catalog records for the property itself, which a client renders the field
+    /// of its form at.
+    pub const fn at_position(mut self, order: i32) -> Self {
+        self.order = Some(order);
+        self
+    }
+
     /// The same descriptor, documented on the section of this service's own documentation
     /// that describes the connection type it belongs to.
     pub const fn documented(mut self) -> Self {
@@ -290,19 +303,6 @@ impl PropertySpec {
                     .collect(),
             );
         }
-        // The data type published for a property is the type of its VALUE, so a descriptor
-        // admitting the two boolean literals and nothing else publishes a boolean — decided
-        // where every descriptor of the catalog decides it ([`admits_the_boolean_literals`]),
-        // so a shared descriptor and a connector's own descriptor of the same kind of value
-        // cannot name different types.
-        let admitted: Vec<&str> = self
-            .allowed_values
-            .iter()
-            .map(|admitted| admitted.value)
-            .collect();
-        if admits_the_boolean_literals(&admitted) {
-            reported.data_type = Some(DATA_TYPE_BOOLEAN.to_string());
-        }
         if let Some(default_value) = self.default_value {
             reported = defaulting(reported, default_value);
         }
@@ -321,6 +321,9 @@ impl PropertySpec {
         }
         if let Some(location) = self.property_location {
             reported.property_location = Some(location.to_string());
+        }
+        if let Some(order) = self.order {
+            reported = ordered(reported, order);
         }
         if let Some(documentation_url) = self.documented.then_some(documentation_url) {
             reported = documented(reported, documentation_url);
@@ -344,6 +347,13 @@ pub struct ConnectorProfile {
     /// (`AuthenticationConfigurationInput$CustomAuthenticationCredentials`, whose keys "the
     /// connector itself defines"), each with what that credential is.
     pub credentials: &'static [PropertySpec],
+    /// Whether a create of a connection of this connector MUST name the Secrets Manager secret
+    /// its credentials are held in, as the catalog publishes it: recorded per connector, like
+    /// everything else of its row — two connectors reached with credentials their own
+    /// connectors define the keys of are published with whatever each of them records, so this
+    /// follows no authentication type and no family, and deriving it from either would answer
+    /// one of those two connectors with the other's requirement.
+    pub secret_required: bool,
     /// What an admitted AUTHENTICATION TYPE is, as THIS connector's catalog publishes it: the
     /// mechanism the provider itself names, which a connector reached with a credential of its
     /// own names after that credential rather than after the kind of authentication it is.
@@ -395,6 +405,7 @@ const fn profile(connection_type: &'static str) -> ConnectorProfile {
         connection_properties: &[],
         connection_options: &[],
         credentials: &[],
+        secret_required: false,
         authentication_type_descriptions: &[],
         oauth2_properties: &[],
         basic_authentication_properties: &[],
@@ -424,6 +435,13 @@ impl ConnectorProfile {
     /// The same profile, whose connector defines these credential keys.
     const fn credentials(mut self, credentials: &'static [PropertySpec]) -> Self {
         self.credentials = credentials;
+        self
+    }
+
+    /// The same profile, every create of whose connections names the secret its credentials are
+    /// held in.
+    const fn requiring_the_stored_secret(mut self) -> Self {
+        self.secret_required = true;
         self
     }
 
@@ -1064,8 +1082,25 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .token_urls(&[described_value(
             "https://{SUBDOMAIN}.auth.marketingcloudapis.com/v2/token",
             "SalesforceMarketingCloud token URL.",
+        )])
+        // The provider runs one token endpoint per TENANT, on that tenant's own subdomain, so
+        // the address is the caller's to write when the connection is created and its value is
+        // matched against the form a Marketing Cloud token endpoint is written in.
+        .oauth2(&[PropertySpec::new(
+            "TokenUrl",
+            "SalesforceMarketingCloud token URL.",
+        )
+        .required()
+        .supplied_at_connection_creation()
+        .matching(
+            MARKETING_CLOUD_TOKEN_URL_PATTERN,
+            "entry must be in valid salesforce marketing cloud token url",
         )]),
     profile("SALESFORCECOMMERCECLOUD")
+        // The provider authorizes the client APPLICATION of the realm rather than a user, so
+        // the grant its token is obtained by is the client-credentials one and the credentials
+        // that grant calls for are the ones a create of such a connection states.
+        .granting(OAUTH2_GRANT_CLIENT_CREDENTIALS)
         .properties(&[
             PropertySpec::new(
                 "SHORT_CODE",
@@ -1096,7 +1131,21 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "https://account.demandware.com/dwsso/oauth2/authorize",
             "SalesforceCommerceCloud Production auth code URL.",
         )
-        .named(PRODUCTION_ENVIRONMENT)]),
+        .named(PRODUCTION_ENVIRONMENT)])
+        // The provider issues the realm's tokens at ONE endpoint of its own, which the catalog
+        // publishes as the value the property takes when a create states none and matches the
+        // value against that endpoint's own address.
+        .oauth2(&[PropertySpec::new(
+            "TokenUrl",
+            "SalesforceCommerceCloud token URL.",
+        )
+        .required()
+        .supplied_at_connection_creation()
+        .defaulting_to(COMMERCE_CLOUD_TOKEN_URL)
+        .matching(
+            COMMERCE_CLOUD_TOKEN_URL_PATTERN,
+            "entry must be in valid salesforce commerce cloud token url",
+        )]),
     profile("FACEBOOKADS")
         .options(&[api_version("Select the Facebook Ads API version.")
             .required()
@@ -1684,6 +1733,24 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "https://ims-na1.adobelogin.com/ims/authorize/v2",
             "Adobe Analytics auth code URL.",
         )])
+        // The provider issues the tokens of every account at ONE endpoint of its own, which the
+        // catalog publishes as the value a create that writes none takes and matches the value
+        // against that endpoint's own address; and its authorization server asks the user both
+        // to sign in and to consent, which is the prompt the connector publishes.
+        .oauth2(&[
+            PropertySpec::new("TokenUrl", "Adobe Analytics token URL.")
+                .required()
+                .supplied_at_connection_creation()
+                .defaulting_to(ADOBE_TOKEN_URL)
+                .matching(
+                    ADOBE_TOKEN_URL_PATTERN,
+                    "Entry must be a valid Adobe Analytics token url",
+                ),
+            PropertySpec::new("Prompt", PROMPT_DESCRIPTION)
+                .published()
+                .supplied_at_authentication()
+                .defaulting_to("login,consent"),
+        ])
         .asking_for(
             "openid,read_organizations,additional_info.projectedProductContext,\
              additional_info.job_function",
@@ -1853,11 +1920,39 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "Okta token URL.",
         )])
         .asking_for("okta.users.read"),
-    profile("WOOCOMMERCE").properties(&[PropertySpec::new(
-        INSTANCE_URL,
-        "The URL of the WooCommerce store this connection reads.",
-    )
-    .required()]),
+    // The payment platforms reached with a token the vendor issues to the ACCOUNT, under the
+    // key that vendor's own API takes it under: a bearer token the connector presents, or the
+    // key pair a store's REST API is called with.
+    profile("STRIPE")
+        .credentials(&[PropertySpec::new(
+            "bearerToken",
+            "Your Stripe secret API key, presented as a bearer token.",
+        )
+        .required()
+        .credential()])
+        // Recorded: a create of one of these names the secret its credential is held in.
+        .requiring_the_stored_secret(),
+    profile("WOOCOMMERCE")
+        .properties(&[PropertySpec::new(
+            INSTANCE_URL,
+            "The URL of the WooCommerce store this connection reads.",
+        )
+        .required()])
+        .credentials(&[
+            PropertySpec::new(
+                "consumerKey",
+                "The consumer key of the WooCommerce REST API key pair this connection reads \
+                 the store with.",
+            )
+            .required()
+            .credential(),
+            PropertySpec::new(
+                "consumerSecret",
+                "The consumer secret of that WooCommerce REST API key pair.",
+            )
+            .required()
+            .credential(),
+        ]),
     profile("SAPODATA")
         .properties(&[
             PropertySpec::new(
@@ -2145,10 +2240,72 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("SNOWFLAKEICEBERGRESTCATALOG")
         .properties(ICEBERG_REST_CATALOG_PROPERTIES)
         .credentials(ICEBERG_REST_CATALOG_CREDENTIALS),
+    // The table catalog of the human-capital vendor, served by a catalog server of the Polaris
+    // kind: its token exchange is called with the credential and the REALM of that catalog, each
+    // in a header of the request the exchange posts, and asks for the scope such a catalog's own
+    // principal roles are granted under, which the exchange carries in the body. The token the
+    // connection is authorized with is obtained by presenting a refresh token of the catalog's
+    // own, which is the grant every conditional credential of it names. A connection also names
+    // the TENANT of the vendor the catalog belongs to.
     profile("WORKDAYICEBERGRESTCATALOG")
-        .properties(ICEBERG_REST_CATALOG_PROPERTIES)
-        .credentials(ICEBERG_REST_CATALOG_CREDENTIALS),
-    profile("SNOWFLAKE").listening_on("443"),
+        .properties(WORKDAY_REST_CATALOG_PROPERTIES)
+        .granting(OAUTH2_GRANT_REFRESH_TOKEN)
+        .oauth2(&[
+            PropertySpec::new(
+                "Authorization",
+                "The credential the catalog's own token exchange is called with.",
+            )
+            .credential()
+            .located_in(PROPERTY_LOCATION_HEADER),
+            PropertySpec::new(
+                "Polaris-Realm",
+                "The realm of the catalog that token exchange is addressed in.",
+            )
+            .located_in(PROPERTY_LOCATION_HEADER),
+            PropertySpec::new("Scope", SCOPE_DESCRIPTION)
+                .located_in(PROPERTY_LOCATION_BODY)
+                .supplied_at_authentication(),
+        ])
+        .asking_for(POLARIS_PRINCIPAL_ROLE_SCOPE),
+    // The warehouse reached by the connector that addresses it under its own `sf`-prefixed
+    // keys: a connection names the warehouse a statement runs on, the schema it reads and how
+    // deep the warehouse's own namespace the tables it publishes are addressed through, and
+    // what a job states beside them is the time zone its timestamps are read and written in.
+    // Its own authorization is the warehouse USER a statement runs as and the key pair that
+    // user authenticates with, beside the credentials of the provider's authorization server —
+    // of which the two the CALLER fills in are presented as an ordered pair, at the positions
+    // this row lists them at, the first at `1`, which is the rule the catalog presents a
+    // connector's own create properties at too ([`published_in_order`]).
+    profile("SNOWFLAKE")
+        .listening_on("443")
+        .properties(SNOWFLAKE_WAREHOUSE_PROPERTIES)
+        .options(&[PropertySpec::new(
+            "TIMEZONE",
+            "Select the time zone a job's timestamps are read and written in.",
+        )])
+        .oauth2(&[
+            PropertySpec::new(
+                "USERNAME",
+                "Enter the warehouse user a job's statements are run as.",
+            )
+            .required(),
+            PropertySpec::new(
+                "PRIVATE_KEY_PEM",
+                "The PEM-encoded private key of that warehouse user's key pair.",
+            )
+            .credential(),
+            PropertySpec::new(
+                "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
+                USER_MANAGED_CLIENT_SECRET_DESCRIPTION,
+            )
+            .credential()
+            .labelled(USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME)
+            .at_position(1),
+            PropertySpec::new("REFRESH_TOKEN", REFRESH_TOKEN_DESCRIPTION)
+                .credential()
+                .at_position(2),
+        ])
+        .in_environments(EXPORTING_WAREHOUSE_SF_ENVIRONMENTS),
     // The warehouse a job's SQL is run by AS a database user of the warehouse, which is what
     // its own create properties publish beside the ones every federated engine does
     // ([`FEDERATED_WAREHOUSE_PROPERTIES`]).
@@ -2227,19 +2384,109 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
 /// which is the one thing a client has to name beyond the catalog's own address — the
 /// identifier the protocol's own catalog configuration is addressed with — and the catalogs of
 /// that warehouse a job reads through it.
-const ICEBERG_REST_CATALOG_PROPERTIES: &[PropertySpec] = &[
+const ICEBERG_REST_CATALOG_PROPERTIES: &[PropertySpec] =
+    &[ICEBERG_REST_CATALOG_WAREHOUSE, ICEBERG_REST_SOURCE_CATALOGS];
+
+/// The warehouse such a catalog serves; see [`ICEBERG_REST_CATALOG_PROPERTIES`].
+const ICEBERG_REST_CATALOG_WAREHOUSE: PropertySpec = PropertySpec::new(
+    "WAREHOUSE",
+    "Enter the identifier of the warehouse the REST catalog serves.",
+)
+.required();
+
+/// The catalogs of that warehouse a job reads through the connection; see
+/// [`ICEBERG_REST_CATALOG_PROPERTIES`].
+const ICEBERG_REST_SOURCE_CATALOGS: PropertySpec = PropertySpec::new(
+    "SOURCE_CATALOG_LIST",
+    "Enter the catalogs of that warehouse a job reads through this connection, separated by \
+     commas.",
+)
+.documented();
+
+/// The create properties the table catalog of the HUMAN-CAPITAL vendor publishes beside those:
+/// the TENANT of that vendor the catalog belongs to, how the connection vends the credentials a
+/// job reads the tables with, the certificate the catalog's server presents, and the proxy the
+/// caller routes the connector's traffic through — the host and port it listens on and the
+/// protocol it is addressed over.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const WORKDAY_REST_CATALOG_PROPERTIES: &[PropertySpec] = &[
+    PropertySpec::new(
+        "TENANT_ID",
+        "Enter the identifier of the Workday tenant this catalog belongs to.",
+    )
+    .required()
+    .documented(),
+    ICEBERG_REST_CATALOG_WAREHOUSE,
+    ICEBERG_REST_SOURCE_CATALOGS,
+    PropertySpec::new(
+        "CREDENTIAL_VENDING_MODE",
+        "Select how this connection vends the credentials a job reads the catalog's tables \
+         with.",
+    )
+    .documented(),
+    PropertySpec::new(
+        "CUSTOM_CERT_S3_LOCATION",
+        "Enter the Amazon S3 location of the certificate the catalog's server presents.",
+    )
+    .documented(),
+    PROXY_HOST,
+    PROXY_PORT,
+    PROXY_PROTOCOL,
+];
+
+/// The create properties the WAREHOUSE addressed by its connector's own `sf`-prefixed keys
+/// publishes beside the ones every relational engine does: the warehouse a statement runs on,
+/// the schema a job reads, and how deep the warehouse's own namespace the tables a job
+/// addresses are published through.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const SNOWFLAKE_WAREHOUSE_PROPERTIES: &[PropertySpec] = &[
     PropertySpec::new(
         "WAREHOUSE",
-        "Enter the identifier of the warehouse the REST catalog serves.",
+        "Enter the name of the warehouse a job's statements are run on.",
     )
-    .required(),
+    .required()
+    .documented(),
     PropertySpec::new(
-        "SOURCE_CATALOG_LIST",
-        "Enter the catalogs of that warehouse a job reads through this connection, separated \
-         by commas.",
+        "SCHEMA",
+        "Enter the name of the schema a job reads or writes through this connection.",
+    )
+    .documented(),
+    PropertySpec::new(
+        "TABLE_DEPTH",
+        "Enter the number of levels of the warehouse's own namespace the tables a job reads \
+         are addressed through.",
     )
     .documented(),
 ];
+
+/// The scope the token of a catalog server of the POLARIS kind is asked for: the access its own
+/// principal roles are granted under, which is what such a catalog's token exchange asks for.
+const POLARIS_PRINCIPAL_ROLE_SCOPE: &str = "PRINCIPAL_ROLE:ALL";
+
+/// The address the Commerce Cloud provider issues a realm's tokens at, which is the one such
+/// endpoint it runs.
+const COMMERCE_CLOUD_TOKEN_URL: &str = "https://account.demandware.com/dwsso/oauth2/access_token";
+
+/// The form that address is written in: the provider's own token endpoint and no other
+/// address. See [`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN) for the rule a
+/// connector's own published form follows.
+const COMMERCE_CLOUD_TOKEN_URL_PATTERN: &str =
+    r"^https:\/\/account\.demandware\.com\/dwsso\/oauth2\/access_token$";
+
+/// See [`COMMERCE_CLOUD_TOKEN_URL_PATTERN`]: the token endpoint of ONE Marketing Cloud tenant,
+/// addressed on that tenant's own subdomain of the provider's authorization host.
+const MARKETING_CLOUD_TOKEN_URL_PATTERN: &str =
+    r"^https:\/\/mc[\w-]{26}\.auth\.marketingcloudapis\.com\/v2\/token$";
+
+/// The address the identity service of the Adobe products issues tokens at, which is the one
+/// such endpoint it runs for every account.
+const ADOBE_TOKEN_URL: &str = "https://ims-na1.adobelogin.com/ims/token/v3";
+
+/// The form that address is written in; see [`COMMERCE_CLOUD_TOKEN_URL_PATTERN`].
+const ADOBE_TOKEN_URL_PATTERN: &str =
+    r"^https:\/\/ims-na1\.adobelogin\.com\/ims\/token\/v3$";
 
 /// The key such a catalog's own credential map is keyed by: the bearer token its REST API is
 /// called with, which is the credential a connection of it carries where the caller holds a

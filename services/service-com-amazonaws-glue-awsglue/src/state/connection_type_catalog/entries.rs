@@ -532,11 +532,14 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: reached with the secret API key the vendor issues the account, presented as
+        // a bearer token under the key the connector itself defines, rather than with an
+        // account's user name and password.
         "STRIPE",
         ConnectionFamily::RestSource,
         "STRIPE",
         SAAS,
-        BASIC_ONLY,
+        API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -559,11 +562,14 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: reached with the consumer key and secret of a REST API key pair of the
+        // store, whose keys the connector itself defines, rather than with an account's user
+        // name and password.
         "WOOCOMMERCE",
         ConnectionFamily::RestSource,
         "WOOCOMMERCE",
         SAAS,
-        BASIC_ONLY,
+        API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -1268,25 +1274,30 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: reached through the catalog server's own token exchange alone, which is why
+        // this one of the table catalogs publishes no vendor token beside it.
         "WORKDAYICEBERGRESTCATALOG",
         ConnectionFamily::RestSource,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
-        OAUTH2_OR_API_TOKEN,
+        OAUTH2_ONLY,
         READ_ONLY,
         SPARK,
     ),
     entry(
         // The warehouse is reached either with a database account of its own or through the
-        // vendor's authorization server, whichever the caller holds.
+        // vendor's authorization server, whichever the caller holds, and a FEDERATED CATALOG
+        // queries it too — by exporting a queried result set, which is what the federated
+        // engine's own environment is configured with ([`EXPORTING_WAREHOUSE_SF_ENVIRONMENTS`]).
         "SNOWFLAKE",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_OR_OAUTH2,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         // Amazon Redshift runs a job's SQL either as a database user or as the identity the
         // caller's credentials speak for, which is the pair the view validation of the same

@@ -282,10 +282,10 @@ const FORM_ROWS: &[FormRow] = &[
     },
     FormRow {
         case: "a connector with no form of its own, matched against the generic address form",
-        connection_type: "ADOBEANALYTICS",
+        connection_type: "WORKDAYLDQ",
         requires: "Entry must be in valid url format",
         admits: &[
-            "https://ims-na1.adobelogin.com/ims/token/v3",
+            "https://wd2-impl-services1.workday.com/ccx/oauth2/token",
             "https://example.com/token",
         ],
         rejects: &["not-an-address"],

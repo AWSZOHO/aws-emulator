@@ -361,7 +361,7 @@ const TRANSFER_OPTION_ROWS: &[TransferOptionRow] = &[
         required: false,
         default_value: Some("false"),
         scopes: &["READ", "WRITE"],
-        data_type: "BOOLEAN",
+        data_type: "STRING",
         admitted: &["true", "false"],
     },
     TransferOptionRow {
@@ -386,8 +386,8 @@ const TRANSFER_OPTION_ROWS: &[TransferOptionRow] = &[
 
 /// The key-value store's connector publishes the transfer options it documents: the table each
 /// side of a transfer names and has to name, the defaults the connector applies when a job
-/// states none, the operation each option belongs to, and the boolean type of the one option
-/// that admits the two literals.
+/// states none, the operation each option belongs to, and the text type every one of them
+/// carries its value as, the one admitting the two literals included.
 #[tokio::test]
 async fn the_key_value_store_publishes_the_transfer_options_its_connector_documents() {
     let router = emulator();
@@ -522,9 +522,9 @@ async fn a_store_queried_through_a_federated_catalog_publishes_its_querys_spill(
     let switch = &spill["disable_spill_encryption"];
     assert_eq!(
         switch.get("DataType").and_then(Value::as_str),
-        Some("BOOLEAN"),
-        "case the encryption of a spill: a switch between the two literals is a boolean, got \
-         {switch}"
+        Some("STRING"),
+        "case the encryption of a spill: a switch between the two literals carries its value as \
+         text, got {switch}"
     );
     assert_eq!(
         switch.get("DefaultValue").and_then(Value::as_str),

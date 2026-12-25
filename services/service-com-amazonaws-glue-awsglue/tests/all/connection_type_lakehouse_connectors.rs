@@ -85,7 +85,7 @@ const CONNECTORS: &[ConnectorRow] = &[
         display_name: "Workday Iceberg REST Catalog",
         vendor: VENDOR_SELF,
         category: "DATABASE",
-        authentication_types: &["OAUTH2", "CUSTOM"],
+        authentication_types: &["OAUTH2"],
     },
     ConnectorRow {
         connection_type: "SNOWFLAKE",
@@ -323,7 +323,9 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
         );
     }
 
-    // A table catalog: the warehouse it serves, and the key its own credential map is keyed by.
+    // A table catalog: the warehouse it serves, and — for a catalog reached with a token of the
+    // vendor's as well as through an authorization server — the key its own credential map is
+    // keyed by.
     for case in [
         "ICEBERGRESTCATALOG",
         "DATABRICKSICEBERGRESTCATALOG",
@@ -338,6 +340,29 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
             "case {case}: a table catalog names the warehouse it serves, got {}",
             read["ConnectionProperties"]
         );
+        if case == "WORKDAYICEBERGRESTCATALOG" {
+            // This one is reached through the catalog server's own token exchange alone, which
+            // is called with the credential and the realm in the headers it posts.
+            let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
+            for (key, property_type) in [
+                ("Authorization", "SECRET"),
+                ("Polaris-Realm", "USER_INPUT"),
+            ] {
+                let descriptor = &oauth2[key];
+                assert_eq!(
+                    descriptor["PropertyType"].as_str(),
+                    Some(property_type),
+                    "case {case}: {key} is published as {property_type}, got {descriptor}"
+                );
+                assert_eq!(
+                    descriptor["PropertyLocation"].as_str(),
+                    Some("HEADER"),
+                    "case {case}: {key} travels in a header of the token exchange, got \
+                     {descriptor}"
+                );
+            }
+            continue;
+        }
         let credentials = &read["AuthenticationConfiguration"]["CustomAuthenticationProperties"]
             ["BEARER_TOKEN"];
         assert_eq!(
