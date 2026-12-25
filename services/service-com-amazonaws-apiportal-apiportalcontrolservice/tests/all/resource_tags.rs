@@ -171,6 +171,9 @@ const PRODUCT_PAGE_NOT_FOUND: &str = "ProductPage not found";
 /// as the two above.
 const PRODUCT_NOT_FOUND: &str = "Product not found";
 
+/// The sentence it states for a portal it does not hold, in that same form.
+const PORTAL_NOT_FOUND: &str = "Portal not found";
+
 /// The `productId` a product ARN ends in.
 fn product_id_of(arn: &str) -> &str {
     arn.rsplit('/')
@@ -207,8 +210,17 @@ fn refusal_cases() -> Vec<RefusalCase> {
             message: |_| RESOURCE_NOT_FOUND.to_string(),
         },
         RefusalCase {
-            case: "an API Portal ARN naming a resource type the store holds none of",
+            case: "an API Portal ARN naming a portal id the store does not hold",
             resource_arn: |_| format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:portals/abcdefghij"),
+            // A portal ARN names the portal resource as missing, in the same fixed
+            // sentence every portal read of this service states.
+            message: |_| PORTAL_NOT_FOUND.to_string(),
+        },
+        RefusalCase {
+            case: "an API Portal ARN naming a resource type the store holds none of",
+            resource_arn: |_| {
+                format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:managedapis/abcdefghij")
+            },
             message: |_| RESOURCE_NOT_FOUND.to_string(),
         },
         RefusalCase {

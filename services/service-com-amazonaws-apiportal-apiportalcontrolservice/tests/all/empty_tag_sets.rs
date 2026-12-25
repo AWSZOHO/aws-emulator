@@ -13,9 +13,10 @@
 //! The tables span the class rather than one response: the rows cover every operation of
 //! this service whose output carries `tags` and that this emulator implements
 //! (`CreateProduct`, `GetProduct`, `CreateProductPage`, `GetProductPage`,
-//! `GetProductSharingPolicy`, `PutDiscoveryConfiguration`, `GetDiscoveryConfiguration`
-//! and `ListTagsForResource`), every resource kind the tagging surface addresses, and
-//! tag sets of several sizes removed one key at a time or all at once.
+//! `GetProductSharingPolicy`, `PutDiscoveryConfiguration`, `GetDiscoveryConfiguration`,
+//! `CreatePortal`, `GetPortal` and `ListTagsForResource`), every resource kind the
+//! tagging surface addresses, and tag sets of several sizes removed one key at a time or
+//! all at once.
 
 use serde_json::{json, Value};
 
@@ -164,6 +165,47 @@ async fn every_operation_that_reports_tags_reports_an_empty_map_for_an_untagged_
         &emulator
             .call("GET", "/discovery-configuration", &Value::Null)
             .await,
+        &empty,
+    );
+
+    // A portal created without tags, the other account-level resource the tagging
+    // surface addresses by ARN.
+    let portal = emulator
+        .create_portal(&json!({
+            "portalContent": {
+                "displayName": "untagged portal",
+                "theme": {"customColors": {
+                    "backgroundColor": "#ffffff",
+                    "navigationColor": "#f2f3f3",
+                    "headerColor": "#232f3e",
+                    "textColor": "#16191f",
+                    "accentColor": "#0073bb",
+                    "errorValidationColor": "#d13212",
+                }},
+            },
+            "endpointConfiguration": {"none": {}},
+            "authorization": {
+                "authorizationConfig": {"none": {}},
+                "fineGrainedAccessControl": "DISABLED",
+            },
+        }))
+        .await;
+    assert_eq!(
+        portal.status, 201,
+        "CreatePortal must succeed, got {} {:?}",
+        portal.status, portal.body
+    );
+    let portal_id = portal.string("portalId").to_string();
+    let portal_arn = portal.string("portalArn").to_string();
+    assert_reported_tags("CreatePortal, a create carrying no tags", &portal, &empty);
+    assert_reported_tags(
+        "GetPortal, a portal carrying no tags",
+        &emulator.get_portal(&portal_id).await,
+        &empty,
+    );
+    assert_reported_tags(
+        "ListTagsForResource, a portal carrying no tags",
+        &emulator.list_tags_for_resource(&portal_arn).await,
         &empty,
     );
 }

@@ -146,6 +146,41 @@ impl Emulator {
         self.call("GET", &uri, &Value::Null).await
     }
 
+    /// `CreatePortal` with the request body `request`.
+    pub async fn create_portal(&self, request: &Value) -> Answer {
+        self.call("POST", "/portals", request).await
+    }
+
+    /// `GetPortal`.
+    pub async fn get_portal(&self, portal_id: &str) -> Answer {
+        self.call(
+            "GET",
+            &format!("/portals/{}", encode(portal_id)),
+            &Value::Null,
+        )
+        .await
+    }
+
+    /// `DeletePortal`.
+    pub async fn delete_portal(&self, portal_id: &str) -> Answer {
+        self.call(
+            "DELETE",
+            &format!("/portals/{}", encode(portal_id)),
+            &Value::Null,
+        )
+        .await
+    }
+
+    /// `ListPortals` with the query string `query` (already assembled, without `?`).
+    pub async fn list_portals(&self, query: &str) -> Answer {
+        let uri = if query.is_empty() {
+            "/portals".to_string()
+        } else {
+            format!("/portals?{query}")
+        };
+        self.call("GET", &uri, &Value::Null).await
+    }
+
     /// `ListTagsForResource` for `resource_arn`, which the model binds as one
     /// `@httpLabel` path segment, so the ARN's colons and slashes are percent-encoded
     /// the way an AWS SDK encodes them.
@@ -357,9 +392,15 @@ impl Answer {
 
     /// The `productId`s of a `ListProducts` answer, in the order it reported them.
     pub fn item_ids(&self) -> Vec<String> {
+        self.item_strings("productId")
+    }
+
+    /// The values of the string member `member` across a listing's `items`, in the order
+    /// it reported them.
+    pub fn item_strings(&self, member: &str) -> Vec<String> {
         self.items()
             .iter()
-            .map(|item| item["productId"].as_str().unwrap_or_default().to_string())
+            .map(|item| item[member].as_str().unwrap_or_default().to_string())
             .collect()
     }
 
