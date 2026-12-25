@@ -234,9 +234,9 @@ fn record_id(case: &str, entry: &Value, arn_resource_type: &str, region: &str) -
     id.to_string()
 }
 
-/// Assert the `supportCode` of `entry` names the AWS resource that backs it —
-/// `backing`, under an account of the service's own — and so carries neither the
-/// caller's account id nor this record's own id.
+/// Assert the `supportCode` of `entry` is the opaque code keyed to the AWS
+/// resource that backs it — `backing` — and so publishes neither the account the
+/// call was signed for nor this record's own id.
 fn assert_support_code(case: &str, entry: &Value, backing: &str, id: &str) -> String {
     let support_code = entry["supportCode"]
         .as_str()
@@ -248,22 +248,15 @@ fn assert_support_code(case: &str, entry: &Value, backing: &str, id: &str) -> St
         "case {case}: expected the support code of this record's backing resource, got \
          {support_code:?}"
     );
-    let (account, named) = support_code.split_once('/').unwrap_or_else(|| {
-        panic!("case {case}: expected an <account>/<resource> support code, got {support_code:?}")
-    });
     assert!(
-        account.len() == 12 && account.chars().all(|c| c.is_ascii_digit()),
-        "case {case}: expected a 12-digit account in the support code, got {support_code:?}"
-    );
-    assert_ne!(
-        account, ACCOUNT,
-        "case {case}: the backing resource is held in an account of the service's own, not the \
-         caller's, got {support_code:?}"
+        !support_code.contains(ACCOUNT),
+        "case {case}: a support code publishes no account, and least of all the one the call was \
+         signed for, got {support_code:?}"
     );
     assert!(
-        !named.is_empty() && named != id,
-        "case {case}: expected the backing resource's identifier rather than this record's id \
-         {id:?}, got {support_code:?}"
+        !support_code.is_empty() && !support_code.contains(id),
+        "case {case}: this record's id {id:?} belongs to its arn and to nothing else, got \
+         {support_code:?}"
     );
     support_code
 }

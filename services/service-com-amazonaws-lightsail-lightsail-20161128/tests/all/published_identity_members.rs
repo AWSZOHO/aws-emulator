@@ -17,14 +17,13 @@
 //!   support when you have questions about an instance or another resource in
 //!   Lightsail. This code enables our support team to look up your Lightsail
 //!   information" (`Disk$supportCode`, and the same sentence on every resource
-//!   that carries one) — names the AWS resource that BACKS the Lightsail
-//!   resource: the account the service holds that resource in, a `/`, and the
-//!   identifier it has there (the volume a disk is, the snapshot a disk snapshot
+//!   that carries one) — is an OPAQUE code, keyed to the AWS resource that BACKS
+//!   the Lightsail resource (the volume a disk is, the snapshot a disk snapshot
 //!   is, the machine an instance runs as, the public ADDRESS a static IP
 //!   reserves, and the resource's own NAME where the backing service addresses it
-//!   by name). It therefore carries neither the caller's account id nor the
-//!   Lightsail record's own identifier, it is the same on every read of one
-//!   resource, and no two resources share one.
+//!   by name). It therefore publishes neither the account the call was signed for
+//!   nor the Lightsail record's own identifier, it is the same on every read of
+//!   one resource, and no two resources share one.
 //! * `KeyPair$fingerprint` — "The RSA fingerprint of the key pair" — is the
 //!   SHA-1 digest of the key's DER-encoded public half, in the colon-separated
 //!   hexadecimal an AWS key pair fingerprint is published in, and a pair whose
@@ -51,8 +50,8 @@ use crate::key_pair_create::{
 use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
-/// carries — and that a support code, which names an account of the service's
-/// own, must NOT carry.
+/// carries — and that a support code, an opaque code naming no account at all,
+/// must NOT carry.
 const ACCOUNT: &str = "000000000000";
 
 /// A Region every row below is created in, and two zones of it, so a rule that
@@ -374,31 +373,22 @@ async fn every_resource_publishes_the_support_code_of_its_backing_resource() {
             "case {case}: expected a uuid-shaped resource id in the arn, got {id:?}"
         );
 
-        // The code names the resource that backs this one, under an account of
-        // the service's own.
+        // The code is the opaque one keyed to the resource that backs this one.
         assert_eq!(
             support_code,
             state::support_code(&row.backing.identifier(row.name, id, &listed_entry)),
             "case {case}: expected the support code of this resource's backing resource, got \
              {support_code:?}"
         );
-        let (account, backing) = support_code
-            .split_once('/')
-            .unwrap_or_else(|| panic!("case {case}: expected an <account>/<resource> support \
-                 code, got {support_code:?}"));
         assert!(
-            account.len() == 12 && account.chars().all(|c| c.is_ascii_digit()),
-            "case {case}: expected a 12-digit account in the support code, got {support_code:?}"
-        );
-        assert_ne!(
-            account, ACCOUNT,
-            "case {case}: the backing resource is held in an account of the service's own, not \
-             the caller's, got {support_code:?}"
+            !support_code.contains(ACCOUNT),
+            "case {case}: a support code publishes no account, and least of all the one the call \
+             was signed for, got {support_code:?}"
         );
         assert!(
-            !backing.is_empty() && backing != id,
-            "case {case}: expected the backing resource's identifier rather than this record's \
-             id {id:?}, got {support_code:?}"
+            !support_code.is_empty() && !support_code.contains(id),
+            "case {case}: this record's id {id:?} belongs to its arn and to nothing else, got \
+             {support_code:?}"
         );
 
         // The singular read answers from the same record, and a second read of

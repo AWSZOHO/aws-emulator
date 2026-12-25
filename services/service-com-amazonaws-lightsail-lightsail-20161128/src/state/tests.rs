@@ -1330,90 +1330,81 @@ fn a_stored_snapshot_is_held_by_its_region_whatever_location_it_was_built_with()
     }
 }
 
-/// RULE: a resource's support code names the AWS resource that BACKS it — the
-/// account the service holds that resource in and the identifier it has there,
-/// in the long-id form that service issues ids in — so it carries neither the
-/// caller's account id nor the Lightsail record's own id, one record always
-/// reports the same code, and no two records share one.
+/// Whether `value` is this service's opaque code form: 32 lowercase hexadecimal
+/// characters in fields of 8, 4, 4, 4 and 12 joined by `-`
+/// ([`crate::state::support_code`]).
+fn is_opaque_code(value: &str) -> bool {
+    let fields: Vec<&str> = value.split('-').collect();
+    fields.len() == 5
+        && fields
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(field, width)| {
+                field.len() == width && field.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+            })
+}
+
+/// RULE: a resource's support code is an OPAQUE code keyed to the AWS resource
+/// that BACKS the record — nothing a client can read an account, a name or the
+/// record's own id out of — so one record always reports the same code and no two
+/// records share one.
 ///
-/// The rows are every kind of backing resource this store identifies by an id of
-/// its own, each over two record ids.
+/// The rows are every kind of backing resource this store identifies by an
+/// identifier of its own, each over two record ids, plus the kinds the backing
+/// service addresses by a value the record already carries (a key pair's name, a
+/// static IP's address), which are keyed through the same helper.
 #[test]
-fn a_support_code_names_the_backing_resource_and_never_the_record() {
-    /// How many hexadecimal characters follow a backing resource id's type
-    /// prefix, the long-id form ([`backing_volume_id`] and its siblings).
-    const BACKING_ID_HEX: usize = 17;
-    /// How many digits an AWS account id carries.
-    const ACCOUNT_ID_DIGITS: usize = 12;
+fn a_support_code_is_an_opaque_code_keyed_to_the_backing_resource() {
+    /// One kind of backing resource: the case and the helper that identifies the
+    /// resource behind a record.
+    type Kind = (&'static str, fn(&str) -> String);
 
-    /// One kind of backing resource: the case, the type prefix its id carries,
-    /// and the helper that mints that id for a record.
-    type Kind = (&'static str, &'static str, fn(&str) -> String);
-
-    let kinds: [Kind; 5] = [
-        ("the volume a disk is", "vol", backing_volume_id),
-        (
-            "the volume snapshot a disk snapshot is",
-            "snap",
-            backing_snapshot_id,
-        ),
-        ("the machine an instance runs as", "i", backing_instance_id),
-        (
-            "the image an instance snapshot is",
-            "ami",
-            backing_image_id,
-        ),
-        (
-            "the store a bucket is held in",
-            "bucket",
-            backing_bucket_store_id,
-        ),
+    let kinds: [Kind; 7] = [
+        ("the volume a disk is", backing_volume_id),
+        ("the volume snapshot a disk snapshot is", backing_snapshot_id),
+        ("the machine an instance runs as", backing_instance_id),
+        ("the image an instance snapshot is", backing_image_id),
+        ("the store a bucket is held in", backing_bucket_store_id),
+        // The kinds whose backing service addresses the resource by a NAME the
+        // Lightsail record itself carries: the code is keyed to it just the same,
+        // and publishes none of it.
+        ("the key pair an account holds, by name", |id| {
+            format!("key-pair-{id}")
+        }),
+        ("the DNS zone a domain is, by name", |id| {
+            format!("{id}.example")
+        }),
     ];
 
     let mut codes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (kind, prefix, mint) in kinds {
+    for (kind, identify) in kinds {
         for (record, id) in RECORD_IDS {
             let case = format!("{kind}, {record}");
-            let backing = mint(id);
+            let backing = identify(id);
             let code = support_code(&backing);
 
-            let (account, named) = code.split_once('/').unwrap_or_else(|| {
-                panic!("case {case}: expected an account and a resource, got {code:?}")
-            });
             assert!(
-                account.len() == ACCOUNT_ID_DIGITS
-                    && account.chars().all(|c| c.is_ascii_digit()),
-                "case {case}: expected a {ACCOUNT_ID_DIGITS}-digit account, got {code:?}"
+                is_opaque_code(&code),
+                "case {case}: expected an opaque code of this service's own form, got {code:?}"
             );
-            assert_ne!(
-                account,
-                ::engine::EMULATOR_ACCOUNT_ID,
-                "case {case}: the backing resource is held in an account of the service's own, \
-                 not the caller's, got {code:?}"
-            );
-            assert_eq!(
-                named, backing,
-                "case {case}: expected the code to name this record's backing resource, got \
-                 {code:?}"
+            assert!(
+                !code.contains(::engine::EMULATOR_ACCOUNT_ID),
+                "case {case}: the account the call was signed for belongs to the arn and to \
+                 nothing else, got {code:?}"
             );
             assert!(
                 !code.contains(id),
                 "case {case}: the record's own id belongs to its arn and to nothing else, got \
                  {code:?} beside the id {id:?}"
             );
-
-            let hex = named.strip_prefix(&format!("{prefix}-")).unwrap_or_else(|| {
-                panic!("case {case}: expected an id of type {prefix:?}, got {named:?}")
-            });
             assert!(
-                hex.len() == BACKING_ID_HEX
-                    && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
-                "case {case}: expected {BACKING_ID_HEX} hexadecimal characters after the type \
-                 prefix, got {named:?}"
+                !code.contains(&backing),
+                "case {case}: the code is KEYED to the backing resource and publishes none of \
+                 it, got {code:?} beside {backing:?}"
             );
 
             assert_eq!(
-                support_code(&mint(id)),
+                support_code(&identify(id)),
                 code,
                 "case {case}: expected one record to report one support code"
             );
@@ -1423,6 +1414,42 @@ fn a_support_code_names_the_backing_resource_and_never_the_record() {
                  already-used {code:?}"
             );
         }
+    }
+}
+
+/// RULE: the handle the object-storage plane holds a bucket's store under is an
+/// opaque code of the same form, keyed to the bucket record, and is not the
+/// bucket's support code: the two are published through different members.
+#[test]
+fn a_bucket_store_handle_is_an_opaque_code_of_its_own() {
+    let mut handles: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (record, id) in RECORD_IDS {
+        let handle = backing_bucket_store_id(id);
+        assert!(
+            is_opaque_code(&handle),
+            "case {record}: expected an opaque store handle, got {handle:?}"
+        );
+        assert!(
+            !handle.contains(id),
+            "case {record}: the record's own id belongs to its arn and to nothing else, got \
+             {handle:?} beside the id {id:?}"
+        );
+        assert_ne!(
+            handle,
+            support_code(&handle),
+            "case {record}: the store handle an entry details and the support code the record \
+             publishes are two values"
+        );
+        assert_eq!(
+            backing_bucket_store_id(id),
+            handle,
+            "case {record}: expected one bucket to keep one store handle"
+        );
+        assert!(
+            handles.insert(handle.clone()),
+            "case {record}: expected a store handle no other bucket holds, got the already-used \
+             {handle:?}"
+        );
     }
 }
 
