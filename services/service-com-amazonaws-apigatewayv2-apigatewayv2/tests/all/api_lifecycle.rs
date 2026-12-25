@@ -206,6 +206,41 @@ pub(crate) async fn rest_endpoint(
     rest_api_id
 }
 
+/// Create one REST API of API Gateway's OTHER control plane, deployed to every stage of
+/// `stages`, and answer the `RestApiId` that plane minted — the kind of api a custom domain
+/// name's ROUTING RULES may invoke.
+///
+/// API Gateway routes a request a routing rule matched to a REST api alone
+/// (`state::ROUTING_RULE_TARGET_PROTOCOL`), so a suite that writes a rule seeds its target
+/// here rather than creating an api of this service's own protocols. The emulator the suite
+/// drives therefore has to hold BOTH control planes ([`emulator_with_rest_apis_and_engine`]).
+///
+/// `stages` may name several: a stage of that plane is released by a deployment of the api, so
+/// each further name is another deployment of the same api.
+pub(crate) async fn routing_rule_target_api(
+    emulator: &MultiServiceRouter,
+    name: &str,
+    stages: &[&str],
+) -> String {
+    let (first, rest) = stages.split_first().unwrap_or((&"live", &[]));
+    let rest_api_id = rest_endpoint(emulator, name, first).await;
+    for stage in rest {
+        let (status, deployment) = call(
+            emulator,
+            "POST",
+            &format!("/restapis/{rest_api_id}/deployments"),
+            Some(json!({ "stageName": stage })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "seeding stage {stage:?} of REST api {name:?}: expected 201 from CreateDeployment, \
+             got {status} {deployment}"
+        );
+    }
+    rest_api_id
+}
+
 /// Create one `MOCK` integration of the api `api_id` and answer the `IntegrationId` the
 /// service minted for it.
 ///

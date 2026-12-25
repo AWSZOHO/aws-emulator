@@ -3301,6 +3301,14 @@ pub mod cross_plane_apis;
 
 pub use cross_plane_apis::*;
 
+/// And WHICH apis a custom domain name's two kinds of statement may NAME — the `ProtocolType`
+/// gate on the api a routing rule invokes and on the api a mapping associates with a record
+/// that evaluates rules — is stated in [`custom_domain_api_protocol`], re-exported in full like
+/// every other part of this module.
+pub mod custom_domain_api_protocol;
+
+pub use custom_domain_api_protocol::*;
+
 /// Which data type a model's schema has to declare for a MAPPING TEMPLATE to be generated
 /// from it lives in [`model_template`], re-exported in full like every other part of this
 /// module.
