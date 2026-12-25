@@ -50,9 +50,12 @@
 //!   sent.
 //! * `Block` is answered at the EDGE: the origin is never reached. With a
 //!   `CustomResponse` the caller gets that response's `ResponseCode`, its
-//!   `ResponseHeaders` and the web ACL's `CustomResponseBodies` entry its
-//!   `CustomResponseBodyKey` names; with none, the protected resource's own service
-//!   renders its forbidden answer ([`EdgeDecision::custom_response`] is `None`).
+//!   `ResponseHeaders` and the `CustomResponseBodies` entry its `CustomResponseBodyKey`
+//!   names — read from the DOCUMENT the blocking action is written in, the web ACL's own
+//!   map for an action the web ACL configures and a referenced rule group's for one the
+//!   group configures ([`Evaluation::rendered_response`]); with none, the protected
+//!   resource's own service renders its forbidden answer
+//!   ([`EdgeDecision::custom_response`] is `None`).
 //! * `Captcha` and `Challenge` are terminating too, and a request carrying no
 //!   solved token is answered BY WAF, out of the envelope those two actions document:
 //!   the status WAF serves the puzzle under ([`CAPTCHA_STATUS`], [`CHALLENGE_STATUS`])
@@ -1415,8 +1418,22 @@ struct Catalogue {
     ip_sets: HashMap<String, (String, Vec<String>)>,
     /// `RegexPatternSet$ARN` → the set's `RegularExpressionList`.
     regex_sets: HashMap<String, Vec<String>>,
-    /// `RuleGroup$ARN` → the group's name and its rules, in the group's own order.
-    rule_groups: HashMap<String, (String, Vec<Rule>)>,
+    /// `RuleGroup$ARN` → the group as its rules are run ([`CataloguedRuleGroup`]).
+    rule_groups: HashMap<String, CataloguedRuleGroup>,
+}
+
+/// A rule group the web ACL references, as the evaluation reads it.
+#[derive(Debug, Clone, Default)]
+struct CataloguedRuleGroup {
+    /// `RuleGroup$Name`, which is what qualifies the name of a rule of this group.
+    name: String,
+    /// `RuleGroup$Rules`, in the group's own order.
+    rules: Vec<Rule>,
+    /// `RuleGroup$CustomResponseBodies` — "a map of custom response keys and content
+    /// bodies… you define these for the rule group, and then use them in the rules that
+    /// you define in the rule group" — so it is the map a `CustomResponse` configured on
+    /// one of those rules resolves its `CustomResponseBodyKey` in.
+    custom_response_bodies: Option<HashMap<String, CustomResponseBody>>,
 }
 
 impl Catalogue {
@@ -1474,7 +1491,14 @@ impl Catalogue {
                     let group_rules = entry.rule_group.rules.clone().unwrap_or_default();
                     catalogue.rule_groups.insert(
                         arn.clone(),
-                        (entry.rule_group.name.clone(), group_rules.clone()),
+                        CataloguedRuleGroup {
+                            name: entry.rule_group.name.clone(),
+                            rules: group_rules.clone(),
+                            custom_response_bodies: entry
+                                .rule_group
+                                .custom_response_bodies
+                                .clone(),
+                        },
                     );
                     pending.push(group_rules);
                 }
@@ -1592,6 +1616,11 @@ enum RuleOutcome {
         action: EdgeAction,
         /// Its `CustomResponse`, if it configured one.
         custom_response: Option<CustomResponse>,
+        /// The `CustomResponseBodies` the document that CONFIGURED that response defines,
+        /// for an action configured inside a referenced rule group; `None` for one the web
+        /// ACL itself wrote, whose references resolve in the web ACL's own map
+        /// ([`GroupRuleDecision::own_action_in_force`]).
+        response_bodies: Option<HashMap<String, CustomResponseBody>>,
         /// The `Monetize` action's own settings, for the action that PRICES the request
         /// rather than configuring a response: the price the web ACL's
         /// `MonetizationConfig` names is multiplied by this rule's own
@@ -1671,6 +1700,7 @@ impl Evaluation<'_> {
             if let RuleOutcome::Terminate {
                 action,
                 custom_response,
+                response_bodies,
                 priced,
                 group,
             } = outcome
@@ -1679,6 +1709,7 @@ impl Evaluation<'_> {
                 let custom = self.rendered_response(
                     web_acl,
                     custom_response.as_ref(),
+                    response_bodies.as_ref(),
                     priced.as_ref(),
                     action,
                     &cx.labels,
@@ -1743,7 +1774,7 @@ impl Evaluation<'_> {
             (None, None) => (EdgeAction::Allow, None),
         };
         substitute_placeholders(&mut inserted, self.resolution(&cx.labels));
-        let custom = self.rendered_response(web_acl, custom_response.as_ref(), None, action, &cx.labels);
+        let custom = self.rendered_response(web_acl, custom_response.as_ref(), None, None, action, &cx.labels);
         self.record_outcome(
             &mut recorded,
             &web_acl.visibility_config,
@@ -1826,7 +1857,7 @@ impl Evaluation<'_> {
             );
         }
         if let Some(reference) = rule.statement.rule_group_reference_statement.as_ref() {
-            let (group_name, group) = cx
+            let group = cx
                 .catalogue
                 .rule_groups
                 .get(&reference.arn)
@@ -1835,8 +1866,9 @@ impl Evaluation<'_> {
             return self.run_referenced_group(
                 &rule.name,
                 &reference.arn,
-                &group_name,
-                &group,
+                &group.name,
+                &group.rules,
+                group.custom_response_bodies.as_ref(),
                 reference.excluded_rules.as_deref(),
                 reference.rule_action_overrides.as_deref(),
                 rule.override_action.as_ref(),
@@ -1941,6 +1973,11 @@ impl Evaluation<'_> {
             let named = group_rule_name(group, &group_rule.name);
             if let Some(outcome) = terminating(
                 decided.action.as_ref(),
+                // A managed group's published rules configure no custom response of their
+                // own ([`crate::state::MANAGED_RULE_GROUP_CATALOGUE`]), and an action the
+                // web ACL put in their place resolves its references in the web ACL's own
+                // map, so nothing here is resolved anywhere else.
+                None,
                 inserted,
                 GroupRuleProvenance {
                     inner_rule: Some(named.clone()),
@@ -1991,6 +2028,7 @@ impl Evaluation<'_> {
         group_arn: &str,
         group_name: &str,
         group_rules: &[Rule],
+        group_bodies: Option<&HashMap<String, CustomResponseBody>>,
         excluded: Option<&[ExcludedRule]>,
         overrides: Option<&[RuleActionOverride]>,
         override_action: Option<&OverrideAction>,
@@ -2040,6 +2078,13 @@ impl Evaluation<'_> {
             let named = group_rule_name(&[group_name], &group_rule.name);
             if let Some(outcome) = terminating(
                 decided.action.as_ref(),
+                // The group's OWN action resolves a `CustomResponseBodyKey` in the group's
+                // own `CustomResponseBodies`; an action the web ACL put in its place
+                // resolves in the web ACL's ([`GroupRuleDecision::own_action_in_force`]).
+                decided
+                    .own_action_in_force
+                    .then(|| group_bodies.cloned())
+                    .flatten(),
                 inserted,
                 GroupRuleProvenance {
                     inner_rule: Some(named.clone()),
@@ -2091,7 +2136,7 @@ impl Evaluation<'_> {
         action: Option<&RuleAction>,
         inserted: &mut Vec<(String, String)>,
     ) -> RuleOutcome {
-        terminating(action, inserted, GroupRuleProvenance::default())
+        terminating(action, None, inserted, GroupRuleProvenance::default())
             .unwrap_or(RuleOutcome::Continue)
     }
 
@@ -2273,10 +2318,20 @@ impl Evaluation<'_> {
     /// Every configured header value is served SUBSTITUTED ([`placeholders`]): a value
     /// naming a label of the request, the address it came from or its id is the value WAF
     /// resolved, never the template text.
+    ///
+    /// `bodies` is the `CustomResponseBodies` of the document the response was configured
+    /// in, for a response a referenced rule group's own rule configured; every other
+    /// response is the web ACL's own and resolves in its map. A key is defined "in the
+    /// `CustomResponseBodies` setting for the `WebACL` or `RuleGroup` where you want to
+    /// use it" (`CustomResponse$CustomResponseBodyKey`), and the save that stored the
+    /// document refused a key its own map does not define
+    /// ([`crate::state::unresolved_custom_response_body_key`]), so the reference resolves
+    /// there.
     fn rendered_response(
         &self,
         web_acl: &WebACL,
         custom: Option<&CustomResponse>,
+        bodies: Option<&HashMap<String, CustomResponseBody>>,
         priced: Option<&MonetizeAction>,
         action: EdgeAction,
         labels: &[String],
@@ -2293,10 +2348,11 @@ impl Evaluation<'_> {
             return interstitial::served(action, self.request);
         };
         let resolution = self.resolution(labels);
+        let defined = bodies.or(web_acl.custom_response_bodies.as_ref());
         let body = custom
             .custom_response_body_key
             .as_deref()
-            .and_then(|key| web_acl.custom_response_bodies.as_ref()?.get(key))
+            .and_then(|key| defined?.get(key))
             .cloned();
         let status = u16::try_from(custom.response_code)
             .ok()
@@ -2539,6 +2595,16 @@ struct GroupRuleDecision {
     /// the request" — so it is the CONFIGURED action, and only where the web ACL put
     /// something else in its place.
     overridden_action: Option<String>,
+    /// Whether the action in force is the group rule's OWN, rather than one the web ACL
+    /// put in its place.
+    ///
+    /// It decides WHICH document a `CustomResponse` of that action resolves its
+    /// `CustomResponseBodyKey` in: the key is defined "in the `CustomResponseBodies`
+    /// setting for the `WebACL` or `RuleGroup` where you want to use it"
+    /// (`CustomResponse$CustomResponseBodyKey`), so an action the GROUP configures
+    /// resolves it in the group's own map, and one the WEB ACL writes — a
+    /// `RuleActionOverride`'s `ActionToUse` — in the web ACL's own.
+    own_action_in_force: bool,
 }
 
 /// The `ActionValue` a sample reports for a rule that COUNTED the request rather than
@@ -2610,6 +2676,7 @@ fn effective_group_action(
             action: None,
             counted_as: Some(COUNT_ACTION_VALUE),
             overridden_action: configured_unless(Some(COUNT_ACTION_VALUE)),
+            own_action_in_force: false,
         };
     }
     if let Some(over) = overrides
@@ -2622,6 +2689,9 @@ fn effective_group_action(
             counted_as: counting_action_value(Some(&in_force)),
             overridden_action: configured_unless(action_value(&in_force)),
             action: Some(in_force),
+            // What is in force is the WEB ACL's own action, written in the web ACL's
+            // document beside the map its references resolve in.
+            own_action_in_force: false,
         };
     }
     if excluded
@@ -2633,6 +2703,7 @@ fn effective_group_action(
             action: None,
             counted_as: Some(EXCLUDED_AS_COUNT_ACTION_VALUE),
             overridden_action: configured_unless(Some(EXCLUDED_AS_COUNT_ACTION_VALUE)),
+            own_action_in_force: false,
         };
     }
     GroupRuleDecision {
@@ -2640,14 +2711,22 @@ fn effective_group_action(
         // The rule's own action is in force, so nothing was put in its place.
         overridden_action: None,
         action: Some(configured.clone()),
+        own_action_in_force: true,
     }
 }
 
 /// The terminating outcome `action` names, collecting its `CustomRequestHandling`
 /// headers on the way; `None` for `Count` (and for an action naming no member), which
 /// lets the next rule run.
+///
+/// `response_bodies` is the `CustomResponseBodies` of the document that CONFIGURED this
+/// action, where that document is a referenced rule group rather than the web ACL: a
+/// `CustomResponse` written inside a group resolves its `CustomResponseBodyKey` in the
+/// group's own map (`CustomResponse$CustomResponseBodyKey`). `None` for every action the
+/// web ACL itself wrote, which resolves in the web ACL's map.
 fn terminating(
     action: Option<&RuleAction>,
+    response_bodies: Option<HashMap<String, CustomResponseBody>>,
     inserted: &mut Vec<(String, String)>,
     group: GroupRuleProvenance,
 ) -> Option<RuleOutcome> {
@@ -2656,6 +2735,7 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Block,
             custom_response: block.custom_response.clone(),
+            response_bodies,
             priced: None,
             group,
         });
@@ -2667,6 +2747,7 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Allow,
             custom_response: None,
+            response_bodies: None,
             priced: None,
             group,
         });
@@ -2678,6 +2759,7 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Captcha,
             custom_response: None,
+            response_bodies: None,
             priced: None,
             group,
         });
@@ -2689,6 +2771,7 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Challenge,
             custom_response: None,
+            response_bodies: None,
             priced: None,
             group,
         });
@@ -2702,6 +2785,7 @@ fn terminating(
         return Some(RuleOutcome::Terminate {
             action: EdgeAction::Monetize,
             custom_response: None,
+            response_bodies: None,
             priced: Some(monetize.clone()),
             group,
         });

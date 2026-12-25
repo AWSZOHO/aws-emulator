@@ -48,3 +48,29 @@ Fixed text vs variable parts: the entire body is fixed text. No name, id, value,
 4. Read the response status and the RAW response body bytes.
 Expected: 403 with body exactly `{"message":"Forbidden"}`.
 Observed: 403 with body `{"message":"Forbidden"}\n` — one extra trailing 0x0A byte.
+
+## Resolution
+The trailing byte has no producer on this path: a `Block` with no `CustomResponse` makes WAF
+serve nothing of its own (`src/service/edge.rs`, `EdgeDecision::custom_response` is `None` and
+`EdgeAction::served_status` is `None`), and the protected resource's own service words the
+whole `403` — for a REST stage, API Gateway's `WAF_FILTERED` gateway response, which ends at
+its rendered document. All three recorded units replay clean.
+
+Applying the rule the three checks assert one level more general — a `Block` serves exactly the
+response its own configuration states and nothing else — turned up a case where the emulator
+did NOT: a blocking action configured INSIDE a referenced rule group resolved its
+`CustomResponseBodyKey` against the web ACL's `CustomResponseBodies` alone, so a key the rule
+group defines in its own map (`RuleGroup$CustomResponseBodies`, where
+`CustomResponse$CustomResponseBodyKey` says such a key is defined) served an EMPTY body with no
+media type. The evaluation now carries the defining document's map with the terminating outcome
+and resolves the key there, leaving every action the web ACL itself writes — a rule's own, the
+`DefaultAction`, a `RuleActionOverride`'s `ActionToUse` — resolving in the web ACL's map as
+before.
+
+Pinned by `tests/all/blocked_request_response_envelope.rs`, whose rows span which part of the
+evaluation blocked (a referenced group's own rule, a managed group's own rule, an overridden
+group rule, a rule referencing an `IPSet` the caller's address is in), which document defines
+the payload, and its form (compact JSON, text that is not JSON, text ending in a line feed) —
+asserting the served bytes verbatim, or that nothing of WAF's is served at all and the refusal
+is left to the protected resource under `403`. `tests/all/data_plane_request_inspection.rs`
+covers the same rule for the parts of the evaluation the web ACL itself holds.
