@@ -129,6 +129,11 @@ pub mod sql_walk;
 /// The Python engine a notebook calculation runs on, and the bounds it is held to.
 pub mod calculation_engine;
 
+/// The task one submitted calculation RUNS on, which the submission starts and does not wait
+/// for.
+mod calculation_run;
+pub use calculation_run::*;
+
 /// Where the SQL a calculation's own Spark session submits is planned and run.
 mod calculation_session_sql;
 pub use calculation_session_sql::*;
