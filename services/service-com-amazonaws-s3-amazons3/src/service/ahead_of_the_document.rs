@@ -232,7 +232,19 @@ pub fn object_encryption_target<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -
             Some(version_id) => bucket.stored_version(&object.key, version_id),
         };
         if held.is_none() {
-            return Some(no_such_key(&object.key, version_id));
+            // Named by the BUCKET-QUALIFIED path this operation's own refusal names such an
+            // address by ([`crate::ops::update_object_encryption::bucket_qualified_path`] holds
+            // the form and why), so a document that never reached the handler is refused in the
+            // envelope the handler would have refused it in.
+            return Some(
+                no_such_key(&object.key, version_id).naming(ErrorDetail::Object {
+                    key: crate::ops::update_object_encryption::bucket_qualified_path(
+                        &addressed,
+                        &object.key,
+                    ),
+                    version_id: version_id.map(str::to_string),
+                }),
+            );
         }
         drop(store);
         // The TYPE the payload asks the object to be re-encrypted under, as the document

@@ -2041,7 +2041,15 @@ fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDet
         //
         // Only a violation INSIDE the document, for the reason [`key_states_nothing`] gives:
         // the same input member binds the `x-amz-tagging` header of the three object writes.
-        "tagging" if key_states_nothing(violation) => {
+        //
+        // The `Tags` a CREATE asks its bucket to come into being with carry the very same
+        // `Tag$Key`, one container deeper ("an array of tags that you can apply to the bucket
+        // that you're creating", `CreateBucketConfiguration$Tags`), so the key the model's own
+        // floor refuses there is named by the same member of the same document: WHICH tag of
+        // the set the caller must change is a property of the TAG, not of the operation that
+        // carried it, and the sentence [`published_refusal`] states for it is one fixed text
+        // for every path a tag set arrives on.
+        "tagging" | "createBucketConfiguration" if key_states_nothing(violation) => {
             return Some(crate::scaffolded::ErrorDetail::Tag {
                 key: violation.value.clone().unwrap_or_default(),
                 value: None,

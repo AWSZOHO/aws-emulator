@@ -1414,6 +1414,24 @@ pub const INVALID_LOCATION_CONSTRAINT_CODE: &str = "InvalidLocationConstraint";
 pub const INVALID_LOCATION_CONSTRAINT_MESSAGE: &str =
     "The specified location-constraint is not valid";
 
+/// The `<Message>` S3 answers [`INVALID_LOCATION_CONSTRAINT_CODE`] with for a create that asks
+/// the new bucket to carry TAGS and names a location constraint the endpoint it was sent to
+/// cannot place a bucket in.
+///
+/// A create carrying `CreateBucketConfiguration$Tags` writes the bucket's tag set as the bucket
+/// comes into being, in the Region the request was sent to, so a constraint naming any other
+/// location is not one such a create can take — and S3 reports that against the CONSTRAINT,
+/// which is the value the caller has to change, rather than against the endpoint
+/// ([`illegal_location_constraint_message`], which is what the same constraint earns on a
+/// create that asks for no tags).
+///
+/// Fixed text, naming neither the constraint nor the Region: the value the request spelled
+/// travels in the `<LocationConstraint>` member of the same document, the way every refused
+/// constraint does ([`INVALID_LOCATION_CONSTRAINT_MESSAGE`] carries it the same way). Recorded
+/// behaviour.
+pub const LOCATION_CONSTRAINT_NOT_VALID_WITH_TAGGING_MESSAGE: &str =
+    "The specified location-constraint is not valid with tagging in this region.";
+
 /// The code S3 answers a `CreateBucket` whose location constraint cannot be served by the
 /// endpoint the request was sent to: "IllegalLocationConstraintException - The specified
 /// location-constraint is not valid", HTTP 400 (Amazon S3 "Error responses", list of error

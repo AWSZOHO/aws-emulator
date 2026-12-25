@@ -580,10 +580,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // constraint the request named. The legacy `EU` alias and the Region it stands for
         // are one Region ([`crate::state::bucket_region`]), so naming the bucket's Region
         // either way is served by that Region's endpoint.
+        // A create that asks the new bucket to come into being with TAGS is refused for the
+        // CONSTRAINT itself in that case rather than for the endpoint: the tag set is written
+        // as the bucket comes into being, in the Region the request was sent to, so a
+        // constraint naming another location is not one a tagged create can take
+        // ([`crate::state::LOCATION_CONSTRAINT_NOT_VALID_WITH_TAGGING_MESSAGE`] is that
+        // refusal's own sentence, and the value the request spelled travels in the
+        // `<LocationConstraint>` member beside it).
         if placement.is_none()
             && region_specific_endpoint
             && crate::state::bucket_region(constraint) != endpoint_region
         {
+            if names_tags(configuration) {
+                return Err(location_constraint_not_valid_with_tagging(constraint));
+            }
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE,
                 crate::state::INVALID_ARGUMENT_STATUS,
@@ -1580,6 +1590,43 @@ fn invalid_location_constraint(constraint: &str) -> CreateBucketError {
     .naming(crate::scaffolded::ErrorDetail::LocationConstraint(
         constraint.to_string(),
     ))
+}
+
+/// The refusal S3 answers a create that asks the new bucket to carry TAGS and names a location
+/// constraint the endpoint it reached cannot place a bucket in: `InvalidLocationConstraint`
+/// (400) with that combination's own sentence
+/// ([`crate::state::LOCATION_CONSTRAINT_NOT_VALID_WITH_TAGGING_MESSAGE`]), naming the value the
+/// request spelled in the `<LocationConstraint>` member that envelope carries it in — and
+/// naming no value for a create that spelled none, there being nothing of the request to echo.
+///
+/// Reported against the CONSTRAINT rather than against the endpoint
+/// ([`crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE`], what the same constraint earns on a
+/// create asking for no tags) for the reason that sentence states: the tag set is written where
+/// the bucket comes into being, so the constraint is the value such a create has to change.
+fn location_constraint_not_valid_with_tagging(constraint: Option<&str>) -> CreateBucketError {
+    let refusal = crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_LOCATION_CONSTRAINT_CODE,
+        crate::state::INVALID_ARGUMENT_STATUS,
+        crate::state::LOCATION_CONSTRAINT_NOT_VALID_WITH_TAGGING_MESSAGE,
+    );
+    match constraint {
+        Some(constraint) => refusal.naming(crate::scaffolded::ErrorDetail::LocationConstraint(
+            constraint.to_string(),
+        )),
+        None => refusal,
+    }
+}
+
+/// Whether this create asks the new bucket to come into being with a TAG SET at all — the one
+/// thing about the tags the refusals ahead of the tag-set validation turn on.
+///
+/// A `Tags` element carrying no tag asks for none, which is the same state as a document naming
+/// no `Tags` at all: an empty set is what every untagged bucket already has, so nothing is
+/// written for it ([`requested_tags`] is where the set itself is read and judged).
+fn names_tags(configuration: Option<&CreateBucketConfiguration>) -> bool {
+    configuration
+        .and_then(|configuration| configuration.tags.as_deref())
+        .is_some_and(|tags| !tags.is_empty())
 }
 
 /// The tag set this create asks the new bucket to carry, empty when it names none, or the

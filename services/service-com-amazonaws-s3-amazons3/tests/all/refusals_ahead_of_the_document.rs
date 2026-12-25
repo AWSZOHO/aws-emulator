@@ -82,7 +82,9 @@ fn assert_refused(case: &str, answer: &Answer, status: u16, code: &str, message:
 
 /// RULE: the OBJECT an encryption update addresses is resolved before its payload is judged, so
 /// an address this emulator holds no object for is answered about the object — 404 `NoSuchKey`
-/// naming the key its error document carries — whatever that payload says.
+/// naming the key its error document carries, which on this operation is the BUCKET-QUALIFIED
+/// path `<bucket>/<key>` (recorded behaviour, pinned over a table of key forms by
+/// [`super::contextual_refusal_members`]) — whatever that payload says.
 #[tokio::test]
 async fn an_encryption_update_resolves_its_object_before_its_payload() {
     let router = router();
@@ -125,8 +127,8 @@ async fn an_encryption_update_resolves_its_object_before_its_payload() {
         .await;
         assert_refused(case, &refused, 404, NO_SUCH_KEY_CODE, NO_SUCH_KEY_MESSAGE);
         assert_eq!(
-            refused.element("Key").as_deref(),
-            Some(absent),
+            refused.element("Key"),
+            Some(format!("{name}/{absent}")),
             "case {case:?}: the refusal must name the key it is about, got {:?} in {:?}",
             refused.element("Key"),
             text(&refused)

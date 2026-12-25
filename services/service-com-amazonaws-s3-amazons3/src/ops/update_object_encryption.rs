@@ -286,7 +286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(version_id) => bucket.stored_version(&input.key, version_id),
             };
             let Some(held) = addressed else {
-                return Err(no_such_object());
+                return Err(no_such_object(&input.bucket, &input.key, version_id));
             };
             let Some(object) = held.as_object() else {
                 return Err(invalid_request(UNENCRYPTED_SOURCE_MESSAGE.to_string()));
@@ -396,7 +396,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(UpdateObjectEncryptionErrorModeled::NoSuchBucket(NoSuchBucket {}).into())
             }
             Some(crate::state::ObjectEncryptionWrite::NoSuchObject) => {
-                return Err(no_such_object())
+                return Err(no_such_object(&input.bucket, &input.key, version_id))
             }
             // The store's own memory guard, which is no quota of the API: S3 bounds neither
             // what a bucket holds nor what an account holds, so the answer is the code it
@@ -427,11 +427,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// version has since been permanently deleted are both this one refusal, rather than a code
 /// this operation does not publish.
 ///
+/// The `<Key>` of that document is the BUCKET-QUALIFIED path of the object — `<bucket>/<key>`
+/// — rather than the key alone: recorded behaviour of this operation, which addresses the
+/// object by the whole path (`PUT /{Bucket}/{Key+}`) and names in the envelope exactly the
+/// path it could not resolve. It is therefore stated HERE rather than through the request's own
+/// address, which is what names the object-scoped refusals of every other operation by the key
+/// alone (`crate::scaffolded::OBJECT_SCOPED_ERROR_CODES`); the version id the request named
+/// travels beside it the same way it does there.
+///
 /// A key whose addressed version is a DELETE MARKER is NOT one of them: the bucket holds that
 /// version, it just holds no encryptable source — which is the source refusal
 /// ([`unsupported_source_message`]) rather than an address that resolves to nothing.
-fn no_such_object() -> UpdateObjectEncryptionError {
-    UpdateObjectEncryptionErrorModeled::NoSuchKey(NoSuchKey {}).into()
+fn no_such_object(
+    bucket: &str,
+    key: &str,
+    version_id: Option<&str>,
+) -> UpdateObjectEncryptionError {
+    let refusal: UpdateObjectEncryptionError =
+        UpdateObjectEncryptionErrorModeled::NoSuchKey(NoSuchKey {}).into();
+    refusal.naming_object(&bucket_qualified_path(bucket, key), version_id)
+}
+
+/// The object's path as this operation's error document spells it: the bucket, a `/`, and the
+/// key exactly as the request spelled it.
+///
+/// `pub(crate)` because the same refusal is answered from two layers — here, for a call whose
+/// payload the codec read, and ahead of the document for one it could not
+/// (`crate::service::ahead_of_the_document::object_encryption_target`) — so both name the
+/// address the one way.
+pub(crate) fn bucket_qualified_path(bucket: &str, key: &str) -> String {
+    format!("{bucket}/{key}")
 }
 
 /// Whether `key_arn` names a KMS key of an account other than the bucket owner's.
