@@ -49,6 +49,10 @@
 //!    wrote it under. A create that names no supported provider is the service's OWN
 //!    `ValidationException`, whose sentence is carried by the capital-`M` `Message` the shape
 //!    declares rather than by the lowercase `message` the constraint report travels under.
+//!    A LIST or MAP member held to its own `@length` is the one clause that quotes its value
+//!    at EVERY depth, the collection the request carried; that half of the rule is driven
+//!    through the same wire path beside the layer that states it
+//!    (`src/service/quoted_collections.rs`).
 //!
 //! The sentences and the `ResourceType` values asserted below are written out rather
 //! than read from the service's constants, so a change to either is a failure here.
@@ -1419,7 +1423,9 @@ fn reported(body: &Value) -> String {
 
 /// Every clause of this endpoint's constraint report about a member of the OPERATION'S OWN
 /// input shape names that member's POSITION and never the value the request carried there,
-/// whatever the rule that was broken.
+/// whatever the rule that was broken. (The one clause that quotes its value at every depth is
+/// the one about a collection member held to its own `@length`, driven beside the layer that
+/// states it, `src/service/quoted_collections.rs`.)
 ///
 /// The rows span the classes a clause can be about — a value above a declared maximum, below
 /// a declared minimum, outside an enumerated type's value set, and longer than a declared

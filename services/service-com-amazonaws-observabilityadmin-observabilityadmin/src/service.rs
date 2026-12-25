@@ -58,10 +58,19 @@
 //! skips the variant of a union. [`input_refusal`] is the door that states every one of them,
 //! in front of every modelled operation, and [`constraint_refusal`] is the ONE renderer both
 //! it and `override_refusal` word a refusal with.
+//!
+//! ## The collection a clause quotes
+//!
+//! One half of one clause cannot be stated by any of the three: the COLLECTION a clause about
+//! a list or map member held to its own `@length` is about, which the validating walk
+//! summarises as a size and which only the REQUEST holds. [`quoted_collections`] is the layer
+//! in front of the door that reads it back, and it words its refusals through the same one
+//! renderer.
 
 mod constraint_refusal;
 mod front_door;
 mod input_refusal;
+mod quoted_collections;
 
 use front_door::FrontDoorDefinition;
 use smithy_server_runtime::{
