@@ -68,3 +68,32 @@ Cause 2:
 4. Poll DescribeGateway until UPDATE_COMPLETE: testTrafficRules are correctly gone and httpDesync is 'strictest', but deletionProtection reads False where AWS reads true.
 5. Then call UpdateGateway again with deletionProtection=False sent explicitly and confirm it reads False — the distinction between omitted and explicitly-false is what is missing.
 6. Re-replay ecs.update-gateway-without-test-traffic-rules-clears-them.
+
+## Resolution
+
+Cause 2 — FIXED. `UpdateGateway` now resolves an omitted `deletionProtection` to the member's own
+documented service default (enabled) instead of carrying over the stored value, the same rule the
+handler already applied to the members of a stated `hostSharedAlb` configuration;
+`propagateTags` (whose own doc states that an omission leaves the setting unchanged) and
+`infrastructureRoleArn` (no documented default, and every gateway carries one) still stand.
+Pinned by `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/
+gateway_update_member_defaults.rs`. The replay check
+`ecs.update-gateway-without-test-traffic-rules-clears-them` passes.
+
+Cause 1 — NOT A DEFECT OF THE CURRENT CODE BASE. The reconciliation the cause asks for — an
+ASG-backed capacity provider associated with a cluster yielding `ACTIVE`, agent-connected container
+instances, and `RunTask` placing an `EC2` task through that provider's strategy — is implemented
+and driven end to end by `core/router/tests/all/ecs_capacity_provider_stack_is_usable_for_run_task.rs`
+(the same CloudFormation estate this report describes, from the SSM-published AMI through to the
+task's `containerInstanceArn`; it passes in about 3 s) and by
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/
+asg_backed_provider_capacity_runs_a_task.rs`, whose table includes the row where the group's launch
+configures the agent with nothing at all, so the association alone places the machine.
+
+The two traces `ecs.deploy-ecs-capacity-provider-cfn-usable-for-run-task` and
+`ecs.e2e-daemon-instance-join-schedules-task-consequence` still end as "the check timed out: its
+process outlived its 60s budget and was killed", with NOTHING graded: they report no divergent
+value of this emulator, carry no `Issue-Key` line, and the replay places no cause for them, so they
+are kept out of the resolution above rather than claimed as fixed. The ECS surface has no
+scaffolded operation left for either flow to reach, and both timed out identically before this
+change, which touches only the gateway update path.

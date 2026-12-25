@@ -911,9 +911,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// the update left it — or `None` when the reference resolves to no gateway of this
     /// account.
     ///
-    /// Every member the request names is written and every member it leaves out is left exactly
-    /// as it was ("If you don't specify a value, the gateway's existing setting is unchanged"),
-    /// and the gateway is left reporting the update as still being applied
+    /// Every member the request names is written, and a member it leaves out takes that member's
+    /// OWN documented value: `deletionProtection` back to the service default
+    /// ([`DEFAULT_GATEWAY_DELETION_PROTECTION`]) where the request states none, while a member
+    /// whose own doc states that an omission leaves the gateway alone — `propagateTags`: "If you
+    /// don't specify a value, the gateway's existing setting is unchanged" — stands, and so does
+    /// `infrastructureRoleArn`, which the gateway must carry one of and the service publishes no
+    /// default for. The gateway is left reporting the update as still being applied
     /// ([`GATEWAY_UPDATE_IN_PROGRESS`]) with the instant that application falls due recorded on
     /// it — the status is the CLOCK's from here ([`Self::advance_gateways`]).
     ///
@@ -938,9 +942,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         if let Some(role) = input.infrastructure_role_arn.clone() {
             gateway.infrastructure_role_arn = role;
         }
-        if let Some(protection) = input.deletion_protection {
-            gateway.deletion_protection = protection;
-        }
+        // `deletionProtection` is a member with a SERVICE DEFAULT of its own ("The default is
+        // true"), so an update that leaves it out leaves the gateway at that default rather than
+        // at whatever the gateway was carrying — the same reading the stated configuration's own
+        // members take below, and the reason the member is written on every accepted update
+        // rather than only on one that names it.
+        gateway.deletion_protection = input
+            .deletion_protection
+            .unwrap_or(DEFAULT_GATEWAY_DELETION_PROTECTION);
         if let Some(propagate) = input.propagate_tags.clone() {
             gateway.propagate_tags = propagate;
         }
