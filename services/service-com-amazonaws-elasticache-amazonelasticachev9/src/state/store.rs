@@ -517,7 +517,8 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
 
     /// Drop every cache cluster whose removal the clock already owes — the
     /// clusters a `DeleteCacheCluster` put into [`STATUS_DELETING`] at least
-    /// [`CLUSTER_TRANSITION`] ago.
+    /// [`CLUSTER_TRANSITION`] ago, and the members a `DeleteReplicationGroup`
+    /// took with their group ([`REPLICATION_GROUP_TEARDOWN`]).
     ///
     /// Owed by the clock alone (due at this instant whether or not anybody
     /// called), so a reporting operation materialises it too, the same way it
@@ -527,6 +528,11 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     /// member with it: the membership a group reports is the clusters the
     /// account HAS.
     pub fn purge_deleted_cache_clusters(&mut self, now: SystemTime) {
+        // A cluster a `DeleteReplicationGroup` took goes with its GROUP, and both removals fall
+        // due at the same instant: carrying the group's through first is what keeps the two
+        // reads from disagreeing about what the account holds, so a caller that resolves a
+        // cluster by identity can never find the group it belonged to still reporting it.
+        self.purge_deleted_replication_groups(now);
         let due: Vec<String> = self
             .cache_clusters
             .values()
