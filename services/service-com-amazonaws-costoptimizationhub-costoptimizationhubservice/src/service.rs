@@ -404,18 +404,25 @@ pub(crate) fn unspecified_dimension(
 }
 
 /// How this service words the refusal of a request for Cost Optimization Hub
-/// data about accounts other than the caller's: one fixed sentence naming the
-/// member accounts of the organization and the reason the caller cannot have
-/// their data — it is not the organization's management account.
+/// data about accounts other than the caller's: one sentence naming the data the
+/// refused read asks for, the member accounts of the organization it asks for it
+/// about, and the reason the caller cannot have it — its account is not the
+/// organization's management account.
 ///
-/// The sentence is the same for every read that refuses, whichever data was
-/// asked for, so it takes no parameter: the refusal class is one class, and the
-/// message of the modelled `AccessDeniedException` every organization-scoped
+/// Only the clause naming the data varies, and it names what the REFUSED
+/// operation serves, not what any other operation of this service serves:
+/// `data` is that operation's own data as the model names it — the enrollment
+/// statuses of `ListEnrollmentStatuses`, the recommendations of
+/// `ListRecommendations`, the recommendation summaries of
+/// `ListRecommendationSummaries`. The reason clause is the same for every read
+/// that refuses, because the missing permission is one permission, and the
+/// `message` of the modelled `AccessDeniedException` every organization-scoped
 /// reader answers with is built here once.
-pub(crate) fn organization_view_denied() -> String {
-    "Cannot get enrollment statuses for member accounts of the organization. This is because \
-     your account is not the management account of the organization."
-        .to_string()
+pub(crate) fn organization_view_denied(data: &str) -> String {
+    format!(
+        "Cannot get {data} for member accounts of the organization. This is because your account \
+         is not the management account of the organization."
+    )
 }
 
 /// How this service words the refusal of a read whose figures come from AWS
