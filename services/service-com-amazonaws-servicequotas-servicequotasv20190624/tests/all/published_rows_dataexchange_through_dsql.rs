@@ -514,21 +514,18 @@ const ROWS: &[Row] = &[
         true,
         Some("The maximum number of objects that you can define per pipeline."),
     ),
-    // The whole-object row of the UTF-8 byte-size class carries the sentence of that class
-    // — the form its two field rows are published in — because the sentence published under
-    // its own code is not among the data available here, so only the bound is asserted on it.
-    Row {
-        catalog_worded: true,
-        ..row(
-            "datapipeline",
-            "L-A7452F9F",
-            "Number of UTF8 bytes per object",
-            15_360.0,
-            "None",
-            false,
-            None,
-        )
-    },
+    // The whole-object row of the UTF-8 byte-size class carries the sentence the recorded
+    // listing states under its own code, which qualifies the part it measures: the bytes
+    // counted for an object are the ones its FIELD NAMES take up as well.
+    row(
+        "datapipeline",
+        "L-A7452F9F",
+        "Number of UTF8 bytes per object",
+        15_360.0,
+        "None",
+        false,
+        Some("The maximum number of UTF8 bytes per object (including field names)."),
+    ),
     row(
         "datapipeline",
         "L-69A30F0F",

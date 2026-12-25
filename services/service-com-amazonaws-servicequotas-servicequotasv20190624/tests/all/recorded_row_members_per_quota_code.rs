@@ -93,7 +93,8 @@ const PUBLISHED: &[Published] = &[
     // codecatalyst — two codes that answered no row at all: two counted planes whose
     // sentence this service closes with a stop, beside a third that answers one with the
     // sentence stated under its code and which this service publishes as adjustable, and a
-    // MEASURED plane whose own published sentence no source available here states.
+    // MEASURED plane whose sentence names the unit the size is reported in rather than
+    // counting a plane.
     plane(
         "codecatalyst",
         "L-13707A17",
@@ -109,6 +110,18 @@ const PUBLISHED: &[Published] = &[
         "Workflow definition file size",
         256.0,
         "Kilobits",
+        false,
+        Some("The maximum size (in KiB) of a workflow definition file."),
+    ),
+    // The REFERENCES one push may carry: a code that answered no row either, and the one row
+    // of this table whose own published sentence no source available here states, so it
+    // carries none.
+    plane(
+        "codecatalyst",
+        "L-079FC7E0",
+        "References per push",
+        4000.0,
+        "None",
         false,
         None,
     ),

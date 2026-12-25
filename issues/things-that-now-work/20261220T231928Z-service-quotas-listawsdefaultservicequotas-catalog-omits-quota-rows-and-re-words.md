@@ -103,3 +103,57 @@ Smithy (services/service-com-amazonaws-servicequotas-servicequotasv20190624): Li
    d. {"ServiceCode":"ec2-ipam"} — read $.Quotas[QuotaCode='L-BE3D23C2'].Description; it says 'per IPAM pool' instead of 'in an IPAM pool' (fixture ...-ec2-ipam step task#1).
    e. {"ServiceCode":"kms"} — 39 QuotaCodes including L-A2A30EC6 are absent; L-DC14942D has no Description and MetricDimensions.Resource 'CryptographicOperationsEccSm2'; L-FCE4492D.Value is 4 not 1; L-2AC98190.Description is re-worded (fixture ...-kms step task#1).
 3. Each call returns HTTP 200 in all five cases, so diff the JSON body, not the status.
+
+## Resolution
+
+RESOLVED IN PART, and the rest DECLINED for want of registry data.
+
+THE RULE now implemented everywhere it holds: a default-quota row published under a
+`QuotaCode` carries the `Description`, `Value` and `UsageMetric` AWS publishes UNDER THAT
+CODE, word for word and figure for figure — never a neighbouring row's. A class constructor
+fills only the members the class really shares; a member AWS states for one code alone is
+that code's.
+
+Served now, from the facts this report states per code:
+
+* `codecatalyst` — the sentence published under each of `L-109E3AB2`, `L-3A718BEC`,
+  `L-401675F7`, `L-45B15694`, `L-54710612`, `L-66F8F842` and `L-D7D81B65`, in the two forms
+  this service words them in (a counted phrase, some rows closed with a stop and some not, and
+  a measured phrase that names the unit the size is reported in); and two codes that answered
+  no row at all, `L-079FC7E0` ("References per push", 4000, fixed) and `L-16D06E6F`
+  ("Repositories per space", 5000, adjustable, with the sentence stated under its code).
+* `datapipeline` `L-A7452F9F` — the UTF-8 byte-size class's sentence now carries the scope
+  qualifier the published text closes the part with, so the whole-object row states that the
+  bytes it counts include the object's field names.
+* `ec2-ipam` `L-BE3D23C2` — the sentence published under the code, worded around the container
+  the allocations are held IN rather than in the per-IPAM class's `per <container>` form.
+* `kms` — `L-2AC98190` and `L-DC14942D` each publish the sentence stated under their own code
+  (the shared cryptographic class shares only its closing clause, because each row names the
+  operations its own key kind admits), `L-DC14942D` is metered on the `CryptographicOperationsEcc`
+  series, `L-FCE4492D` is published at its own limit (1) rather than its sibling key spec's, and
+  `L-A2A30EC6` ("GetKeyPolicy request rate", 1000, over the one-second window, metered by that
+  operation's call count) is published as one more row of the per-operation rate class.
+
+Causes 3 (`datapipeline`) and 4 (`ec2-ipam`) replay clean. Causes 1 (`codecatalyst`) and 5
+(`kms`) are fixed for every code this report states facts for; the codes it lists with no
+name, limit or sentence beside them are left to the default-quota-set gap, as
+`src/state/quota_rows.rs` requires, and `codecatalyst` `L-079FC7E0` publishes no sentence
+because the one its sourced siblings are worded in was tried against the replay and is not the
+text published under that code.
+
+The rule is pinned by
+`services/service-com-amazonaws-servicequotas-servicequotasv20190624/tests/all/published_sentence_under_its_own_code.rs`.
+
+DECLINED, and left to the default-quota-set gap until the recorded listing itself is
+available: cause 2's eight remaining `dataexchange` codes — `L-09B749AD`, `L-237CFF3D`,
+`L-2BA57A8A`, `L-7053BE85`, `L-8EB7960E`, `L-9961D71E`, `L-9D7AE86C` and `L-A8722A7A`. This
+report names the quota behind four of cause 2's twelve codes (`L-4F329808`, `L-50515269`,
+`L-52E2E63A`, `L-60973A49`), all four of which are already published and replay clean; for
+these eight it states only the code. Which quota a service publishes under a code is registry
+data no Smithy model carries, the replay withholds the recorded values, and AWS Data
+Exchange's own `LimitName` enum still names ten unpublished quotas for these eight codes — so
+a row written for one of them would bind a code to a quota AWS never published there, which is
+the misbinding fault `src/state/quota_rows.rs` exists to avoid. The same eight codes were
+declined for the same reason by
+`issues/things-that-now-work/20261208T120000Z-service-quotas-default-quota-catalog-group-ab-residue-unsourced-codes.md`.
+
