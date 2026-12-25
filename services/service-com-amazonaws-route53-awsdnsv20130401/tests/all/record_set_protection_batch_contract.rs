@@ -12,8 +12,8 @@
 //!   naming the record it was about and the fixed reason it failed;
 //! * a request outside the published batch bounds is refused from the DOCUMENT — an empty
 //!   `Protections` element is the incomplete document, naming the element the schema expects
-//!   inside it, and a batch past the hundred-entry maximum names that maximum and the count
-//!   the request carried;
+//!   inside it and the place that element opens at in the body as sent, and a batch past the
+//!   hundred-entry maximum names that maximum and the count the request carried;
 //! * the listing serves at most the documented three hundred protections per page, whether
 //!   `MaxResults` is absent, at that maximum or past it, and a `NextToken` resumes the
 //!   listing wherever the request also names a start position;
@@ -40,6 +40,25 @@ const MAX_ENTRIES: usize = 100;
 /// (`ListResourceRecordSetProtectionsRequest$MaxResults`).
 const PAGE_CAP: usize = 300;
 
+/// The `CreateResourceRecordSetProtections` body carrying the `Protections` element
+/// verbatim, so a test can assert on the body it actually sent.
+fn create_body(protections: &str) -> String {
+    format!(
+        "<CreateResourceRecordSetProtectionsRequest \
+         xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">{protections}\
+         </CreateResourceRecordSetProtectionsRequest>"
+    )
+}
+
+/// The `DeleteResourceRecordSetProtections` body, the mirror of [`create_body`].
+fn delete_body(protections: &str) -> String {
+    format!(
+        "<DeleteResourceRecordSetProtectionsRequest \
+         xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">{protections}\
+         </DeleteResourceRecordSetProtectionsRequest>"
+    )
+}
+
 /// `CreateResourceRecordSetProtections` with the `Protections` element spelled verbatim, so a
 /// test can send a batch the SDK's own validation would never build.
 async fn create_batch(router: &MultiServiceRouter, zone_id: &str, protections: &str) -> Reply {
@@ -47,11 +66,7 @@ async fn create_batch(router: &MultiServiceRouter, zone_id: &str, protections: &
         router,
         "POST",
         &format!("/2013-04-01/hostedzone/{zone_id}/rrsetprotection"),
-        &format!(
-            "<CreateResourceRecordSetProtectionsRequest \
-             xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">{protections}\
-             </CreateResourceRecordSetProtectionsRequest>"
-        ),
+        &create_body(protections),
     )
     .await
 }
@@ -62,11 +77,7 @@ async fn delete_batch(router: &MultiServiceRouter, zone_id: &str, protections: &
         router,
         "POST",
         &format!("/2013-04-01/hostedzone/{zone_id}/rrsetprotection/delete"),
-        &format!(
-            "<DeleteResourceRecordSetProtectionsRequest \
-             xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">{protections}\
-             </DeleteResourceRecordSetProtectionsRequest>"
-        ),
+        &delete_body(protections),
     )
     .await
 }
@@ -311,49 +322,63 @@ async fn a_batch_outside_the_published_bounds_is_refused_from_the_document() {
     let router = router();
     let zone = create_zone_ok(&router, APEX, "batch-contract-bounds").await;
 
-    // An EMPTY `Protections` element, in both the spellings a document can carry it in and on
+    // An EMPTY `Protections` element, in every spelling a document can carry it in and on
     // both operations, is the incomplete document: the refusal names the element the schema
-    // expects inside it.
-    for (case, body, expected_element, delete) in [
+    // expects inside it, and positions it where that element opens in the body as SENT —
+    // which the whitespace carried before it moves.
+    for (case, spelling, expected_element, delete) in [
+        ("an empty create batch", "<Protections></Protections>", "ResourceRecordSetProtectionConfig", false),
+        ("a self-closed create batch", "<Protections/>", "ResourceRecordSetProtectionConfig", false),
         (
-            "an empty create batch",
-            "<Protections></Protections>".to_string(),
+            "a self-closed create batch with a space",
+            "<Protections />",
             "ResourceRecordSetProtectionConfig",
             false,
         ),
+        ("an empty delete batch", "<Protections></Protections>", "ResourceRecordSetProtectionKey", true),
+        ("a self-closed delete batch", "<Protections/>", "ResourceRecordSetProtectionKey", true),
         (
-            "a self-closed create batch",
-            "<Protections/>".to_string(),
-            "ResourceRecordSetProtectionConfig",
-            false,
-        ),
-        (
-            "an empty delete batch",
-            "<Protections></Protections>".to_string(),
-            "ResourceRecordSetProtectionKey",
-            true,
-        ),
-        (
-            "a self-closed delete batch",
-            "<Protections/>".to_string(),
+            "a self-closed delete batch with a space",
+            "<Protections />",
             "ResourceRecordSetProtectionKey",
             true,
         ),
     ] {
-        let reply = if delete {
-            delete_batch(&router, &zone, &body).await
-        } else {
-            create_batch(&router, &zone, &body).await
-        };
-        assert_refused(&reply, case, 400, INVALID_INPUT);
-        let got = message_of(&reply, case);
-        assert!(
-            got.starts_with("Invalid XML ;")
-                && got.contains("The content of element 'Protections' is not complete.")
-                && got.contains(expected_element),
-            "case {case:?}: the refusal must be the incomplete-document one naming \
-             {expected_element}, got {got:?}"
-        );
+        for lead in ["", "    "] {
+            let case = format!("{case} opening {} characters in", lead.len());
+            let protections = format!("{lead}{spelling}");
+            let (reply, body) = if delete {
+                (
+                    delete_batch(&router, &zone, &protections).await,
+                    delete_body(&protections),
+                )
+            } else {
+                (
+                    create_batch(&router, &zone, &protections).await,
+                    create_body(&protections),
+                )
+            };
+            assert_refused(&reply, &case, 400, INVALID_INPUT);
+            // The column is the one the body itself puts the element at, so the expectation
+            // is derived from the body this test sent rather than written out as a number.
+            let opens_at = body
+                .find("<Protections")
+                .expect("the body carries the container")
+                + 1;
+            let expected = format!(
+                "Invalid XML ; javax.xml.stream.XMLStreamException: \
+                 org.xml.sax.SAXParseException; lineNumber: 1; columnNumber: {opens_at}; \
+                 cvc-complex-type.2.4.b: The content of element 'Protections' is not complete. \
+                 One of '{{\"https://route53.amazonaws.com/doc/2013-04-01/\":\
+                 {expected_element}}}' is expected."
+            );
+            let got = message_of(&reply, &case);
+            assert_eq!(
+                got, expected,
+                "case {case:?}: expected the incomplete-document refusal {expected:?}, got \
+                 {got:?}"
+            );
+        }
     }
 
     // A batch PAST the published maximum names that maximum and the count the request

@@ -504,8 +504,8 @@ struct CountedChildren {
     seen: usize,
 }
 
-/// Where one element's value sits in a request body, as a parser reports a
-/// position: the 1-based line, and the 1-based column the value ENDS at.
+/// Where in a request body a schema violation was found, as a parser reports a
+/// position: the 1-based line, and the 1-based column on it.
 struct Position {
     line: usize,
     column: usize,
@@ -516,10 +516,13 @@ struct Position {
 /// never produces, and which is answered rather than panicked on, because this
 /// runs on a body a caller chose.
 ///
-/// A parser's position is the place it has read UP TO, so the column is one past
-/// the last character of the value — the `<` that opens the element's end tag;
-/// lines are counted so a body spread over several of them is reported on the
-/// line the value ends on.
+/// The offset the caller passes is what the position is ABOUT, so one reading
+/// serves both kinds of violation: a facet is broken by a VALUE, and the place the
+/// parser reports is the one it has read up to — one past the last character of
+/// that value, the `<` that opens the element's end tag — while a content model is
+/// broken by an ELEMENT, and the place reported is where that element opens.
+/// Lines are counted, so a body spread over several of them is reported on the
+/// line the offset falls on.
 fn position_of(body: &str, offset: usize) -> Option<Position> {
     let consumed = body.get(..offset)?;
     let line = consumed.matches('\n').count() + 1;
@@ -558,10 +561,11 @@ pub fn violation_in(body: &str) -> Option<String> {
     // nothing per element.
     let mut faceted: Option<&'static FacetedElement> = None;
     let mut enumerated: Option<&'static EnumeratedElement> = None;
-    // The container the reader is inside that the schema requires content in, held until a
-    // child element of it is read: what is left when its end tag arrives is an empty
-    // container, which is the incomplete document below.
-    let mut incomplete: Option<&'static IncompleteElement> = None;
+    // The container the reader is inside that the schema requires content in, with the
+    // byte offset its own start tag OPENS at, held until a child element of it is read:
+    // what is left when its end tag arrives is an empty container, which is the incomplete
+    // document below, reported at the offset held here.
+    let mut incomplete: Option<(&'static IncompleteElement, usize)> = None;
     // The container the reader is inside, with how many children it has carried so far
     // ([`BOUNDED_CONTAINERS`]), and how deep the reader stands — which is what tells a
     // CHILD of that container from anything deeper inside it. One container at a time,
@@ -569,6 +573,10 @@ pub fn violation_in(body: &str) -> Option<String> {
     let mut counted: Option<CountedChildren> = None;
     let mut depth: usize = 0;
     loop {
+        // Where the event about to be read BEGINS: the reader stops at the `<` that opens
+        // the next tag, so this is the offset that tag's element starts at — which is what
+        // an incomplete content model is reported at (see [`Position`]).
+        let starts_at = usize::try_from(reader.buffer_position()).ok()?;
         let value = match reader.read_event() {
             Ok(Event::Start(start)) => {
                 depth += 1;
@@ -606,14 +614,15 @@ pub fn violation_in(body: &str) -> Option<String> {
                 }
                 // An element inside the container is the content the schema asks for, so
                 // the container is complete whatever else the document goes on to carry.
-                if incomplete.is_some_and(|row| row.element.as_bytes() != name) {
+                if incomplete.is_some_and(|(row, _)| row.element.as_bytes() != name) {
                     incomplete = None;
                 }
                 if incomplete.is_none() {
                     incomplete = request.and_then(|request| {
-                        INCOMPLETE_ELEMENTS.iter().find(|row| {
-                            row.request == request && row.element.as_bytes() == name
-                        })
+                        INCOMPLETE_ELEMENTS
+                            .iter()
+                            .find(|row| row.request == request && row.element.as_bytes() == name)
+                            .map(|row| (row, starts_at))
                     });
                 }
                 faceted = request.and_then(|request| {
@@ -647,12 +656,11 @@ pub fn violation_in(body: &str) -> Option<String> {
             // schema refuses, stated where the parse found it: at that end tag.
             Ok(Event::End(end)) => {
                 let local = end.local_name();
-                if let Some(row) =
-                    incomplete.filter(|row| row.element.as_bytes() == local.as_ref())
+                if let Some((row, opened_at)) =
+                    incomplete.filter(|(row, _)| row.element.as_bytes() == local.as_ref())
                 {
-                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
                     return Some(frame(
-                        &position_of(body, ends_at)?,
+                        &position_of(body, opened_at)?,
                         &incomplete_element_violated(row),
                     ));
                 }
@@ -681,15 +689,14 @@ pub fn violation_in(body: &str) -> Option<String> {
                         .iter()
                         .find(|row| row.request == request && row.element.as_bytes() == name)
                 }) {
-                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
                     return Some(frame(
-                        &position_of(body, ends_at)?,
+                        &position_of(body, starts_at)?,
                         &incomplete_element_violated(row),
                     ));
                 }
                 // An empty element INSIDE a container is still an element, which is the
                 // content the schema asks that container for.
-                if incomplete.is_some_and(|row| row.element.as_bytes() != name) {
+                if incomplete.is_some_and(|(row, _)| row.element.as_bytes() != name) {
                     incomplete = None;
                 }
                 if let Some(element) = child_past_the_bound(request, &mut counted, depth + 1, name)
@@ -830,6 +837,10 @@ fn expected_one_of(elements: &[&str]) -> String {
 /// The expected element is named as the schema names it — qualified with the document
 /// namespace of the API version the request was sent at, which is the namespace that
 /// version's schema declares its elements in.
+///
+/// The violation is about the CONTAINER rather than about a value, so the position the
+/// frame states is where that container's own element begins in the body as sent,
+/// however the sender spelled it (`<Protections />` or `<Protections></Protections>`).
 fn incomplete_element_violated(row: &IncompleteElement) -> String {
     format!(
         "cvc-complex-type.2.4.b: The content of element '{}' is not complete. {}",
@@ -1220,5 +1231,95 @@ mod tests {
             None,
             "case \"a batch at the bound\": only the container's own children are counted"
         );
+    }
+
+    /// One protections request document whose `Protections` container is spelled as
+    /// `spelling`, with `lead` carried before it so the container opens at a different
+    /// place in each body.
+    fn protections_body(request: &str, spelling: &str, lead: &str) -> String {
+        format!(
+            "<{request} xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">{lead}{spelling}\
+             </{request}>"
+        )
+    }
+
+    /// The whole refusal an EMPTY `Protections` container earns, positioned at `column` of
+    /// line `line`.
+    fn incomplete_protections_refusal(line: usize, column: usize, expected: &str) -> String {
+        format!(
+            "Invalid XML ; javax.xml.stream.XMLStreamException: org.xml.sax.SAXParseException; \
+             lineNumber: {line}; columnNumber: {column}; cvc-complex-type.2.4.b: The content of \
+             element 'Protections' is not complete. One of \
+             '{{\"https://route53.amazonaws.com/doc/2013-04-01/\":{expected}}}' is expected."
+        )
+    }
+
+    /// A container the schema requires content in, spelled with none, is refused as an
+    /// incomplete content model at the column that container's own element OPENS at in the
+    /// body as sent — while one carrying a child is accepted.
+    ///
+    /// The rows span what the rule generalises over: both request documents of the catalog
+    /// (and so both expected children), all three spellings of an empty container, and the
+    /// place the container opens at, which the lead before it moves.
+    #[test]
+    fn an_empty_required_container_is_refused_where_that_container_opens() {
+        // (request document, the element its schema expects inside `Protections`)
+        let requests: &[(&str, &str)] = &[
+            (
+                "CreateResourceRecordSetProtectionsRequest",
+                "ResourceRecordSetProtectionConfig",
+            ),
+            (
+                "DeleteResourceRecordSetProtectionsRequest",
+                "ResourceRecordSetProtectionKey",
+            ),
+        ];
+        for (request, expected) in requests {
+            for spelling in [
+                "<Protections/>",
+                "<Protections />",
+                "<Protections></Protections>",
+            ] {
+                for lead in ["", "<Lead>a</Lead>", &"<Lead>padding</Lead>".repeat(4)] {
+                    let body = protections_body(request, spelling, lead);
+                    let case = format!("{request} with {spelling:?} after {} bytes", lead.len());
+                    let opens_at = body
+                        .find("<Protections")
+                        .expect("the body carries the container")
+                        + 1;
+                    let violation = violation_in(&body).unwrap_or_else(|| {
+                        panic!("case {case:?}: an empty container must be refused")
+                    });
+                    let wanted = incomplete_protections_refusal(1, opens_at, expected);
+                    assert_eq!(
+                        violation, wanted,
+                        "case {case:?}: expected {wanted:?}, got {violation:?}"
+                    );
+                }
+                // The same body spread over two lines is reported on the line the container
+                // opens on, at its column WITHIN that line.
+                let body = protections_body(request, spelling, "\n");
+                let case = format!("{request} with {spelling:?} on a second line");
+                let violation = violation_in(&body)
+                    .unwrap_or_else(|| panic!("case {case:?}: an empty container must be refused"));
+                let wanted = incomplete_protections_refusal(2, 1, expected);
+                assert_eq!(
+                    violation, wanted,
+                    "case {case:?}: expected {wanted:?}, got {violation:?}"
+                );
+            }
+            // The control: a container carrying the child the schema expects is accepted,
+            // whichever of the two documents carries it.
+            let filled = protections_body(
+                request,
+                &format!("<Protections><{expected}><RecordName>a.example.com</RecordName></{expected}></Protections>"),
+                "",
+            );
+            assert_eq!(
+                violation_in(&filled),
+                None,
+                "case {request:?}: a container carrying its child must be accepted"
+            );
+        }
     }
 }
