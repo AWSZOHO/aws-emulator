@@ -39,11 +39,19 @@
 //! them a client happened to call; a copy of the branch per handler is a copy that can gain
 //! a class or swap the two steps on its own. What stays in a handler is only the lifting of
 //! the chosen payload into the variant its OWN error enum names.
+//!
+//! Every verdict is reported through a shape the SERVING operation's own error list declares
+//! (`smithy_query(query="operation",operation="ListTagsForResource,TagResource,UntagResource")`):
+//! the three tagging operations of this model declare `BadRequestException` (400) and
+//! `ForbiddenException` (403) and no 404 shape at all, so an absence — whether this store's
+//! own or one an owning member published — is reported through the `BadRequestException`
+//! those operations do declare, with the owner's `Code` and sentence carried through
+//! unchanged.
 
 use ::service_common::chime_tags::{Withdrawal, WithdrawnClass};
 
 use super::ComAmazonawsChimesdkmessagingChimemessagingserviceState;
-use crate::ops::types::{BadRequestException, ForbiddenException, NotFoundException};
+use crate::ops::types::{BadRequestException, ForbiddenException};
 
 /// The `Code` a tagging call's refusal of an ARN this service holds no resource under
 /// carries.
@@ -150,17 +158,22 @@ pub fn publish_live_resource(
 /// `UntagResource` each declare their own error enum over the same modelled shapes, so the
 /// handler lifts this into its own variant and nothing here needs to know which of the three
 /// routes is serving the call.
+///
+/// Two classes because the three tagging operations of this model declare two client-error
+/// shapes between them and no 404 shape of any name
+/// (`smithy_query(query="operation",operation="ListTagsForResource,TagResource,UntagResource")`):
+/// a refusal has to be reported through a shape the serving operation itself declares, so
+/// there is no third variant for a verdict these routes cannot answer.
 #[derive(Debug)]
 pub enum TaggingAddressRefusal {
     /// `BadRequestException` (HTTP 400): the ARN names no resource the member owning it
-    /// holds, so the input is invalid.
+    /// holds, so the input is invalid. The one absence shape these operations declare, so
+    /// every absence is reported through it — this store's own and an owning member's
+    /// alike.
     BadRequest(BadRequestException),
     /// `ForbiddenException` (HTTP 403): access to the resource the ARN names is revoked for
     /// good.
     Forbidden(ForbiddenException),
-    /// `NotFoundException` (HTTP 404): the owning member answers the absence as a resource
-    /// that is not there rather than as a malformed request.
-    NotFound(NotFoundException),
 }
 
 /// The refusal a tagging call naming `resource_arn` earns, or `None` when the call may be
@@ -172,8 +185,8 @@ pub enum TaggingAddressRefusal {
 /// payloads stated above; and then whether the ARN's OWNING member reports it names none of
 /// its live resources
 /// ([`::service_common::chime_tags::ChimeTagDirectory::withdrawn_refusal`]), of which only
-/// the CLASS is mapped — onto the shape THIS model declares for it — while the `Code` a
-/// client branches on and the sentence are the owner's, carried through unchanged.
+/// the CLASS is mapped — onto the shape the SERVING operation declares for it — while the
+/// `Code` a client branches on and the sentence are the owner's, carried through unchanged.
 ///
 /// The two stores are taken in the order this crate declares ([`super::service_state`] first,
 /// [`super::chime_tags`] second) and neither guard outlives the step that reads it, so a
@@ -205,17 +218,19 @@ pub fn tagging_refusal(
              code,
              message,
          }| match class {
-            WithdrawnClass::InvalidRequest => {
+            // Both classes an owner states an ABSENCE in are reported through the one
+            // absence shape these three operations declare: the owner that answers the
+            // absence in the not-found status of its OWN model says nothing about the shapes
+            // this one declares, and these operations declare no 404 shape, so the status
+            // that travels is the one of the shape serving the call. Only the shape is this
+            // service's; the `Code` a client branches on and the sentence stay the owner's.
+            WithdrawnClass::InvalidRequest | WithdrawnClass::NotFound => {
                 TaggingAddressRefusal::BadRequest(BadRequestException {
                     code: Some(code),
                     message: Some(message),
                 })
             }
             WithdrawnClass::Forbidden => TaggingAddressRefusal::Forbidden(ForbiddenException {
-                code: Some(code),
-                message: Some(message),
-            }),
-            WithdrawnClass::NotFound => TaggingAddressRefusal::NotFound(NotFoundException {
                 code: Some(code),
                 message: Some(message),
             }),
