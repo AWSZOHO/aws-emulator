@@ -269,6 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // baseline, so the record holds neither — and the members that report them
             // (`runCount`, `targetRunCount`, `latestRun`) are read off these runs.
             baseline_run_id: None,
+            deleted_run_ids: ::std::collections::VecDeque::new(),
             runs: ::std::collections::HashMap::new(),
             created_at,
             // Nothing has changed the experiment since, so it was last updated when it was

@@ -14320,6 +14320,7 @@ dependencies = [
  "regex",
  "rusqlite",
  "serde_json",
+ "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-identitystore-awsidentitystore",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",

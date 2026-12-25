@@ -60,7 +60,7 @@ use omni::ops::types::{
     UpdateExperimentInput, UpdateExperimentOutput, UPDATE_EXPERIMENT_INPUT_SCHEMA,
 };
 use omni::state::{
-    StoredExperimentRun, RESULTS_LOG_GROUP_PREFIX, RUN_ROLE_CONTROL, RUN_ROLE_TARGET,
+    ReportedRun, StoredExperimentRun, RESULTS_LOG_GROUP_PREFIX, RUN_ROLE_CONTROL, RUN_ROLE_TARGET,
     RUN_STATUS_COMPLETED, RUN_STATUS_DID_NOT_FINISH, RUN_STATUS_RUNNING, RUN_STATUS_STOPPING,
 };
 
@@ -400,6 +400,9 @@ fn run_record(
             completed_at: (status == RUN_STATUS_COMPLETED)
                 .then(|| aws_smithy_types::DateTime::from_secs(started_at + 60)),
         },
+        // The half of a run only the run operations read: a run seeded for an experiment-level
+        // rule carries no reported definition of its own.
+        detail: ReportedRun::default(),
     }
 }
 

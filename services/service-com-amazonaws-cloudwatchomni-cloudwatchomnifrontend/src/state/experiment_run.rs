@@ -11,7 +11,10 @@
 //! created and ended, and what lets a write to the experiment be judged against the runs in
 //! flight.
 
-use crate::ops::types::ExperimentRunSummary;
+use crate::ops::types::{
+    ControlSource, ExperimentEvaluator, ExperimentProducer, ExperimentRunDataset,
+    ExperimentRunDetails, ExperimentRunSummary, ExperimentRule, TargetConfig, VerdictCheck,
+};
 
 use super::StoredExperiment;
 
@@ -49,6 +52,28 @@ pub const RUN_ROLE_CONTROL: &str = "CONTROL";
 pub const EXPERIMENT_HAS_ACTIVE_RUNS: &str = "EXPERIMENT_HAS_ACTIVE_RUNS: the experiment has \
      a run that is RUNNING or STOPPING. Stop its runs first";
 
+/// How a `ConflictException` and a `ResourceNotFoundException` of this service name the RUN
+/// kind in their `resourceType`, which the model calls "Not always present" — the kind as this
+/// service's own surface places it, one run of an experiment, like the other kinds of this
+/// service ([`super::EXPERIMENT_RESOURCE_TYPE`]).
+pub const EXPERIMENT_RUN_RESOURCE_TYPE: &str = "Experiment run";
+
+/// The whole text a delete of a run that has not ended carries.
+///
+/// `DeleteExperimentRun`: "Fails with a ConflictException (RUN_ACTIVE) while the run is RUNNING
+/// or STOPPING; stop or complete it first." FIXED text: the error code, which statuses it
+/// holds for, and what the caller has to do first, with nothing of the request in it.
+pub const RUN_ACTIVE: &str = "RUN_ACTIVE: the run is RUNNING or STOPPING. Stop or complete it \
+     first";
+
+/// The whole text a delete of a live control run another run still needs carries.
+///
+/// `DeleteExperimentRun`: "Also fails with RUN_REFERENCED for a live control run while its
+/// target run exists, and for the control of a RUNNING or STOPPING run." FIXED text, for the
+/// same reason [`RUN_ACTIVE`] is.
+pub const RUN_REFERENCED: &str = "RUN_REFERENCED: the run is the live control of a run that \
+     still exists. Delete that run first";
+
 /// The text a refusal of a `baselineRunId` that names no run of the experiment carries.
 ///
 /// Recorded behavior: the `BASELINE_RUN_NOT_FOUND` error code and the member that was wrong,
@@ -79,6 +104,131 @@ pub struct StoredExperimentRun {
     pub started_at: ::aws_smithy_types::DateTime,
     /// The run as every read of it answers.
     pub summary: ExperimentRunSummary,
+    /// The half of the run only the run operations read: the definition it was created
+    /// from, the cases reported into it, and what the service computed when it ended.
+    pub detail: ReportedRun,
+}
+
+/// A reported run's own half of the record: what the creating call declared, what has been
+/// reported into it since, and what the service computed when it ended.
+///
+/// It sits beside [`StoredExperimentRun::summary`] rather than inside it because the summary
+/// is the projection EVERY reader of an experiment takes (`latestRun`, `ListExperimentRuns`),
+/// while these members are read only by the run operations themselves — `GetExperimentRun`'s
+/// `ExperimentRunDetails` and the records a completed run writes to its log stream. Every
+/// member has a `Default`, so a run seeded without a definition carries the empty one rather
+/// than a fabricated one.
+#[derive(Debug, Clone, Default)]
+pub struct ReportedRun {
+    /// `ExperimentRunDetails$producer` — "The producer that reports the run. Reported runs
+    /// only", as the creating call declared it.
+    pub producer: Option<ExperimentProducer>,
+    /// `ExperimentRunDetails$rule` — the rule the run is checked against, "as given … to the
+    /// creating PutExperimentRunResults call". Absent when the run has no rule.
+    pub rule: Option<ExperimentRule>,
+    /// `ExperimentRunDetails$control` — "What the run is compared against, as given".
+    pub control: Option<ControlSource>,
+    /// `ExperimentRunDetails$evaluators` — "The evaluators the run is scored with, as given …
+    /// to the creating PutExperimentRunResults call".
+    pub evaluators: Vec<ExperimentEvaluator>,
+    /// `ExperimentRunDetails$target` — "The version of the experiment's target that the run
+    /// tested, as given when the run was started or created". Absent when the creating call
+    /// named none, in which case the run tested the experiment's own target, which is what
+    /// the projection reports.
+    pub target: Option<TargetConfig>,
+    /// `ExperimentRunDetails$dataset` — "The dataset the run tested", as the creating call
+    /// declared it.
+    pub dataset: Option<ExperimentRunDataset>,
+    /// `ExperimentRunDetails$producerPrincipal` — "The IAM principal that started the run,
+    /// without the session name", read from the credential the creating call presented.
+    pub producer_principal: String,
+    /// `ExperimentRunDetails$statusDetail` — "Additional detail about the status: the
+    /// StopExperimentRun detail".
+    pub status_detail: Option<String>,
+    /// `ExperimentRunDetails$targetRunId` — "For a CONTROL run, the ID of the run it is the
+    /// control for".
+    pub target_run_id: Option<String>,
+    /// Every case reported into the run, in the order it was reported. The run's case
+    /// summary, its evaluator metrics and the case records it writes are all READ off these,
+    /// so nothing about a case is remembered twice.
+    pub cases: Vec<StoredCase>,
+    /// `ExperimentRunDetails$caseRecordsWritten` — "The number of case records written,
+    /// across every attempt and revision", counted as the records go into the log stream.
+    pub case_records_written: i32,
+    /// `ExperimentRunDetails$checks` — "The result of checking each of the rule's gates",
+    /// decided when the run ended. Held rather than recomputed because a check against a
+    /// control is a reading of that control at the moment the run ended.
+    pub checks: Vec<VerdictCheck>,
+    /// `ExperimentRunDetails$updatedAt` — "The time when the run was last updated". Absent
+    /// only for a run nothing has written since it was created, which reports its creation
+    /// instant.
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    /// `PutExperimentRunResults` `clientToken` -> what that call answered, so a retry
+    /// carrying the same token is answered again instead of reporting its cases twice. The
+    /// operation is `@idempotent`, and the run remembers the most recent
+    /// [`REPORTED_CALL_MEMORY`] accepted calls, oldest first out.
+    pub result_tokens: ::std::collections::VecDeque<(String, ReportedCaseWrites)>,
+}
+
+/// How many accepted `PutExperimentRunResults` calls one run remembers the `clientToken` of.
+///
+/// A token is the one thing a run holds that grows per CALL rather than per record: a producer
+/// that repeats the same batch under a fresh token reports no new case, so the per-run case
+/// bound ([`super::CASES_PER_RUN_QUOTA`]) does not bound it. An `@idempotencyToken` names the
+/// call it repeats and is retried within seconds of it, so remembering the most recent calls is
+/// what idempotency needs; this is the emulator's OWN bound on that memory, set far above any
+/// retry depth a client uses, and the oldest entry is forgotten when a newer one arrives.
+pub const REPORTED_CALL_MEMORY: usize = 64;
+
+impl ReportedRun {
+    /// What the accepted call carrying `token` answered, or `None` when the run remembers no
+    /// such call.
+    #[must_use]
+    pub fn replayed_call(&self, token: &str) -> Option<&ReportedCaseWrites> {
+        self.result_tokens
+            .iter()
+            .find(|(held, _)| held == token)
+            .map(|(_, answered)| answered)
+    }
+
+    /// Remember what this call answered under the `clientToken` it carried, forgetting the
+    /// oldest remembered call once [`REPORTED_CALL_MEMORY`] of them are held.
+    pub fn remember_call(&mut self, token: String, answered: ReportedCaseWrites) {
+        self.result_tokens.retain(|(held, _)| *held != token);
+        while self.result_tokens.len() >= REPORTED_CALL_MEMORY {
+            self.result_tokens.pop_front();
+        }
+        self.result_tokens.push_back((token, answered));
+    }
+}
+
+/// What one accepted `PutExperimentRunResults` call answered, held under the `clientToken` it
+/// carried so a retry of that call is answered rather than applied a second time.
+#[derive(Debug, Clone)]
+pub struct ReportedCaseWrites {
+    /// The `caseWrites` the call answered, one entry per result it carried.
+    pub case_writes: Vec<crate::ops::types::CaseWriteResult>,
+    /// Whether that call is the one that created the run.
+    pub run_created: bool,
+}
+
+/// One case as it was reported into a run, with the status the service derived for it.
+///
+/// The reported result is kept whole because the case RECORD the run writes to its log stream
+/// reports the turns and the evaluator results the producer sent; the derived status is kept
+/// beside it because it is what `PutExperimentRunResults` already answered for that case.
+#[derive(Debug, Clone)]
+pub struct StoredCase {
+    /// The case exactly as the producer reported it.
+    pub result: crate::ops::types::ExperimentCaseResult,
+    /// `CaseWriteResult$status` — "The status of the case, derived from its scores and the
+    /// run's rule, if the run has one".
+    pub status: String,
+    /// `CaseWriteResult$statusReason` — "The reason for the status. Present only for statuses
+    /// that have a reason".
+    pub status_reason: Option<String>,
+    /// When the case was reported, which is what the case record it writes is stamped with.
+    pub reported_at: ::aws_smithy_types::DateTime,
 }
 
 impl StoredExperimentRun {
@@ -95,6 +245,59 @@ impl StoredExperimentRun {
     #[must_use]
     pub fn is_target_run(&self) -> bool {
         self.summary.role != RUN_ROLE_CONTROL
+    }
+}
+
+/// The run as `GetExperimentRun`, `CompleteExperimentRun` and `StopExperimentRun` answer it.
+///
+/// Every member is READ off the record: the status, the verdict and the counts off the summary
+/// the run already reports to every reader of its experiment, the definition off the creating
+/// call, and the case summary and the evaluator metrics off the cases reported into the run —
+/// so one run cannot report one thing to a listing and another to a read. `target` falls back
+/// to the experiment's own target, which is what a run whose creating call named none tested.
+pub fn experiment_run_details(
+    experiment: &StoredExperiment,
+    run: &StoredExperimentRun,
+) -> ExperimentRunDetails {
+    let summary = &run.summary;
+    let detail = &run.detail;
+    ExperimentRunDetails {
+        experiment_id: experiment.experiment_id.clone(),
+        run_id: summary.run_id.clone(),
+        source: summary.source.clone(),
+        status: summary.status.clone(),
+        status_reason: summary.status_reason.clone(),
+        status_detail: detail.status_detail.clone(),
+        producer: detail.producer.clone(),
+        producer_principal: detail.producer_principal.clone(),
+        target: detail
+            .target
+            .clone()
+            .unwrap_or_else(|| super::target_config_of(&experiment.target)),
+        control: detail.control.clone(),
+        control_run_id: summary.control_run_id.clone(),
+        role: summary.role.clone(),
+        target_run_id: detail.target_run_id.clone(),
+        dataset: detail.dataset.clone(),
+        evaluators: (!detail.evaluators.is_empty()).then(|| detail.evaluators.clone()),
+        rule: detail.rule.clone(),
+        metadata: summary.metadata.clone(),
+        description: summary.description.clone(),
+        trace_stats: summary.trace_stats.clone(),
+        // "Hosted runs only" (`ExperimentRunDetails$batchEvaluation`): a reported run is run
+        // by the producer's own code, so there is no batch evaluation to report progress of.
+        batch_evaluation: None,
+        summary: Some(super::case_summary(run)),
+        metrics: Some(super::evaluator_metrics(run)),
+        case_records_written: Some(detail.case_records_written),
+        verdict: summary.verdict.clone(),
+        verdict_reason_code: summary.verdict_reason_code.clone(),
+        verdict_reason: summary.verdict_reason.clone(),
+        checks: (!detail.checks.is_empty()).then(|| detail.checks.clone()),
+        created_at: summary.created_at,
+        started_at: Some(run.started_at),
+        completed_at: summary.completed_at,
+        updated_at: detail.updated_at.unwrap_or(summary.created_at),
     }
 }
 
@@ -217,6 +420,7 @@ mod tests {
                 collect_trace_stats: None,
             }),
             baseline_run_id: None,
+            deleted_run_ids: ::std::collections::VecDeque::new(),
             runs: runs
                 .into_iter()
                 .map(|run| (run.summary.run_id.clone(), run))
@@ -260,6 +464,7 @@ mod tests {
                 created_at: ::aws_smithy_types::DateTime::from_secs(started_at),
                 completed_at: None,
             },
+            detail: ReportedRun::default(),
         }
     }
 
@@ -432,5 +637,47 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {rejection:?}"
             );
         }
+    }
+
+    /// What a run remembers about the calls reported into it is BOUNDED: a producer retrying
+    /// under a fresh token forever cannot grow the run, the most recent calls are the ones a
+    /// retry can still name, and repeating one token holds one entry rather than two.
+    #[test]
+    fn a_run_remembers_a_bounded_number_of_reported_calls() {
+        let answered = |case_id: &str| ReportedCaseWrites {
+            case_writes: vec![crate::ops::types::CaseWriteResult {
+                case_id: case_id.to_string(),
+                status: super::super::CASE_STATUS_COMPLETED.to_string(),
+                status_reason: None,
+            }],
+            run_created: false,
+        };
+        let mut reported = ReportedRun::default();
+        for call in 0..REPORTED_CALL_MEMORY * 3 {
+            reported.remember_call(format!("token-{call}"), answered(&format!("case-{call}")));
+            assert!(
+                reported.result_tokens.len() <= REPORTED_CALL_MEMORY,
+                "call {call}: expected at most {REPORTED_CALL_MEMORY} remembered calls, got {}",
+                reported.result_tokens.len()
+            );
+        }
+        let newest = REPORTED_CALL_MEMORY * 3 - 1;
+        assert!(
+            reported.replayed_call(&format!("token-{newest}")).is_some(),
+            "the most recent call is the one a retry can still name"
+        );
+        assert!(
+            reported.replayed_call("token-0").is_none(),
+            "the oldest call is forgotten once the memory is full"
+        );
+        // The same token twice is one remembered call, not two.
+        let held = reported.result_tokens.len();
+        reported.remember_call(format!("token-{newest}"), answered("case-again"));
+        assert_eq!(
+            reported.result_tokens.len(),
+            held,
+            "repeating a token holds one entry for it, got {}",
+            reported.result_tokens.len()
+        );
     }
 }
