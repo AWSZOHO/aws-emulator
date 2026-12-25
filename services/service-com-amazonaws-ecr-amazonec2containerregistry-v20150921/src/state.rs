@@ -2187,6 +2187,30 @@ impl Repo {
         layers
     }
 
+    /// The media type the blob `digest` is served under, as this repository states it.
+    ///
+    /// A layer is opaque content to a registry: what it IS, is stated by the DESCRIPTOR that
+    /// references it, so the type is resolved through the stored manifests that reference
+    /// this blob rather than guessed from its bytes — the same reading [`Self::layers`]
+    /// reports a layer's media type from, for one digest. A blob no stored manifest
+    /// references, and a descriptor that states no type (a V2 schema 1 `fsLayers` entry),
+    /// leave the blob with no type of its own.
+    pub fn layer_media_type(&self, digest: &str) -> Option<String> {
+        if let Some(stated) = self
+            .layer_blobs
+            .get(digest)
+            .and_then(|blob| blob.media_type.clone())
+        {
+            return Some(stated);
+        }
+        self.images.values().find_map(|image| {
+            manifest_blobs(&image.manifest)
+                .into_iter()
+                .find(|blob| blob.digest == digest)
+                .and_then(|blob| blob.media_type)
+        })
+    }
+
     /// The digests `manifest` references that this repository does not hold, each once
     /// and in the order [`manifest_blobs`] reads them: the image's layers, then its
     /// configuration blob.
