@@ -8,6 +8,10 @@
 //! other primitive there.
 
 use super::*;
+// The modelled shape each endpoint service permission is held as. Named here because this
+// module reaches the service's shapes through `super::*`, which re-exports only the ones the
+// state module root already names.
+use crate::ops::types::AllowedPrincipal;
 mod defaults;
 
 /// The account-id segment the ARN of a resource Amazon Web Services itself owns carries.
@@ -3720,6 +3724,15 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`TRANSITION_DELAY`] later whether or not anybody calls again; a service nothing has
     /// started a verification for has no entry here.
     pub vpc_endpoint_service_private_dns_verified_at: BTreeMap<String, Instant>,
+    /// Which consumers may connect to each endpoint service the account offers, by `ServiceId`
+    /// and then by the principal and the permission type the permission was granted under, as
+    /// the modelled [`AllowedPrincipal`] shape itself. A permission carries an id of its own
+    /// ("the ID of the service permission", `AllowedPrincipal$ServicePermissionId`), so it is a
+    /// record beside [`Self::vpc_endpoint_services`] rather than a member inside it; a service
+    /// nobody has been granted a permission on has no entry here. See the
+    /// `vpc_endpoint_service_permissions` module of [`crate::state`].
+    pub vpc_endpoint_service_permissions:
+        BTreeMap<String, BTreeMap<(String, String), AllowedPrincipal>>,
     /// Every connection notification the account holds, by `ConnectionNotificationId`, as
     /// the modelled [`ConnectionNotification`] shape itself — see the module docs. Ordered
     /// by that id, which is the order `DescribeVpcEndpointConnectionNotifications` reports

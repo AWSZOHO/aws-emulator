@@ -352,6 +352,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             vpc_endpoint_client_tokens: HashMap::new(),
             vpc_endpoint_service_client_tokens: HashMap::new(),
             vpc_endpoint_service_private_dns_verified_at: BTreeMap::new(),
+            vpc_endpoint_service_permissions: BTreeMap::new(),
             vpc_endpoint_connection_notifications: BTreeMap::new(),
             vpc_endpoint_associations: BTreeMap::new(),
             customer_gateways: BTreeMap::new(),
