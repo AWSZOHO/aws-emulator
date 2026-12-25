@@ -726,15 +726,17 @@ async fn a_resource_no_call_is_made_for_fails_rather_than_being_faked() {
     }
 }
 
-/// A `Task` state carrying a member whose semantics this emulator does not
-/// interpret is not run either — the rule the walk applies at every state — so a member
-/// that decides what the state does is reported rather than quietly ignored.
+/// A `Task` state carrying a member of the OTHER query language is refused where the
+/// definition is SUBMITTED, so no execution of it ever runs: a state written in JSONPath
+/// reads and writes its data through the `*Path` family and the payload templates, and a
+/// JSONata data-flow member written on one is a field the language does not declare
+/// there.
 ///
-/// The rows are members of the OTHER query language: a state written in JSONPath reads and
-/// writes its data through the `*Path` family and the payload templates, so a JSONata
-/// data-flow member written on one names a behaviour this emulator does not give it.
+/// The rows are the JSONata data-flow members, each written on a `Task` state of a
+/// definition that declares no query language — so its states are written in the one the
+/// Amazon States Language defaults to.
 #[tokio::test]
-async fn a_task_member_this_emulator_does_not_interpret_is_not_ignored() {
+async fn a_task_member_of_the_other_query_language_is_refused_at_create() {
     let chain = Chain::new();
     chain.create_table("members").await;
     let parameters = json!({ "TableName": "members", "Item": { "pk": { "S": "m-1" } } });
@@ -749,18 +751,26 @@ async fn a_task_member_this_emulator_does_not_interpret_is_not_ignored() {
     for (index, (member, value)) in cases.iter().enumerate() {
         let mut definition = task("arn:aws:states:::dynamodb:putItem", parameters.clone());
         definition["States"]["Work"][*member] = value.clone();
-        let described = chain
-            .run(&format!("member-{index}"), &definition, &json!({}))
+        let (status, code) = chain
+            .sfn_err(
+                "CreateStateMachine",
+                &json!({
+                    "name": format!("member-{index}"),
+                    "definition": definition.to_string(),
+                    "roleArn": ROLE_ARN
+                }),
+            )
             .await;
         assert_eq!(
-            described.get("error").and_then(Value::as_str),
-            Some("States.Runtime"),
-            "case {member:?}: expected States.Runtime, got {described:?}"
+            (status, code.as_str()),
+            (400, "InvalidDefinition"),
+            "case {member:?}: a JSONata member on a JSONPath state is refused, got \
+             {status} {code:?}"
         );
         assert_eq!(
             chain.item("members", "m-1").await,
             None,
-            "case {member:?}: a state that was not run must have written nothing"
+            "case {member:?}: a definition no create accepted must have written nothing"
         );
     }
 }

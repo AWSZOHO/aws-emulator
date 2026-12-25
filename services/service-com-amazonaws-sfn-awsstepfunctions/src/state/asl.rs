@@ -4810,8 +4810,26 @@ fn retry_entries<'a>(state: &'a Map<String, Value>, member: &str) -> &'a [Value]
 /// `2024-03-01T12:00:00Z` are one instant and compare equal. The maintained date-time
 /// implementation parses it, NOT the wire-timestamp parser this service's modelled
 /// members are deserialised by, whose RFC 3339 profile accepts no offset at all.
+///
+/// The date and the time are SEPARATED as the profile separates them: "MUST conform to
+/// the RFC3339 profile of ISO 8601" writes `full-date "T" full-time`, so the mark between
+/// them is the `T` (which RFC 3339 also spells lower case) and text separating them any
+/// other way — a space, as a SQL or log timestamp is written — denotes no instant of the
+/// language, whatever date-time implementation would otherwise read it.
 fn iso_millis(text: &str) -> Result<i64, String> {
+    let not_an_instant = || format!("'{text}' is not an ISO 8601 instant");
+    if !text
+        .as_bytes()
+        .get(DATE_TIME_SEPARATOR_AT)
+        .is_some_and(|byte| byte.eq_ignore_ascii_case(&b'T'))
+    {
+        return Err(not_an_instant());
+    }
     ::chrono::DateTime::parse_from_rfc3339(text)
         .map(|parsed| parsed.timestamp_millis())
-        .map_err(|_| format!("'{text}' is not an ISO 8601 instant"))
+        .map_err(|_| not_an_instant())
 }
+
+/// Where the mark that separates the date from the time sits in an RFC 3339 instant: after
+/// the `full-date`, which the profile writes as four digits, a month and a day.
+const DATE_TIME_SEPARATOR_AT: usize = "2024-03-01".len();

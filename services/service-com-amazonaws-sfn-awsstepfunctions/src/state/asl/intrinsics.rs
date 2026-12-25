@@ -171,14 +171,23 @@ fn argument_failure(
 }
 
 /// Split an intrinsic's argument list on the commas that are not inside a nested
-/// invocation or a single-quoted string.
+/// invocation or a QUOTED STRING.
+///
+/// The quoting is read as the text writes it: a string runs from a quote to the next
+/// quote OF THE SAME KIND, with a backslash escape standing for the character after it.
+/// Both kinds are read, because an argument list writes both — the language's own string
+/// literals are single-quoted, and a path argument names a member in either
+/// (`$["a, b"]`, the bracket form a name the dot shorthand cannot spell is written in) —
+/// so a comma, a parenthesis or a quote of the OTHER kind inside one is a character of
+/// that string rather than syntax of the list around it.
 pub(super) fn split_arguments(text: &str) -> Result<Vec<String>, String> {
     let mut arguments = Vec::new();
     let mut current = String::new();
     let mut depth = 0usize;
-    let mut quoted = false;
+    let mut quote: Option<char> = None;
     let mut characters = text.chars();
     while let Some(character) = characters.next() {
+        let quoted = quote.is_some();
         match character {
             '\\' if quoted => {
                 current.push(character);
@@ -186,8 +195,12 @@ pub(super) fn split_arguments(text: &str) -> Result<Vec<String>, String> {
                     current.push(escaped);
                 }
             }
-            '\'' => {
-                quoted = !quoted;
+            '\'' | '"' if quote == Some(character) => {
+                quote = None;
+                current.push(character);
+            }
+            '\'' | '"' if !quoted => {
+                quote = Some(character);
                 current.push(character);
             }
             '(' if !quoted => {
@@ -204,7 +217,7 @@ pub(super) fn split_arguments(text: &str) -> Result<Vec<String>, String> {
             other => current.push(other),
         }
     }
-    if quoted {
+    if quote.is_some() {
         return Err("an unterminated quoted string".to_string());
     }
     if depth != 0 {
@@ -841,14 +854,53 @@ fn admissible_call(text: &str, nested: usize) -> bool {
 
 /// Whether one ARGUMENT of an invocation is one of the forms the language writes an
 /// intrinsic argument in.
+///
+/// The forms are the ones an EVALUATION reads ([`argument_value`]), judged by the part of
+/// each that holds whatever the state's data turns out to be: a nested invocation, read by
+/// the same grammar the enclosing call is; a path, read by the language's own reading of
+/// one ([`super::parses_as_a_path`]), so text that merely opens with the mark and names no
+/// node of any document is no argument of a call; a single-quoted string; and a JSON
+/// literal, of which an argument is the SCALAR ones — a composite literal is written with
+/// the mark it opens with, and the language writes no object or array as an argument.
 fn admissible_argument(text: &str, nested: usize) -> bool {
     if text.starts_with(INTRINSIC_NAME_PREFIX) && text.contains('(') {
         return admissible_call(text, nested + 1);
     }
-    // A path, a quoted string and a scalar literal are what is left; a composite JSON
-    // literal is written with the mark it opens with, and is none of them.
-    !text.starts_with('{') && !text.starts_with('[')
+    if text.starts_with('$') {
+        return super::parses_as_a_path(text);
+    }
+    if let Some(quoted) = quoted_literal(text) {
+        return admissible_literal(quoted);
+    }
+    !text.starts_with('{') && !text.starts_with('[') && serde_json::from_str::<Value>(text).is_ok()
 }
+
+/// Whether the inside of a single-quoted argument literal carries only the escapes the
+/// Amazon States Language DEFINES.
+///
+/// "escape … the following characters: ' { } \ with a backslash" — those four are the
+/// escape sequences the language gives a literal, so a backslash followed by anything
+/// else, or by nothing at all, opens an escape the language does not close: the text is
+/// no literal of any invocation, whatever the state's data turns out to be, and the
+/// definition carrying it is refused where it is submitted. It is the rule an evaluation
+/// reads the same literal by ([`argument_value`], which consumes those four), stated here
+/// as the part of it that holds for a document nobody has run.
+fn admissible_literal(quoted: &str) -> bool {
+    let mut characters = quoted.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            continue;
+        }
+        if !characters.next().is_some_and(|escaped| ESCAPED.contains(&escaped)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The characters a backslash escapes inside an argument literal: "escape … the following
+/// characters: ' { } \ with a backslash".
+const ESCAPED: &[char] = &['\'', '{', '}', '\\'];
 
 /// What every intrinsic function the Amazon States Language defines is named with.
 pub(super) const INTRINSIC_NAME_PREFIX: &str = "States.";
