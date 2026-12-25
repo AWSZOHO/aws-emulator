@@ -24614,6 +24614,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "indexmap 2.14.2",
  "md-5 0.10.6",
  "serde_json",
  "service-com-amazonaws-account-account",

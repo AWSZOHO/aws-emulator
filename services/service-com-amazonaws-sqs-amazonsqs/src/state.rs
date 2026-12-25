@@ -174,6 +174,11 @@ use crate::ops::types::{
     MESSAGE_SYSTEM_ATTRIBUTE_NAME_FOR_SENDS_VALUES, QUEUE_ATTRIBUTE_NAME_VALUES,
 };
 
+/// The `Attributes` map a call hands this store, as the two calls that take one carry it:
+/// entries in the order the REQUEST wrote them, which is part of what decides which of several
+/// faulty attributes such a call is refused for ([`validate_attributes`]).
+pub type AttributeMap = crate::ops::types::insertion_ordered::HashMap<String, String>;
+
 /// Whether the policies in force let a request act on the queue it addresses — the gate
 /// every operation that acts on a queue runs before it reports or changes anything — and
 /// what a `Policy` attribute value has to look like to be stored at all.
@@ -3879,6 +3884,13 @@ pub fn maximum_batch_payload_bytes() -> i64 {
 /// FIFO queue, which is what makes the suffix part of the rule — and makes the refusal
 /// state the whole rule a FIFO name has to satisfy, suffix included.
 pub fn queue_name_refusal(name: &str, fifo: bool) -> Option<String> {
+    // A name holding no character at all names NOTHING to create, so the refusal states that
+    // rather than the form a name has to be written in: there is no name to repair against the
+    // rule. RECORDED: a create whose `QueueName` carries no character is refused with this
+    // sentence, where a name that is written but breaks the rule draws the rule itself.
+    if name.is_empty() {
+        return Some(EMPTY_QUEUE_NAME.to_string());
+    }
     // The suffix is part of a FIFO queue's name and of nothing else: a standard queue's
     // name may hold only the characters the member lists, so a `.fifo` name is accepted
     // for a FIFO queue and refused for a standard one.
@@ -3911,6 +3923,12 @@ pub fn queue_name_refusal(name: &str, fifo: bool) -> Option<String> {
         )
     })
 }
+
+/// How a refusal states that a create carried a `QueueName` holding no character: such a
+/// request named no queue to make, so the refusal says the name is empty rather than restating
+/// the form a name has to be written in ([`queue_name_refusal`]). Fixed text — nothing of the
+/// request is in it, because the request carried nothing to quote back.
+pub const EMPTY_QUEUE_NAME: &str = "Queue name cannot be empty";
 
 /// How this service refuses a call that would create, change or remove a tag in the
 /// reserved [`RESERVED_TAG_KEY_PREFIX`] namespace, SPELLED AS THE RESERVATION SPELLS IT:
