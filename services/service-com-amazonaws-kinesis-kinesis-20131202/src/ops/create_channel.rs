@@ -664,6 +664,28 @@ fn create_channel<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     }) {
         return Err(validation(stated));
     }
+    // And a resource of this service carries at most [`crate::state::MAX_CHANNEL_TAGS`] tags —
+    // the per-resource ceiling every tagged resource of this service is held to, narrower than
+    // the `TagMap` `@length` of 1..200 the boundary walk enforces — so the ceiling is applied
+    // here, in the one sentence this service states it in
+    // ([`crate::state::tag_ceiling_message`]), naming the channel the tags were to be assigned
+    // to by the ARN this create would have minted for it and the account it lives under. Taken
+    // before any channel is stored, so a refused create leaves none behind. The CHANNEL surface
+    // states a refused request of its own as the modelled `ValidationException`, which is the
+    // error its tag-key refusal above carries too.
+    if input
+        .tags
+        .as_ref()
+        .is_some_and(|tags| tags.len() > crate::state::MAX_CHANNEL_TAGS)
+    {
+        return Err(validation(crate::state::tag_ceiling_message(
+            &crate::state::channel_arn(
+                region,
+                &crate::state::channel_id(region, &input.channel_name, now),
+            ),
+            crate::state::MAX_CHANNEL_TAGS,
+        )));
+    }
     if let Some(refusal) = input
         .encryption_configuration
         .as_ref()

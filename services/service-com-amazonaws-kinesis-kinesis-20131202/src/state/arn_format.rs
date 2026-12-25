@@ -155,6 +155,53 @@ pub fn resource_arn_format_refusal(arn: &str) -> Option<String> {
     (!well_formed).then(|| arn_format_invalid_message(ANY_RESOURCE_TYPE))
 }
 
+/// How a refusal states that the ARN a request named belongs to another Region than the
+/// endpoint the request reached. FIXED text apart from the ARN, copied from the request: the
+/// caller addressed a resource of one Region at another Region's endpoint, and the ARN it sent
+/// is what says so — nothing of this service's state is named, because nothing was looked up.
+fn arn_region_mismatch_message(arn: &str) -> String {
+    format!("The region specified in the ARN '{arn}' does not match the endpoint region")
+}
+
+/// The sentence an ARN naming a Region other than the one the request reached is refused with,
+/// and `None` for one this request can address a resource by.
+///
+/// A Kinesis resource "is also scoped by Amazon Web Services Region", and an endpoint serves
+/// ONE Region, so an ARN whose region segment is not the endpoint's addresses a resource this
+/// request cannot reach at all. That is a fact about the REQUEST rather than about the value, so
+/// it is read where the request's own region is known, and it is read BEFORE the resource is
+/// looked up: a caller that mis-targeted a Region is told its ARN and its endpoint disagree
+/// rather than that the resource does not exist, which is the answer it would otherwise retry or
+/// recreate against.
+///
+/// `None` for a value whose region segment cannot be read at all — such a value is no ARN of this
+/// service, which the FORMAT refusals above state — so one grammar answers one defect.
+///
+/// The queue surface states this same requirement in its own wording
+/// ([`queue_arn_form_refusal`]), which names the parameter and the part of the grammar broken,
+/// because the operations that carry a `QueueARN` declare no validation error of their own.
+pub fn arn_region_refusal(request_region: &str, arn: &str) -> Option<String> {
+    arn_region(arn)
+        .filter(|region| *region != request_region)
+        .map(|_| arn_region_mismatch_message(arn))
+}
+
+/// The REGION segment of `arn`, when the segments ahead of it are the ones every ARN of this
+/// service carries (`arn`, a partition of the AWS partitions, this service) and the segment is
+/// a region token at all ([`is_region_name`]). `None` for anything else, which names no Region.
+fn arn_region(arn: &str) -> Option<&str> {
+    let mut segments = arn.splitn(6, ':');
+    let scheme = segments.next()?;
+    let partition = segments.next()?;
+    let service = segments.next()?;
+    let region = segments.next()?;
+    (scheme == ARN_SCHEME
+        && is_partition(partition)
+        && service == super::SERVICE_ARN_NAMESPACE
+        && is_region_name(region))
+    .then_some(region)
+}
+
 /// The RESOURCE segment of `arn` — everything after the account — when the five segments
 /// ahead of it are the ones every ARN of this service carries: `arn`, a partition of the AWS
 /// partitions, this service, a region token ([`is_region_name`]) and a 12-digit account.

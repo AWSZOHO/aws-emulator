@@ -468,16 +468,18 @@ async fn a_stack_attaches_the_resource_policy_it_declares_to_the_resource_it_nam
     for (case, stack, arn_expression) in rows {
         let router = emulator();
         let stream = format!("{stack}-stream");
-        let document = json!({
-            "Version": "2012-10-17",
-            "Statement": [{
-                "Sid": "cross-account-read",
-                "Effect": "Allow",
-                "Principal": {"AWS": format!("arn:aws:iam::{}:root", engine::emulator_account_id())},
-                "Action": ["kinesis:DescribeStreamSummary", "kinesis:SubscribeToShard"],
-                "Resource": "*",
-            }],
-        });
+        // A Kinesis resource policy names the resource it is attached to in its statements, so
+        // the document's `Resource` is the very expression the declaration addresses the
+        // resource by.
+        let document = format!(
+            r#"{{"Version": "2012-10-17",
+                 "Statement": [{{"Sid": "cross-account-read",
+                   "Effect": "Allow",
+                   "Principal": {{"AWS": "arn:aws:iam::{}:root"}},
+                   "Action": ["kinesis:DescribeStreamSummary", "kinesis:SubscribeToShard"],
+                   "Resource": {arn_expression}}}]}}"#,
+            engine::emulator_account_id()
+        );
         let template = format!(
             r#"{{"Resources": {{
                  "Stream": {{"Type": "AWS::Kinesis::Stream",
