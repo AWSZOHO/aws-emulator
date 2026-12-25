@@ -41,6 +41,12 @@ mod tasks;
 
 pub use tasks::*;
 
+/// The SQL data plane: the AWS Glue tables a query reads, the rows they hold, and the
+/// typed answer the in-process SQL engine computes over them.
+mod sql_queries;
+
+pub use sql_queries::*;
+
 /// The region a resource is recorded in when the request carries no SigV4
 /// credential scope to read one from (an unsigned, in-process call).
 pub const DEFAULT_REGION: &str = "us-east-1";

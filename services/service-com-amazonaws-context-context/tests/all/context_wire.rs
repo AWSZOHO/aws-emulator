@@ -66,6 +66,74 @@ impl Wire {
         Self { router }
     }
 
+    /// The same emulator with the DATA PLANE a SQL query reads mounted beside it, over the
+    /// SAME shared engine: the AWS Glue Data Catalog that holds the tables an `ExecuteSql`
+    /// statement names, and the Amazon S3 object store that holds the data under them.
+    ///
+    /// Both are this crate's own dependencies — the catalog and the data a query reads are
+    /// the ones those services hold — so a suite that drives all three needs no router of
+    /// its own.
+    pub fn with_data_catalog() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(service_com_amazonaws_glue_awsglue::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(context::EmulatedService::new(engine));
+        Self { router }
+    }
+
+    /// One AWS Glue call (`awsJson1_1` under the `AWSGlue` target prefix), which must
+    /// succeed: the catalog a query resolves its tables in is built through Glue's own API.
+    pub async fn glue(
+        &self,
+        case: &str,
+        operation: &str,
+        body: &::serde_json::Value,
+    ) -> ::serde_json::Value {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("glue.{REGION}.amazonaws.com"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("AWSGlue.{operation}"))
+            .header("authorization", vendor_authorization("glue"))
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("a well-formed awsJson1_1 request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed: ::serde_json::Value = if response.body().is_empty() {
+            ::serde_json::Value::Null
+        } else {
+            ::serde_json::from_slice(response.body()).unwrap_or(::serde_json::Value::Null)
+        };
+        assert_eq!(
+            status, 200,
+            "case {case:?}: Glue {operation} must succeed, got {status} with {parsed}"
+        );
+        parsed
+    }
+
+    /// One path-style Amazon S3 request, as its status and body: the data under a catalog
+    /// table's location is written through Amazon S3's own API.
+    pub async fn s3(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", format!("s3.{REGION}.amazonaws.com"))
+            .header("content-type", "application/xml")
+            .header("authorization", vendor_authorization("s3"))
+            .body(bytes::Bytes::copy_from_slice(body))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (status, response.into_body().to_vec())
+    }
+
     /// Dispatch one rpcv2Cbor request the way the emulator does, and return its
     /// status and body bytes.
     pub async fn call<I: SerializableStruct>(
@@ -214,6 +282,16 @@ impl Wire {
         )
         .await
     }
+}
+
+/// A SigV4 `Authorization` header whose credential scope names `vendor`, which is the
+/// routing key the router claims a request by. Nothing is verified: this router runs with
+/// request authentication off.
+fn vendor_authorization(vendor: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/{REGION}/{vendor}/aws4_request, \
+         SignedHeaders=host, Signature=emulator"
+    )
 }
 
 /// The rpcv2Cbor body of one request, for a suite whose table carries the requests of
