@@ -60,6 +60,12 @@ pub struct DeployedAgent {
     pub entry_point: Vec<String>,
     /// The environment the deployed code runs with, as the runtime version configures it.
     pub environment: BTreeMap<String, String>,
+    /// The `capacityProviderId` of the capacity provider this version runs its sessions on
+    /// (`AgentRuntimeVersion$capacityProviderConfiguration`), or `None` for a version that
+    /// runs on the compute AgentCore manages without one — which is what decides whether an
+    /// invocation provisions a session's own managed instance
+    /// ([`super::provision_capacity_provider_session`]).
+    pub capacity_provider_id: Option<String>,
 }
 
 /// The deployment the endpoint `endpoint_name` of `agent_runtime_id` serves at `now`.
@@ -109,6 +115,7 @@ pub fn deployed_agent<Eng: Send + Sync + 'static>(
                 runtime: configuration.runtime.clone(),
                 entry_point: configuration.entry_point.clone(),
                 environment: version.environment_variables.clone(),
+                capacity_provider_id: version.capacity_provider_id().map(str::to_string),
             })
         }
         AgentRuntimeArtifact::containerConfiguration(configuration) => {

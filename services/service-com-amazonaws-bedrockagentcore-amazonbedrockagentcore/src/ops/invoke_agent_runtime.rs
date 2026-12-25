@@ -443,6 +443,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default()
         };
 
+        // WHERE this invocation runs: a runtime whose version names an AgentCore Instances
+        // capacity provider runs each of its sessions on one managed EC2 instance of the
+        // ACCOUNT's own, launched in that provider's own subnet and security groups when the
+        // session is first invoked and given up again when the session is deleted
+        // ([`crate::state::provision_capacity_provider_session`]). The session's processes run
+        // ON that machine, so the host name the deployed code reads for itself is that
+        // instance's own private DNS name, carried into the run in the variable a program
+        // reads its hostname from. A runtime bound to no capacity provider runs on compute
+        // AgentCore manages without one, which has no instance of the account's to name, so
+        // the run states no host and the engine's own loopback name answers.
+        let mut environment = deployed.environment.clone();
+        let session_host = deployed
+            .capacity_provider_id
+            .as_deref()
+            .and_then(|capacity_provider_id| {
+                crate::state::provision_capacity_provider_session(
+                    &*self.engine,
+                    &crate::state::CapacityProviderSessionTarget {
+                        region: &region,
+                        capacity_provider_id,
+                        agent_runtime_id: &addressed.agent_runtime_id,
+                        runtime_session_id: &session_id,
+                    },
+                )
+            });
+        if let Some(host) = session_host {
+            environment.insert(crate::state::SESSION_HOSTNAME_VARIABLE.to_string(), host);
+        }
+
         // One of the service's run slots, waited for only as long as [`PERMIT_WAIT`]: past
         // that the caller is throttled rather than left queueing behind other callers'
         // agents. Held until this run ends, however it ends.
@@ -467,7 +496,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             session_id: &session_id,
             user_id: input.runtime_user_id.as_deref(),
             invoked_arn: &input.agent_runtime_arn,
-            environment: &deployed.environment,
+            environment: &environment,
             files: &files,
         })
         .await;

@@ -1426,6 +1426,11 @@ pub mod vended_log_groups;
 /// owes it. Re-exported, so a handler names `crate::state::…` for it exactly as
 /// it does for the resources beside it.
 pub mod capacity_providers;
+/// The COMPUTE an AgentCore Instances capacity provider runs one runtime session on: the
+/// managed Amazon EC2 instance a session is provisioned, launched in and terminated
+/// from the account's own EC2 store. Re-exported, so the data plane that provisions a
+/// session names `crate::state::…` for it exactly as it does for the provider itself.
+pub mod capacity_provider_session_instances;
 /// The payment manager this account holds: the record `CreatePaymentManager`
 /// persists, the ARN and id forms it is addressed by and the status the clock owes
 /// it. Re-exported, so a handler names `crate::state::…` for it exactly as it does
@@ -1677,6 +1682,7 @@ pub use memory_stream_delivery::*;
 pub use api_key_credential_providers::*;
 pub use credential_provider_secret_retirement::*;
 pub use capacity_providers::*;
+pub use capacity_provider_session_instances::*;
 pub use consent_portals::*;
 pub use datasets::*;
 pub use dataset_downloads::*;

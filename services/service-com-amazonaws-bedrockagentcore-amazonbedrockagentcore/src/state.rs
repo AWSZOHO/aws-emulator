@@ -454,6 +454,11 @@ pub use code_interpreter_tasks::*;
 mod code_interpreter_python;
 pub use code_interpreter_python::*;
 
+/// WHERE a session of an AgentCore Instances capacity provider runs: the sessions this plane
+/// has provisioned compute for, and the managed EC2 instance each one runs on.
+mod capacity_provider_sessions;
+pub use capacity_provider_sessions::*;
+
 /// WHAT an invocation of an agent runtime endpoint runs: the artifact the version it
 /// addresses was deployed from, read off the component that owns agent runtimes, and the
 /// modules the deployed code is imported from.
@@ -805,6 +810,11 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// `runtimeSessionId` the invocation that established it was made under. Bounded by
     /// [`MAX_RUNTIME_SESSIONS`]; see [`agent_runtimes`].
     pub runtime_sessions: RuntimeSessions,
+    /// Every session of a capacity provider this plane has provisioned compute for, keyed by
+    /// the provider running it and the `runtimeSessionId` the invocation that established it
+    /// was made under. Bounded by [`MAX_CAPACITY_PROVIDER_SESSIONS`]; see
+    /// [`capacity_provider_sessions`].
+    pub capacity_provider_sessions: CapacityProviderSessions,
     /// Every workload access token this service issued and has not pruned.
     pub workload_access_tokens: IssuedWorkloadAccessTokens,
     /// Every user authorization session of the OAuth2 resource-token flow this plane handed
