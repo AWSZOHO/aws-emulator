@@ -1868,6 +1868,13 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::update_dev_endpoint::UpdateDevEndpoint<Eng>>(
         &mut refusals,
     );
+    // The batch read of an asset's iterable form items, for the same reason: the business
+    // catalog answers a value outside one of its own members' modelled constraints — the
+    // iterable form name past its maximum among them — in the operation's modelled error,
+    // carrying the validator's own clause.
+    register_input_validation::<
+        crate::ops::batch_get_iterable_forms::BatchGetIterableForms<Eng>,
+    >(&mut refusals);
     // The CATALOG RESOURCE operations, whose id is a catalog NAME and is therefore held to the
     // ceiling the catalog surface publishes for one rather than to the member's own modelled
     // length ([`catalog_name_bound_message`]): that sentence is reachable only from here,
@@ -2386,7 +2393,8 @@ const JSON_ENVELOPE_OPERATIONS: [&str; 1] = ["PutDataCatalogExportConfiguration"
 /// value stay the shared renderer's ([`glue_constraint_refusal_of`]), so one constraint reads
 /// alike whichever of the two errors carries it, and an operation added to this set is added
 /// by one line here plus its line in [`glue_input_validation_table`].
-const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 10] = [
+const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 11] = [
+    "BatchGetIterableForms",
     "CreateDevEndpoint",
     "CreateSecurityConfiguration",
     "DeleteSecurityConfiguration",
