@@ -250,6 +250,33 @@ pub fn client_token_minted_other_resource(
     )
 }
 
+/// How AppIntegrations refuses a request that would leave two applications sharing one
+/// (`Namespace`, `Name`) pair — the pair an application's identity is.
+///
+/// The sentence is entirely FIXED: it names neither the application nor the namespace,
+/// so nothing from the request is interpolated into it. One breach of this one
+/// uniqueness invariant has ONE answer, whichever operation breaks it: the create that
+/// would mint a second holder of the pair and the update that would rename an
+/// application onto a pair another one holds answer the SAME status, error and
+/// sentence — the `InvalidRequestException` (HTTP 400, "the request is not valid") both
+/// of them model. A name already in use is a property of the request that no retry
+/// changes, unlike the resource-state conflict the update's `ConflictException`
+/// reports ("verify the application's current state and retry the request").
+pub const APPLICATION_NAME_ALREADY_IN_USE: &str =
+    "Application name is invalid. Name already in use.";
+
+/// The same, for the name a DataIntegration is identified by within the account: one
+/// sentence for the breach, shared by the create that would take the name twice and the
+/// update that would rename a data integration onto a name another one holds.
+///
+/// Here the name IS the identity the caller addresses the resource by, so the sentence
+/// carries it; the error each operation reports it as is the one its own model declares
+/// (`CreateDataIntegration` declares the duplicate-resource error, `UpdateDataIntegration`
+/// does not and reports the invalid-request one).
+pub fn data_integration_name_already_exists(name: &str) -> String {
+    format!("A data integration named {name} already exists.")
+}
+
 /// The persisted tags as the modelled `TagMap`.
 ///
 /// An untagged resource reports an EMPTY map, never an absent member: "this resource

@@ -518,7 +518,7 @@ fn duplicate_name(
         .then(|| {
             CreateDataIntegrationErrorModeled::DuplicateResourceException(
                 DuplicateResourceException {
-                    message: Some(format!("A data integration named {name} already exists.")),
+                    message: Some(crate::state::data_integration_name_already_exists(name)),
                 },
             )
             .into()
