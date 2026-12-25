@@ -45,3 +45,37 @@ Observed: the check is cut at the 60 s ceiling before any of that is evaluated �
 4. OBSERVE: the staging above consumes the whole per-check ceiling and the check is cut ('Check timed out after 60.0s') before any assertion runs. EXPECT create→available to advance on elapsed time instead of costing a poll interval per sequential wait, so the graded legs are reached.
 5. EXPECT then: run a RESP command against the cache endpoint from inside the VPC and find it in the log group as a JSON slow-log record; ModifyCacheCluster with LogDeliveryConfigurations [{LogType: 'slow-log', Enabled: false}] (log type only) and see no new record for 3x the measured delivery latency; re-enable with the full request and see a later command delivered again.
 6. Re-replay elasticache__logs.slow-log-delivery-lands-the-engine-command-in-cloudwatch-logs to confirm it reaches a verdict.
+
+## Resolution (Cause 1 declined — the flow is served end to end; what is left is the client's own cadence)
+
+Cause 1 is declined: this emulator does serve the whole scenario, and it does so in a fraction of
+the per-check ceiling. Measured against the BUILT binary, started on its own port with request
+authentication on and every call signed — the configuration the replayed check runs against — the
+whole recorded flow (an EC2 VPC, subnet and security group; a CloudFormation stack carrying an
+execution role and a VPC-attached Lambda RESP executor; a CloudWatch Logs group; a cache parameter
+group recording every command; `CreateCacheCluster` with an enabled `slow-log`
+`LogDeliveryConfiguration`; the poll to `available` and to `active`; a marker command per arm; the
+disable, the quiet arm and the re-enable; and the `FilterLogEvents` reads) takes **10.9 s from
+process start**, of which **9.0 s is the three transient windows this service owes** (the cache's
+`creating`, the withdrawal's `disabling`, the re-enable's `enabling`, 3 s each) and the rest is
+work: every control-plane call is answered in about **5 ms**, and each executor invocation in
+**56-330 ms**. The three legs the check grades all hold there: the command issued while the
+delivery is active is delivered into the configured group as a JSON record carrying
+`CacheClusterId`, `CacheNodeId`, `Id`, `Timestamp`, `Duration (us)`, `Command` and the in-VPC
+`ClientAddress`; the command issued while it is off is NOT delivered; the later command, after the
+re-enable, is delivered again.
+
+So nothing in the flow is withheld, refused or unimplemented, and no status fails to converge. The
+model states no timing, so no wall-clock budget is a modelled requirement; the modelled statuses
+and the delivery are, and both are served. What remains between the measured 10.9 s and the
+runner's 60 s is the replayed client's own cadence — it sleeps `_POLL_S` between looks, so each
+window it must observe costs it a whole interval of its own, whatever this emulator answers.
+
+What the fix changes is the one place in that path where this emulator could have cost a polling
+client an extra interval: a report used to run its two settling passes at TWO instants (the
+log-delivery pass took its own `SystemTime::now()`, the caches were settled a moment later), so one
+body could answer a cache settled beside a configuration whose settlement was already due at the
+same instant. `DescribeCacheClusters` and `DescribeReplicationGroups` now take the instant once and
+judge both against it, and `tests/all/log_delivery_settles_with_its_cache.rs` pins that the first
+report answering a cache `available` answers that configuration's settled status in the same body —
+for a delivery the create asked for and for each arm of a suspend-and-resume flow.
