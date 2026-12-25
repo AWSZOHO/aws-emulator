@@ -191,22 +191,23 @@ async fn a_dns_challenge_carries_the_cname_the_detail_publishes() {
 
         for name in *names {
             let row = format!("{case}/{name}");
+            let entry = described(&row, &detail, name);
+            let record = entry["ResourceRecord"].clone();
             let requested = summary(&router, &row, &arn, name).await
                 ["RequestedValidationConfiguration"]
                 .clone();
             assert_eq!(
                 requested["ValidationChallenge"],
-                json!({ "DnsValidationChallenge": {} }),
-                "case {row}: the requested configuration names the DNS arm and publishes no \
-                 record, got {requested}"
+                json!({ "DnsValidationChallenge": { "ResourceRecord": record.clone() } }),
+                "case {row}: the requested configuration names the DNS arm and carries the \
+                 CNAME the detail publishes for the name, got {requested}"
             );
-            // Once that configuration is in effect it is the member that carries the record.
+            // Once that configuration is in effect it is reported too, carrying the same
+            // record.
             put_validation_configurations_in_effect_now(&engine);
             let configuration = summary(&router, &row, &arn, name).await
                 ["ActiveValidationConfiguration"]
                 .clone();
-            let entry = described(&row, &detail, name);
-            let record = entry["ResourceRecord"].clone();
             assert_eq!(
                 configuration["ValidationChallenge"],
                 json!({ "DnsValidationChallenge": { "ResourceRecord": record } }),

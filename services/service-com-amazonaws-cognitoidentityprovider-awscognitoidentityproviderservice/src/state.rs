@@ -1415,25 +1415,24 @@ pub fn user_pool_with_id_not_found_message(user_pool_id: &str) -> String {
     format!("UserPool with ID: {user_pool_id}does not exist.")
 }
 
-/// The message an operation that resolves a domain by the PAIR it is addressed
-/// by — a `UserPoolId` and a `Domain` — carries when the `Domain` is no name a
-/// stored domain could ever have ([`names_a_domain`]), so it names neither a
-/// domain nor a pool configured with one.
+/// The message `DeleteUserPoolDomain` carries for a pair it resolves to no domain of the
+/// pool the request names — a name nothing created, one a delete took away, one another pool
+/// holds, a pool that is not stored at all, and a value no domain could be named by.
 ///
-/// The sentence names neither half of the pair: a value that is no domain name
-/// resolves to no domain and no pool's configuration, which is what it reports.
+/// The sentence names neither half of the pair: it reports that the pair resolves to no
+/// domain and no pool, which is one class however the resolution failed. A not-found sentence
+/// belongs to the operation that answers it, which is why the operations that word the same
+/// lookup differently keep their own.
 pub const NO_SUCH_DOMAIN_MESSAGE: &str = "No such domain or user pool exists.";
 
-/// The message an operation addressed by the PAIR `UserPoolId` + `Domain`
-/// carries when the `Domain` is a name a domain CAN have and the pool the
-/// request names is not configured with it.
+/// The message `UpdateUserPoolDomain` carries when the `Domain` it is addressed
+/// by is one ANOTHER stored pool holds, so the pool the request names is not
+/// configured with it.
 ///
 /// The domain is resolved through the pool, so what the refusal reports is the
-/// pool's configuration rather than a value that names nothing: the pool is not
-/// configured with that domain, whether the name is one no pool holds, one
-/// another pool holds, or one a pool that is not stored at all would have had.
-/// The sentence is fixed text in full and names neither half of the pair, so it
-/// discloses nothing about the pool that does hold the domain.
+/// pool's configuration rather than a value that names nothing. The sentence is
+/// fixed text in full and names neither half of the pair, so it discloses
+/// nothing about the pool that does hold the domain.
 pub const DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE: &str =
     "The domain is not configured for this user pool.";
 

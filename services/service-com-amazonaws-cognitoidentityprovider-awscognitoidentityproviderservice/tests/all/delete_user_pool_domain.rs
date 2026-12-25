@@ -538,17 +538,17 @@ async fn a_delete_that_names_no_stored_domain_is_refused() {
         (
             "a domain on a user pool that does not exist",
             json!({ "UserPoolId": "us-east-1_absent", "Domain": "held-domain" }),
-            "The domain is not configured for this user pool.",
+            "No such domain or user pool exists.",
         ),
         (
             "a name the named pool does not hold",
             json!({ "UserPoolId": user_pool_id, "Domain": "never-created" }),
-            "The domain is not configured for this user pool.",
+            "No such domain or user pool exists.",
         ),
         (
             "a name another pool holds",
             json!({ "UserPoolId": other_pool_id, "Domain": "held-domain" }),
-            "The domain is not configured for this user pool.",
+            "No such domain or user pool exists.",
         ),
         (
             "a name no domain could have, which names no configuration either",

@@ -3,26 +3,26 @@
 //! The media type every map asset is served with.
 //!
 //! The rule these cases pin, over the whole set of addresses the two asset
-//! operations answer rather than over one recorded request: a response hands
-//! back an object of this service's static-asset bucket, so it is delivered
-//! under the media type that bucket stores its objects with — one generic asset
-//! media type for every object of it — and the FORMAT of the document is carried
-//! by the body, not announced in the header.
+//! operations answer rather than over one recorded request: a response announces
+//! the media type of the DOCUMENT it hands back, read from this service's
+//! catalog.
 //!
 //! * `GetGlyphs` serves a glyph range addressed by the modelled
 //!   `FontUnicodeRange` pattern (`^[0-9]+-[0-9]+\.pbf$`), for any font stack:
-//!   the body is a glyph protobuf, and the header is the asset type;
+//!   the body is a glyph protobuf and so is the media type it is announced
+//!   under;
 //! * `GetSprites` serves either of a sheet's two paired files, selected by the
 //!   modelled `FileName` pattern (`^sprites(@2x)?\.(png|json)$`): the `.png`
 //!   body carries the PNG signature and the `.json` body parses as JSON, and
-//!   both are delivered under the same asset type;
+//!   both are delivered under the one generic media type the asset bucket
+//!   stores those paired objects with;
 //! * the boundary of the rule: a body this service COMPUTES from the request —
-//!   a style descriptor, a tile, a static map — is not an object of that bucket,
-//!   so it keeps the media type of its own catalog record.
+//!   a style descriptor, a tile, a static map — keeps the media type of its own
+//!   catalog record.
 //!
 //! Both asset operations still serve an object of the asset bucket, so the
-//! object-store delivery headers are checked here too: reporting the bucket's
-//! stored media type cannot cost a response its delivery headers.
+//! object-store delivery headers are checked here too: the media type a
+//! response announces cannot cost it its delivery headers.
 
 use prost::Message as _;
 use service_com_amazonaws_geomaps_mapsservice::state::glyph_pbf::Glyphs;
@@ -32,10 +32,15 @@ use service_com_amazonaws_geomaps_mapsservice::state::{
 
 use crate::map_assets::{assert_ok, header, Emulator};
 
-/// The media type an object of the static-asset bucket is delivered under, as
-/// the recorded asset responses spell it. Written out here rather than read
-/// from state, so these cases pin the spelling a client reads off the wire.
+/// The media type the paired sprite objects of the static-asset bucket are
+/// delivered under, as the recorded sprite responses spell it. Written out here
+/// rather than read from state, so these cases pin the spelling a client reads
+/// off the wire.
 const ASSET_MEDIA_TYPE: &str = "binary/octet-stream";
+
+/// The media type a glyph range is delivered under, as the recorded glyph
+/// responses spell it: the protobuf document the body is.
+const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
 
 /// Every address `GetGlyphs` answers for in these cases.
 ///
@@ -68,41 +73,52 @@ const SPRITE_FILES: &[&str] = &[
 /// sheet is a PNG now that the header does not.
 const PNG_SIGNATURE: &[u8] = &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
-/// The media type the catalog says the asset bucket stores its objects with,
-/// so the cases below check the wire against state and not against a second
-/// copy of the spelling.
+/// The media type the catalog states for each kind of stored asset, so the cases
+/// below check the wire against state and not against a second copy of the
+/// spelling.
 fn stored_media_type(emulator: &Emulator) -> String {
     let catalog = emulator.catalog();
     let media_type = catalog.lock().asset_delivery.content_type.clone();
     media_type
 }
 
+/// The media type the catalog states for a glyph range.
+fn stored_glyph_media_type(emulator: &Emulator) -> String {
+    let catalog = emulator.catalog();
+    let media_type = catalog.lock().asset_delivery.glyph_content_type.clone();
+    media_type
+}
+
 #[tokio::test]
-async fn the_asset_bucket_stores_its_objects_under_the_generic_asset_media_type() {
+async fn the_catalog_states_one_media_type_per_kind_of_stored_asset() {
     let emulator = Emulator::new();
     let stored = stored_media_type(&emulator);
     assert_eq!(
         stored, ASSET_MEDIA_TYPE,
-        "case \"catalog\": the asset bucket must store its objects as {ASSET_MEDIA_TYPE}, \
-         got {stored:?}"
+        "case \"catalog\": the asset bucket must store its paired sprite objects as \
+         {ASSET_MEDIA_TYPE}, got {stored:?}"
+    );
+    let glyphs = stored_glyph_media_type(&emulator);
+    assert_eq!(
+        glyphs, GLYPH_MEDIA_TYPE,
+        "case \"catalog\": a glyph range must be delivered as {GLYPH_MEDIA_TYPE}, got {glyphs:?}"
     );
 }
 
 #[tokio::test]
-async fn every_glyph_range_is_delivered_as_an_object_of_the_asset_bucket() {
+async fn every_glyph_range_is_delivered_as_the_protobuf_it_is() {
     let emulator = Emulator::new();
-    let stored = stored_media_type(&emulator);
+    let stored = stored_glyph_media_type(&emulator);
     for path in GLYPH_CASES {
         let response = emulator.get(path).await;
         assert_ok(path, &response);
         let actual = header(&response, "content-type");
         assert_eq!(
             actual, stored,
-            "case {path:?}: a glyph range is an object of the asset bucket, expected {stored}, \
+            "case {path:?}: a glyph range is a protobuf document, expected {stored}, \
              got {actual:?}"
         );
-        // The format is in the BODY: the generic header costs the response
-        // nothing of what it carries.
+        // The format the header announces is the format of the body.
         let decoded = Glyphs::decode(response.body().as_ref())
             .unwrap_or_else(|error| panic!("case {path:?}: body must be a glyph range: {error}"));
         assert_eq!(

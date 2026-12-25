@@ -363,8 +363,8 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
         }
 
         // The control: removing the very same pair is a different refusal, so the
-        // two operations do not share one. Every name here is one a domain CAN
-        // have, so the removal reports the configuration the pool does not have.
+        // two operations do not share one. Every pair here resolves to no domain of the
+        // pool it names, which the removal reports in its own one sentence.
         let removal = json!({ "UserPoolId": case.user_pool_id, "Domain": case.domain });
         let (status, payload) = call(&router, "DeleteUserPoolDomain", &removal).await;
         assert_eq!(
@@ -375,8 +375,8 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
         );
         assert_eq!(
             error_message(&payload),
-            DOMAIN_NOT_CONFIGURED,
-            "case {label:?}: removing the same pair owes {DOMAIN_NOT_CONFIGURED:?}, got {payload}"
+            NO_SUCH_DOMAIN,
+            "case {label:?}: removing the same pair owes {NO_SUCH_DOMAIN:?}, got {payload}"
         );
 
         // A refused update creates nothing: the name is still one the reader
@@ -399,9 +399,10 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
         );
     }
 
-    // The other control: a value no domain name could ever be is a third
-    // sentence on the removal, where the update answers the same not-found
-    // refusal it answers every name the pool holds no domain under.
+    // The other control: a value no domain name could ever be resolves to no domain of
+    // the pool either, which the removal reports in that same one sentence, where the
+    // update answers the same not-found refusal it answers every name the pool holds no
+    // domain under.
     let unnameable = json!({ "UserPoolId": holder, "Domain": "never_created" });
     let (status, payload) = call(&router, "DeleteUserPoolDomain", &unnameable).await;
     assert_eq!(

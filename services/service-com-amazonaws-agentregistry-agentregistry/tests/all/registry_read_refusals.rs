@@ -19,9 +19,12 @@
 //!    inside or outside that set is quoted as the service advertises the expression:
 //!    without the pair of whole-value anchors the model wraps it in;
 //! 4. a registry-record filter narrows ONE dimension to the values its own entry carries,
-//!    so a `filters` entry matches a record whose value in that dimension is ANY of them —
-//!    the page it returns is the union of what its values return one at a time — while a
-//!    value the dimension it names does not have is refused with
+//!    and how many values it may carry is that dimension's own: a dimension a record
+//!    carries a SET of values in matches a record whose values include ANY of them — the
+//!    page it returns is the union of what its values return one at a time — while a
+//!    dimension a record has exactly one value in is narrowed to exactly one value and an
+//!    entry naming it with any other number is refused; a value the dimension it names
+//!    does not have is refused too, with
 //!    `400 ValidationException` before the caller is authorized, before the registry is
 //!    resolved and before any record is read — over both members of
 //!    `RegistryRecordFilterName`, every value count the modelled list admits, every
@@ -684,6 +687,38 @@ fn invalid_value(filter_name: &str, value: &str) -> String {
     format!("Invalid value for filter {filter_name}: {value}")
 }
 
+/// The sentence a filter of a dimension a record has ONE value in is refused with when it
+/// carries any other number of values: fixed text plus the filter name, as the request
+/// carried it.
+fn exactly_one_value(filter_name: &str) -> String {
+    format!("Filter {filter_name} must specify exactly one value.")
+}
+
+/// Whether one filter of the dimension `filter_name` names may carry a SET of values.
+///
+/// A record carries a set of descriptor entries
+/// (`DiscoverableRegistryRecordSummary$descriptorTypes`, a list) and exactly one
+/// `recordType` (`DiscoverableRegistryRecordSummary$recordType`, the `RecordType` enum), so
+/// only the first is a dimension a filter can name alternatives in.
+pub(crate) fn admits_a_set_of_values(filter_name: &str) -> bool {
+    match filter_name {
+        "recordType" => false,
+        "descriptorType" => true,
+        other => panic!("{other:?} is no member of RegistryRecordFilterName"),
+    }
+}
+
+/// The values a filter of `filter_name` carries in a row that pairs two dimensions: a set
+/// where the dimension admits one, and its single value where it does not.
+fn values_one_filter_may_carry(filter_name: &str) -> Vec<&'static str> {
+    let admitted = if admits_a_set_of_values(filter_name) {
+        2
+    } else {
+        1
+    };
+    dimension_values(filter_name).into_iter().take(admitted).collect()
+}
+
 /// A `filters` entry naming `filter_name` and carrying `values`.
 fn filter(filter_name: &str, values: &[&str]) -> Value {
     json!({ "name": filter_name, "values": values })
@@ -754,10 +789,12 @@ async fn served_page(
 }
 
 /// A `filters` entry carries "[t]he values to match for the attribute", each element
-/// being "[a] single filter value", so ONE filter holds for a record whose own value in
-/// the dimension it names is ANY of the values that entry carries: the page a filter of
-/// several values returns is exactly the UNION of the pages its values return one at a
-/// time.
+/// being "[a] single filter value", so ONE filter of a dimension a record carries a SET of
+/// values in holds for a record whose own values include ANY of the values that entry
+/// carries: the page such a filter returns is exactly the UNION of the pages its values
+/// return one at a time. A dimension a record has ONE value in is narrowed to one value
+/// instead, so a filter of it carrying any other number is refused
+/// ([`exactly_one_value`]) rather than read as alternatives.
 ///
 /// The rows span both members of `RegistryRecordFilterName`, every value count
 /// `DiscoverableFilterValues` (`@length{min:1,max:10}`) admits — one, two, three and its
@@ -815,6 +852,19 @@ async fn a_filter_matches_a_record_carrying_any_one_of_its_values() {
 
         for (entry, reads) in carried {
             let case = format!("{filter_name} carrying {reads}: {entry:?}");
+            // A dimension a record has one value in admits one value and nothing else, so
+            // every wider entry is refused instead of narrowing to a union.
+            if !admits_a_set_of_values(filter_name) && entry.len() != 1 {
+                assert_filter_refused(
+                    &router,
+                    &case,
+                    REGISTRY,
+                    &json!({ "filters": [filter(filter_name, &entry)] }),
+                    &exactly_one_value(filter_name),
+                )
+                .await;
+                continue;
+            }
             // Every record any one of the carried values admits, in the record-id order
             // every page of this read is reported in.
             let expected: Vec<String> = {
@@ -867,8 +917,8 @@ async fn a_filter_matches_a_record_carrying_any_one_of_its_values() {
             if first == second {
                 continue;
             }
-            let first_values: Vec<&str> = dimension_values(first).into_iter().take(2).collect();
-            let second_values: Vec<&str> = dimension_values(second).into_iter().take(2).collect();
+            let first_values: Vec<&str> = values_one_filter_may_carry(first);
+            let second_values: Vec<&str> = values_one_filter_may_carry(second);
             let case = format!("{first}={first_values:?} together with {second}={second_values:?}");
             let first_alone =
                 served_page(&router, &case, REGISTRY, vec![filter(first, &first_values)]).await;
@@ -893,6 +943,106 @@ async fn a_filter_matches_a_record_carrying_any_one_of_its_values() {
                 ids, expected,
                 "case {case:?}: two filters are conjunctive, so the page is the \
                  intersection {expected:?} of what each admits, got {ids:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a filter names ONE dimension and how many values it may narrow it to is that
+/// dimension's own — a dimension a record has exactly one value in (`recordType`) is
+/// narrowed to exactly one value, so an entry naming it with any other number of values is
+/// refused with that one sentence, while a dimension a record carries a SET of values in
+/// (`descriptorType`) takes every count the modelled `values` list admits.
+///
+/// The rows span what the rule generalises over: both members of
+/// `RegistryRecordFilterName`, every count the modelled `@length{min:1,max:10}` admits
+/// above one, distinct values and one value repeated, both orders of the same values, the
+/// position the offending entry sits at in a full-length filter list, and the control that
+/// the very same dimension narrowed to ONE value is served.
+#[tokio::test]
+async fn a_filter_of_a_single_valued_dimension_must_carry_exactly_one_value() {
+    let router = seeded_router();
+    for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
+        let values = dimension_values(filter_name);
+        // Every count above one the modelled list admits, as distinct values, as one value
+        // repeated, and reversed.
+        let mut entries: Vec<(Vec<&str>, String)> = Vec::new();
+        for count in [2_usize, 3, MOST_FILTER_VALUES] {
+            let distinct: Vec<&str> = (0..count)
+                .map(|index| values[index % values.len()])
+                .collect();
+            let mut reversed = distinct.clone();
+            reversed.reverse();
+            entries.push((distinct, format!("{count} of its own values")));
+            entries.push((reversed, format!("{count} of its own values, reversed")));
+            entries.push((
+                vec![values[0]; count],
+                format!("{count} copies of one value"),
+            ));
+        }
+
+        for (entry, reads) in entries {
+            let case = format!("{filter_name} carrying {reads}: {entry:?}");
+            let body = json!({ "filters": [filter(filter_name, &entry)] });
+            if admits_a_set_of_values(filter_name) {
+                // The control dimension: a set is what one of its filters narrows to, so
+                // the same entry is served rather than refused.
+                let (status, response) = post(&router, &list_path(REGISTRY), &body).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a dimension a record carries a set of values in takes \
+                     the set, got {status}: {response}"
+                );
+                continue;
+            }
+            assert_filter_refused(
+                &router,
+                &case,
+                REGISTRY,
+                &body,
+                &exactly_one_value(filter_name),
+            )
+            .await;
+
+            // The same entry is refused alike wherever it sits in the list, every other
+            // element a filter the service applies.
+            for position in [1_usize, MOST_FILTERS] {
+                let filters: Vec<Value> = (1..=MOST_FILTERS)
+                    .map(|at| {
+                        if at == position {
+                            filter(filter_name, &entry)
+                        } else {
+                            filter(filter_name, &[values[0]])
+                        }
+                    })
+                    .collect();
+                let case = format!("{case} at position {position} of {MOST_FILTERS}");
+                assert_filter_refused(
+                    &router,
+                    &case,
+                    REGISTRY,
+                    &json!({ "filters": filters }),
+                    &exactly_one_value(filter_name),
+                )
+                .await;
+            }
+        }
+
+        // The control: the same dimension narrowed to ONE value is served, whichever of
+        // its values that is, so the refusal is about the COUNT and not about the
+        // dimension.
+        for value in values {
+            let case = format!("{filter_name}={value} alone");
+            let (status, response) = post(
+                &router,
+                &list_path(REGISTRY),
+                &json!({ "filters": [filter(filter_name, &[value])] }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: one value of the dimension is served, got {status}: \
+                 {response}"
             );
         }
     }

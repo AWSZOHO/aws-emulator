@@ -123,14 +123,32 @@ pub(crate) fn header(response: &http::Response<Bytes>, name: &str) -> String {
         .to_string()
 }
 
-/// The media type a STORED asset is served with: the asset bucket's own stored
-/// type, which every object of it — a glyph range, the PNG sheet, the JSON
-/// index — is delivered under. Read from the catalog rather than written out
-/// here; the spelling itself is pinned by `asset_media_types.rs`.
+/// The media type a STORED asset is served with, for the kind of asset `path`
+/// addresses: a glyph range is the protobuf it carries, a sprite file is an
+/// object of the asset bucket under its stored type. Read from the catalog
+/// rather than written out here; the spellings themselves are pinned by
+/// `asset_media_types.rs`.
 fn stored_asset_media_type(emulator: &Emulator) -> String {
     let catalog = emulator.catalog();
     let media_type = catalog.lock().asset_delivery.content_type.clone();
     media_type
+}
+
+/// The media type the catalog states for a glyph range.
+fn stored_glyph_media_type(emulator: &Emulator) -> String {
+    let catalog = emulator.catalog();
+    let media_type = catalog.lock().asset_delivery.glyph_content_type.clone();
+    media_type
+}
+
+/// The media type the asset at `path` is delivered under, by the kind of
+/// document that address serves.
+fn expected_asset_media_type(emulator: &Emulator, path: &str) -> String {
+    if path.starts_with("/v2/glyphs/") {
+        stored_glyph_media_type(emulator)
+    } else {
+        stored_asset_media_type(emulator)
+    }
 }
 
 /// The wire error code of a failed response: restJson1 carries it in
@@ -1328,9 +1346,9 @@ async fn glyph_ranges_decode_for_every_stack_and_range() {
             assert_ok(&case, &response);
             assert_eq!(
                 header(&response, "content-type"),
-                stored_asset_media_type(&emulator),
-                "case {case:?}: a glyph range is delivered under the asset bucket's stored media \
-                 type"
+                stored_glyph_media_type(&emulator),
+                "case {case:?}: a glyph range is delivered under the media type of the protobuf \
+                 it carries"
             );
             assert_eq!(
                 header(&response, "etag"),
@@ -1967,8 +1985,9 @@ async fn stored_assets_carry_the_object_store_delivery_headers() {
         assert_ok(&path, &response);
         assert_eq!(
             header(&response, "content-type"),
-            stored_asset_media_type(&emulator),
-            "case {path:?}: a stored asset reports the asset bucket's stored media type, got {:?}",
+            expected_asset_media_type(&emulator, &path),
+            "case {path:?}: a stored asset reports the media type of the document it carries, \
+             got {:?}",
             header(&response, "content-type")
         );
         assert_eq!(

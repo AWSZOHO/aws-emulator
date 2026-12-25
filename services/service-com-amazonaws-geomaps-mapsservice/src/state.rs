@@ -550,6 +550,12 @@ pub struct FontRecord {
     pub cache_control: String,
 }
 
+/// The media type of a glyph range: `GetGlyphs` hands back the glyph protobuf
+/// ([`glyph_pbf`]), and `GetGlyphsResponse$ContentType` is the "header that
+/// represents the format of the response", so the format the body is encoded in
+/// is the type it is announced under.
+pub const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
+
 /// How the asset-delivery plane hands back a STORED map asset — a glyph range
 /// or a sprite file.
 ///
@@ -560,21 +566,26 @@ pub struct FontRecord {
 /// the responses this service computes from the request — a style descriptor, a
 /// tile, a static map — carry none of that.
 ///
-/// The MEDIA TYPE belongs to this record too: a stored asset is handed back as
-/// an opaque object of that bucket, so every one of them is delivered with the
-/// bucket's stored media type rather than with the media type of the document
-/// inside it — the glyph protobuf, the PNG sheet and the JSON index all come
-/// back under one type, and the format is carried by the body. The bodies this
-/// service builds from the request keep their own record's media type, which is
-/// the same rule read from the other side.
+/// The MEDIA TYPE belongs to this record too, one per KIND of asset: a response
+/// announces the media type of the document it carries, so a glyph range — a
+/// protobuf document — is delivered under the protobuf media type
+/// ([`Self::glyph_content_type`]), while a sprite file comes back under the
+/// generic media type the bucket stores its paired sheet and index objects with
+/// ([`Self::content_type`]). The bodies this service builds from the request
+/// keep their own record's media type, which is the same rule read from the
+/// other side.
 #[derive(Debug, Clone)]
 pub struct AssetDeliveryRecord {
     /// The server-side-encryption algorithm the asset bucket reports.
     pub server_side_encryption: String,
     /// The media type a stored object of the asset bucket is delivered with:
     /// the object store's own type for content stored without one, which is
-    /// what a glyph range and a sprite file are served as.
+    /// what a sprite sheet and its index are served as.
     pub content_type: String,
+    /// The media type a glyph range is delivered with: the protobuf document
+    /// `GetGlyphs` hands back is announced as the protobuf it is, whatever font
+    /// stack and range it was asked for.
+    pub glyph_content_type: String,
 }
 
 /// What `GetStaticMap` reports around the image it renders.
@@ -690,6 +701,7 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
         asset_delivery: AssetDeliveryRecord {
             server_side_encryption: "AES256".to_string(),
             content_type: "binary/octet-stream".to_string(),
+            glyph_content_type: GLYPH_MEDIA_TYPE.to_string(),
         },
         static_maps: StaticMapRecord {
             // `GetStaticMapResponse$Blob` documents the body as a jpeg.
