@@ -291,6 +291,11 @@ pub fn client_token_minted_other_resource(
 /// of them model. A name already in use is a property of the request that no retry
 /// changes, unlike the resource-state conflict the update's `ConflictException`
 /// reports ("verify the application's current state and retry the request").
+///
+/// The PREDICATE that decides the breach is shared with the sentence:
+/// [`ComAmazonawsAppintegrationsAmazonappintegrationserviceState::application_pair_taken`]
+/// is the one place that says which pairs collide, so the create and the rename cannot
+/// come to disagree about which pairs may coexist.
 pub const APPLICATION_NAME_ALREADY_IN_USE: &str =
     "Application name is invalid. Name already in use.";
 
@@ -302,6 +307,11 @@ pub const APPLICATION_NAME_ALREADY_IN_USE: &str =
 /// carries it; the error each operation reports it as is the one its own model declares
 /// (`CreateDataIntegration` declares the duplicate-resource error, `UpdateDataIntegration`
 /// does not and reports the invalid-request one).
+///
+/// The PREDICATE that decides the breach is shared with the sentence:
+/// [`ComAmazonawsAppintegrationsAmazonappintegrationserviceState::data_integration_name_taken`]
+/// is the one place that says which names collide, so the create and the rename cannot
+/// come to disagree about which names may coexist.
 pub fn data_integration_name_already_exists(name: &str) -> String {
     format!("A data integration named {name} already exists.")
 }
@@ -1248,6 +1258,31 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
             .map(|record| record.id.clone())
     }
 
+    /// Whether another application already holds the (`namespace`, `name`) pair — the
+    /// pair an application's identity is — and so whether taking it would breach that
+    /// uniqueness invariant.
+    ///
+    /// The ONE place this service decides what makes two application identities collide,
+    /// shared by both operations that can breach it, so neither can come to admit a pair
+    /// the other refuses: `CreateApplication` asks with `except_id` `None`, since a create
+    /// competes with every stored application, and `UpdateApplication` asks with the id of
+    /// the application being renamed, which holds its own pair and so must not count as a
+    /// collision with itself. The sentence both answer the breach with is
+    /// [`APPLICATION_NAME_ALREADY_IN_USE`]; the modelled error each reports it as stays
+    /// with the call site, since the two operations model different error sets.
+    pub fn application_pair_taken(
+        &self,
+        namespace: &str,
+        name: &str,
+        except_id: Option<&str>,
+    ) -> bool {
+        self.applications.values().any(|record| {
+            record.namespace == namespace
+                && record.name == name
+                && Some(record.id.as_str()) != except_id
+        })
+    }
+
     /// Whether the store can hold another application, which is what
     /// `CreateApplication` checks BEFORE it mints one: past
     /// [`MAX_STORED_APPLICATIONS`] it refuses with the quota error that operation
@@ -1298,6 +1333,24 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
             .values()
             .find(|record| record.arn == identifier)
             .map(|record| record.id.clone())
+    }
+
+    /// Whether another data integration already holds `name` — the name a DataIntegration
+    /// is identified by within the account — and so whether taking it would breach that
+    /// uniqueness invariant.
+    ///
+    /// The ONE place this service decides what makes two data-integration names collide,
+    /// shared by both operations that can breach it, exactly as
+    /// [`Self::application_pair_taken`] is: `CreateDataIntegration` asks with `except_id`
+    /// `None`, and `UpdateDataIntegration` asks with the id of the integration being
+    /// renamed, which already holds its own name. The sentence both answer the breach with
+    /// is [`data_integration_name_already_exists`]; the modelled error each reports it as
+    /// stays with the call site, since the create models the duplicate-resource error and
+    /// the update does not.
+    pub fn data_integration_name_taken(&self, name: &str, except_id: Option<&str>) -> bool {
+        self.data_integrations
+            .values()
+            .any(|record| record.name == name && Some(record.id.as_str()) != except_id)
     }
 
     /// Whether the store can hold another event integration, which is what
