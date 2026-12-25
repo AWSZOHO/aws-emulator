@@ -45,6 +45,15 @@
 /// handler package is published for it — while a stack that declares one still gets its key,
 /// created by CloudFormation itself through the owning service's own `CreateAccessKey`.
 ///
+/// The subresource POLICY types that apply one document to a LIST of resources are legacy in
+/// exactly that way: `AWS::SQS::QueuePolicy` names the queues it writes to in `Queues` and
+/// `AWS::SNS::TopicPolicy` names its topics in `Topics`, while a resource provider's handlers
+/// act on ONE resource at a time. That is why the provider-backed registry types for those same
+/// documents are the single-resource `AWS::SQS::QueueInlinePolicy` (`Queue`) and
+/// `AWS::SNS::TopicInlinePolicy` (`TopicArn`), and why the plural pair stays CloudFormation's
+/// own: a stack that declares one still gets its document written, by CloudFormation itself
+/// through the owning service's own `SetQueueAttributes`/`SetTopicAttributes`.
+///
 /// A LIST of names, because that is what this knowledge is: the registry holds a record for
 /// each of them, and the class a record is reported in has to be the same one an action
 /// against it is judged by.
@@ -53,6 +62,8 @@ pub const NON_PROVISIONABLE_RESOURCE_TYPES: &[&str] = &[
     "AWS::CloudFormation::WaitCondition",
     "AWS::CloudFormation::WaitConditionHandle",
     "AWS::IAM::AccessKey",
+    "AWS::SNS::TopicPolicy",
+    "AWS::SQS::QueuePolicy",
 ];
 
 /// Whether the resource type `type_name` is one no resource provider stands behind
@@ -287,6 +298,12 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // registry reports it in that same class and an API acting through a handler has none to
     // call.
     ("AWS::IAM::AccessKey", &[]),
+    // The two LEGACY subresource policies that apply one document to a LIST of resources, whose
+    // provider-backed replacements are the single-resource `AWS::SQS::QueueInlinePolicy` and
+    // `AWS::SNS::TopicInlinePolicy`: neither plural type publishes a handler package either, so
+    // each is reported in the same class and an API acting through a handler has none to call.
+    ("AWS::SQS::QueuePolicy", &[]),
+    ("AWS::SNS::TopicPolicy", &[]),
 ];
 
 /// The handlers `type_name`'s resource provider declares, or `None` for a type whose handler
@@ -563,6 +580,12 @@ mod tests {
             ("AWS::CloudFormation::Stack", false),
             // Another service's type, from another namespace entirely.
             ("AWS::SQS::Queue", false),
+            // The legacy subresource policies over a LIST of resources, beside the
+            // single-resource replacements a provider DOES stand behind.
+            ("AWS::SQS::QueuePolicy", true),
+            ("AWS::SNS::TopicPolicy", true),
+            ("AWS::SQS::QueueInlinePolicy", false),
+            ("AWS::SNS::TopicInlinePolicy", false),
             // A name that merely CONTAINS a catalogued one, either way round.
             ("AWS::CloudFormation::WaitConditionHandleAlias", false),
             ("My::AWS::CloudFormation::WaitCondition", false),
