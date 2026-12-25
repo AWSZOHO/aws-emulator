@@ -107,6 +107,7 @@ pub mod python_program;
 /// store itself, so there is no name to re-export.
 pub mod running_environment;
 pub mod sample_application;
+pub mod scaling_trigger_timing;
 /// The limit the NAME a configuration option setting is set on is held to.
 pub mod scheduled_action_name;
 pub mod served_requests;
@@ -160,6 +161,7 @@ pub use procfile::*;
 pub use published_addresses::*;
 pub use sample_application::*;
 pub use scheduled_action_name::*;
+pub use scaling_trigger_timing::*;
 pub use served_requests::*;
 pub use stated_cname_prefix::*;
 pub use python_application::*;
@@ -903,6 +905,19 @@ pub fn platform_version_arn(region: &str, platform_name: &str, platform_version:
         region,
         &format!("platform/{platform_name}/{platform_version}"),
     )
+}
+
+/// Every platform version of `region`, as the resource an operation that addresses no
+/// single version is decided against: `arn:aws:elasticbeanstalk:<region>::platform/*`.
+///
+/// `ListPlatformVersions` asks for the WHOLE collection — the versions this service
+/// publishes there and the account's own custom ones — rather than for one version, so
+/// that collection is what IAM decides the action against, and a policy covering only
+/// some platform ARNs does not allow it. The ARN names no account for the same reason a
+/// PUBLISHED version's does not ([`platform_arn_of`]): the collection spans the versions
+/// Elastic Beanstalk owns as well as the account's.
+pub fn every_platform_version_resource(region: &str) -> String {
+    format!("arn:aws:{ARN_NAMESPACE}:{region}::platform/*")
 }
 
 /// The reserved path segment that names THIS service's data plane behind the
