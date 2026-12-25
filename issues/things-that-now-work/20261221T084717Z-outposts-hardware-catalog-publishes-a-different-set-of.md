@@ -65,6 +65,42 @@ Cause 3 — fixture outposts-catalog-get-catalog-item, step task#2:
 
 Emulator source backing the diagnosis: services/service-com-amazonaws-outposts-outpostsolafservice/src/state/catalog.rs (KNOWN_PUBLISHED_SKU_CODES at line 756, CATALOG_ITEMS at line 806, CatalogConfiguration::power_kva declared f32 at line 683, with the row comment at lines 785-805 stating the rows are "this service's own published catalog"); services/service-com-amazonaws-outposts-outpostsolafservice/src/ops/get_catalog_item.rs lines 157-169 (404 NotFoundException when state::catalog_item finds no row).
 
+## Resolution
+
+Cause 1 — FIXED for the configuration this report documents. A `SkuCode` is a PUBLISHED
+identity of one hardware configuration, so the catalog now publishes OR-OSG3N6V
+(RACK/AVAILABLE/AC/OUTPOST_RACK/HEIGHT_42U/MULTI_RACK, EBS, uplinks [10,40,100],
+14.378 kVA, 1527 lb, five whole m7i hosts) and `GetCatalogItem` resolves it with no
+handler change — its 404 branch was always correct. It REPLACES the stand-in this
+service had chosen for the multi-rack general-purpose configuration of that generation
+(OR-KD4T2WR), because the size of the offer is published data too: the catalog still
+publishes 37 configurations, and that size is now stated and checked in one place
+(`PUBLISHED_CONFIGURATIONS`) so a later known code cannot grow the catalog past it. The
+replayed read of it (task#4, this report's bound step) passes.
+
+Cause 2 — FIXED to the same extent, from the same reference data: the published code is
+served at the position its own code puts it in, and both reads (`ListCatalogItems` and
+`GetCatalogItem`) report one catalog.
+
+Cause 3 — DECLINED, as it was when this report's predecessor raised it
+(20261217T175654Z). `CatalogItem$PowerKva` targets `CatalogItemPowerKva`, a `float`, so
+what a read carries is a single-precision value. The two adjacent single-precision
+values around the figure in question widen to 14.161998748779297 and 14.161999702453613,
+and the decimal this report expects lies strictly between the second and the double
+below it: no value a `float` can hold renders as it, so the expectation is not reachable
+under the modelled type. The serialization itself is faithful, which the configurations
+added since prove — their 13.16 and 14.378 kVA reach the wire as the recorded decimals
+exactly — and `tests/all/published_power_draw.rs` pins that rule over a table of
+published figures.
+
+Causes 1 and 2 — residue, unresolvable rather than declined: the published `SkuCode` of
+the catalog's remaining configurations is an opaque identity no rule produces and no
+source in the checkout, the model or this report names. This report identifies ONE
+further entry of the 37 (published here) and one more code (OR-P4PM9LO) with none of its
+figures; a figure guessed under a code AWS publishes would be fabricated hardware, worse
+than no row at all. So a replay of `ListCatalogItems` and of the eight remaining single
+reads still reports them as divergent.
+
 ## Steps to Reproduce
 1. Boot the emulator from this checkout and replay trace set simparity-wire-aws-v1.
 2. Cause 1: replay fixture outposts-catalog-get-catalog-item step task#4 — GET /catalog/item/OR-OSG3N6V (a SkuCode matching ^OR-[A-Z0-9]{7}$ that the recorded catalog publishes). Expected: 200 with the full CatalogItem. Actual: 404 NotFoundException, no CatalogItem. Steps task#5..task#12 repeat this for the other published SKUs.
