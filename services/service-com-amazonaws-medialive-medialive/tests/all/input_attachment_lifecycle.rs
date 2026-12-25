@@ -46,7 +46,7 @@ use service_com_amazonaws_medialive_medialive::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{channel_encoder_settings, resolved_input_body};
-use crate::wire::{call, error_code, error_message, medialive, Medialive};
+use crate::wire::{call, error_code, error_message, medialive, Medialive, ACCOUNT};
 
 /// How long a poll waits for a state the clock owes before giving up. Generous
 /// on purpose: the span itself is the service's, and nothing here asserts on how
@@ -1142,18 +1142,90 @@ async fn the_ordinary_teardown_order_completes() {
     }
 }
 
-/// One row of the convergence table: the input's ingest family and whether the
-/// clock is allowed to carry the holder's accepted delete on into the terminal
-/// `DELETED` before the rest of the sequence is driven.
+/// One row of the convergence table: the input's ingest family, the SHAPE of the
+/// channel write the sequence is driven with, and whether the clock is allowed
+/// to carry the holder's accepted delete on into the terminal `DELETED` before
+/// the rest of the sequence is driven.
 struct Convergence {
     case: &'static str,
     input_type: &'static str,
+    /// The `ChannelClass` the creates name, or `None` to leave the member out
+    /// and let the service apply its own default. A row that names one carries a
+    /// destination with one per-encoder `Settings` entry per pipeline of that
+    /// class beside it ([`per_pipeline_settings`]), so the create describes a
+    /// channel whose outputs the class can feed.
+    channel_class: Option<&'static str>,
+    /// Whether the creates name the role the channel RUNS AS (`Channel$RoleArn`,
+    /// "An optional Amazon Resource Name (ARN) of the role to assume when
+    /// running the Channel"), which is resolved against this account's IAM
+    /// before anything is stored.
+    names_a_role: bool,
+    /// Whether the refused create and the create that repeats it carry the SAME
+    /// `@idempotencyToken` `RequestId`, the way a client that retries one
+    /// prepared request body does. With `None` the harness fills a fresh token
+    /// per call, the way an SDK fills one per request.
+    pinned_request_id: Option<&'static str>,
     /// Whether the holder is polled into the terminal `DELETED` before the input
     /// is read back and the refused create is repeated. With `false` the rest of
     /// the sequence is driven inside the transient `DELETING` window, which is
     /// what asks whether the release is owed by the ACCEPTANCE of the delete
     /// rather than by the clock.
     settle_the_holder: bool,
+}
+
+/// One per-encoder `Settings` entry per pipeline of `class`: two for `STANDARD`
+/// and one for `SINGLE_PIPELINE` (`smithy_query(query="shape",
+/// shape="ChannelClass")`: "A standard channel has two encoding pipelines and a
+/// single pipeline channel only has one"), which is what a channel write
+/// requires of every destination that declares the member —
+/// `crate::channel_class_destination_settings` is the suite about THAT rule.
+fn per_pipeline_settings(class: &str) -> Value {
+    if class == "SINGLE_PIPELINE" {
+        json!([{ "url": "s3://bucket/a" }])
+    } else {
+        json!([{ "url": "s3://bucket/a" }, { "url": "s3://bucket/b" }])
+    }
+}
+
+/// The role a row that names one runs its channels as, spelled as an IAM role
+/// ARN of this account.
+fn channel_role_arn() -> String {
+    format!("arn:aws:iam::{ACCOUNT}:role/MediaLiveAccessRole")
+}
+
+/// The `CreateChannel` body one convergence row sends under `name`: the
+/// attachment the sequence is about and the encoder settings every channel
+/// configuration declares, plus whatever that row's request SHAPE adds — the
+/// class with a destination its pipelines can feed and the role the channel runs
+/// as.
+///
+/// `request_id` is the `@idempotencyToken` the body pins; `None` leaves the
+/// member to the harness, which fills a fresh one per call the way an SDK does.
+/// Only the refused create and the create that repeats it pin one — the holder's
+/// create carries a token of its own, because a create that reused the holder's
+/// token would be a RETRY of it rather than a second channel on its input.
+fn channel_body(
+    row: &Convergence,
+    name: &str,
+    input_id: &str,
+    request_id: Option<&str>,
+) -> Value {
+    let mut body = json!({
+        "name": name,
+        "encoderSettings": channel_encoder_settings(),
+        "inputAttachments": [attachment("feed", input_id)],
+    });
+    if let Some(class) = row.channel_class {
+        body["channelClass"] = json!(class);
+        body["destinations"] = json!([{ "id": "out", "settings": per_pipeline_settings(class) }]);
+    }
+    if row.names_a_role {
+        body["roleArn"] = json!(channel_role_arn());
+    }
+    if let Some(request_id) = request_id {
+        body["requestId"] = json!(request_id);
+    }
+    body
 }
 
 /// Rule: every leg of the exclusivity teardown sequence is answered out of the
@@ -1172,32 +1244,69 @@ struct Convergence {
 ///
 /// The rows differ along what the rule generalises over: the phase of the
 /// holder's accepted delete the rest of the sequence is driven in (the transient
-/// step and the terminal state), and the ingest family the input belongs to
+/// step and the terminal state), the ingest family the input belongs to
 /// (`smithy_query(query="shape", shape="InputType")`: source URLs this service
 /// pulls from, an endpoint an upstream system pushes to, a MediaConnect flow) —
-/// the sequence is about the attachment, not about how the stream arrives.
+/// the sequence is about the attachment, not about how the stream arrives — and
+/// the SHAPE of the channel write it is driven with: the class the creates name
+/// (with a destination carrying one per-encoder settings entry per pipeline of
+/// that class), whether they name the role the channel runs as, which is
+/// resolved against IAM before anything is stored, and whether the refused
+/// create and the create that repeats it carry the same `@idempotencyToken`
+/// `RequestId` — the way a client that retries one prepared body does, which the
+/// refusal must not have spent, or the repeat would resolve to a channel it
+/// never created.
 #[tokio::test]
 async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() {
-    let table: [Convergence; 4] = [
+    let table: [Convergence; 6] = [
         Convergence {
             case: "url pull, inside the DELETING window",
             input_type: "URL_PULL",
+            channel_class: None,
+            names_a_role: false,
+            pinned_request_id: None,
             settle_the_holder: false,
         },
         Convergence {
             case: "url pull, once the delete settled",
             input_type: "URL_PULL",
+            channel_class: None,
+            names_a_role: false,
+            pinned_request_id: None,
             settle_the_holder: true,
         },
         Convergence {
             case: "rtmp push, inside the DELETING window",
             input_type: "RTMP_PUSH",
+            channel_class: None,
+            names_a_role: false,
+            pinned_request_id: None,
             settle_the_holder: false,
         },
         Convergence {
             case: "mediaconnect, once the delete settled",
             input_type: "MEDIACONNECT",
+            channel_class: None,
+            names_a_role: false,
+            pinned_request_id: None,
             settle_the_holder: true,
+        },
+        Convergence {
+            case: "url pull, single pipeline with a destination and a role, one pinned token",
+            input_type: "URL_PULL",
+            channel_class: Some("SINGLE_PIPELINE"),
+            names_a_role: true,
+            pinned_request_id: Some("rollout-token"),
+            settle_the_holder: true,
+        },
+        Convergence {
+            case: "rtmp push, standard class with a role, one pinned token, inside the DELETING \
+                   window",
+            input_type: "RTMP_PUSH",
+            channel_class: Some("STANDARD"),
+            names_a_role: true,
+            pinned_request_id: Some("rollout-token"),
+            settle_the_holder: false,
         },
     ];
 
@@ -1209,15 +1318,8 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
 
         // Leg one: the holder takes the input and settles out of the state its
         // create started it in.
-        let (status, holder) = create_channel(
-            &router,
-            json!({
-                "name": "holder",
-                "encoderSettings": channel_encoder_settings(),
-                "inputAttachments": [attachment("feed", &input_id)],
-            }),
-        )
-        .await;
+        let (status, holder) =
+            create_channel(&router, channel_body(&row, "holder", &input_id, None)).await;
         assert_eq!(
             status, 201,
             "case {case:?}: CreateChannel \"holder\": expected 201, got {status}: {holder}"
@@ -1229,11 +1331,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
         channel_in_state(&router, case, &holder_id, "IDLE").await;
 
         // Leg two: the second create is refused, and creates nothing.
-        let body = json!({
-            "name": "replacement",
-            "encoderSettings": channel_encoder_settings(),
-            "inputAttachments": [attachment("feed", &input_id)],
-        });
+        let body = channel_body(&row, "replacement", &input_id, row.pinned_request_id);
         let (status, refusal) = create_channel(&router, body.clone()).await;
         assert_eq!(
             status, 409,
@@ -1260,6 +1358,16 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
                 .count(),
             0,
             "case {case:?}: expected the refused name to be absent from ListChannels, got {listed:?}"
+        );
+        // And the input is still held by its holder alone: a refused create took
+        // nothing over.
+        let held_through_the_refusal = describe_input(&router, case, &input_id).await;
+        assert_eq!(
+            held_through_the_refusal["attachedChannels"],
+            json!([holder_id]),
+            "case {case:?}: expected the refused create to leave the input with its holder, got \
+             {:?}",
+            held_through_the_refusal["attachedChannels"]
         );
 
         // Leg three: the holder's delete is ACCEPTED, which is what releases the
@@ -1308,6 +1416,25 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             .as_str()
             .unwrap_or_default()
             .to_string();
+        // A channel of its own, not the holder answered again: the refusal spent
+        // no `RequestId`, so a repeat under the SAME token creates rather than
+        // replaying.
+        assert_ne!(
+            recreated_id, holder_id,
+            "case {case:?}: expected the repeat to create a channel of its own, got the holder \
+             {holder_id} back: {recreated}"
+        );
+        // And it is the channel the request described: the class it asked for —
+        // the one the destination it carries can feed.
+        if let Some(class) = row.channel_class {
+            assert_eq!(
+                recreated["channel"]["channelClass"],
+                json!(class),
+                "case {case:?}: expected the recreated channel to carry the class it asked for, \
+                 got {:?}",
+                recreated["channel"]["channelClass"]
+            );
+        }
         channel_in_state(&router, case, &recreated_id, "IDLE").await;
         let read = describe_input(&router, case, &input_id).await;
         assert_eq!(
