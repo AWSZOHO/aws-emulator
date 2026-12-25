@@ -23159,6 +23159,7 @@ dependencies = [
 name = "service-com-amazonaws-s3-amazons3"
 version = "0.1.0"
 dependencies = [
+ "apache-avro",
  "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
@@ -23189,6 +23190,7 @@ dependencies = [
  "md-5 0.10.6",
  "memchr",
  "multer",
+ "parquet",
  "percent-encoding",
  "quick-xml",
  "regex",
