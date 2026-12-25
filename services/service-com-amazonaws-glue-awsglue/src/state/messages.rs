@@ -1672,9 +1672,11 @@ pub const PAGE_SIZE_NOT_POSITIVE: &str = "MaxItems has to be a positive number";
 /// is reflected.
 pub const INVALID_TOKEN_VALUE: &str = "Invalid token value";
 
-/// A JOB listing handed a `NextToken` this account's store did not issue for it
-/// (`ListJobs`). RECORDED constant, and deliberately NOT the catalog's sentence above:
-/// Glue words the same refusal differently per operation, so each states its own.
+/// An ORCHESTRATION listing handed a `NextToken` this account's store did not issue for it:
+/// the job listings (`ListJobs`, `GetJobs`), the trigger name listing and the usage-profile
+/// listing, which page one account's control-plane records. RECORDED constant, and
+/// deliberately NOT the catalog's sentence above: Glue words the same refusal differently per
+/// surface, so each states its own.
 pub const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token.";
 
 /// A SECURITY CONFIGURATION listing handed a `NextToken` this account's store did not issue
@@ -1696,6 +1698,18 @@ pub const INVALID_MARKER_STRING: &str = "Invalid marker string";
 /// and the job listing's name none.
 pub fn pagination_token_not_valid(token: &str) -> String {
     format!("The provided value for pagination token is invalid, NextToken: {token}")
+}
+
+/// A listing whose `MaxResults` asks for a page outside the span the SERVICE serves, where
+/// that span is NARROWER than the range the member models (`crate::ops::list_usage_profiles`,
+/// whose member models 1..200 while the service serves at most 25 per page).
+///
+/// RECORDED template: the fixed text is the sentence around them and the two variable parts
+/// are the ends of the span the listing serves, stated inclusively as the sentence says. The
+/// member is named as the API spells the parameter, and the value the request sent is not
+/// echoed \u2014 the sentence states the rule rather than the value that broke it.
+pub fn page_size_outside_served_span(smallest: i32, largest: i32) -> String {
+    format!("MaxResults must be between {smallest} and {largest} (inclusive) if present")
 }
 
 /// A listing whose `MaxResults` asks for a page LARGER than the service admits at that
@@ -2167,6 +2181,15 @@ pub fn connection_not_found_for_update(name: &str) -> String {
 /// one.
 pub const CONNECTION_NOT_FOUND_FOR_DELETE: &str = "Connection not found";
 
+/// `UpdateConnection` whose `ConnectionInput$Name` names a connection other than the `Name`
+/// being updated.
+///
+/// RECORDED constant, and the whole message: an update writes a connection's definition and
+/// never moves it to another name, so the sentence states that rule with no trailing period
+/// and echoes back neither the name addressed nor the name the definition carried — the two
+/// names are the caller's and the rule holds whichever pair it sent.
+pub const CONNECTION_CANNOT_BE_RENAMED: &str = "Connection cannot be renamed";
+
 /// `CreateConnection` for a `ConnectionInput$Name` the addressed Data Catalog already
 /// holds a connection under. Recorded constant, and the whole message: the service
 /// states the resource kind and withholds the name the create asked for, as the
@@ -2603,6 +2626,17 @@ pub const CONNECTION_TYPE_DOES_NOT_EXIST: &str = "The connection type does not e
 /// two namespaces differ in the sentence they word an absence in and in nothing else.
 pub const CONNECTION_TYPE_NOT_AVAILABLE: &str = "The connection type is not available.";
 
+/// `RegisterConnectionType` whose `RestConfiguration$ValidationEndpointConfiguration` states a
+/// `ResponseConfiguration`.
+///
+/// NOT recorded: what is pinned is the behaviour — the operation's own
+/// `InvalidInputException`, HTTP 400, nothing registered — and the sentence states the rule the
+/// registration broke, that the endpoint which "validates connection credentials and tests
+/// connectivity during connection creation" answers no data for the connector to parse, so it
+/// takes no response configuration. Nothing of the request is echoed.
+pub const VALIDATION_ENDPOINT_TAKES_NO_RESPONSE_CONFIGURATION: &str =
+    "The validation endpoint configuration cannot have a response configuration.";
+
 /// `RegisterConnectionType` whose `ConnectionType` is a name it will not register a custom
 /// connection type under — one that does not carry the prefix the member itself requires
 /// ("must be prefixed with "REST-" to indicate it is a REST-based connector" —
@@ -2690,6 +2724,16 @@ pub fn table_not_found(name: &str) -> String {
 /// refusal is the start's modelled `InvalidInputException` — the value of an INPUT member names
 /// no table, which is a bad request rather than a miss of the run being addressed.
 pub const DATA_QUALITY_DATA_SOURCE_NOT_FOUND: &str = "Entity Not Found";
+
+/// `CreateTable` whose `TableInput` states both a `TargetTable` and a `StorageDescriptor`.
+///
+/// NOT recorded word for word: what is pinned is the behaviour — `InvalidInputException`,
+/// HTTP 400, nothing created — and the sentence states the rule the input broke, that a table
+/// created as a RESOURCE LINK holds no data of its own because the storage of the rows is the
+/// target's. It names the two members it was broken with, as the API spells them, and nothing
+/// of their values.
+pub const RESOURCE_LINK_TAKES_NO_STORAGE_DESCRIPTOR: &str =
+    "Resource link cannot have a storage descriptor.";
 
 /// `CreateTable` for a table name the database already holds. NOT recorded either:
 /// inferred from the recorded `CreateDatabase` duplicate, like
@@ -2916,15 +2960,16 @@ pub fn schema_not_found_at(
     )
 }
 
-/// A version read addressed by a `SchemaVersionId` no stored version carries
+/// A version READ addressed by a `SchemaVersionId` no stored version carries
 /// (`GetSchemaVersion`).
 ///
 /// RECORDED constant, and the whole message: a `SchemaVersionId` is the WHOLE address of a
 /// version — the request names no registry and no schema — so resolving one starts at the
-/// schema the id belongs to, and it is THAT lookup the service reports as missing rather
+/// schema the id belongs to, and it is THAT lookup THIS read reports as missing rather
 /// than a version of a schema it never found. Nothing follows the sentence, which is why it
 /// carries no trailing period, and it echoes back neither the id the request sent nor
-/// anything else of the request.
+/// anything else of the request. The metadata surfaces addressed by the same id report the
+/// VERSION instead ([`schema_version_not_found_for_id`]): Glue words that miss per surface.
 pub const SCHEMA_NOT_FOUND_FOR_VERSION_ID: &str = "Schema is not found";
 
 /// Any schema-registry operation whose request resolves a schema set but names NO version
@@ -2936,6 +2981,31 @@ pub const SCHEMA_NOT_FOUND_FOR_VERSION_ID: &str = "Schema is not found";
 /// without the address labels, because such a request named no registry, schema or version
 /// number for them to carry.
 pub const SCHEMA_VERSION_NOT_FOUND: &str = "Schema version is not found.";
+
+/// A schema-version DELETE whose `Versions` span covers more versions than one call deletes
+/// (`DeleteSchemaVersions`).
+///
+/// RECORDED template: the fixed text states the rule the span broke, spelled as the registry
+/// spells it, and the one variable part is the ceiling the service serves. Nothing of the
+/// request is echoed — neither the span nor how many versions it covered.
+pub fn version_span_over_the_ceiling(most: i64) -> String {
+    format!("Can only delete upto {most} Versions.")
+}
+
+/// A schema-version METADATA operation (`PutSchemaVersionMetadata`,
+/// `RemoveSchemaVersionMetadata`, `QuerySchemaVersionMetadata`) whose `SchemaVersionId`
+/// addresses a version no stored schema set holds — a version a delete took out, or an id
+/// nothing was ever registered under.
+///
+/// RECORDED template: the fixed sentence [`SCHEMA_VERSION_NOT_FOUND`], then the one label
+/// this address carries — the `SchemaVersionId` the request sent, echoed as sent. It reports
+/// the VERSION as missing rather than the schema set, which such a request names none of and
+/// which goes on existing after its versions are deleted; the version READ addressed by the
+/// same id words its own miss differently ([`SCHEMA_NOT_FOUND_FOR_VERSION_ID`]), as this API
+/// words a miss per surface.
+pub fn schema_version_not_found_for_id(version_id: &str) -> String {
+    format!("{SCHEMA_VERSION_NOT_FOUND} SchemaVersionId: {version_id}")
+}
 
 /// A version read whose `SchemaId` resolves a schema set this endpoint HOLDS, but whose
 /// `SchemaVersionNumber` names no version of it (`GetSchemaVersion`).
@@ -4139,27 +4209,30 @@ pub const PARTITION_VALUES_CANNOT_BE_CHANGED: &str =
     "PartitionInput must specify the values of the partition being updated; the Values \
          property can't be changed.";
 
-/// A partition read (`GetPartition`) for a value list the addressed table holds no
-/// partition for, and the single-partition delete (`DeletePartition`) of one, which has
-/// none to remove. RECORDED
+/// A partition READ for a value list the addressed table holds no partition for
+/// (`GetPartition`, `BatchGetPartition`, and the partition-statistics and update surfaces
+/// that address one the same way). RECORDED
 /// constant: the whole sentence is fixed — it names neither the values the request
 /// addressed nor the table they were looked for in.
 ///
-/// The BATCH delete answers the same absence in its own words
-/// ([`BATCH_PARTITION_NOT_FOUND`]), because each surface's wording is recorded on its own.
+/// A DELETE of a partition the table holds none of answers the same absence in the delete's
+/// own words ([`PARTITION_NOT_FOUND_ON_DELETE`]), because each surface's wording is recorded
+/// on its own: a caller that deletes a partition twice reads a different sentence from the
+/// one a read of it answers.
 pub const PARTITION_NOT_FOUND: &str = "Cannot find partition.";
 
-/// The per-entry wording a BATCH partition delete (`BatchDeletePartition`) reports a value
-/// set the table holds no partition for with, in the `ErrorMessage` of that entry's
-/// `ErrorDetail` beside `ErrorCode` `EntityNotFoundException`.
+/// The wording a partition DELETE reports a value set the table holds no partition for with:
+/// the `Message` of `DeletePartition`'s `EntityNotFoundException`, and the `ErrorMessage` of
+/// the per-entry `ErrorDetail` a `BatchDeletePartition` entry earns beside `ErrorCode`
+/// `EntityNotFoundException`.
 ///
 /// RECORDED constant, and the whole message: the sentence is fixed — no trailing full stop —
-/// and names neither the values the entry addressed (the entry's own `PartitionValues` does
-/// that) nor the table. It is a DIFFERENT sentence from the one the single-partition surface
-/// answers the same absence with ([`PARTITION_NOT_FOUND`]): the two are recorded
-/// independently, so a client can tell a per-entry rejection of a batch from a refusal of a
-/// single-partition call, and neither may be reused for the other.
-pub const BATCH_PARTITION_NOT_FOUND: &str = "Partition not found";
+/// and names neither the values the call addressed (a batch entry's own `PartitionValues`
+/// does that) nor the table. It is a DIFFERENT sentence from the one a partition READ answers
+/// the same absence with ([`PARTITION_NOT_FOUND`]): Glue words the absence per OPERATION, so
+/// deleting a partition twice and reading a deleted one say different things, and neither
+/// sentence may be reused for the other.
+pub const PARTITION_NOT_FOUND_ON_DELETE: &str = "Partition not found";
 
 /// A partition value list that is over the aggregate byte ceiling the values of one
 /// partition are held to taken together

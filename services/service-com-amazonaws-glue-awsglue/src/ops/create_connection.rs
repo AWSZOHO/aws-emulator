@@ -100,6 +100,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The member a connection type outside the set this account can use is refused at, spelled
+/// the way the boundary's own walk spells a member of the submitted definition
+/// ([`crate::service::connection_types`]).
+const CONNECTION_TYPE_MEMBER_PATH: &str = "connectionInput.connectionType";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -187,6 +192,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        // The connection types a connection may be created with are a LARGER set than the
+        // model declares — the custom types this account registered are part of it — so
+        // `ConnectionType` is judged here rather than at the boundary (`skip_validation` on
+        // `ConnectionInput`), against the set this account can use
+        // ([`crate::service::connection_types`]). The member path is the one the boundary's
+        // walk spells for a member of the submitted definition.
+        if let Some(message) = crate::service::connection_types::connection_type_refusal(
+            &state.lock(),
+            CONNECTION_TYPE_MEMBER_PATH,
+            &input.connection_input.connection_type,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         // An id that is no Data Catalog id at all is refused on its spelling, ahead of the
         // authorization decision below (see `crate::state::invalid_data_catalog_id`).
         if let Some(message) = crate::state::invalid_data_catalog_id(&catalog_id) {

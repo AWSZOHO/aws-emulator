@@ -2421,9 +2421,15 @@ pub struct ColumnStatisticsTaskRunningException {
     pub message: Option<String>,
 }
 
+// `skip_validation = ["ConnectionType"]`: the connection types a connection may be created
+// with are a set no enumerated type can hold — the model's own connectors PLUS the custom ones
+// an account registered at runtime (`RegisterConnectionType`) — so the member is judged by the
+// operation that reads the definition, against the set that account can use, and refused in
+// the identical clause ([`crate::service::connection_types`]).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#ConnectionInput",
-    model = "smithy-model/local-additions.json"
+    model = "smithy-model/local-additions.json",
+    skip_validation = ["ConnectionType"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionInput {
@@ -3054,7 +3060,15 @@ pub struct ConnectorProperty {
     pub format: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ResponseConfiguration")]
+// `skip_validation = ["ResultPath", "ErrorPath"]`: the JSON paths this service admits at these
+// members are a WIDER set than `JsonPathString`'s expression — AWS accepts a bracket segment
+// (`$['orders'][0]`) and the wildcard `*`, and states its own expression in the refusal — so
+// both members are judged by the operation that reads the configuration
+// ([`crate::service::json_paths`]) and refused in the identical clause.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#ResponseConfiguration",
+    skip_validation = ["ResultPath", "ErrorPath"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ResponseConfiguration {
     pub result_path: String,

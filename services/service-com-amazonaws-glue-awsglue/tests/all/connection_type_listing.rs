@@ -203,7 +203,6 @@ async fn register(
             "ValidationEndpointConfiguration": {
                 "RequestMethod": "GET",
                 "RequestPath": "/v1/ping",
-                "ResponseConfiguration": { "ResultPath": "$.status" },
             },
         },
     });

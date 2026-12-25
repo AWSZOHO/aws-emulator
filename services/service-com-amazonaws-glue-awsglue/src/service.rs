@@ -187,6 +187,25 @@ pub mod worker_types;
 #[path = "state/script_languages.rs"]
 pub mod script_languages;
 
+/// The connection types a connection may be created with, and the clause a value outside them
+/// is refused with: the one statement of that set, which every operation that reads a
+/// connection's definition judges a request against — the model's own connectors plus the
+/// CUSTOM ones this account registered, which no enumerated type can hold.
+///
+/// Declared from here for the same reason [`worker_types`] is, and its source file sits with
+/// the rest of this service's state.
+#[path = "state/connection_types.rs"]
+pub mod connection_types;
+
+/// The JSON path expressions this service admits where a request names one, and the clause a
+/// value outside them is refused with: the one statement of that grammar, which is WIDER than
+/// the expression the model declares for such a member.
+///
+/// Declared from here for the same reason [`worker_types`] is, and its source file sits with
+/// the rest of this service's state.
+#[path = "state/json_paths.rs"]
+pub mod json_paths;
+
 /// This service's HAND-AUTHORED type module: the shapes AWS answers with a member the model
 /// snapshot does not declare, generated from the overlay model beside it.
 ///

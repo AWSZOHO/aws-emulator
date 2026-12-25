@@ -1901,30 +1901,25 @@ impl PartitionDeleteRefusal {
         }
     }
 
-    /// This refusal's wording where the SINGLE-partition delete raises it. See [`messages`]
-    /// for how this crate's refusals are worded.
+    /// This refusal's wording, wherever a DELETE raises it: the single-partition delete's own
+    /// exception and the per-entry detail a batch reports. See [`messages`] for how this
+    /// crate's refusals are worded.
+    ///
+    /// The miss is the DELETE's own sentence ([`messages::PARTITION_NOT_FOUND_ON_DELETE`]),
+    /// not the one a partition READ answers ([`messages::PARTITION_NOT_FOUND`]): Glue words
+    /// the absence per operation, so deleting a partition twice and reading a deleted one say
+    /// different things. A refusal of the value list ITSELF is the same invalid input wherever
+    /// it is reported.
     pub fn message(self) -> String {
         match self {
-            Self::NotFound => messages::PARTITION_NOT_FOUND.to_string(),
-            Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
-        }
-    }
-
-    /// This refusal's wording where a BATCH reports it per item, which for the miss is a
-    /// sentence of its own ([`messages::BATCH_PARTITION_NOT_FOUND`]): the batch surface and
-    /// the single-partition delete are recorded independently, so each answers the words its
-    /// own surface answers. A refusal of the value list ITSELF is the same invalid input
-    /// wherever it is reported.
-    pub fn batch_entry_message(self) -> String {
-        match self {
-            Self::NotFound => messages::BATCH_PARTITION_NOT_FOUND.to_string(),
+            Self::NotFound => messages::PARTITION_NOT_FOUND_ON_DELETE.to_string(),
             Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
         }
     }
 
     /// This refusal as the per-item error shape a batch reports it in.
     pub fn to_error_detail(self) -> ErrorDetail {
-        catalog_error_detail(self.error_code(), self.batch_entry_message())
+        catalog_error_detail(self.error_code(), self.message())
     }
 }
 
