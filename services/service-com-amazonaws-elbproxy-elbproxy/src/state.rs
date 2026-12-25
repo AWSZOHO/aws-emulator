@@ -24,7 +24,10 @@
 //!   and the zone this emulator may announce a name in, rather than stored as a second copy of
 //!   that identity ([`Proxy::published_dns_name`], `published_dns_name`);
 //! * the status of each certificate a proxy presents, which the clock owes `active` the same
-//!   span after the call that made the association (`certificate_associations`).
+//!   span after the call that made the association (`certificate_associations`);
+//! * how far each update submitted against a proxy has got, which the clock carries on
+//!   whether or not anybody reads it, and which a newer update can overtake
+//!   (`proxy_updates`).
 //!
 //! The `configurationMetadata` a read reports is derived too, from the configuration the
 //! proxy HOLDS ([`Proxy::configuration_metadata`]): each hash is taken over the bytes the
@@ -36,6 +39,7 @@ mod certificate_consumers;
 mod certificate_holder;
 mod ip_addressing;
 mod network_placement;
+mod proxy_updates;
 mod published_dns_name;
 mod tags;
 
@@ -44,6 +48,7 @@ pub use certificate_consumers::*;
 pub use certificate_holder::*;
 pub use ip_addressing::*;
 pub use network_placement::*;
+pub use proxy_updates::*;
 pub use published_dns_name::*;
 pub use tags::*;
 
@@ -141,8 +146,8 @@ pub const MAX_SECURITY_GROUPS_PER_PROXY: usize = 16;
 ///
 /// `UpdateProxyConfiguration` mints an update per call and the record holds what it minted,
 /// so without a ceiling a caller could grow one proxy's history until the host ran out of
-/// memory. Past it the update whose propagation fell due longest ago is dropped, which is
-/// the one a caller is least likely to still be asking about.
+/// memory. Past it the update submitted longest ago is dropped, which is the one a caller is
+/// least likely to still be asking about.
 pub const MAX_UPDATES_PER_PROXY: usize = 20;
 
 /// The `ProxyUpdateType` of an update submitted by `UpdateProxyConfiguration`:
@@ -441,15 +446,16 @@ impl StoredConfiguration {
 /// `UpdateProxyConfiguration` answers with "the ID of the update that was submitted", and
 /// this is the update that id names — so the id a caller is handed is one this account
 /// really holds rather than a value minted into a response and forgotten.
+///
+/// Only the SUBMISSION is stored: how far the update has got is derived from the instant it
+/// was submitted and the clock on every read (`proxy_updates`), so no stored schedule can
+/// disagree with when the update was submitted.
 #[derive(Debug, Clone)]
 pub struct ProxyUpdate {
     pub update_id: String,
     /// `ProxyUpdateType`, e.g. [`UPDATE_TYPE_CONFIGURATION`].
     pub update_type: String,
     pub submitted_at: SystemTime,
-    /// When this update's propagation to every proxy node falls due
-    /// ([`PROXY_READY_AFTER`]).
-    pub propagated_at: SystemTime,
 }
 
 /// The `configurationMetadata` of a proxy, derived from the configuration it HOLDS.
@@ -657,15 +663,15 @@ impl Proxy {
 
     /// Record `update` against this proxy and answer its id.
     ///
-    /// Bounded by [`MAX_UPDATES_PER_PROXY`]: once the history is full the update whose
-    /// propagation fell due longest ago is dropped before the new one is kept.
+    /// Bounded by [`MAX_UPDATES_PER_PROXY`]: once the history is full the update submitted
+    /// longest ago is dropped before the new one is kept.
     pub fn record_update(&mut self, update: ProxyUpdate) -> String {
         let update_id = update.update_id.clone();
         while self.updates.len() >= MAX_UPDATES_PER_PROXY {
             let oldest = self
                 .updates
                 .values()
-                .min_by_key(|held| held.propagated_at)
+                .min_by_key(|held| held.submitted_at)
                 .map(|held| held.update_id.clone());
             let Some(oldest) = oldest else {
                 break;
@@ -1029,8 +1035,8 @@ mod tests {
         );
     }
 
-    /// RULE: a proxy's update history is bounded — past the ceiling the update whose
-    /// propagation fell due longest ago is dropped, and the newest one is always kept.
+    /// RULE: a proxy's update history is bounded — past the ceiling the update submitted
+    /// longest ago is dropped, and the newest one is always kept.
     #[test]
     fn a_proxys_update_history_is_bounded() {
         let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -1060,12 +1066,11 @@ mod tests {
         let mut recorded = Vec::new();
         for index in 0..submitted {
             let submitted_at = created_at + Duration::from_secs(index);
-            recorded.push(proxy.record_update(ProxyUpdate {
-                update_id: mint_update_id(&proxy.arn, submitted_at),
-                update_type: UPDATE_TYPE_CONFIGURATION.to_string(),
+            recorded.push(proxy.record_update(ProxyUpdate::submitted(
+                mint_update_id(&proxy.arn, submitted_at),
+                UPDATE_TYPE_CONFIGURATION.to_string(),
                 submitted_at,
-                propagated_at: submitted_at + PROXY_READY_AFTER,
-            }));
+            )));
             assert!(
                 proxy.updates.len() <= MAX_UPDATES_PER_PROXY,
                 "case \"update {index}\": expected at most {MAX_UPDATES_PER_PROXY} updates \
