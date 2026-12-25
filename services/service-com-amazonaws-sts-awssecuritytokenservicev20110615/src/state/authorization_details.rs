@@ -140,6 +140,26 @@ pub fn pointer_at_the_filed_detail(
     resource: &str,
     context: &[(String, String)],
 ) -> String {
+    pointer_at_the_detail_of_a_withheld_grant(iam, caller, action, resource, context, false)
+}
+
+/// The same pointer for a refusal whose decision this gate knows the CLASS of: a request a
+/// statement explicitly DENIED (`explicit_deny`), as against one nothing allowed.
+///
+/// The detail records which of the two it was ("`EXPLICIT_DENY` … `IMPLICIT_DENY`", the
+/// `EvaluatedEffect` the record carries), so a caller reading the decision behind a refusal of
+/// an operation this service authorizes against the caller's own documents is told the same
+/// thing the refusal's sentence states. [`pointer_at_the_filed_detail`] is this with the
+/// absent-grant answer, which is what a trust-policy decision reaches: a grant a `Condition`
+/// withheld is a request nothing allowed, not one a statement about it denied.
+pub fn pointer_at_the_detail_of_a_withheld_grant(
+    iam: &::engine::ServiceState<IamState>,
+    caller: &Caller,
+    action: &str,
+    resource: &str,
+    context: &[(String, String)],
+    explicit_deny: bool,
+) -> String {
     let decided = DecidedRequest {
         principal: &caller.identity.arn,
         // The identity whose documents were read: the ROLE a session speaks for, and the
@@ -152,8 +172,8 @@ pub fn pointer_at_the_filed_detail(
         resource,
         context,
         // A grant a `Condition` withheld is a request nothing allowed, not one a statement
-        // about it denied.
-        explicit_deny: false,
+        // about it denied; a gate that KNOWS a statement denied the request says so.
+        explicit_deny,
         // A trust-policy decision reads no permissions boundary of the caller.
         boundary: None,
         session_policies: scoping_document_count(caller),

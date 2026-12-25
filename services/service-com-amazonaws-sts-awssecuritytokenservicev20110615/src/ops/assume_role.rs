@@ -535,6 +535,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 failed.message(),
             ));
         }
+        // A code the device emits is a ONE-TIME pass code, so the challenge this request
+        // presented is spent by validating it: a second request replaying the same code is
+        // refused and mints nothing (`crate::state::spend_presented_pass_code`). It is spent
+        // at VALIDATION, before this assume is authorized, because what consumes the code is
+        // the device's counter rather than the outcome of the call.
+        if let Some(failed) = crate::state::spend_presented_pass_code(
+            &mut state.lock(),
+            input.serial_number.as_deref(),
+            input.token_code.as_deref(),
+            now,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                failed.message(),
+            ));
+        }
         // Past that gate, a request still carrying both members presented a challenge the
         // caller's own device ANSWERED, which is one of the two ways an assume is backed by
         // multi-factor authentication; the other is the credential it is signed with (see
@@ -557,12 +572,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // key as an inherited tag, the operation fails" (`AssumeRoleRequest$Tags`). Tag
         // keys "are not case sensitive, but case is preserved" (same member), so the
         // collision is found without case, exactly as a repeat WITHIN the request is.
-        if let Some(inherited) = crate::state::inherited_tag_key_collision(&caller, &requested_tags)
-        {
-            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(format!(
-                "Tag key '{inherited}' is an inherited transitive session tag of the calling \
-                 session and cannot be passed again."
-            )));
+        if crate::state::inherited_tag_key_collision(&caller, &requested_tags).is_some() {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                crate::state::TRANSITIVE_TAG_KEY_CONFLICT_MESSAGE,
+            ));
         }
 
         let inherited_tags = inherited_transitive_tags(&caller, &requested_tags);
@@ -625,14 +638,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — including every role of ANOTHER account — is refused exactly as one whose
         // trust policy withholds the grant.
         let principals = caller.trust_policy_principals();
+        // The tags the CALLING principal carries, which is what `aws:PrincipalTag/<key>`
+        // answers for this decision: the tags of the identity in force — the ROLE a session
+        // speaks for, the user a long-term key belongs to — with the session tags the
+        // credential's own mint attached over them
+        // (`crate::state::caller_principal_tags`).
+        let principal_tags = crate::state::caller_principal_tags(iam.as_ref(), &caller);
         let mut condition_context = crate::state::assume_role_condition_context(
             &caller,
-            &input.role_session_name,
-            input.external_id.as_deref(),
-            source_identity.as_deref(),
-            &tags,
-            &transitive_tag_keys,
-            mfa_challenge_satisfied,
+            &crate::state::AssumeRoleFacts {
+                role_session_name: &input.role_session_name,
+                external_id: input.external_id.as_deref(),
+                source_identity: source_identity.as_deref(),
+                principal_tags: &principal_tags.pairs,
+                tags: &tags,
+                transitive_tag_keys: &transitive_tag_keys,
+                mfa_challenge_satisfied,
+            },
         );
         // The END USER the calling session acts for, where a federated exchange minted it:
         // the trusted identity propagation context such a session carries IS a set of
@@ -645,7 +667,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The condition keys this mint ANSWERS for, which is what makes a clause over a
         // tag key the request does not carry decide rather than stay undecided; see
         // `assume_role_published_condition_keys`.
-        let mut published = crate::state::assume_role_published_condition_keys(&caller);
+        let mut published = crate::state::assume_role_published_condition_keys(principal_tags.known);
         published.extend(
             crate::state::identity_propagation::published_condition_keys(propagated.as_ref()),
         );
