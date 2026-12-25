@@ -52,3 +52,24 @@ Model evidence: smithy_query operation CreateProject — encryptionKey {target: 
 3. CreateProject with encryptionKey='<bare-name>' (no arn: and no alias/ prefix) — accepted instead of refused with 'Invalid encryption key'.
 4. Create a report group with an S3 export under the customer key, start a build that writes the report, and poll BatchGetBuilds — the build stays QUEUED.
 5. Re-replay the three check ids in trace_ids.
+
+## Resolution
+
+Causes 1 and 2 are implemented: an `encryptionKey` given in the alias form is stored as the
+alias's own ARN wherever the member is written, and a value in neither documented form is
+refused with HTTP 400 / `InvalidInputException` / "Invalid encryption key" with no project
+stored. Their replay keys read `moved` and `fixed`.
+
+Cause 3 is declined as a per-run wall-clock value, measured rather than assumed. Instrumenting
+the service and replaying showed that at the ONLY `BatchGetBuilds` each failing check makes,
+the build is 20 ms old and its project 58 ms old, and the queue pass reads `now` against a
+`settle_due` 731 ms ahead of it — the provisioning span has not elapsed, so no run is owed yet
+and `QUEUED`/`IN_PROGRESS` is the correct answer. The two checks ran 1.7 s apart, so neither
+spent time polling: the `assert time.monotonic() < deadline` fired on the first loop iteration,
+with the deadline already in the past. The same scenario driven against the started emulator
+binary settles its builds in about 2 s. Satisfying that poll would mean completing a build
+inside `StartBuild`, which neither AWS nor this emulator's transient-status rule does. The
+cause's substance — that a report group's raw data really is exported, under the key its
+destination names, in the packaging it states — is pinned end to end by
+`core/router/tests/all/codebuild_report_export_to_s3.rs` and by the unit test over
+`report_raw_export` in `src/state/report_export.rs`.
