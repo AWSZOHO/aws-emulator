@@ -13,6 +13,38 @@ Issue-Commit: 87051d423444d3a0018641ce050cec76fd764fa5
 
 # firehose: a just-created delivery stream is still CREATING (and SSE still ENABLING) at the first DescribeDeliveryStream after CreateDeliveryStream returns, so four scenarios never observe ACTIVE
 
+## Resolution: the single cause is DECLINED as a per-run clock time — the four checks still fail, by design
+
+Read and closed without a behaviour change. The emulator already implements what the model
+documents: `CreateDeliveryStream` answers immediately with the stream `CREATING` (and the SSE a
+create asks for `ENABLING`), the settled `ACTIVE`/`ENABLED` state is owed by the CLOCK alone and
+reached by repeated `DescribeDeliveryStream` reads with no other call of the client's, and the
+create-then-use sequence is served once it has settled —
+`services/service-com-amazonaws-firehose-firehose-20150804/tests/all/created_stream_readiness_convergence.rs`
+pins the convergence and
+`.../tests/all/created_stream_is_usable_once_settled.rs` (added with this resolution) pins the
+usability: four destination/encryption rows create a stream, poll the description until it has
+settled, then see `UpdateDestination` served and read back, the stream still `ACTIVE`, and
+`PutRecord`/`PutRecordBatch` accepted and reporting `Encrypted` exactly when the settled
+encryption is in force.
+
+What differs from the recording is only the INSTANT the asynchronous transition completes, a
+clock time AWS itself varies per run and fixes nowhere in the model. The four checks cannot
+observe any span: measured here, they fail on their first poll with no time elapsed (cutting the
+emulator's span to 1 ms lets three of the four pass end to end and the fourth reach its own
+assertion; at 250 ms and 500 ms they fail again), matching the scope note in
+`20261221T210346Z-firehose-the-opensearch-destination-negative-check-never-reaches.md`, which
+records that each of these four computes its readiness wait as `min(X, time_left - H)` with an H
+of 90-120 s against a 60 s cap, so the budget is non-positive. A zero span is also not available
+to the emulator: it makes the transient status and its state errors unobservable, and advancing a
+status because a resource was read would be a read that writes.
+
+Still open behind this one, NOT fixed here: with the readiness wait out of the way, the recorded
+check `firehose.update-destination-append-only-on-iceberg-stream-rejected` shows AWS refusing an
+`UpdateDestination` that moves `IcebergDestinationUpdate$AppendOnly`, while this emulator merges
+it. It needs the recorded error code and message, which the replay tooling withholds, so it
+belongs in its own issue.
+
 > _Note: this issue was identified against the code base at commit `87051d423444d3a0018641ce050cec76fd764fa5`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
