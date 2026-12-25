@@ -702,6 +702,69 @@ impl Emulator {
         }
     }
 
+    /// The same emulator with Amazon CloudWatch Logs mounted BESIDE this service
+    /// on the one shared engine, the way the assembled emulator mounts them.
+    ///
+    /// That is the only way a suite about a VENDED LOG DELIVERY reaches the
+    /// records a delivery produced: a log group, its streams and the events in it
+    /// are CloudWatch Logs' own resources, so what a cache delivered is created
+    /// and read back through that service's OWN operations rather than through a
+    /// second copy of them here.
+    pub fn with_logs() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(
+            service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
+        );
+        let callback = EmbeddedEmulator::from_router(router.clone());
+        Self {
+            router,
+            engine,
+            callback,
+        }
+    }
+
+    /// Send one Amazon CloudWatch Logs call through the same router and answer
+    /// its HTTP status and parsed body.
+    ///
+    /// CloudWatch Logs is an awsJson1_1 service addressed by the `Logs_20140328`
+    /// target prefix, read the same way [`Self::kms`] addresses its own.
+    pub async fn logs(
+        &self,
+        operation: &str,
+        body: &serde_json::Value,
+    ) -> (u16, serde_json::Value) {
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/logs/aws4_request, \
+             SignedHeaders=host;x-amz-target, Signature=deadbeef"
+        );
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("logs.{REGION}.amazonaws.com"))
+            .header("authorization", authorization)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("Logs_20140328.{operation}"))
+            .body(Bytes::from(body.to_string()))
+            .expect("build the CloudWatch Logs request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let bytes = response.into_body();
+        let parsed = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+        };
+        (status, parsed)
+    }
+
     /// An Amazon SNS client for `region` over the in-process callback this
     /// emulator routes on — the same seam the service itself publishes a
     /// notification through, so a suite's setup reaches SNS exactly where the
