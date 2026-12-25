@@ -13,6 +13,31 @@ Issue-Commit: 09f9f1e4b7f1904aef7de3031aa8fad959a62fbe
 
 # rds DescribeReservedDBInstancesOfferings serves a synthesized offering catalog instead of AWS's published reserved-instance offerings
 
+## Resolution
+
+Cause 2 is NOT A DEFECT against the current code base: the catalogue publishes BOTH terms
+(`31536000` and `94608000`) for every DB instance class, product description, payment option and
+deployment shape it publishes, and the `Duration` filter selects on the row's own term in both the
+years and the seconds spelling. The report's "the 3-year term is absent" reading is a positional
+artifact of comparing the recorded order position by position. A new suite
+(`tests/all/reserved_offering_catalog_reference_data.rs`) pins it over a table of ten
+class/description cells — eight the issue did not cite — each asserted to publish the whole cross
+product of both terms, all three payment options and both deployment shapes, with every row
+resolving back through the `ReservedDBInstancesOfferingId` it carries, and the whole catalogue
+identical row for row between two independently standing emulators.
+
+Cause 1 is DECLINED, on the grounds the same replay key was declined on before
+(20261214T003459Z-rds-reserved-db-instance-offering-and-parameter-catalogs.md,
+20261209T113110Z-rds-catalog-and-parameter-read-paths-serve-synthetic-data.md,
+20261205T211429Z-rds-3-net-new-catalog-and-parameter-read.md): the model fixes the SHAPE of
+`ReservedDBInstancesOffering` and states no values, AWS's reserved-instance price list is published
+outside this API and moves by Region and by date, and each recorded `ReservedDBInstancesOfferingId`
+is a service-minted opaque UUID no rule reproduces — so the only way to carry the recorded ids and
+dollar amounts is to write one run's values into the handler. The catalogue is instead held to being
+reference data: derived once from the dimensions a reservation is bought along, complete over them,
+the same on every call and in every run, with ids that resolve back to their own row and prices
+whose published RELATIONS (term, payment option, deployment shape, class and engine) the suites pin.
+
 > _Note: this issue was identified against the code base at commit `09f9f1e4b7f1904aef7de3031aa8fad959a62fbe`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
