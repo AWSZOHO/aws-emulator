@@ -15,9 +15,10 @@
 //! the repository's name), which is the reference the container reports having run. A name
 //! under the same rule's prefix that no pull ever addressed is NOT a repository: the keyed
 //! read refuses it `RepositoryNotFoundException` and materialises nothing, because what
-//! creates the mirror is the pull and not the asking.** The authority that URI carries names
-//! the registry AWS's own way — the owning account, the two labels `dkr.ecr`, the Region —
-//! over an address this emulator answers that registry at, and the path after it is exactly
+//! creates the mirror is the pull and not the asking.** The authority that URI carries is an
+//! address this emulator answers that registry at — the `host:port` of the socket serving it,
+//! since nothing on this machine resolves the registry DNS name AWS publishes — with the
+//! registry it belongs to reported beside it, and the path after it is exactly
 //! the repository's name, so a client composes a tag or a digest on what it was handed.
 //!
 //! Which is what tells a node group that really ran a workload from one only reported to
@@ -274,9 +275,9 @@ async fn the_mirror_a_nodes_pull_materialised_is_a_repository_the_registry_answe
             "case {case:?}: the published URI's path is the repository's own name, got {uri:?}"
         );
         assert!(
-            authority.starts_with(&format!("{registry_account}.dkr.ecr.{REGION}.")),
-            "case {case:?}: expected the URI to name this account's registry in {REGION}, got \
-             {uri:?}"
+            service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
+            "case {case:?}: expected the URI to carry a `host:port` this emulator answers that \
+             registry at, got {uri:?}"
         );
         assert!(
             repository["createdAt"].is_number(),
