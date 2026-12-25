@@ -147,6 +147,10 @@ use sha2::{Digest, Sha256};
 mod datasets;
 mod flywheel_iterations;
 mod flywheels;
+/// Pins that every analysis-job projection reports its instants through
+/// [`reported_instant`] rather than at the host clock's own tick; tests only.
+#[cfg(test)]
+mod job_instant_projections;
 mod reported_timestamps;
 
 pub use datasets::*;
