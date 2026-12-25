@@ -701,8 +701,9 @@ fn seal_refusal_sentence(trajectory_id: &str, target: &str, current: &str) -> St
 /// the trajectory's status from then on, and because the lifecycle runs forwards once,
 /// every later seal of it is refused `400 ValidationException` with the transition
 /// sentence, including one asking for the status it already holds, and no further turn
-/// can be appended either. (The identifier a later seal carries changes nothing about
-/// that; see `every_later_seal_is_refused_by_the_transition_the_recorded_one_took`.)
+/// can be appended either. (A later seal under the identifier the recorded one was made
+/// under is that seal arriving again; see
+/// `a_later_seal_is_the_recorded_one_again_only_under_its_own_identifier`.)
 #[tokio::test]
 async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
     // Rows: the status the first call asks for (including the omitted form,
@@ -2192,8 +2193,9 @@ struct LaterSeal {
     asks_for: Option<&'static str>,
     /// The `ClientToken` the later call carries, omitted when `None`.
     token: Option<&'static str>,
-    /// The `(target, current)` statuses the seal refusal is worded from.
-    refused: (&'static str, &'static str),
+    /// The `(target, current)` statuses the seal refusal is worded from, or `None` where
+    /// the later call is the recorded seal arriving again and is answered as it was.
+    refused: Option<(&'static str, &'static str)>,
 }
 
 fn later_seal_rows() -> Vec<LaterSeal> {
@@ -2208,7 +2210,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: Some(RECORDED_TOKEN),
-            refused: ("failed", "failed"),
+            refused: None,
         },
         LaterSeal {
             case: "a ready seal repeated under its own identifier",
@@ -2218,7 +2220,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            refused: None,
         },
         LaterSeal {
             case: "a repeat that omits the Status the recorded seal spelled",
@@ -2228,7 +2230,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: None,
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            refused: None,
         },
         LaterSeal {
             case: "a repeat that spells the Status the recorded seal omitted",
@@ -2238,7 +2240,17 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "ready"),
+            refused: None,
+        },
+        LaterSeal {
+            case: "a repeat of a mark that established the trajectory, Status omitted twice",
+            trajectory_id: "traj-both-default".to_string(),
+            turns: 1,
+            sealed_with: None,
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: None,
+            token: Some(RECORDED_TOKEN),
+            refused: None,
         },
         LaterSeal {
             case: "a seal under a fresh identifier",
@@ -2248,7 +2260,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(FRESH_TOKEN),
-            refused: ("ready", "ready"),
+            refused: Some(("ready", "ready")),
         },
         LaterSeal {
             case: "a seal whose identifier differs only in case",
@@ -2258,7 +2270,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some("tok-recorded"),
             asks_for: Some("ready"),
             token: Some("TOK-RECORDED"),
-            refused: ("ready", "ready"),
+            refused: Some(("ready", "ready")),
         },
         LaterSeal {
             case: "a seal carrying no identifier at all",
@@ -2268,7 +2280,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: None,
-            refused: ("failed", "failed"),
+            refused: Some(("failed", "failed")),
         },
         LaterSeal {
             case: "a repeat of a seal that carried no identifier either",
@@ -2278,7 +2290,17 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: None,
             asks_for: Some("failed"),
             token: None,
-            refused: ("failed", "failed"),
+            refused: Some(("failed", "failed")),
+        },
+        LaterSeal {
+            case: "an identifier presented where the recorded seal carried none",
+            trajectory_id: "traj-elsewhere".to_string(),
+            turns: 1,
+            sealed_with: Some("ready"),
+            recorded_token: None,
+            asks_for: Some("ready"),
+            token: Some(RECORDED_TOKEN),
+            refused: Some(("ready", "ready")),
         },
         LaterSeal {
             case: "the recorded identifier asking for the other terminal status",
@@ -2288,7 +2310,7 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("failed"),
             token: Some(RECORDED_TOKEN),
-            refused: ("failed", "ready"),
+            refused: Some(("failed", "ready")),
         },
         LaterSeal {
             case: "the recorded identifier asking to revive a platform-failed rollout",
@@ -2298,27 +2320,28 @@ fn later_seal_rows() -> Vec<LaterSeal> {
             recorded_token: Some(RECORDED_TOKEN),
             asks_for: Some("ready"),
             token: Some(RECORDED_TOKEN),
-            refused: ("ready", "failed"),
+            refused: Some(("ready", "failed")),
         },
     ]
 }
 
-/// RULE: sealing a rollout is ONE transition of the stored trajectory, so a trajectory
-/// already in a terminal status admits no further seal and every later `CompleteRollout`
-/// against it is refused `400 ValidationException` with the sentence the lifecycle words
-/// such a refusal with — including one asking for the status the trajectory already holds,
-/// and one repeating the `ClientToken` the recorded seal was made under: the identifier is
-/// recorded with the seal and does not convert a later mark into a replay of the answer the
-/// first one got.
+/// RULE: `CompleteRollout` is `@idempotent` and binds a `@idempotencyToken` `ClientToken`,
+/// "a unique, case-sensitive identifier that you provide to ensure the idempotency of the
+/// request", so the identifier a seal carries is what says whether it is a NEW seal or the
+/// same one arriving again: a call repeating the identifier the recorded seal was made
+/// under, for the terminal status that seal established, is that seal and is answered 200 the
+/// way it was answered then, writing nothing; every other later seal is a new one and is
+/// refused `400 ValidationException` with the sentence the lifecycle words such a refusal
+/// with, sealing a rollout being ONE transition of the stored trajectory.
 ///
 /// Rows span what the rule generalises over: the terminal status sealed with (both modelled
 /// values and the omitted form), whether the rollout was sampled and how many turns it
 /// captured, the trajectory id's length (both modelled bounds), whether each call carries an
 /// identifier at all, and how the later call's identifier and `Status` relate to the
-/// recorded ones — equal, equal but for case, fresh, absent, or asking for the other
-/// terminal status.
+/// recorded ones — equal, equal but for case, fresh, absent, recorded on another
+/// trajectory, or asking for the other terminal status.
 #[tokio::test]
-async fn every_later_seal_is_refused_by_the_transition_the_recorded_one_took() {
+async fn a_later_seal_is_the_recorded_one_again_only_under_its_own_identifier() {
     for row in later_seal_rows() {
         let case = row.case;
         let (engine, router) = mounted_service();
@@ -2356,12 +2379,14 @@ async fn every_later_seal_is_refused_by_the_transition_the_recorded_one_took() {
             let reply =
                 complete_rollout_with(&router, &arn, &row.trajectory_id, row.asks_for, row.token)
                     .await;
-            let (target, current) = row.refused;
-            let expected = (
-                400,
-                "ValidationException",
-                seal_refusal_sentence(&row.trajectory_id, target, current),
-            );
+            let expected = match row.refused {
+                Some((target, current)) => (
+                    400,
+                    "ValidationException",
+                    seal_refusal_sentence(&row.trajectory_id, target, current),
+                ),
+                None => (200, "", String::new()),
+            };
             assert_eq!(
                 (
                     reply.status,
@@ -2378,7 +2403,7 @@ async fn every_later_seal_is_refused_by_the_transition_the_recorded_one_took() {
                 reply.text()
             );
 
-            // The refused seal wrote nothing: the trajectory the
+            // Neither the retry nor the refused seal wrote anything: the trajectory the
             // next caller reads is the one the recorded seal left.
             let after = recorded(&engine, &arn, &row.trajectory_id);
             assert_eq!(
@@ -2463,7 +2488,7 @@ fn seal_after_reward_rows() -> Vec<SealAfterReward> {
 ///
 /// This is the fourth stored status the rule ranges over; the terminal statuses a seal
 /// itself leaves are spanned by
-/// `every_later_seal_is_refused_by_the_transition_the_recorded_one_took`. Rows differ along
+/// `a_later_seal_is_the_recorded_one_again_only_under_its_own_identifier`. Rows differ along
 /// the trajectory id's length (both modelled bounds), how many turns were captured and
 /// scored, the `Status` the later seal asks for (both modelled values and the omitted
 /// form), and which identifier it carries — the one the seal was made under, the one the
@@ -2861,9 +2886,10 @@ fn shared_token_store(
 
 /// RULE: the identifier a `CompleteRollout` carries is RECORDED on the trajectory that call
 /// names and on no other, so presenting it for another trajectory names no earlier seal of
-/// one and is a NEW seal, served on its own record — while a later seal of a trajectory that
-/// is already sealed is refused by the transition the recorded seal took, whether it repeats
-/// that trajectory's own identifier or carries another.
+/// one and is a NEW seal, served on its own record — and a later seal of a trajectory that is
+/// already sealed is the recorded seal arriving again when it repeats THAT trajectory's own
+/// identifier for the status it established, and is refused by the transition the recorded
+/// seal took when it carries another.
 ///
 /// Rows span WHICH record of one store an identifier is matched against (a sibling
 /// trajectory of one job, the same trajectory id under another job, another job category,
@@ -2929,14 +2955,21 @@ async fn one_identifier_is_recorded_on_the_seal_it_was_made_with() {
 
     let before = shared_token_store(&engine, &rows);
 
-    // Every later seal of each rollout is refused by the transition the recorded one took,
-    // and writes nothing — not to the trajectory it names, and not to any of the others
-    // holding that same identifier. The rows differ in the identifier the later call
-    // carries: the trajectory's own, and one no seal of it was made under.
+    // No later seal of any rollout writes anything — not to the trajectory it names, and
+    // not to any of the others holding that same identifier. The rows differ in the
+    // identifier the later call carries: the trajectory's own, which is the recorded seal
+    // arriving again and is answered as it was, and one no seal of it was made under, which
+    // is a new seal and is refused by the transition the recorded one took.
     for row in &rows {
         let case = row.case;
         let sentence = seal_refusal_sentence(row.trajectory_id, row.sealed_with, row.sealed_with);
-        for token in [RECORDED_TOKEN, FRESH_TOKEN] {
+        for (token, expected) in [
+            (RECORDED_TOKEN, (200, "", String::new())),
+            (
+                FRESH_TOKEN,
+                (400, "ValidationException", sentence.clone()),
+            ),
+        ] {
             for attempt in 1..=LATER_ATTEMPTS {
                 let reply = complete_rollout_with(
                     &router,
@@ -2952,9 +2985,12 @@ async fn one_identifier_is_recorded_on_the_seal_it_was_made_with() {
                         reply.error_code().as_str(),
                         reply.message().as_str()
                     ),
-                    (400, "ValidationException", sentence.as_str()),
-                    "case {case:?} (identifier {token:?}, attempt {attempt}): expected 400 \
-                     ValidationException {sentence:?}, got {} {:?} / {}",
+                    (expected.0, expected.1, expected.2.as_str()),
+                    "case {case:?} (identifier {token:?}, attempt {attempt}): expected {} {:?} \
+                     {:?}, got {} {:?} / {}",
+                    expected.0,
+                    expected.1,
+                    expected.2,
                     reply.status,
                     reply.error_type,
                     reply.text()
@@ -2963,7 +2999,7 @@ async fn one_identifier_is_recorded_on_the_seal_it_was_made_with() {
                 assert_eq!(
                     after, before,
                     "case {case:?} (identifier {token:?}, attempt {attempt}): expected the \
-                     refused seal to have written nothing, got {after:?}"
+                     later seal to have written nothing, got {after:?}"
                 );
             }
         }
