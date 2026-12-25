@@ -50,6 +50,12 @@
 //! form the owning service renders it back in says nothing about the resource's
 //! configuration; a resource the identity no longer resolves to is `DELETED`.
 //!
+//! And the members the type's schema marks WRITE-ONLY are in neither side of the report
+//! ([`super::template::readable_properties`]): such a member travels one way only, so no read of
+//! the resource ever answers it — a report that carried it on the declared side alone would state
+//! a difference that is only the member's one-way nature, and would publish the template's
+//! write-only material (a secret's own value among it) in a comparison.
+//!
 //! ## What a MODIFIED resource differs IN
 //!
 //! A resource that differs carries the difference itself, not just the verdict: a

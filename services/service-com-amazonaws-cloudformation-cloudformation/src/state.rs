@@ -307,6 +307,11 @@ pub mod import_identifiers;
 /// before anything reads the template.
 pub mod sam;
 
+/// The Secrets Manager transform: the rotation function an
+/// `AWS::SecretsManager::RotationSchedule` asks Secrets Manager to HOST, expanded into the
+/// resources that function is before anything is provisioned.
+pub mod hosted_rotation;
+
 /// The `AWS::Include` transform: the Amazon S3 snippet an `Fn::Transform` names, read and
 /// spliced into the template by the operation that submits it, before anything is
 /// provisioned.

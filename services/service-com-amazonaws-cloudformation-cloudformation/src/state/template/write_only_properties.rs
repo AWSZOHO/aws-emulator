@@ -85,6 +85,17 @@ pub const WRITE_ONLY_PROPERTIES: &[WriteOnlyProperties] = &[
         resource_type: super::SNS_SUBSCRIPTION,
         write_only: &["Region"],
     },
+    // `AWS::SecretsManager::Secret`: the two forms a declaration states the secret's VALUE in —
+    // the value itself, and the generation parameters the owning service draws one from. Neither
+    // is reported by `DescribeSecret`, the call a read of a secret is made with: that answer
+    // carries the secret's name, description, encryption key and version metadata and no value at
+    // all, because a secret's value is answered only by that service's own `GetSecretValue`. The
+    // type's `Id` is NOT among them: that is the ARN Secrets Manager minted, which is the one
+    // attribute the type publishes ([`super::published_attribute_names`]).
+    WriteOnlyProperties {
+        resource_type: super::SECRETSMANAGER_SECRET,
+        write_only: &["SecretString", "GenerateSecretString"],
+    },
     // `AWS::Lambda::Function`: every member of `Code`, the deployment package the function is
     // created and updated FROM. A create carries the archive — by object, by image, or as the
     // source text a template states inline — and no read of a function answers any of those
@@ -280,6 +291,24 @@ mod tests {
                 "Region",
                 false,
             ),
+            (
+                "the value a declaration states for a secret",
+                super::super::SECRETSMANAGER_SECRET,
+                "SecretString",
+                true,
+            ),
+            (
+                "the generation the owning service draws that value from",
+                super::super::SECRETSMANAGER_SECRET,
+                "GenerateSecretString",
+                true,
+            ),
+            (
+                "the description of that same secret, which its read reports",
+                super::super::SECRETSMANAGER_SECRET,
+                "Description",
+                false,
+            ),
         ];
         for (case, resource_type, property, write_only) in rows {
             let actual = is_write_only_property(resource_type, property);
@@ -304,6 +333,31 @@ mod tests {
     fn a_write_only_member_is_no_part_of_a_readable_property_document() {
         // (case, resource type, the document, the document the projection leaves).
         let rows: &[(&str, &str, ::serde_json::Value, ::serde_json::Value)] = &[
+            (
+                "a secret stating its value outright",
+                super::super::SECRETSMANAGER_SECRET,
+                ::serde_json::json!({"Name": "db", "SecretString": "s3cret"}),
+                ::serde_json::json!({"Name": "db"}),
+            ),
+            (
+                "a secret whose value the owning service generates",
+                super::super::SECRETSMANAGER_SECRET,
+                ::serde_json::json!({
+                    "Description": "the credentials",
+                    "GenerateSecretString": {"PasswordLength": 32},
+                    "Tags": [{"Key": "owner", "Value": "platform"}]
+                }),
+                ::serde_json::json!({
+                    "Description": "the credentials",
+                    "Tags": [{"Key": "owner", "Value": "platform"}]
+                }),
+            ),
+            (
+                "a secret stating neither value form",
+                super::super::SECRETSMANAGER_SECRET,
+                ::serde_json::json!({"Name": "db", "KmsKeyId": "alias/aws/secretsmanager"}),
+                ::serde_json::json!({"Name": "db", "KmsKeyId": "alias/aws/secretsmanager"}),
+            ),
             (
                 "a function whose code is an object location",
                 LAMBDA_FUNCTION,

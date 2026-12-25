@@ -4823,14 +4823,16 @@ fn transform_names(node: &Value, depth: usize) -> Vec<String> {
 }
 
 /// Whether the transform `name` is one this service applies ITSELF rather than one a client
-/// registered: AWS's language-extensions transform and the SAM macro, whose expansions both
-/// live in this crate.
+/// registered: AWS's language-extensions transform, the SAM macro and the Secrets Manager
+/// transform, whose expansions all live in this crate.
 ///
 /// The one place that decides it, so the expansion below and the module that invokes a
 /// REGISTERED macro ([`super::private_macro`]) cannot disagree about which transform is
 /// whose.
 pub(crate) fn applied_by_this_service(name: &str) -> bool {
-    name == LANGUAGE_EXTENSIONS || name == super::sam::TRANSFORM
+    name == LANGUAGE_EXTENSIONS
+        || name == super::sam::TRANSFORM
+        || super::hosted_rotation::applies(name)
 }
 
 /// The `Processed` stage of a submitted template body.
