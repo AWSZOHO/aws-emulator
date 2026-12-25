@@ -299,6 +299,10 @@ mod jwt_authorizer;
 /// cache answers.
 pub mod integration_response;
 pub mod lambda_proxy;
+/// WHICH SERVICE a request names itself for, read off its SigV4 credential scope: the one
+/// statement that keeps another service's call on this emulator's own endpoint off the
+/// addressings below that read an api or a stage out of a bare path segment.
+mod named_service;
 mod onward_endpoint;
 /// Which interface VPC endpoint a request carried over a VPC link arrives at this plane
 /// through, which is what a private api's resource policy is conditioned on.
@@ -692,6 +696,14 @@ pub struct Addressed<'a> {
     /// resolution reads the delivery address and [`stated_host`] weighs this one against the
     /// api it resolved.
     stated_host: Option<&'a str>,
+    /// The signing name the request's own SigV4 credential scope names, where it carries one
+    /// ([`named_service`]) — which service the request says it was built for.
+    ///
+    /// Carried with the addressing because two of the addressings [`resolve`] reads take the
+    /// api or the stage from a BARE path segment on a host that names no service, and at the
+    /// one endpoint this emulator serves its whole surface at that segment is all that
+    /// separates this plane's traffic from another service's modelled path space.
+    scoped_service: Option<String>,
     path: &'a str,
     /// The [`API_ID_HEADER`] the request carries, which is how a request on an endpoint's
     /// own DNS name — a host that names the ENDPOINT, not the api — names the api.
@@ -732,6 +744,7 @@ impl<'a> Addressed<'a> {
                 parts.uri.authority().map(http::uri::Authority::as_str),
                 parts.headers.get("host").and_then(|host| host.to_str().ok()),
             ),
+            scoped_service: named_service::of_parts(parts),
             path: parts.uri.path(),
             api_id_header: parts
                 .headers
@@ -754,6 +767,7 @@ impl<'a> Addressed<'a> {
                 authority_of(req.uri()),
                 req.headers().get("host"),
             ),
+            scoped_service: named_service::of_request(req),
             path: path_of(req.uri()),
             api_id_header: req.headers().get(API_ID_HEADER),
             delivered_through: None,
@@ -874,13 +888,21 @@ struct Resolved<'s, 'r> {
 ///   stage's. Which service a host names is the FRONT DOOR's own rule
 ///   ([`service_named_by_host`]), so the stage is read exactly for the request the front door
 ///   could place nowhere, and a host that names some service — this service's own control
-///   plane, or another service's endpoint — keeps answering as that service. The host alone
-///   decides it, and not the whole routing key: an `AWS_IAM` method is invoked with a SigV4
-///   credential, whose scope resolves a routing key for every such request, so a claim
-///   conditioned on the key having resolved nothing would leave exactly the signed invokes
-///   unclaimed. When several apis publish a stage of that name the request names no ONE
-///   api, so nothing is resolved rather than one of them guessed at; each is reachable by an
-///   addressing that names it, which is what the prefixed form above is for.
+///   plane, or another service's endpoint — keeps answering as that service. When several
+///   apis publish a stage of that name the request names no ONE api, so nothing is resolved
+///   rather than one of them guessed at; each is reachable by an addressing that names it,
+///   which is what the prefixed form above is for.
+///
+/// Those last two addressings are the only ones that take the api or the stage out of a BARE
+/// path segment, so they are the only ones held to what the request says it IS: the signing
+/// name its own SigV4 credential scope names ([`named_service`]). Every service of this
+/// emulator is reached at the one endpoint, where no host names a service, so a segment that
+/// happens to spell an api id or a stage name is also the first segment of some other
+/// service's modelled path space — and a request built for THAT endpoint is its, however this
+/// service's records read its path. Neither a request carrying no credential (the unsigned
+/// invoke) nor one scoped to this endpoint's own two signing names is withheld, which is
+/// exactly what the `AWS_IAM` caller sends; the whole routing key is not read, because on an
+/// api's own endpoint host that key is the api id rather than a service.
 ///
 /// This service's own CONTROL-plane path space is never read as a stage: a request whose
 /// first segment is one of the model's route segments is a control-plane call on whatever
@@ -970,6 +992,16 @@ fn resolve<'s, 'r>(
     {
         // Another service's endpoint: whatever its path carries is that service's to
         // answer, so neither addressing below is read and one request keeps one claimant.
+        return None;
+    }
+    // And the same question of the request ITSELF, which is the only one left to ask once the
+    // host names no service: a client on the machine this emulator runs on reaches every
+    // service at the one endpoint, so what says a `/{first-segment}/…` call there is another
+    // service's is the credential scope it was built with ([`named_service`]). Asked for the
+    // two addressings below alone, the ones that read the api or the stage out of a bare path
+    // segment: on an address that NAMES one api, the request addressed this plane whatever its
+    // credential says.
+    if named_service::names_another_service(addressed.scoped_service.as_deref()) {
         return None;
     }
     // PATH-STYLE: the first segment names an api this service holds, and the invoke path
