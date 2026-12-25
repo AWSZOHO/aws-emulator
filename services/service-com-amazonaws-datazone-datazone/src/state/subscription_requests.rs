@@ -117,6 +117,40 @@ pub fn cannot_update_message(status: &str) -> String {
     format!("Unable to update SubscriptionRequest with status {status}.")
 }
 
+/// The `ConflictException` message `DeleteSubscriptionRequest` refuses an ask the access is
+/// GRANTED under with.
+///
+/// An ask resolved [`SUBSCRIPTION_REQUEST_STATUS_ACCEPTED`] is the record the subscription it
+/// materialised is reported from ([`super::subscription_view`]), so removing it would strand
+/// that access: the removal CONFLICTS with the status the stored request carries, which is the
+/// 409 the operation models (smithy_query operation="DeleteSubscriptionRequest"). An ask that
+/// granted nothing — one awaiting a decision, and one a decision rejected — holds no access, so
+/// it is removed rather than refused.
+///
+/// Worded as the service words the same conflict about the same shape for a revision of it
+/// ([`cannot_update_message`]): fixed text naming the modelled shape the call addresses and the
+/// verb it asked for, around ONE variable part read from the store — the
+/// `SubscriptionRequestStatus` the request carries NOW. No recording exercises this refusal, so
+/// a later one can correct the verb's sentence; the error class and the variable part are the
+/// model's and the store's.
+pub fn cannot_delete_subscription_request_message(status: &str) -> String {
+    format!("Unable to delete SubscriptionRequest with status {status}.")
+}
+
+/// The `ResourceNotFoundException` message DataZone answers for a subscription request it
+/// cannot find — [`super::ResourceKind::SubscriptionRequest`]'s not-found text, recorded from
+/// the service and worded the way a missing ACCESS's is
+/// ([`super::SUBSCRIPTION_NOT_FOUND_MESSAGE`]): the entity is named in the service's own
+/// lowerCamelCase spelling of the modelled shape, followed by the same two words.
+///
+/// Fixed text with no variable part: nothing the caller sent and nothing from the store
+/// appears in it, so a request nothing made, one a delete has removed and one made in another
+/// domain are all answered with exactly this sentence. Every handler that resolves a request
+/// by its identifier (`GetSubscriptionRequestDetails`, `UpdateSubscriptionRequest`,
+/// `AcceptSubscriptionRequest`, `RejectSubscriptionRequest`, `DeleteSubscriptionRequest`)
+/// answers this one text, so they cannot drift.
+pub const SUBSCRIPTION_REQUEST_NOT_FOUND_MESSAGE: &str = "subscriptionRequest entity not found";
+
 impl SubscriptionRequest {
     /// Whether this request is still awaiting a decision, i.e. whether a decision
     /// operation may take one on it. The one rule both decision handlers ask, so neither
