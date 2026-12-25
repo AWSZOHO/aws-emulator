@@ -199,6 +199,55 @@ pub const DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE: &str = "Durable Execution do
 /// different way. Neither is a restatement of the other.
 pub const MAX_EXECUTION_ID_LEN: usize = 64;
 
+/// The id the handle of the execution `execution_name` of the function version
+/// `function_reference` ends in.
+///
+/// The handle a start answers is DETERMINED by the request: the partition, Region and account
+/// the endpoint serves, the function and the version the start names, and the execution's own
+/// `DurableExecutionName`. Nothing of the particular start enters it, so the id its last
+/// segment carries is DERIVED from the same parts rather than drawn fresh — which is what lets
+/// a client address an execution purely from (function, qualifier, name): the handle it
+/// computed for a name addresses whatever execution that name holds, including the one a later
+/// start registers after the name was freed by a `DeleteDurableExecution`. It is also what
+/// makes the name a de-duplication key rather than a label on a handle only this service could
+/// have told the caller.
+///
+/// The FORM is the one the model's `DurableExecutionArn` pattern ends in
+/// (`/durable-execution/<execution-name>/([a-zA-Z0-9_-]+)`): a UUID in its canonical
+/// hyphenated spelling (`8-4-4-4-12`), which that alphabet admits, hyphen included. A UUID
+/// derived from a NAME is version 5 — the hash of a fixed namespace and the name, which is
+/// exactly what is wanted here — so the parts above are hashed as the name they are, in the
+/// one namespace this derivation is taken in. So the handle a durable invocation answers
+/// carries an identifier of the same form whichever endpoint answered it, and two starts of
+/// one name under one function version answer one handle.
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-durable-pause-resume-delete-unknown-execution`, step `task#9`, where the
+/// `X-Amz-Durable-Execution-Arn` of an accepted durable invocation ends in a hyphenated UUID
+/// rather than in an unhyphenated run of hexadecimal; and corpus `simparity-behavioral-aws-v1`,
+/// trace `lambda.delete-durable-execution-of-running-execution-rejected`, where a start that
+/// re-uses the name of an execution already stopped, deleted and gone is answered the handle
+/// the deleted execution had, byte for byte.
+#[must_use]
+pub fn durable_execution_id(function_reference: &str, execution_name: &str) -> String {
+    // The name hashed is the handle without its last segment — the function ARN at its
+    // version, then the infix, then the execution's name — so every part the handle is
+    // determined by is in it and nothing else is.
+    let name = format!("{function_reference}/{DURABLE_EXECUTION_ARN_INFIX}/{execution_name}");
+    ::uuid::Uuid::new_v5(&DURABLE_EXECUTION_ID_NAMESPACE, name.as_bytes())
+        .hyphenated()
+        .to_string()
+}
+
+/// The namespace [`durable_execution_id`] derives an execution's id in: one fixed value, so
+/// the derivation is the same in every process that serves this endpoint. It is an arbitrary
+/// constant — a namespace UUID carries no meaning of its own beyond keeping one derivation's
+/// names apart from another's.
+const DURABLE_EXECUTION_ID_NAMESPACE: ::uuid::Uuid = ::uuid::Uuid::from_bytes([
+    0x1d, 0x2d, 0x6b, 0x7a, 0x9f, 0x4c, 0x4c, 0x1e, 0x8f, 0x7a, 0x1b, 0x0d, 0x2c, 0x3e, 0x4f,
+    0x50,
+]);
+
 /// Whether the function ARN `function_reference` carries names the PARTITION this endpoint
 /// serves.
 ///

@@ -2338,23 +2338,6 @@ pub fn execution_instant(instant: SystemTime) -> SystemTime {
         .unwrap_or(instant)
 }
 
-/// A fresh durable execution id.
-///
-/// The model's `DurableExecutionArn` pattern ends in
-/// `/durable-execution/<execution-name>/([a-zA-Z0-9_-]+)`, and the id Lambda mints there is a
-/// fresh UUID in its CANONICAL hyphenated form (`8-4-4-4-12`) — which that alphabet admits,
-/// hyphen included. So the ARN a client parses out of a durable invocation's answer carries an
-/// identifier of the same form whichever endpoint answered it.
-///
-/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
-/// `lambda-durable-pause-resume-delete-unknown-execution`, step `task#9`, where the
-/// `X-Amz-Durable-Execution-Arn` of an accepted durable invocation ends in a hyphenated UUID
-/// rather than in an unhyphenated run of hexadecimal.
-#[must_use]
-pub fn mint_durable_execution_id() -> String {
-    ::uuid::Uuid::new_v4().hyphenated().to_string()
-}
-
 /// A fresh durable execution NAME, for a start that named none.
 ///
 /// `Invoke$DurableExecutionName` is optional and documents the default: "If not

@@ -536,9 +536,11 @@ async fn a_durable_execution_waits_for_its_callback_past_one_runs_own_span() {
                 .unwrap_or(Value::Null);
             assert_eq!(
                 result,
-                json!({ "answered": sent_result() }),
-                "case {case:?}: expected the handler to receive what the client sent, got \
-                 {reported}"
+                // `Result` is a blob the service carries to the waiting handler unchanged, so
+                // what the handler received is the payload's own text.
+                json!({ "answered": sent_result().to_string() }),
+                "case {case:?}: expected the handler to receive the payload the client sent, \
+                 got {reported}"
             );
         } else {
             // The window closed, and the error the execution carries is the callback's own

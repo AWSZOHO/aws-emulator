@@ -37,8 +37,8 @@ pub struct DurableExecutionRecord {
     /// de-duplicated onto that tenant's execution, and nothing of it is reported to anyone
     /// else ([`FunctionRecord::start_durable_execution_for_tenant`]).
     pub tenant_id: Option<String>,
-    /// The id this emulator minted for the execution, which its ARN carries beside the
-    /// name; see [`mint_durable_execution_id`].
+    /// The id this emulator derives for the execution, which its ARN carries beside the
+    /// name; see [`durable_execution_id`].
     pub execution_id: String,
     /// The X-Ray TRACING CONTEXT the invocation that started this execution ran under, as
     /// that invocation's own execution environment reports it in `_X_AMZN_TRACE_ID`

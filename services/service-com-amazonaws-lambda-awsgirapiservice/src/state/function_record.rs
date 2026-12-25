@@ -25,7 +25,7 @@ use super::{
     code_location_url, configured_application_log_level, configured_capacity_provider,
     configured_function_arn, configured_log_format, configured_log_group,
     configured_system_log_level, event_payload, iso8601,
-    mint_durable_execution_id, mint_revision_id, resolved_image_uri, runtime_version_arn,
+    durable_execution_id, mint_revision_id, resolved_image_uri, runtime_version_arn,
     service_managed_function_scaling_config, AliasRecord, AsyncInvocationOutcome,
     AsyncInvocationRecord, CapacityProviderVersion, CodeRecord, DurableExecutionRecord,
     DurableExecutionJobRecord,
@@ -882,7 +882,14 @@ impl FunctionRecord {
         let mut execution = DurableExecutionRecord {
             name: name.to_string(),
             tenant_id: tenant_id.map(str::to_string),
-            execution_id: mint_durable_execution_id(),
+            // The handle this start answers is determined by the request, so the id its last
+            // segment carries is derived from the function version and the execution's name
+            // rather than drawn fresh: a start that re-uses a name the function no longer
+            // holds answers the handle that name has ([`durable_execution_id`]).
+            execution_id: durable_execution_id(
+                &self.durable_execution_version_arn(version),
+                name,
+            ),
             // The chain the INVOCATION that started the execution ran under, which is what
             // `GetDurableExecution$TraceHeader` reports for it
             // ([`DurableExecutionRecord::trace_header`]).
@@ -968,7 +975,14 @@ impl FunctionRecord {
     /// spelled once here.
     #[must_use]
     pub fn durable_execution_function_arn(&self, execution: &DurableExecutionRecord) -> String {
-        format!("{}:{}", self.arn, execution.version)
+        self.durable_execution_version_arn(&execution.version)
+    }
+
+    /// The same ARN for a VERSION named on its own, which is what a start has before the
+    /// execution it registers exists ([`Self::durable_execution_function_arn`]).
+    #[must_use]
+    pub fn durable_execution_version_arn(&self, version: &str) -> String {
+        format!("{}:{}", self.arn, version)
     }
 
     /// The `Execution` the wire reports for `execution`, built entirely out of what is
