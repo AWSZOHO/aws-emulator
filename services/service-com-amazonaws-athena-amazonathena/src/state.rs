@@ -2342,6 +2342,73 @@ impl QueryExecutionRecord {
         configuration
     }
 
+    /// Whether Athena holds this execution's results in its OWN storage rather than at an
+    /// output location a caller named ([`resolved_managed_query_results`]).
+    ///
+    /// Which of the two the results are held in is what decides how the execution is REPORTED:
+    /// the result configuration it ran under is reported for the one and not for the other
+    /// ([`Self::to_query_execution`]), and so are the members below
+    /// ([`Self::reports_result_reuse`], [`Self::reported_engine_version`],
+    /// [`Self::reported_priority`]).
+    fn holds_managed_results(&self) -> bool {
+        self.managed_query_results.is_some()
+    }
+
+    /// Whether a read of this execution reports result reuse at all — the policy it ran under
+    /// and the verdict its statistics carry.
+    ///
+    /// Result reuse is a property of results written to the location a caller named: an
+    /// execution whose results Athena keeps in its own storage ([`Self::holds_managed_results`])
+    /// is reported with neither member unless its submission actually asked for reuse, since
+    /// `QueryExecution$ResultReuseConfiguration` ("the query result reuse behavior that was
+    /// used for the query") and `QueryExecutionStatistics$ResultReuseInformation` are optional
+    /// members with no default, and reporting them would tell a client that reuse was
+    /// configured for a query that never asked for it.
+    fn reports_result_reuse(&self) -> bool {
+        !self.holds_managed_results() || self.result_reuse_configuration.is_some()
+    }
+
+    /// The engine version a READ of this execution reports.
+    ///
+    /// The engine FAMILY (`Category`, recorded behaviour — see
+    /// `crate::ops::types::engine_version_wire`) is reported of a workgroup's engine-version
+    /// configuration and of the offers the version catalog publishes
+    /// ([`selectable_engine_versions`]); an execution whose results Athena keeps in its own
+    /// storage ([`Self::holds_managed_results`]) is reported with the two modelled members
+    /// alone. The version itself is the one the query really ran on either way.
+    fn reported_engine_version(&self) -> EngineVersion {
+        let mut version = self.engine_version.clone();
+        if self.holds_managed_results() {
+            version.category = None;
+        }
+        version
+    }
+
+    /// The priority a read of this execution reports it was scheduled at, if any.
+    ///
+    /// RECORDED BEHAVIOUR, like the engine family beside it: the model declares no `Priority`
+    /// member on `QueryExecution`, and a read of an execution whose results Athena keeps in
+    /// its own storage ([`Self::holds_managed_results`]) reports
+    /// [`QUERY_PRIORITY_RUN_NOW`] — nothing in `StartQueryExecution` carries a priority, so
+    /// every such query is scheduled to run straight away.
+    fn reported_priority(&self) -> Option<String> {
+        self.holds_managed_results()
+            .then(|| QUERY_PRIORITY_RUN_NOW.to_string())
+    }
+
+    /// Whether this execution was answered out of an EARLIER query's results rather than by
+    /// running the statement: `ResultReuseInformation$ReusedPreviousResult` is "true if a
+    /// previous query result was reused; false if the result was generated from a new run of
+    /// the query".
+    ///
+    /// The ONE place that verdict is built, so the modelled view and the flattened one report
+    /// the same fact about the same execution.
+    fn result_reuse_information(&self) -> ResultReuseInformation {
+        ResultReuseInformation {
+            reused_previous_result: self.reused_from.is_some(),
+        }
+    }
+
     /// The `ResultReuseConfiguration` this query ran under: the one its submission
     /// carried, and otherwise result reuse turned OFF.
     ///
@@ -2412,7 +2479,9 @@ impl QueryExecutionRecord {
             result_configuration: (self.managed_query_results.is_none()
                 || self.result_configuration.output_location.is_some())
             .then(|| self.reported_result_configuration(now)),
-            result_reuse_configuration: Some(self.effective_result_reuse_configuration()),
+            result_reuse_configuration: self
+                .reports_result_reuse()
+                .then(|| self.effective_result_reuse_configuration()),
             query_execution_context: Some(self.context.clone()),
             status: Some(QueryExecutionStatus {
                 state: Some(state.to_string()),
@@ -2423,7 +2492,7 @@ impl QueryExecutionRecord {
             }),
             statistics: Some(self.statistics_at(now)),
             work_group: Some(self.work_group.clone()),
-            engine_version: Some(self.engine_version.clone()),
+            engine_version: Some(self.reported_engine_version()),
             // The values BOUND to a query's placeholders are not reported back: Athena
             // leaves `ExecutionParameters` absent on every execution it reports, whether the
             // submission carried the list itself or ran a prepared statement with arguments
@@ -2447,6 +2516,7 @@ impl QueryExecutionRecord {
             // to report.
             compatibility_result: None,
             compatibility_context: None,
+            priority: self.reported_priority(),
         }
     }
 
@@ -2534,7 +2604,12 @@ impl QueryExecutionRecord {
                 // into, so this counter is the same measure as the input one rather than a
                 // count of what came out.
                 processed_rows: Some(self.input_rows_at(now)),
-                result_reuse_information: statistics.result_reuse_information,
+                // The flattened view reports the reuse verdict of EVERY execution: the member
+                // is this view's own rather than the modelled one
+                // (`crate::ops::types::get_query_execution_types`), and it carries the same
+                // fact the modelled view carries where that one reports it
+                // ([`Self::result_reuse_information`]).
+                result_reuse_information: Some(self.result_reuse_information()),
             }),
         }
     }
@@ -2652,11 +2727,12 @@ impl QueryExecutionRecord {
             query_planning_time_in_millis: planning,
             service_processing_time_in_millis: processing,
             // Whether this execution was answered out of an EARLIER query's results rather
-            // than by running the statement: "true if a previous query result was reused;
-            // false if the result was generated from a new run of the query".
-            result_reuse_information: Some(ResultReuseInformation {
-                reused_previous_result: self.reused_from.is_some(),
-            }),
+            // than by running the statement ([`Self::result_reuse_information`]), reported
+            // where result reuse is reported of this execution at all
+            // ([`Self::reports_result_reuse`]).
+            result_reuse_information: self
+                .reports_result_reuse()
+                .then(|| self.result_reuse_information()),
             dpu_count: None,
             // `DpuConsumedInMillis` is "the compute that the query consumed, in
             // DPU-milliseconds (the number of DPUs multiplied by the time, in milliseconds,
@@ -2807,6 +2883,15 @@ pub fn resolved_managed_query_results(
         time_to_live: None,
     })
 }
+
+/// The priority a query that was submitted to run straight away is scheduled at, as a read of
+/// an execution whose results Athena holds in its own storage reports it
+/// ([`QueryExecutionRecord::reported_priority`]).
+///
+/// RECORDED BEHAVIOUR: the model declares no `Priority` member on `QueryExecution`, so no
+/// request can ask for one and nothing queues a submission behind a schedule \u2014 every query
+/// here is run as soon as it is accepted, which is what this value names.
+pub const QUERY_PRIORITY_RUN_NOW: &str = "RUN_NOW";
 
 /// The unit the retention Athena applies to results it holds in its own storage is counted
 /// in; see [`managed_query_results_time_to_live`].
