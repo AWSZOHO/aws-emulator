@@ -1103,10 +1103,10 @@ pub fn inline_policies(
     last_modified: SystemTime,
     now: SystemTime,
 ) -> Vec<ParameterInlinePolicy> {
-    // Each policy's own JSON text, carried out of the stored document byte for byte
-    // ([`parameter_policies::policy_entries`]): "the JSON text of the policy" is what the put
-    // stored, so a read answers with the text the caller wrote rather than with a rendering of
-    // the value it parses to.
+    // Each policy the stored document carries, named by its own JSON text
+    // ([`parameter_policies::policy_entries`]) — which is what tells the several a parameter
+    // may carry apart — and REPORTED as the policy the store holds
+    // ([`parameter_policies::reported_policy_text`]).
     let entries = parameter_policies::policy_entries(policies);
     if entries.is_empty() {
         return Vec::new();
@@ -1127,7 +1127,11 @@ pub fn inline_policies(
                 .iter()
                 .any(|held| held.policy_content == text && held.performed_at <= now);
             ParameterInlinePolicy {
-                policy_text: Some(text),
+                // An entry that is no policy at all is reported as the bytes it was stored as:
+                // the put refuses such a document, so this is a backstop, and reporting the
+                // stored text is a better answer than reporting a policy with no text beside the
+                // type and status a read states for it.
+                policy_text: parameter_policies::reported_policy_text(&entry).or(Some(text)),
                 policy_type: entry
                     .get("Type")
                     .and_then(::serde_json::Value::as_str)
