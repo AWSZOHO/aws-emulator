@@ -721,12 +721,12 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         (
             "one request past the bound for one table",
             json!({"Bounded": write_requests(most + 1)}),
-            Some(Refusal::MapValueSet),
+            Some(Refusal::PastTheEntryMaximum("Bounded")),
         ),
         (
             "half again past the bound for one table",
             json!({"Bounded": write_requests(most + most / 2)}),
-            Some(Refusal::MapValueSet),
+            Some(Refusal::PastTheEntryMaximum("Bounded")),
         ),
         (
             // Every list inside its own bound, and the operations summed past the call's
@@ -772,6 +772,16 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
                 "case {case:?}: expected one clause naming {member:?} and {value_set:?}, got \
                  {stated:?}"
             ),
+            Refusal::PastTheEntryMaximum(key) => {
+                let expected = format!(
+                    "1 validation error detected: Value at 'RequestItems.{key}.member' failed to \
+                     satisfy constraint: Member must have length less than or equal to {most}"
+                );
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected the message {expected:?}, got {stated:?}"
+                );
+            }
             Refusal::Whole(expected) => assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the message {expected:?}, got {stated:?}"
@@ -783,8 +793,11 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
 /// What a refused batched write's message must be.
 enum Refusal {
     /// One clause about the `RequestItems` member, stating the value shape's whole declared
-    /// set: the refusal a list OUTSIDE that bound earns, at either end of it.
+    /// set: the refusal a list carrying NO write earns.
     MapValueSet,
+    /// One clause at the path down to the named entry's list, stating the MAXIMUM that list
+    /// broke and echoing nothing: the refusal a list past the bound's ceiling earns.
+    PastTheEntryMaximum(&'static str),
     /// The whole message, fixed text: the call's own aggregate ceiling, which names no
     /// member and echoes nothing of the request.
     Whole(&'static str),

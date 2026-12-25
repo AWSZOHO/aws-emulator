@@ -4,13 +4,18 @@
 //! one map input whose values carry one: a batched write's `RequestItems`.
 //!
 //! ONE RULE, driven over a table of inputs rather than one recorded request. A value the map
-//! holds under one key that is outside the bound declared for it — at EITHER end — is refused
-//! with HTTP 400 `ValidationException` and ONE clause about the MAP member: the lowerCamel
+//! holds under one key that is outside the bound declared for it is refused
+//! with HTTP 400 `ValidationException` and ONE clause, at one of the two paths that bound is
+//! reported under. A value PAST the MAXIMUM is reported at the path down to that entry's list —
+//! the map as the model spells it on the wire, the key the caller held the entry under and the
+//! `member` segment — naming the end of the bound it broke and echoing nothing. A value at the
+//! other end, a list carrying no write at all, is reported at the MAP member instead: the
+//! lowerCamel
 //! path the request validator builds for it, the map the request carried quoted in the object
 //! rendering a refused request map is quoted in, and the value shape's WHOLE declared
 //! requirement set inside AWS's `Map value must satisfy constraint: [ … ]` sentence, maximum
-//! first. The clause names no key: the member it is about is violated once, however many of
-//! the map's entries broke it.
+//! first. Neither clause is stated twice: the member it is about is violated once, however many
+//! of the map's entries broke it.
 //!
 //! An entry outside the bound is refused whatever the map's other entries carry.
 //!
@@ -134,6 +139,25 @@ fn rendered_request_items(entries: &[(&str, Vec<Write>)]) -> String {
     format!("{{{}}}", rendered.join(", "))
 }
 
+/// The WHOLE message a map holding a value PAST the bound's maximum earns: the clause at the
+/// path down to that entry's list — the map as the model spells it on the wire, the key the
+/// caller held the entry under and the `member` segment — naming the end of the bound it broke
+/// and echoing nothing of the writes it carried. The entry named is the first in NAME order, so
+/// one submitted map earns one clause whichever order its entries arrived in.
+fn past_the_maximum_refusal(entries: &[(&str, Vec<Write>)]) -> String {
+    let mut over: Vec<&str> = entries
+        .iter()
+        .filter(|(_, writes)| writes.len() > MOST)
+        .map(|(key, _)| *key)
+        .collect();
+    over.sort_unstable();
+    let key = over.first().copied().unwrap_or_default();
+    format!(
+        "1 validation error detected: Value at 'RequestItems.{key}.member' failed to satisfy \
+         constraint: Member must have length less than or equal to {MOST}"
+    )
+}
+
 /// The WHOLE message a map holding a value OUTSIDE the bound earns: the clause at the map
 /// member, quoting the map and stating the value shape's whole set.
 fn map_value_refusal(entries: &[(&str, Vec<Write>)]) -> String {
@@ -220,7 +244,7 @@ async fn a_map_value_past_its_declared_maximum_is_stated_at_the_map_member() {
             "case {case:?}: expected 400 ValidationException, got {status} {code} with \
              {stated:?}"
         );
-        let expected = map_value_refusal(&entries);
+        let expected = past_the_maximum_refusal(&entries);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected the message {expected:?}, got {stated:?}"

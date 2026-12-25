@@ -573,22 +573,25 @@ impl Table {
     /// declares — in which case it earns the invalid-token sentence
     /// ([`START_KEY_INVALID_MESSAGE`]).
     ///
-    /// That last case — a declared key attribute stated in another TYPE than the schema
-    /// declares — is the one defect a read may tell FURTHER, and which read does is its own
-    /// ([`StartKeyMismatchDetail`]): the read that details a mismatch states the key-element
-    /// mismatch it found as the reason BEHIND that sentence ([`start_key_invalid_message`]
-    /// joins the two halves), while the read that states the token invalid for every token it
-    /// cannot place keeps the sentence alone. A cursor read through a secondary INDEX details
-    /// that case with the index it was pointed at and the two types beside the element
-    /// ([`Self::index_key_of_start_key`]); the table's own order has no index for such a
-    /// sentence to name, so a cursor of it states the mismatch without one.
+    /// A token that states a KEY ELEMENT the schema does not match is the defect a read may
+    /// tell FURTHER, and which read does is its own ([`StartKeyMismatchDetail`]): the read
+    /// that details a mismatch states the key-element mismatch it found as the reason BEHIND
+    /// that sentence ([`start_key_invalid_message`] joins the two halves), while the read that
+    /// states the token invalid for every token it cannot place keeps the sentence alone. Every
+    /// token that states an element at all and is not that key states such an element — one
+    /// naming an attribute the schema declares no key for (a spare attribute beside the key
+    /// included), one SHORT of a declared element, and one carrying every declared key
+    /// attribute with one of them in another TYPE than the schema declares
+    /// ([`Self::start_key_mismatches_the_schema`]). A cursor read through a secondary INDEX
+    /// details the mistyped case with the index it was pointed at and the two types beside the
+    /// element ([`Self::index_key_of_start_key`]); the table's own order has no index for such
+    /// a sentence to name, so a cursor of it states the mismatch without one.
     ///
-    /// A token that does not carry the schema's key attributes AT ALL is no key of that schema
-    /// to begin with rather than a mismatch against it — one that LEAVES a declared key
-    /// attribute OUT, one naming an attribute the schema declares no key for, one carrying a
-    /// spare attribute beside the key, and one carrying no attribute at all — so each keeps
-    /// the invalid-token sentence alone whichever read carries it
-    /// ([`Self::start_key_mismatches_the_schema`]).
+    /// A token carrying NO attribute at all states no element for the schema to match, so it
+    /// keeps the invalid-token sentence alone whichever read carries it, as does a cursor that
+    /// IS that key and falls outside the range being read. So does an INDEX cursor SHORT of an
+    /// element either schema declares, that cursor being a key of both schemas at once
+    /// ([`Self::index_cursor`]).
     ///
     /// A clause about a VALUE the token carried is stated BARE, out of the
     /// `<N> validation error(s) detected: ` envelope: a resume token is a member only a
@@ -616,41 +619,46 @@ impl Table {
             .map_err(unenveloped)
     }
 
-    /// Whether `key` carries EVERY key attribute this table's schema declares and states one
-    /// of them in another TYPE than the `AttributeDefinitions` declare for it — which is the
-    /// one cursor defect a read may state the mismatch of
-    /// ([`Self::key_of_start_key`]).
+    /// Whether `key` states a KEY ELEMENT the schema being paged does not match — the cursor
+    /// defect a read may state the mismatch of ([`Self::key_of_start_key`]).
     ///
-    /// A token that does not carry that schema's elements at all is no key of it to BEGIN
-    /// with rather than a mismatch against it, so there is no element mismatch to detail: a
-    /// token that leaves a declared key attribute out, one naming an attribute the schema
-    /// declares no key for, one carrying a spare attribute beside the key and one carrying no
-    /// attribute at all are each the invalid token they are and nothing further. That is the
-    /// same line an INDEX cursor is read along ([`Self::index_cursor`]): the SHAPE of the
-    /// token earns the invalid-token sentence, and only a mistyped element it does carry is
-    /// told further. An element whose value
+    /// A token that STATES an element at all and is not that schema's key states such an
+    /// element: one naming an element the schema declares no key for (a spare attribute beside
+    /// the key included), one SHORT of an element it declares, and one naming only its key
+    /// attributes while stating one of them in another TYPE than the `AttributeDefinitions`
+    /// declare for it are each matched against the schema's elements and found not to be them.
+    ///
+    /// A token carrying NO attribute at all states no element for the schema to match, so it is
+    /// the invalid token it is and nothing further, whichever read carries it — as is a cursor
+    /// that IS that key and falls outside the range being read, and an INDEX cursor short of an
+    /// element either schema declares ([`Self::index_cursor`]). An element whose value
     /// breaks one of the documented rules for the SETS it holds is left to that rule, which is
     /// stated for a value this service accepts nowhere whatever schema it was stated against
-    /// ([`check_collection_rules`], asked over the whole token here as the walk asks it).
+    /// ([`check_collection_rules`], asked over the whole token here as the walk asks it); so is
+    /// an element whose value breaks one of the rules a KEY value is held to, which the walk
+    /// below reaches for a token of the right shape ([`Self::key_value`]).
     fn start_key_mismatches_the_schema(&self, key: &Item) -> bool {
-        let names_a_key_attribute_only = !key.is_empty()
-            && key.keys().all(|name| {
-                name == self.partition_key_name() || Some(name.as_str()) == self.sort_key_name()
-            });
-        if !names_a_key_attribute_only
+        if key.is_empty()
             || key
                 .values()
                 .any(|value| check_collection_rules(value).is_err())
         {
             return false;
         }
+        // An element the schema declares no key for is an element it does not match, whether
+        // it stands alone or beside the key attributes the schema does declare.
+        if key.keys().any(|name| {
+            name != self.partition_key_name() && Some(name.as_str()) != self.sort_key_name()
+        }) {
+            return true;
+        }
         let mut mistyped = false;
         for element in &self.key_schema {
             let name = element.attribute_name.as_str();
-            // A declared element the token does not carry leaves it no key of this schema at
-            // all, which is not a mismatch against it.
+            // A declared element the token is SHORT of is an element of the schema the token's
+            // own elements are matched against and do not match.
             let Some(value) = key.get(name) else {
-                return false;
+                return true;
             };
             mistyped |= self
                 .declared_type(name)
@@ -1267,10 +1275,14 @@ impl Table {
     /// The place in `index`'s order an `ExclusiveStartKey` resumes a read from.
     ///
     /// A resume token is read back through the two schemas the read reported it from, so
-    /// a map that names an attribute neither declares, or leaves one of them out, is the
-    /// INVALID RESUME TOKEN it is ([`START_KEY_INVALID_MESSAGE`]) — as a base-table token
-    /// is ([`Self::key_of_start_key`]). An index cursor carries both schemas' key
-    /// attributes, so one it does not carry in full is not that cursor at all.
+    /// a map that leaves one of their key attributes out is the INVALID RESUME TOKEN it is
+    /// ([`START_KEY_INVALID_MESSAGE`]) — as a base-table token is
+    /// ([`Self::key_of_start_key`]). An index cursor carries both schemas' key
+    /// attributes, so one it does not carry in full is not that cursor at all. A map that
+    /// NAMES an attribute neither schema declares a key for states a key element the order
+    /// being paged does not match, which the read that details a mismatch tells behind that
+    /// sentence and the read that states every token it cannot place invalid does not
+    /// ([`StartKeyMismatchDetail`]).
     ///
     /// A token that names one of the INDEX's own key attributes in another type than the
     /// table declares for it is a different defect, and it is decided BEFORE the shape above:
@@ -1324,7 +1336,20 @@ impl Table {
             .chain(self.key_schema.iter())
             .map(|element| element.attribute_name.as_str())
             .collect();
-        if key.len() != named.len() || key.keys().any(|name| !named.contains(name.as_str())) {
+        // An attribute NEITHER schema declares a key for is a key element the order being
+        // paged does not match, which the read that details a mismatch tells behind the
+        // sentence ([`Self::key_of_start_key`] states the line the two shapes run along).
+        if key.keys().any(|name| !named.contains(name.as_str())) {
+            return Err(match detail {
+                StartKeyMismatchDetail::NamesTheMismatch => RequestError::Validation(
+                    start_key_invalid_message(KEY_SCHEMA_MISMATCH_MESSAGE),
+                ),
+                StartKeyMismatchDetail::InvalidToken => KeySource::StartKey.mismatch(),
+            });
+        }
+        // A cursor SHORT of an element either schema declares is no cursor of this index at
+        // all, whichever read carries it.
+        if key.len() != named.len() {
             return Err(KeySource::StartKey.mismatch());
         }
         // Each value is held to the documented rules for the SETS it holds before it is

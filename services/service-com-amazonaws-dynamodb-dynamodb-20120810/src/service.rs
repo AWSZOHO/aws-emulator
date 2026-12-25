@@ -2993,6 +2993,17 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // the member is wrong once ([`first_per_member`]).
     let one_per_member = first_per_member(violations);
     let violations = one_per_member.as_slice();
+    // The legacy member that COMBINES the entries of a condition map is only held to its
+    // value set where the request sent a map for it to combine: with NO entry for it the
+    // member governs nothing, so its value is not read at all and the refusal states the
+    // other members' violations alone — or, where this request has nothing else to state,
+    // the sentence a request that sent the member without a map earns
+    // ([`ungoverned_combining_member`]).
+    let governed = without_the_ungoverned_combining_member(violations);
+    if governed.is_empty() && !violations.is_empty() && !served_states_another_violation() {
+        return ungoverned_combining_member_refusal();
+    }
+    let violations = governed.as_slice();
     // The legacy member that COMBINES the entries of a condition map says how that map is
     // READ, so a request that sends it beside a map holding ONE condition has asked for
     // nothing the service can do with it — one condition is combined with nothing — and THAT
@@ -3318,16 +3329,21 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     // inside the element it is about.
     &["globalSecondaryIndexes", "localSecondaryIndexes"],
     // The members of a KEYED ITEM WRITE, which the model declares as `TableName`, `Key`,
-    // then (far later) `ReturnValues`, `ReturnConsumedCapacity` and
+    // `AttributeUpdates`, then (far later) `ReturnValues`, `ReturnConsumedCapacity` and
     // `ReturnItemCollectionMetrics`
     // (`smithy_query(query="operation", operation="UpdateItem")`): the service states the
     // capacity member's clause first, then the table name's, then the returned-values
-    // member's, then the item-collection member's, and an absent member's last — not the
-    // order it declares them in, which is the order the keyed READ above is stated in.
+    // member's, then the clause about one entry of the legacy UPDATE map, then the
+    // item-collection member's, and an absent member's last — not the
+    // order it declares them in, which is the order the keyed READ above is stated in. Named
+    // by the legacy MAP member, so a clause about one of its entries — the action that entry
+    // states, the comparison it names — is ordered by the map it belongs to whichever entry
+    // and member inside the entry it is about.
     &[
         "returnConsumedCapacity",
         "tableName",
         "returnValues",
+        "attributeUpdates",
         "returnItemCollectionMetrics",
         "key",
     ],
@@ -3892,6 +3908,70 @@ fn conditional_operator_arity_refusal(violations: &[Violation]) -> Option<String
         return None;
     }
     let clause = crate::state::conditional_operator_companion_clause(1)?.to_string();
+    match served_states_sentence_in_the_envelope() {
+        true => crate::state::validation_message([clause]),
+        false => Some(clause),
+    }
+}
+
+/// Whether the served request has a violation to state BESIDE the ones the validating walk
+/// reported: a clause this service's own reading of the request found
+/// ([`served_service_checked_clauses`]), or one the form a table NAME takes earns
+/// ([`served_table_name_clauses`], [`served_table_name_form_violations`]).
+///
+/// Asked where a violation of the walk's is DROPPED rather than worded: a refusal left with
+/// none of the walk's own findings still states those clauses, so the sentence that stands in
+/// for the dropped one is only reached where there is nothing else to say.
+fn served_states_another_violation() -> bool {
+    !served_service_checked_clauses().is_empty()
+        || !served_table_name_clauses().is_empty()
+        || !served_table_name_form_violations().is_empty()
+}
+
+/// Whether the served request sent the legacy COMBINING member with NO entry for it to combine:
+/// the map it governs absent, or sent with no entry at all
+/// ([`request_constraints::conditional_operator_companion_entries`] reads which).
+///
+/// The member says how the entries of the map beside it are READ ("A logical operator to apply
+/// to the conditions" — `Query$ConditionalOperator`), so with no such entry it governs nothing
+/// and its VALUE is not read at all: the service holds it to its value set only where the map
+/// gives it something to combine, and a request that sent it without one is answered by the
+/// rule about the pairing instead ([`ungoverned_combining_member_refusal`]) — whichever value
+/// the member carried, since a caller has to send the map whatever it says to do with it.
+fn ungoverned_combining_member() -> bool {
+    served_conditional_operator_companion() == Some(0)
+}
+
+/// `violations` with the clause about that ungoverned member dropped, where that is what the
+/// served request sent — and `violations` unchanged otherwise.
+///
+/// Only the member's own value-set finding: every other finding of the same request is the
+/// validator's and is reported as such, which is what a request that broke another member's
+/// bound beside sending this member is refused by.
+fn without_the_ungoverned_combining_member(violations: &[Violation]) -> Vec<Violation> {
+    if !ungoverned_combining_member() {
+        return violations.to_vec();
+    }
+    violations
+        .iter()
+        .filter(|violation| {
+            !(matches!(violation.kind, ViolationKind::EnumValue(_))
+                && violation.path == COMBINING_MEMBER)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The WHOLE refusal a request whose only finding was that ungoverned member's value earns:
+/// the sentence a `ConditionalOperator` sent with no map to combine is refused with, which is
+/// the same sentence the handler of such a request states
+/// (`crate::state::conditional_operator_companion_clause`) — the member's value never being
+/// read, what is wrong with the request is the missing map.
+///
+/// Which envelope the sentence carries follows the operation, like every other sentence this
+/// service resolves itself ([`ENVELOPED_SENTENCE_OPERATIONS`]).
+fn ungoverned_combining_member_refusal() -> Option<String> {
+    let clause = crate::state::conditional_operator_companion_clause(0)?.to_string();
     match served_states_sentence_in_the_envelope() {
         true => crate::state::validation_message([clause]),
         false => Some(clause),

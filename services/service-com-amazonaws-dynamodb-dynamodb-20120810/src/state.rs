@@ -284,21 +284,24 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
 /// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this fixed sentence that names
 /// neither the attribute nor the schema.
 ///
-/// A token that is NO KEY of the schema being paged AT ALL earns this sentence ALONE, with
-/// nothing appended: a map carrying an attribute the schema declares no key for, one carrying
-/// a spare attribute beside the key, one that LEAVES OUT a key attribute the schema declares,
-/// and one carrying no attribute at all are none of them that key to begin with, so each earns
-/// the same whole message — which reports neither which
-/// element it was, nor what the schema declares for it, nor that the schema is what turned the
-/// token down.
+/// A token that states NO key element at all earns this sentence ALONE, with nothing appended:
+/// a map carrying no attribute is not that key to begin with and has nothing for the schema to
+/// match, so it earns the same whole message — which reports neither which
+/// element it was, nor what the schema declares
+/// for it, nor that the schema is what turned the token down. So does a token that IS that key
+/// and falls outside the range the read walks, and an INDEX cursor SHORT of an element either
+/// schema declares, that cursor being a key of both schemas at once.
 ///
-/// Three defects are NOT that one, and state their own fact BEHIND this sentence as a lead-in
+/// Four defects are NOT that one, and state their own fact BEHIND this sentence as a lead-in
 /// ([`start_key_invalid_message`] joins the two halves): a token whose value the request's
 /// reader cannot read AT ALL carries no datatype rather than no key, and states that fact
 /// (from `crate::service::attribute_value_members`); a parallel scan resuming ANOTHER
-/// SEGMENT's token states that segment pair (`crate::ops::scan`); and a token that carries
-/// EVERY key attribute of the TABLE while stating one of them in another TYPE than the
-/// `AttributeDefinitions` declare is a MISMATCH
+/// SEGMENT's token states that segment pair (`crate::ops::scan`); and a token that states a KEY
+/// ELEMENT the schema being paged does not match — one NAMING an attribute that schema declares
+/// no key for, a spare attribute beside the key included, one SHORT of an element that schema
+/// declares, and one carrying EVERY key attribute
+/// of the TABLE while stating one of them in another TYPE than the
+/// `AttributeDefinitions` declare — is a MISMATCH
 /// against that key schema, which the read that details one states as
 /// [`KEY_SCHEMA_MISMATCH_MESSAGE`] behind the lead-in and the read that states the token
 /// invalid for every token it cannot place states not at all
@@ -339,8 +342,10 @@ pub fn start_key_invalid_message(reason: &str) -> String {
 /// write's is, which is the mismatch its cancellation reason states.
 ///
 /// A resume token that leaves a declared key element OUT is no key of the schema being
-/// paged either, so it earns that same invalid-token refusal
-/// ([`START_KEY_INVALID_MESSAGE`]).
+/// paged either, so this walk's own wording for it is that same invalid-token refusal
+/// ([`START_KEY_INVALID_MESSAGE`]) — the read that DETAILS a mismatch against the key schema
+/// answers such a token before the walk is reached at all
+/// ([`Table::start_key_mismatches_the_schema`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,
@@ -369,9 +374,11 @@ impl KeySource {
                 RequestError::Validation(missing_statement_item_key_message(attribute))
             }
             // A resume token that leaves out a key attribute the schema declares carries
-            // no key of that schema, so it is the invalid TOKEN and nothing more — the same
-            // refusal every other map that is not this schema's key earns, which is why it
-            // shares the arm below.
+            // no key of that schema, so this walk words it as the invalid TOKEN and nothing
+            // more — the same refusal every other map that is not this schema's key earns,
+            // which is why it shares the arm below. The read that DETAILS a mismatch against
+            // that schema answers such a token before this walk is reached
+            // (`Table::start_key_mismatches_the_schema`).
             Self::StartKey | Self::BatchItem | Self::Key => self.mismatch(),
         }
     }
