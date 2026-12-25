@@ -245,17 +245,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The sentences the record surface states an unusable handle in, one place
                     // for the whole surface
                     // ([`crate::state::record_entry_failure_message`]): a value this queue holds
-                    // no record under, and a handle whose record the dead-letter operations
-                    // address — which this call leaves exactly as it was. The entry reports the
-                    // handle it carried beside the sentence, which echoes nothing of it.
+                    // no record under, worded by the form that value takes, and a handle whose
+                    // record the dead-letter operations address — which this call leaves exactly
+                    // as it was. The entry reports the handle it carried beside the sentence.
                     failure => {
+                        let message =
+                            crate::state::record_entry_failure_message(failure, &handle);
                         failed.push(AcknowledgeQueueRecordsErrorEntry {
                             receipt_handle: handle,
                             error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
                                 .to_string(),
-                            error_message: Some(crate::state::record_entry_failure_message(
-                                failure,
-                            )),
+                            error_message: Some(message),
                         });
                     }
                 }

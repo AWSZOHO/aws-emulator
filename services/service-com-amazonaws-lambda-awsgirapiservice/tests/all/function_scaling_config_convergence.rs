@@ -9,7 +9,8 @@
 //! the bounds it asked for are `AppliedFunctionScalingConfig`, "the scaling configuration that
 //! is currently applied to the function ... the actual scaling settings in effect". The
 //! member's DISAPPEARANCE is what tells a client reconciling the bounds that its request
-//! landed. A further call re-opens the window: the
+//! landed, and a qualifier nobody has asked anything for carries no such member either. A
+//! further call re-opens the window: the
 //! new bounds are reported as requested again until the clock applies them, while the
 //! previous ones stay in effect.
 //!
@@ -520,11 +521,10 @@ async fn a_further_request_is_reported_until_it_too_is_applied() {
 }
 
 /// RULE, over the three states one qualifier passes through: `RequestedFunctionScalingConfig`
-/// reports an OUTSTANDING request, so a qualifier NOBODY has configured reports the
-/// configuration the service manages it by as the one asked for it, a qualifier with a request
-/// the clock has not applied yet reports that request, and a qualifier whose request HAS been
-/// applied reports no outstanding request at all — while the bounds in effect are reported at
-/// every one of the three.
+/// reports an OUTSTANDING request, so a qualifier NOBODY has configured reports no requested
+/// configuration at all, a qualifier with a request the clock has not applied yet reports that
+/// request, and a qualifier whose request HAS been applied reports no outstanding request
+/// again — while the bounds in effect are reported at every one of the three.
 ///
 /// The rows span the bounds the request asks for (each published bound of the modelled range,
 /// one bound alone, both) and the qualifier it is set on.
@@ -556,17 +556,17 @@ async fn the_requested_configuration_is_reported_only_while_a_request_is_outstan
         let function = "outstanding-request-function";
         create_function_with_versions(&router, &engine, function, *versions).await;
 
-        // Nothing asked for yet: the service's own configuration is both what is in effect
-        // and what was asked for the qualifier.
+        // Nothing asked for yet: the service's own configuration is what is in effect, and
+        // there is no request outstanding for the answer to report.
         let unconfigured = get_scaling(&router, function, qualifier).await;
         assert_eq!(
             unconfigured.json(),
             json!({
                 "FunctionArn": expected_arn(function, qualifier),
                 "AppliedFunctionScalingConfig": service_managed(),
-                "RequestedFunctionScalingConfig": service_managed(),
             }),
-            "case {case:?}: expected the service-managed configuration as both, got {}",
+            "case {case:?}: expected the service-managed configuration in effect and nothing \
+             reported as requested, got {}",
             unconfigured.text()
         );
 

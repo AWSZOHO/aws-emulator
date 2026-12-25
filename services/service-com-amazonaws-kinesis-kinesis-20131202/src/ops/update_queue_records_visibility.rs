@@ -260,27 +260,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The sentences the record surface states an unusable handle in, one place
                     // for the whole surface
                     // ([`crate::state::record_entry_failure_message`]): a value this queue holds
-                    // no record under, and a handle whose record the dead-letter operations
-                    // address. The entry reports the handle it carried beside the sentence,
-                    // which echoes nothing of it.
+                    // no record under, worded by the form that value takes, and a handle whose
+                    // record the dead-letter operations address. The entry reports the handle it
+                    // carried beside the sentence.
                     crate::state::VisibilityChange::HandleNotValid => {
+                        let message = crate::state::record_entry_failure_message(
+                            crate::state::RecordEntry::HandleNotValid,
+                            &handle,
+                        );
                         failed.push(UpdateQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,
                             error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
                                 .to_string(),
-                            error_message: Some(crate::state::record_entry_failure_message(
-                                crate::state::RecordEntry::HandleNotValid,
-                            )),
+                            error_message: Some(message),
                         });
                     }
                     crate::state::VisibilityChange::OnTheOtherPath(on) => {
+                        let message = crate::state::record_entry_failure_message(
+                            crate::state::RecordEntry::OnTheOtherPath(on),
+                            &handle,
+                        );
                         failed.push(UpdateQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,
                             error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT
                                 .to_string(),
-                            error_message: Some(crate::state::record_entry_failure_message(
-                                crate::state::RecordEntry::OnTheOtherPath(on),
-                            )),
+                            error_message: Some(message),
                         });
                     }
                     // The record's total time in flight is bounded by the same limit the

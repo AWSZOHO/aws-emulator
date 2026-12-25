@@ -1750,10 +1750,11 @@ const VISIBILITY_TIMEOUT_BOUNDS: (i64, i64) = (0, 43_200);
 /// InternalFailureException" (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`).
 const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
-/// The sentence the queue record surface states for a receipt handle it cannot act on: entirely
-/// fixed text, quoting nothing of the request, the same words on every batch operation of the
-/// surface and on both record paths.
-const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
+/// The sentence the queue record surface states for a receipt handle it cannot act on that is not
+/// written as one of the opaque tokens a handle is handed out as ([`UNISSUED_HANDLE`] carries
+/// hyphens, which no such token does): fixed text, quoting nothing of the request, the same words
+/// on every batch operation of the surface and on both record paths.
+const UNISSUED_HANDLE_MESSAGE: &str = "The input receipt handle is invalid.";
 
 /// A receipt handle no delivery of any queue was ever issued under.
 const UNISSUED_HANDLE: &str = "unissued-receipt-handle";

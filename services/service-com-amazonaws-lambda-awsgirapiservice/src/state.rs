@@ -113,7 +113,8 @@
 //! the bounds in effect at every instant (see
 //! [`FunctionScalingConfigRecord::reported`]). A
 //! qualifier nobody has configured already has the bounds the SERVICE scales it by in
-//! effect, because a Managed Instances function is scaled from the moment it exists (see
+//! effect, because a Managed Instances function is scaled from the moment it exists, and
+//! has nothing outstanding to report as requested (see
 //! [`FunctionRecord::reported_function_scaling_config`]), and a qualifier that runs on no
 //! capacity provider is outside the surface both operations serve, so the call is refused
 //! rather than answered for (see

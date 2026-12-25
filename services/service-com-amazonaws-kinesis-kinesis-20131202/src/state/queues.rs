@@ -225,7 +225,7 @@ pub enum RecordEntry {
     /// ([`receipt_handle_of_the_other_path_message`]).
     OnTheOtherPath(QueueRecordPath),
     /// No record of this queue is held under that handle at all
-    /// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
+    /// ([`receipt_handle_not_valid_message`]).
     HandleNotValid,
 }
 
@@ -243,7 +243,7 @@ pub enum VisibilityChange {
     /// The record the entry named is in flight for the timeout it asked for.
     Changed,
     /// The receipt handle the entry carried names no record of this queue at all
-    /// ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
+    /// ([`receipt_handle_not_valid_message`]).
     HandleNotValid,
     /// The handle names a record of this queue that is on its other record path
     /// ([`receipt_handle_of_the_other_path_message`]).

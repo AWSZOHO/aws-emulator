@@ -3,8 +3,9 @@
 //! The rules this module derives rather than stores, each over a SET of inputs: which
 //! of a queue's records each receive path serves, where in the stream delivery begins, and which
 //! receipt handles a queue can act on — a value it holds no record under resolves on NO path,
-//! whatever it is written like, and the entry carrying it is reported in the one sentence the
-//! whole record surface words that fault with ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]). The same
+//! whatever it is written like, and the entry carrying it is reported in the sentence the whole
+//! record surface words that fault with, which quotes the value only where that value is written
+//! as one of this surface's tokens ([`receipt_handle_not_valid_message`]). The same
 //! wording is pinned on the wire — through real requests, over every batch operation and every
 //! shape of value — in the queue suites.
 
@@ -172,7 +173,7 @@ fn a_handle_addresses_its_record_through_the_path_that_record_is_on() {
             "case {case:?}: expected the other path to report the entry, got {refused:?}"
         );
         assert_eq!(
-            record_entry_failure_message(refused),
+            record_entry_failure_message(refused, "handle"),
             format!(
                 "The receipt handle was returned by {}.",
                 expected.receive_operation()
@@ -396,16 +397,22 @@ fn delivery_begins_at_the_configured_position_raised_to_the_trim_horizon() {
 
 /// RULE: a receipt handle a queue holds no record under resolves on NEITHER record path, however
 /// the value is written — so the entry carrying it fails, and the sentence it is reported in is
-/// the ONE fixed sentence the whole record surface words that fault with, carrying no part of the
-/// request.
+/// the one the whole record surface words that fault with: the class alone for a value that is
+/// not written as one of this surface's tokens, and the quoting sentence for one that is.
 #[test]
 fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_one_sentence() {
-    // The sentence itself, spelled out rather than rebuilt: the fixed text is what a client
-    // matches on, so the case states it literally.
+    // The two sentences themselves, spelled out rather than rebuilt: the fixed text is what a
+    // client matches on, so the case states it literally.
     assert_eq!(
-        RECEIPT_HANDLE_NOT_VALID_MESSAGE, "The receipt handle is not valid.",
-        "case \"the sentence\": expected the surface's one sentence, got \
-         {RECEIPT_HANDLE_NOT_VALID_MESSAGE:?}"
+        RECEIPT_HANDLE_IS_INVALID_MESSAGE, "The input receipt handle is invalid.",
+        "case \"the sentence for a value that is no token\": got \
+         {RECEIPT_HANDLE_IS_INVALID_MESSAGE:?}"
+    );
+    assert_eq!(
+        unissued_receipt_handle_message("AQEBtoken"),
+        "The input receipt handle \"AQEBtoken\" is not a valid receipt handle.",
+        "case \"the sentence for a token\": got {:?}",
+        unissued_receipt_handle_message("AQEBtoken")
     );
 
     let now = anchor() + Duration::from_secs(10);

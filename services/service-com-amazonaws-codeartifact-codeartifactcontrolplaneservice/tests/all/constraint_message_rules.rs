@@ -14,12 +14,12 @@
 //! variable parts the builder chooses, each a property of the builder rather than of one
 //! operation or one member:
 //!
-//! 1. ORDER. Where ONE input breaks a `@length` bound and its `@pattern`, WHICH bound it broke
-//!    decides where the expression sits among that input's clauses: a value past its CEILING is
-//!    reported as too long and then as the wrong shape — the ceiling is a measure of the value
-//!    the expression is then read over — while a value under its FLOOR is reported as the wrong
-//!    shape first and as too short behind it. The inputs themselves stay in the order the
-//!    validating walk reports them.
+//! 1. ORDER. Where ONE input breaks a `@length` bound and its `@pattern`, the EXPRESSION clause
+//!    opens that input's clauses and the bound follows it, whichever bound the value broke: a
+//!    value past its CEILING is reported as the wrong shape and then as too long, exactly as a
+//!    value under its FLOOR is reported as the wrong shape and then as too short — the expression
+//!    is the shape of the value and every other requirement is a bound on it. The inputs
+//!    themselves stay in the order the validating walk reports them.
 //! 2. MEMBER NAME. A clause names the input as this service PUBLISHES it. That is the model's
 //!    member name for every input but the package name, which the model declares `package`
 //!    (bound to the query parameter `package`) and the service reports as `packageName`.
@@ -125,6 +125,16 @@ fn at_least(min: usize) -> String {
     format!("Member must have length greater than or equal to {min}")
 }
 
+/// The two clauses ONE value that breaks both its `@pattern` and a `@length` bound earns, in
+/// the order this service states them: the EXPRESSION opens the member's clauses and the bound
+/// follows it, whichever bound the value broke.
+fn pattern_then_bound(value: &str, member: &str, pattern: &str, bound: &str) -> Vec<String> {
+    vec![
+        clause(value, member, &pattern_requirement(pattern)),
+        clause(value, member, bound),
+    ]
+}
+
 /// The counted envelope over `clauses`, joined the way AWS joins them.
 fn envelope(clauses: &[String]) -> String {
     match clauses.len() {
@@ -172,7 +182,7 @@ async fn run(router: &MultiServiceRouter, cases: &[Case]) {
 }
 
 /// RULE 1: a member that breaks a `@length` bound and its `@pattern` is refused with the
-/// CEILING clause ahead of the expression and the FLOOR clause behind it.
+/// EXPRESSION clause first and the bound behind it, whichever bound the value broke.
 ///
 /// Rows differ along the operation and its method (DELETE, GET, POST), the member that
 /// carries the value (`domain`, `repository`, `repositoryPrefix`, `administratorAccount`,
@@ -180,7 +190,7 @@ async fn run(router: &MultiServiceRouter, cases: &[Case]) {
 /// value past the longest the expression admits) and the floor (a value shorter than the
 /// expression's own minimum, the empty value included).
 #[tokio::test]
-async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() {
+async fn a_members_expression_opens_its_clauses_and_its_length_bound_follows() {
     let router = emulator();
 
     // 51 lowercase characters: past `DomainName`'s 50-character ceiling, and so past the
@@ -205,80 +215,72 @@ async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() 
             method: "DELETE",
             uri: format!("/v1/domain/permissions/policy?domain={over_long_domain}"),
             body: None,
-            message: envelope(&[
-                clause(&over_long_domain, "domain", &at_most(50)),
-                clause(
-                    &over_long_domain,
-                    "domain",
-                    &pattern_requirement(DOMAIN_NAME_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &over_long_domain,
+                "domain",
+                DOMAIN_NAME_PATTERN,
+                &at_most(50),
+            )),
         },
         Case {
             label: "GetDomainPermissionsPolicy, domain under its floor".to_string(),
             method: "GET",
             uri: "/v1/domain/permissions/policy?domain=q".to_string(),
             body: None,
-            message: envelope(&[
-                clause("q", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
-                clause("q", "domain", &at_least(2)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "q",
+                "domain",
+                DOMAIN_NAME_PATTERN,
+                &at_least(2),
+            )),
         },
         Case {
             label: "GetRepositoryPermissionsPolicy, repository under its floor".to_string(),
             method: "GET",
             uri: "/v1/repository/permissions/policy?domain=ok-domain&repository=r".to_string(),
             body: None,
-            message: envelope(&[
-                clause(
-                    "r",
-                    "repository",
-                    &pattern_requirement(REPOSITORY_NAME_PATTERN),
-                ),
-                clause("r", "repository", &at_least(2)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "r",
+                "repository",
+                REPOSITORY_NAME_PATTERN,
+                &at_least(2),
+            )),
         },
         Case {
             label: "DescribeRepository, repository past its ceiling".to_string(),
             method: "GET",
             uri: format!("/v1/repository?domain=ok-domain&repository={over_long_repository}"),
             body: None,
-            message: envelope(&[
-                clause(&over_long_repository, "repository", &at_most(100)),
-                clause(
-                    &over_long_repository,
-                    "repository",
-                    &pattern_requirement(REPOSITORY_NAME_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &over_long_repository,
+                "repository",
+                REPOSITORY_NAME_PATTERN,
+                &at_most(100),
+            )),
         },
         Case {
             label: "ListRepositories, repositoryPrefix under its floor".to_string(),
             method: "POST",
             uri: "/v1/repositories?repository-prefix=s".to_string(),
             body: Some(json!({})),
-            message: envelope(&[
-                clause(
-                    "s",
-                    "repositoryPrefix",
-                    &pattern_requirement(REPOSITORY_NAME_PATTERN),
-                ),
-                clause("s", "repositoryPrefix", &at_least(2)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "s",
+                "repositoryPrefix",
+                REPOSITORY_NAME_PATTERN,
+                &at_least(2),
+            )),
         },
         Case {
             label: "ListRepositories, repositoryPrefix past its ceiling".to_string(),
             method: "POST",
             uri: format!("/v1/repositories?repository-prefix={over_long_repository}"),
             body: Some(json!({})),
-            message: envelope(&[
-                clause(&over_long_repository, "repositoryPrefix", &at_most(100)),
-                clause(
-                    &over_long_repository,
-                    "repositoryPrefix",
-                    &pattern_requirement(REPOSITORY_NAME_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &over_long_repository,
+                "repositoryPrefix",
+                REPOSITORY_NAME_PATTERN,
+                &at_most(100),
+            )),
         },
         Case {
             label: "ListRepositoriesInDomain, administratorAccount past its ceiling".to_string(),
@@ -288,14 +290,12 @@ async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() 
                  &administrator-account={over_long_account}"
             ),
             body: Some(json!({})),
-            message: envelope(&[
-                clause(&over_long_account, "administratorAccount", &at_most(12)),
-                clause(
-                    &over_long_account,
-                    "administratorAccount",
-                    &pattern_requirement(ACCOUNT_ID_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &over_long_account,
+                "administratorAccount",
+                ACCOUNT_ID_PATTERN,
+                &at_most(12),
+            )),
         },
         Case {
             label: "ListRepositoriesInDomain, administratorAccount under its floor".to_string(),
@@ -303,28 +303,24 @@ async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() 
             uri: "/v1/domain/repositories?domain=ok-domain&administrator-account=12345678901"
                 .to_string(),
             body: Some(json!({})),
-            message: envelope(&[
-                clause(
-                    "12345678901",
-                    "administratorAccount",
-                    &pattern_requirement(ACCOUNT_ID_PATTERN),
-                ),
-                clause("12345678901", "administratorAccount", &at_least(12)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "12345678901",
+                "administratorAccount",
+                ACCOUNT_ID_PATTERN,
+                &at_least(12),
+            )),
         },
         Case {
             label: "CreateRepository, repository one character under its floor".to_string(),
             method: "POST",
             uri: "/v1/repository?domain=ok-domain&repository=Z".to_string(),
             body: Some(json!({})),
-            message: envelope(&[
-                clause(
-                    "Z",
-                    "repository",
-                    &pattern_requirement(REPOSITORY_NAME_PATTERN),
-                ),
-                clause("Z", "repository", &at_least(2)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "Z",
+                "repository",
+                REPOSITORY_NAME_PATTERN,
+                &at_least(2),
+            )),
         },
         Case {
             label: "ListAllowedRepositoriesForGroup, domain past its ceiling".to_string(),
@@ -334,38 +330,36 @@ async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() 
                  &package-group=%2Fnpm%2F*&originRestrictionType=EXTERNAL_UPSTREAM"
             ),
             body: None,
-            message: envelope(&[
-                clause(&over_long_domain, "domain", &at_most(50)),
-                clause(
-                    &over_long_domain,
-                    "domain",
-                    &pattern_requirement(DOMAIN_NAME_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &over_long_domain,
+                "domain",
+                DOMAIN_NAME_PATTERN,
+                &at_most(50),
+            )),
         },
         Case {
             label: "ListPackages, domain past its ceiling".to_string(),
             method: "POST",
             uri: format!("/v1/packages?domain={over_long_domain}&repository=ok-repo"),
             body: Some(json!({})),
-            message: envelope(&[
-                clause(&over_long_domain, "domain", &at_most(50)),
-                clause(
-                    &over_long_domain,
-                    "domain",
-                    &pattern_requirement(DOMAIN_NAME_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &over_long_domain,
+                "domain",
+                DOMAIN_NAME_PATTERN,
+                &at_most(50),
+            )),
         },
         Case {
             label: "CreateDomain, domain under its floor".to_string(),
             method: "POST",
             uri: "/v1/domain?domain=A".to_string(),
             body: Some(json!({})),
-            message: envelope(&[
-                clause("A", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
-                clause("A", "domain", &at_least(2)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "A",
+                "domain",
+                DOMAIN_NAME_PATTERN,
+                &at_least(2),
+            )),
         },
         Case {
             // The floor a value meets by being EMPTY, on a member the clause quotes as the
@@ -376,10 +370,12 @@ async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() 
                   &package=pkg&version=1.0.0&asset="
                 .to_string(),
             body: None,
-            message: envelope(&[
-                clause("", "asset", &pattern_requirement(ASSET_NAME_PATTERN)),
-                clause("", "asset", &at_least(1)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "",
+                "asset",
+                ASSET_NAME_PATTERN,
+                &at_least(1),
+            )),
         },
         Case {
             // A floor broken inside a LIST member, so the clause names an element path
@@ -391,17 +387,15 @@ async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() 
                 "packageGroup": "/npm/*",
                 "tags": [{"key": "", "value": "v"}],
             })),
-            message: envelope(&[
-                clause(
-                    "",
-                    "tags.1.member.key",
-                    &pattern_requirement(TAG_KEY_PATTERN),
-                ),
-                clause("", "tags.1.member.key", &at_least(1)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "",
+                "tags.1.member.key",
+                TAG_KEY_PATTERN,
+                &at_least(1),
+            )),
         },
         Case {
-            // RULES 1, 2 and 3 at once: the length clause first, the package name
+            // RULES 1, 2 and 3 at once: the expression clause first, the package name
             // published as `packageName`, and a 256-character value quoted whole.
             label: "GetAssociatedPackageGroup, package outside its expression and past its \
                     ceiling"
@@ -412,14 +406,12 @@ async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() 
                  &package={encoded_package}"
             ),
             body: None,
-            message: envelope(&[
-                clause(&slashed_package, "packageName", &at_most(255)),
-                clause(
-                    &slashed_package,
-                    "packageName",
-                    &pattern_requirement(PACKAGE_NAME_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &slashed_package,
+                "packageName",
+                PACKAGE_NAME_PATTERN,
+                &at_most(255),
+            )),
         },
     ];
 
@@ -744,14 +736,12 @@ async fn a_refused_value_is_quoted_whole() {
             uri: format!("/v1/domain?domain={long_domain}"),
             body: None,
             // The same value is quoted whole in BOTH clauses of one message.
-            message: envelope(&[
-                clause(&long_domain, "domain", &at_most(50)),
-                clause(
-                    &long_domain,
-                    "domain",
-                    &pattern_requirement(DOMAIN_NAME_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &long_domain,
+                "domain",
+                DOMAIN_NAME_PATTERN,
+                &at_most(50),
+            )),
         },
     ];
 
@@ -895,7 +885,7 @@ async fn an_enum_value_set_is_listed_in_the_order_this_service_states_it() {
 }
 
 /// RULE 1 over the operations that WRITE: a create, a put, an update and a batch disposal all
-/// state the offending input's `@length` clause ahead of its `@pattern` clause, exactly as the
+/// state the offending input's `@pattern` clause ahead of its `@length` clause, exactly as the
 /// reads and the lists above do — the order is a property of the builder rather than of one
 /// operation.
 ///
@@ -907,7 +897,7 @@ async fn an_enum_value_set_is_listed_in_the_order_this_service_states_it() {
 /// times the ceiling). Each shape's expression admits no value longer than its ceiling and
 /// none shorter than its floor, so every value below breaks the bound and the expression.
 #[tokio::test]
-async fn the_write_operations_state_the_length_bound_before_the_expression() {
+async fn the_write_operations_state_the_expression_before_the_length_bound() {
     let router = emulator();
 
     // 51 lowercase characters: one past `DomainName`'s ceiling, and so past the longest value
@@ -922,10 +912,12 @@ async fn the_write_operations_state_the_length_bound_before_the_expression() {
 
     // The two clauses a `domain` past its ceiling earns, in the order the rule requires.
     let domain_ceiling = |value: &str| {
-        envelope(&[
-            clause(value, "domain", &at_most(50)),
-            clause(value, "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
-        ])
+        envelope(&pattern_then_bound(
+            value,
+            "domain",
+            DOMAIN_NAME_PATTERN,
+            &at_most(50),
+        ))
     };
     // A policy document every row that needs one sends, inside `PolicyDocument`'s bounds.
     let policy = json!({ "Version": "2012-10-17", "Statement": [] }).to_string();
@@ -1008,10 +1000,12 @@ async fn the_write_operations_state_the_length_bound_before_the_expression() {
             method: "PUT",
             uri: "/v1/repository?domain=A&repository=ok-repo".to_string(),
             body: Some(json!({})),
-            message: envelope(&[
-                clause("A", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
-                clause("A", "domain", &at_least(2)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "A",
+                "domain",
+                DOMAIN_NAME_PATTERN,
+                &at_least(2),
+            )),
         },
         Case {
             // Another input and another shape at a write: a repository name past its ceiling.
@@ -1022,28 +1016,24 @@ async fn the_write_operations_state_the_length_bound_before_the_expression() {
                  &repository={over_long_repository}&format=npm&package=ok-package"
             ),
             body: Some(json!({ "versions": ["1.0.0"], "targetStatus": "Archived" })),
-            message: envelope(&[
-                clause(&over_long_repository, "repository", &at_most(100)),
-                clause(
-                    &over_long_repository,
-                    "repository",
-                    &pattern_requirement(REPOSITORY_NAME_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &over_long_repository,
+                "repository",
+                REPOSITORY_NAME_PATTERN,
+                &at_most(100),
+            )),
         },
         Case {
             label: "PutRepositoryPermissionsPolicy, repository under its floor".to_string(),
             method: "PUT",
             uri: "/v1/repository/permissions/policy?domain=ok-domain&repository=Z".to_string(),
             body: Some(json!({ "policyDocument": policy })),
-            message: envelope(&[
-                clause(
-                    "Z",
-                    "repository",
-                    &pattern_requirement(REPOSITORY_NAME_PATTERN),
-                ),
-                clause("Z", "repository", &at_least(2)),
-            ]),
+            message: envelope(&pattern_then_bound(
+                "Z",
+                "repository",
+                REPOSITORY_NAME_PATTERN,
+                &at_least(2),
+            )),
         },
         Case {
             // A third shape, whose floor and ceiling are the same twelve characters.
@@ -1054,14 +1044,12 @@ async fn the_write_operations_state_the_length_bound_before_the_expression() {
                  &domain-owner={over_long_account}"
             ),
             body: Some(json!({})),
-            message: envelope(&[
-                clause(&over_long_account, "domainOwner", &at_most(12)),
-                clause(
-                    &over_long_account,
-                    "domainOwner",
-                    &pattern_requirement(ACCOUNT_ID_PATTERN),
-                ),
-            ]),
+            message: envelope(&pattern_then_bound(
+                &over_long_account,
+                "domainOwner",
+                ACCOUNT_ID_PATTERN,
+                &at_most(12),
+            )),
         },
     ];
 

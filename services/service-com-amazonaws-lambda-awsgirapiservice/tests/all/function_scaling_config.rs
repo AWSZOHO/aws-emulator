@@ -491,9 +491,9 @@ async fn stored_bounds_round_trip_through_get() {
         );
         assert_eq!(
             before.at("/RequestedFunctionScalingConfig"),
-            json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
-            "case {:?}: an unconfigured qualifier must report the service-managed \
-             configuration as the one requested for it too, got {}",
+            Value::Null,
+            "case {:?}: an unconfigured qualifier has nothing outstanding, so it must report \
+             no requested configuration, got {}",
             case.name,
             before.text()
         );
