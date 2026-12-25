@@ -39,6 +39,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
+use service_common::iot_job_executions::{now_epoch_seconds, JobExecutionStore};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The members BOTH readers of this plane report for EVERY record — the configuration
@@ -96,9 +97,11 @@ impl Reply {
 }
 
 /// The emulator under test: ONE shared engine with the IoT service mounted on it, so every
-/// call of a case reaches the records the previous one wrote.
+/// call of a case reaches the records the previous one wrote. The engine handle is kept so a
+/// case can settle the fan-out a created job owes its targets.
 struct Emulator {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -107,7 +110,22 @@ impl Emulator {
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(EmulatedService::new(Arc::clone(&engine)));
-        Self { router }
+        Self { router, engine }
+    }
+
+    /// Account the current status of every execution of `job_id` for at this instant — the
+    /// state a caller that waited the job's own fan-out out would find, without the test
+    /// sleeping for it. WHEN the fan-out reaches a counter is the rule its own suite covers
+    /// (`crate::job_rollout_counters_follow_the_fanout`).
+    fn settle_rollout(&self, job_id: &str) {
+        let store = self.engine.state::<JobExecutionStore>();
+        let mut store = store.lock();
+        let now = now_epoch_seconds();
+        for record in store.things.values_mut().flatten() {
+            if record.job_id == job_id {
+                record.count_progress_at(now);
+            }
+        }
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Reply {
@@ -431,10 +449,13 @@ async fn a_created_job_reads_back_member_for_member() {
         );
 
         // The progress is COUNTED from the executions the create queued: one QUEUED
-        // execution per targeted device. `processingTargets` is reported for
+        // execution per targeted device, counted once the job's own fan-out has reached
+        // that device (`crate::job_rollout_counters_follow_the_fanout`), which this case
+        // settles rather than waits for. `processingTargets` is reported for
         // none of them — the member "will be null after the job execution has finished
         // rolling out to all the target devices".
         let devices = i64::try_from(case.things.len()).expect("a handful of devices");
+        emulator.settle_rollout(case.job_id);
         let read = emulator.describe_job(case.job_id).await;
         assert_eq!(
             read.body

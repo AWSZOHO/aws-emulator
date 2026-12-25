@@ -217,6 +217,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as `crate::state::job_store` documents.
         let mut registry = jobs.lock();
         let mut pending = executions.lock();
+        // The instant the job's own progress is read at: how far its rollout has reached
+        // its targets is counted as of now (`crate::state::job_progress`).
+        let now = ::service_common::iot_job_executions::now_epoch_seconds();
         // `force`: "When true, you can delete a job which is IN_PROGRESS. Otherwise,
         // you can only delete a job which is in a terminal state ("COMPLETED" or
         // "CANCELED") or an exception will occur" — and
@@ -246,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            crate::state::job_progress(job, &pending).status
+            crate::state::job_progress(job, &pending, now).status
         };
         if !::service_common::iot_jobs::is_terminal_job_status(&reported_status) && !input.force {
             return Err(DeleteJobErrorModeled::InvalidStateTransitionException(

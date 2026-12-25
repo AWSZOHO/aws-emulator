@@ -252,6 +252,36 @@ impl Emulator {
         self.call(IOT, "GET", &format!("/jobs/{job_id}"), None).await
     }
 
+    /// Read the job again until `member` of its `jobProcessDetails` reports `expected`, and
+    /// answer that read.
+    ///
+    /// A job's counters follow the fan-out that hands each target its execution, which the
+    /// create returns before carrying out, so the landing is waited for by looking at the
+    /// job again rather than by sleeping a fixed time. The deadline is generous on purpose,
+    /// and nothing here asserts how much of it was used.
+    async fn describe_job_once_counted(
+        &self,
+        case: &str,
+        job_id: &str,
+        member: &str,
+        expected: i64,
+    ) -> Answer {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let described = self.describe_job(job_id).await;
+            if described.number(&format!("/job/jobProcessDetails/{member}")) == Some(expected) {
+                return described;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "case {case:?}: expected jobProcessDetails.{member} == {expected} once the \
+                 rollout reached the targets, got {:?}",
+                described.body
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     /// `iot:DescribeJobExecution` — the work ONE device was handed under a job.
     pub(crate) async fn describe_job_execution(&self, thing_name: &str, job_id: &str) -> Answer {
         self.call(
@@ -754,8 +784,12 @@ async fn a_jobs_progress_is_counted_from_the_executions_its_devices_report() {
             created.status, created.body
         );
 
-        // The job's counters report the executions its targets hold, as of the read.
-        let queued = emulator.describe_job(job_id).await;
+        // The job's counters report the targets its rollout has REACHED, as of the read:
+        // the fan-out that hands each target its execution proceeds after the create
+        // answered, so the one target is counted once it has got there.
+        let queued = emulator
+            .describe_job_once_counted(case, job_id, "numberOfQueuedThings", 1)
+            .await;
         assert_eq!(
             (
                 queued.text("/job/status"),

@@ -14,6 +14,11 @@
 //! handed the work again as a further attempt holds a record of its own, counted beside the
 //! attempt it retries, and no counter lags behind the records.
 //!
+//! A target is counted once the job's own FAN-OUT has reached it, which is the sibling suite's
+//! rule (`crate::job_rollout_counters_follow_the_fanout`); every case here is about WHICH
+//! bucket a reached target lands in, so each settles the fan-out
+//! ([`Emulator::settle_rollout`]) rather than waiting for it.
+//!
 //! Every case drives the real wire path — `MultiServiceRouter::dispatch` over restJson1
 //! `POST /things/{thingName}`, `PUT /jobs/{jobId}`, `PUT /jobs/{jobId}/cancel` and
 //! `GET /jobs/{jobId}`, signed for the `iot` signing name — so what is asserted is what a
@@ -42,7 +47,7 @@ const ACCOUNT_ID: &str = "000000000000";
 /// Every counter `JobProcessDetails` declares beside `processingTargets`, each documented as
 /// "the number of things" in one `JobExecutionStatus`
 /// (`smithy_query(query="shape",shape="JobProcessDetails")`).
-const COUNTERS: [&str; 8] = [
+pub(crate) const COUNTERS: [&str; 8] = [
     "numberOfCanceledThings",
     "numberOfSucceededThings",
     "numberOfFailedThings",
@@ -79,32 +84,32 @@ fn signed_for_iot() -> String {
 
 /// One response, reduced to what a client branches on.
 #[derive(Debug)]
-struct Reply {
-    status: u16,
-    body: Value,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 impl Reply {
     /// The `job` member `DescribeJob` reports.
-    fn job(&self) -> &Value {
+    pub(crate) fn job(&self) -> &Value {
         &self.body["job"]
     }
 
     /// One counter of the reported `jobProcessDetails`.
-    fn counter(&self, member: &str) -> Option<i64> {
+    pub(crate) fn counter(&self, member: &str) -> Option<i64> {
         self.job()["jobProcessDetails"][member].as_i64()
     }
 }
 
 /// The emulator under test: this service on an engine the case keeps, so a status only the
 /// device-facing plane reaches can be written onto the records the handlers wrote.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -142,7 +147,7 @@ impl Emulator {
     }
 
     /// `CreateJob` over `things`, under `target_selection` when the row names one.
-    async fn create_job(
+    pub(crate) async fn create_job(
         &self,
         job_id: &str,
         things: &[String],
@@ -163,7 +168,7 @@ impl Emulator {
     }
 
     /// `CancelJob`, optionally forcing the executions a device has already started.
-    async fn cancel_job(&self, job_id: &str, force: bool) -> Reply {
+    pub(crate) async fn cancel_job(&self, job_id: &str, force: bool) -> Reply {
         self.call(
             "PUT",
             &format!("/jobs/{job_id}/cancel?force={force}"),
@@ -173,12 +178,12 @@ impl Emulator {
     }
 
     /// `DescribeJob`: `GET /jobs/{jobId}`.
-    async fn describe_job(&self, job_id: &str) -> Reply {
+    pub(crate) async fn describe_job(&self, job_id: &str) -> Reply {
         self.call("GET", &format!("/jobs/{job_id}"), None).await
     }
 
     /// Create `count` devices named for `prefix`, and answer their names.
-    async fn devices(&self, case: &str, prefix: &str, count: usize) -> Vec<String> {
+    pub(crate) async fn devices(&self, case: &str, prefix: &str, count: usize) -> Vec<String> {
         let mut names = Vec::new();
         for index in 0..count {
             let thing_name = format!("{prefix}-{index}");
@@ -193,12 +198,27 @@ impl Emulator {
         names
     }
 
+    /// Account the current status of every execution of `job_id` for at this instant — the
+    /// state a caller that waited the job's fan-out out would find, without the test
+    /// sleeping for it ([`JobExecutionRecord::count_progress_at`]).
+    pub(crate) fn settle_rollout(&self, job_id: &str) {
+        let store = self.engine.state::<JobExecutionStore>();
+        let mut store = store.lock();
+        let now = now_epoch_seconds();
+        for record in store.things.values_mut().flatten() {
+            if record.job_id == job_id {
+                record.count_progress_at(now);
+            }
+        }
+    }
+
     /// Put the device's latest execution of `job_id` in `status`, as the device-facing plane
     /// reporting on it would: a case reaches a status this service's own calls never write
     /// without driving a second service.
-    fn set_execution_status(&self, thing_name: &str, job_id: &str, status: &str) {
+    pub(crate) fn set_execution_status(&self, thing_name: &str, job_id: &str, status: &str) {
         let store = self.engine.state::<JobExecutionStore>();
         let mut store = store.lock();
+        let now = now_epoch_seconds();
         let index = store
             .execution_index(thing_name, job_id, None)
             .unwrap_or_else(|| panic!("{thing_name} must hold an execution of {job_id}"));
@@ -206,7 +226,10 @@ impl Emulator {
             .record_mut(thing_name, index)
             .expect("the index came from this store");
         record.status = status.to_string();
-        record.last_updated_at = now_epoch_seconds();
+        record.last_updated_at = now;
+        // A device's own report is accounted for when it arrives, which is what the
+        // device-facing plane records for one.
+        record.count_progress_at(now);
     }
 
     /// Hand the device the work of `job_id` AGAIN, as a further attempt holding `status`: a
@@ -225,6 +248,9 @@ impl Emulator {
         let execution_number = store.next_execution_number(thing_name, job_id);
         let mut attempt = previous.next_attempt(execution_number, now_epoch_seconds());
         attempt.status = status.to_string();
+        // The row's status is what the device reported for the attempt it was handed, and a
+        // device's own report is accounted for when it arrives.
+        attempt.count_progress_at(now_epoch_seconds());
         store
             .try_insert_execution(attempt)
             .unwrap_or_else(|refusal| panic!("queueing a further attempt: {refusal}"));
@@ -233,7 +259,7 @@ impl Emulator {
 
 /// Assert every counter of the reported `jobProcessDetails` is present and reports the count
 /// `counted` names for its status, and zero for every other.
-fn assert_counters(case: &str, reply: &Reply, counted: &[(&str, i64)]) {
+pub(crate) fn assert_counters(case: &str, reply: &Reply, counted: &[(&str, i64)]) {
     for member in COUNTERS {
         let expected = counted
             .iter()
@@ -332,8 +358,10 @@ async fn a_jobs_counters_report_the_executions_its_targets_hold() {
             created.status, created.body
         );
 
-        // Every targeted device is counted at once, in the status its execution holds,
-        // which for a device that has not taken the work up is QUEUED.
+        // Every targeted device is counted once the job's fan-out has reached it, in the
+        // status its execution holds, which for a device that has not taken the work up is
+        // QUEUED.
+        emulator.settle_rollout(job_id);
         let queued = emulator.describe_job(job_id).await;
         assert_eq!(
             queued.status, 200,
@@ -508,6 +536,9 @@ async fn a_cancel_counts_the_things_whose_executions_it_reached() {
             cancelled.status, cancelled.body
         );
 
+        // The cancel reaches each target by the same fan-out the create did, so its
+        // accounting is settled before the counters are read.
+        emulator.settle_rollout(job_id);
         let described = emulator.describe_job(job_id).await;
         assert_eq!(
             described.status, 200,

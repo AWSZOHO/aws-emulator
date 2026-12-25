@@ -6,6 +6,13 @@
 //! The job itself lives in the shared store ([`super::job_store`]); this module is the
 //! only place that turns one into a `Job`, so every reader of a job here (`DescribeJob`,
 //! and whatever else projects the same record) reports one value for one record.
+//!
+//! What its TARGETS are doing about it is counted from the executions the shared store
+//! holds, and counted as of the READ: the per-thing fan-out of a job — handing each
+//! target its execution, and withdrawing the pending ones when the job is cancelled — is
+//! work the service carries out after the call that schedules it returns, so a counter
+//! reports a target only once that fan-out has reached it
+//! (`service_common::iot_job_executions::JobExecutionRecord::progress_counted_at`).
 
 use super::*;
 
@@ -34,7 +41,8 @@ pub fn reported_configuration<Configuration: Default>(
 ///
 /// It is COUNTED from the executions in the shared store rather than stored a second
 /// time on the job, so what a reader of the job says and what a reader of one device's
-/// execution says cannot disagree.
+/// execution says cannot disagree — and counted as of the read, so what it reports is how
+/// far the job's own fan-out has got ([`JobExecutionTally::count`]).
 #[derive(Debug, Clone)]
 pub struct JobProgress {
     /// The `JobStatus` to report.
@@ -57,11 +65,12 @@ pub struct JobProgress {
 /// Each member of `JobProcessDetails` other than `processingTargets` is "the number of
 /// things" in one `JobExecutionStatus`, so a job whose executions include none in that
 /// status has a count of that many — zero — rather than an unknown, including a job no
-/// execution has been queued for at all. `processingTargets` is
-/// "the target devices to which the job execution is being rolled out. This value will be
-/// null after the job execution has finished rolling out to all the target devices", and this
-/// emulator hands every target its execution within the call that queues it, so no job is ever
-/// mid-rollout and the member is reported for no job.
+/// execution has been queued for at all, and a job whose fan-out has reached none of its
+/// targets yet. `processingTargets` is "the target devices to which the job execution is
+/// being rolled out. This value will be null after the job execution has finished rolling
+/// out to all the target devices" — a list of devices rather than a count, which this
+/// emulator reports for no job: how far a rollout has got is what the counters beside it
+/// say.
 fn counted_from_no_executions() -> JobProcessDetails {
     JobProcessDetails {
         processing_targets: None,
@@ -110,16 +119,26 @@ impl Default for JobExecutionTally {
 }
 
 impl JobExecutionTally {
-    /// Count one execution of the job into the tally.
+    /// Count one execution of the job into the tally, as of `now`.
     ///
     /// Each per-status counter is "the number of things" in one `JobExecutionStatus`, so
-    /// every execution the store holds for the job is counted into the bucket of the status
-    /// it holds AT THE READ: the aggregate a reader of the job gets and what a reader of one
-    /// device's execution gets are the same records, counted rather than estimated. An
-    /// execution a device was handed again as a further attempt is a record of its own
-    /// (`JobExecutionRecord::next_attempt`) and is counted as one, beside the attempt it
-    /// retries.
-    pub fn count(&mut self, record: &JobExecutionRecord) {
+    /// every execution whose status the job's rollout has REACHED by `now` is counted into
+    /// the bucket of the status it holds AT THE READ: the aggregate a reader of the job gets
+    /// and what a reader of one device's execution gets are the same records, counted rather
+    /// than estimated. An execution a device was handed again as a further attempt is a
+    /// record of its own (`JobExecutionRecord::next_attempt`) and is counted as one, beside
+    /// the attempt it retries.
+    ///
+    /// A status the service's own fan-out has not carried to the target yet counts towards
+    /// NO bucket (`JobExecutionRecord::counts_towards_job_progress`): the counters are a
+    /// projection of a rollout that proceeds after the call that scheduled it returned, so
+    /// what they report is how far that rollout has got rather than what the scheduling call
+    /// wrote. The job's OWN status is not that projection — it is decided from the
+    /// executions the service holds, whether or not each has been carried to its device — so
+    /// such an execution still counts towards the work the job has outstanding
+    /// ([`job_progress_from_tally`]), and a job is never reported as finished while one of
+    /// its targets has work it has not done.
+    pub fn count(&mut self, record: &JobExecutionRecord, now: i64) {
         self.total += 1;
         if record.is_pending() {
             self.pending += 1;
@@ -129,6 +148,9 @@ impl JobExecutionTally {
                     .unwrap_or(record.last_updated_at)
                     .max(record.last_updated_at),
             );
+        }
+        if !record.counts_towards_job_progress(now) {
+            return;
         }
         // The modelled `JobExecutionStatus` values
         // (`super::types::JOB_EXECUTION_STATUS_VALUES`), each counted into the member
@@ -156,13 +178,16 @@ impl JobExecutionTally {
 /// What a reader of MANY jobs counts with: asking [`job_progress`] per job would walk the
 /// whole store once per job, so the cost of such a listing would be the product of the two
 /// stores rather than their sum.
-pub fn tally_job_executions(executions: &JobExecutionStore) -> BTreeMap<String, JobExecutionTally> {
+pub fn tally_job_executions(
+    executions: &JobExecutionStore,
+    now: i64,
+) -> BTreeMap<String, JobExecutionTally> {
     let mut tallies: BTreeMap<String, JobExecutionTally> = BTreeMap::new();
     for record in executions.executions() {
         tallies
             .entry(record.job_id.clone())
             .or_default()
-            .count(record);
+            .count(record, now);
     }
     tallies
 }
@@ -182,11 +207,12 @@ pub fn tally_job_executions(executions: &JobExecutionStore) -> BTreeMap<String, 
 /// rolled out. This value will be null after the job execution has finished rolling out
 /// to all the target devices" — reported for no job here, as
 /// [`counted_from_no_executions`] states, while the per-status counters report the
-/// executions the store holds for the job, in the status each one holds.
-pub fn job_progress(job: &RegisteredJob, executions: &JobExecutionStore) -> JobProgress {
+/// executions the job's rollout has REACHED by `now`, in the status each one holds
+/// ([`JobExecutionTally::count`]).
+pub fn job_progress(job: &RegisteredJob, executions: &JobExecutionStore, now: i64) -> JobProgress {
     let mut tally = JobExecutionTally::default();
     for record in executions.executions_of_job(&job.job_id) {
-        tally.count(record);
+        tally.count(record, now);
     }
     job_progress_from_tally(job, &tally)
 }
@@ -248,8 +274,8 @@ pub fn job_progress_from_tally(job: &RegisteredJob, tally: &JobExecutionTally) -
 /// set to true", and `reasonCode` / `comment` are what the call that moved the job's own
 /// lifecycle stated about it, so all three come from the stored record and are reported
 /// only once something cancelled the job — a job nobody cancelled carries none of them.
-pub fn to_job(job: &RegisteredJob, executions: &JobExecutionStore) -> Job {
-    let progress = job_progress(job, executions);
+pub fn to_job(job: &RegisteredJob, executions: &JobExecutionStore, now: i64) -> Job {
+    let progress = job_progress(job, executions, now);
     Job {
         job_arn: Some(job.job_arn.clone()),
         job_id: Some(job.job_id.clone()),
