@@ -84,7 +84,11 @@
 //! not handed back at all. A policy whose statement names the IAM identity it decides about
 //! decides only the calls THAT identity signs, so the principal a request speaks for is read
 //! for the decision exactly as every other refusal of this endpoint reads it
-//! ([`crate::service::authorization::request_principal`]).
+//! ([`crate::service::authorization::request_principal`]). Where a statement in force holds
+//! under a guardrails block, taking that decision CALLS a guardrail check, which the gateway
+//! makes as its own role — so the role's own permission to run it is decided first, and a call
+//! whose evaluation it may not perform is refused before anything is evaluated
+//! ([`guardrail_authorization`]).
 //!
 //! A JSON-RPC notification is answered `202` with no body, as a request that expects no
 //! response must be.
@@ -169,6 +173,10 @@ mod policy_engine;
 /// What the built-in guardrail provider answers when a policy's guardrails block calls one of
 /// its checks on the content a call carries; in a file of its own.
 mod guardrail_assessment;
+
+/// Whether the gateway's own role may RUN the check a policy's guardrails block calls, which
+/// is what the policy engine evaluates that block with; in a file of its own.
+mod guardrail_authorization;
 
 /// The media type JSON-RPC travels as on this wire when the client did not negotiate the
 /// event stream, and the one every endpoint-level answer carries.
@@ -544,7 +552,18 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                 // of this endpoint names the principal from, with no store guard held.
                 let principal = super::authorization::request_principal(&*self.engine, ctx);
                 let called = policy_engine::CalledTool::of(request.params, &principal);
-                let denial = gateway.denied_by_policy(&called);
+                // Why the call is refused, where it is: a call whose policies call a
+                // guardrail check the gateway's role may not run is refused for the
+                // evaluation that could not be performed — the authorization comes BEFORE
+                // the condition is evaluated, so nothing is decided on a check nothing was
+                // allowed to call — and a call the policies themselves decided against is
+                // refused for the reason that decision was taken for.
+                let denial = match gateway.policy_evaluation_unauthorized(&*self.engine, &called) {
+                    Some(message) => Some(message.to_string()),
+                    None => gateway
+                        .denied_by_policy(&called)
+                        .map(|reason| policy_engine::tool_execution_denied(&reason)),
+                };
                 match (
                     gateway.tool_call(
                         request.params,
@@ -566,11 +585,9 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                     }
                     // A call the policies deny runs nothing: it is answered with the
                     // refusal that decision calls for and the target is never reached.
-                    (Ok(_), Some(reason)) => jsonrpc_error_body(
-                        id,
-                        policy_engine::TOOL_EXECUTION_DENIED,
-                        &policy_engine::tool_execution_denied(&reason),
-                    ),
+                    (Ok(_), Some(message)) => {
+                        jsonrpc_error_body(id, policy_engine::TOOL_EXECUTION_DENIED, &message)
+                    }
                     (Ok(resolved), None) => {
                         let result = match resolved {
                             ResolvedCall::Lambda(call) => {
@@ -1357,6 +1374,26 @@ impl ServingGateway {
                 json!(::service_common::query_error_envelope::new_request_id()),
             ),
         ]))
+    }
+
+    /// Why this gateway cannot EVALUATE the policies that decide `called` — the message such
+    /// a call is refused with — or `None` where it can.
+    ///
+    /// A statement in force that applies to the call may hold under a guardrails block, and
+    /// evaluating that block calls a check of the built-in guardrail provider, which the
+    /// gateway makes as its own role: a role that may not run that check is a decision that
+    /// cannot be reached, so the call is refused and nothing runs
+    /// ([`guardrail_authorization`]).
+    fn policy_evaluation_unauthorized<Eng: Send + Sync + 'static>(
+        &self,
+        engine: &Eng,
+        called: &policy_engine::CalledTool<'_>,
+    ) -> Option<&'static str> {
+        let attached = self.policy_engine.as_ref()?;
+        let calls_a_check = attached.calls_a_guardrail_check(&self.gateway_arn, called);
+        (calls_a_check
+            && guardrail_authorization::checks_are_unauthorized(engine, &self.role_arn))
+        .then_some(guardrail_authorization::POLICY_EVALUATION_NOT_PERMITTED)
     }
 
     /// Why this gateway's policy engine denies `called`, or `None` where the call is
