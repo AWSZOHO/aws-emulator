@@ -342,22 +342,34 @@ pub fn assert_own_endpoint(case: &str, what: &str, address: &str, port: Option<&
 }
 
 /// Assert that the host `address` is what the cache that published it reports
-/// for an endpoint of its own: an address THIS EMULATOR answers at for that
-/// endpoint ([`is_own_host`]).
+/// for an endpoint of its own: a host THIS EMULATOR answers at for that endpoint.
 ///
 /// `Endpoint$Address` is "the DNS hostname of the cache node" — "the information
 /// required for client programs to connect to a cache node" — so what a cache
-/// publishes has to be a host a client dialling it verbatim reaches. No resolver
-/// a client of this emulator has answers a name this service composes, so every
-/// endpoint of a cache this emulator SERVES is published at an address of its own
-/// instead. The name that endpoint answers at inside the account's VPC stands
-/// beside it, resolved there to the same plane, and is what the suites asking
-/// that question assert.
+/// publishes has to be a host a client reaches it at, and there are exactly two
+/// such forms: an ADDRESS of the interface this emulator's listeners are bound
+/// on, which is what a cache in no VPC of the account publishes (no resolver a
+/// client of one has answers a name this service composes), and a NAME under the
+/// zone this emulator announces its own names in, which is what an endpoint of a
+/// cache placed in a VPC of the account publishes (that VPC's resolver answers it
+/// with the address the node's interface holds there, and this emulator serves
+/// the cache at both). Which of the two a given cache publishes is
+/// [`crate::in_vpc_resolved_node_addresses`]'s own subject, and this is the
+/// NECESSARY condition every suite that reads an endpoint asserts.
 pub fn assert_published_cache_host(case: &str, what: &str, address: &str) {
-    assert!(
-        is_own_host(address) && address.parse::<::std::net::IpAddr>().is_ok(),
-        "case {case:?}: {what} must be an address this emulator answers at, got {address:?}"
-    );
+    match address.parse::<::std::net::IpAddr>() {
+        Ok(parsed) => assert!(
+            parsed.is_loopback(),
+            "case {case:?}: {what} is an address, so it must be one of the \
+             interface this emulator's listeners are bound on, got {address:?}"
+        ),
+        Err(_) => assert!(
+            ::service_common::data_plane_addressing::names_the_loopback_interface(address)
+                && address.contains('.'),
+            "case {case:?}: {what} is a name, so it must sit under the zone this \
+             emulator announces its own names in, got {address:?}"
+        ),
+    }
 }
 
 /// Assert `reply` is the refusal `status` / `code` carrying exactly `message`.
