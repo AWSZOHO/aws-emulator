@@ -217,10 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             && !stored.holds_no_controls()
         {
             return Err(DeleteFrameworkErrorModeled::ConflictException(ConflictException {
-                message: crate::state::framework_not_empty_message(
-                    &input.framework,
-                    &input.framework_version,
-                ),
+                message: crate::state::framework_not_empty_message(),
             })
             .into());
         }

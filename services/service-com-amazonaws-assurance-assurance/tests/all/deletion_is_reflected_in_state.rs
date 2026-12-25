@@ -81,7 +81,7 @@ impl Resource {
             Self::Environment => state::environment_not_found_message(environment),
             Self::Project => state::project_not_found_message(PROJECT),
             Self::Framework => state::framework_not_found_message(FRAMEWORK),
-            Self::ControlGroup => state::control_group_not_found_message(CONTROL_ID),
+            Self::ControlGroup => state::control_group_not_found_message(FRAMEWORK, CONTROL_ID),
         }
     }
 
@@ -572,7 +572,7 @@ async fn a_pending_framework_version_is_deleted_only_once_it_is_empty() {
         &refused,
         409,
         "ConflictException",
-        &state::framework_not_empty_message(FRAMEWORK, VERSION),
+        &state::framework_not_empty_message(),
     );
     assert_served(
         case,
@@ -700,13 +700,15 @@ fn the_fixed_text_of_every_deletion_message_is_pinned() {
         ),
         (
             "a control group its framework version does not hold",
-            state::control_group_not_found_message(CONTROL_ID),
-            format!("Control group not found: {CONTROL_ID}"),
+            state::control_group_not_found_message(FRAMEWORK, CONTROL_ID),
+            format!("Control group not found: {FRAMEWORK}/{CONTROL_ID}"),
         ),
         (
             "a PENDING framework version that is not empty",
-            state::framework_not_empty_message(FRAMEWORK, VERSION),
-            format!("Framework not empty: {FRAMEWORK} version {VERSION}"),
+            state::framework_not_empty_message(),
+            "Framework contains control groups. Delete all control groups before deleting the \
+             framework."
+                .to_string(),
         ),
     ] {
         assert_eq!(

@@ -767,12 +767,14 @@ pub fn empty_framework_message(framework: &str, version: &str) -> String {
 /// How this service states that the framework version a delete addressed is not empty yet.
 ///
 /// `DeleteFramework`: "A framework in PENDING status must be empty (no control groups or
-/// controls) before you delete it. Otherwise, you receive a ConflictException." The sentence
-/// follows the template this service words a framework's state in — the fixed text naming the
-/// kind of resource and the state it is in, then the identity the request addressed, which for
-/// a framework is its name together with its version.
-pub fn framework_not_empty_message(framework: &str, version: &str) -> String {
-    format!("Framework not empty: {framework} version {version}")
+/// controls) before you delete it. Otherwise, you receive a ConflictException." Like every
+/// other emptiness precondition this service words — a control group that still holds controls,
+/// an environment that still holds projects — the sentence is fixed text: it names the kind of
+/// child that blocks the delete and the remediation, which is the caller's next call, and
+/// interpolates nothing from the request.
+pub fn framework_not_empty_message() -> String {
+    "Framework contains control groups. Delete all control groups before deleting the framework."
+        .to_string()
 }
 
 /// How this service states that the environment already holds that framework version.
@@ -790,10 +792,12 @@ pub fn framework_conflict_message(framework: &str, version: &str) -> String {
 /// framework version it named.
 ///
 /// AWS's template for a resource that was not found: the fixed text naming the kind of
-/// resource, then the identifier the request asked for — here the `controlId`, which is what
-/// names a group within its framework version.
-pub fn control_group_not_found_message(control_id: &str) -> String {
-    format!("Control group not found: {control_id}")
+/// resource, then the identifier the request asked for. A control group, like a leaf control,
+/// is identified by the framework it belongs to together with its own `controlId`, joined by a
+/// literal slash, so both halves of that identity are named — the framework name and the
+/// control id, each taken from the request.
+pub fn control_group_not_found_message(framework: &str, control_id: &str) -> String {
+    format!("Control group not found: {framework}/{control_id}")
 }
 
 /// How this service states that the framework version already holds a control group under

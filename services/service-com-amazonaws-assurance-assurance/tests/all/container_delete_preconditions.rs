@@ -359,7 +359,7 @@ impl Container {
     /// The message the modelled not-found carries once the container is gone.
     fn not_found_message(self, environment: &str) -> String {
         match self {
-            Self::ControlGroup => state::control_group_not_found_message(GROUP_ID),
+            Self::ControlGroup => state::control_group_not_found_message(FRAMEWORK, GROUP_ID),
             Self::Framework => state::framework_not_found_message(FRAMEWORK),
             Self::Environment => state::environment_not_found_message(environment),
         }
@@ -777,7 +777,7 @@ async fn a_created_leaf_control_is_held_in_its_group_and_read_back() {
         &orphan,
         404,
         NOT_FOUND,
-        &state::control_group_not_found_message("PAY-9"),
+        &state::control_group_not_found_message(FRAMEWORK, "PAY-9"),
     );
     assert_failure(
         "a parent control group nobody created",
@@ -885,7 +885,7 @@ async fn a_repeated_delete_of_a_control_tree_record_is_served() {
         &get_control_group(&emulator, &environment, GROUP_ID).await,
         404,
         NOT_FOUND,
-        &state::control_group_not_found_message(GROUP_ID),
+        &state::control_group_not_found_message(FRAMEWORK, GROUP_ID),
     );
 
     for attempt in ["the delete", "the delete repeated"] {
