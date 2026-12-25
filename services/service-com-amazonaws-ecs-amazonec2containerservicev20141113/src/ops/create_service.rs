@@ -1467,6 +1467,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             enable_execute_command: input.enable_execute_command,
             // The value this create leaves the service reporting, as stored.
             availability_zone_rebalancing,
+            // Whether this create's own REQUEST set that value: a create that named none
+            // leaves a service that never had an `AvailabilityZoneRebalancing` value set,
+            // which is what the next update that names none is weighed against
+            // ([`crate::state::az_rebalancing_after_update`]).
+            availability_zone_rebalancing_set: input.availability_zone_rebalancing.is_some(),
             tags: input.tags.clone().unwrap_or_default(),
             // "The principal that created the service": the authenticated caller, the
             // identity every request to this emulator signs as.

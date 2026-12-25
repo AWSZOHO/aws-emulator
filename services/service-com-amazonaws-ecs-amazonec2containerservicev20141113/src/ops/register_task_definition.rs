@@ -256,12 +256,18 @@ const TOO_MANY_CONTAINERS_MESSAGE: &str = "Too many containers.";
 /// `placementConstraints`' own doc publishes: "You can specify up to 10 constraints for each
 /// task (including constraints in the task definition and those specified at runtime)").
 ///
-/// RECORDED behaviour of this operation: the whole sentence is fixed text, naming neither the
-/// member the list arrived in nor the limit it crossed — the same shape of sentence this
-/// operation states a container list past its own quota by ([`TOO_MANY_CONTAINERS_MESSAGE`]),
-/// rather than the shared list-length one every other bounded list of this API states
-/// ([`crate::state::at_most_items_message`]).
-const TOO_MANY_CONSTRAINTS_MESSAGE: &str = "Too many constraints.";
+/// RECORDED behaviour of this operation: the sentence states the MAXIMUM the list is held to
+/// and names neither the member the list arrived in nor how many entries it carried — this
+/// operation publishes its own sentence for the condition rather than the shared list-length
+/// one every other bounded list of this API states
+/// ([`crate::state::at_most_items_message`]). The maximum is the published bound, so the
+/// sentence cannot drift from the limit that refused the request.
+fn too_many_constraints_message() -> String {
+    format!(
+        "maximum number of constraints is {}.",
+        crate::state::MAX_PLACEMENT_CONSTRAINTS
+    )
+}
 
 /// The `RegisterTaskDefinition` operation.
 ///
@@ -955,7 +961,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {
-                    message: Some(TOO_MANY_CONSTRAINTS_MESSAGE.to_string()),
+                    message: Some(too_many_constraints_message()),
                 },
             )
             .into());

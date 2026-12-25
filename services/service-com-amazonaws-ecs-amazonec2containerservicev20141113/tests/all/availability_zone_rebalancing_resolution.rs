@@ -12,12 +12,11 @@
 //! > to the existing service's AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! So an update that names no value leaves the value the service already reports standing:
-//! every service HAS one, because the create resolves it for the record whether or not the
-//! request named it, so the existing service's value is what the update defaults to and the
-//! closing sentence's `DISABLED` is what a record carrying no value at all would read as. An
-//! update that names a value sets it, whatever the service carried, and a further update that
-//! names none changes nothing.
+//! So an update that names no value leaves the value a REQUEST set on the service standing,
+//! and settles a service no request ever set one on — one whose create named none, and is
+//! reported with the create's own default until then — at the off position the closing
+//! sentence states. An update that names a value sets it, whatever the service carried, and a
+//! further update that names none changes nothing from then on.
 //!
 //! The rows span what the rule generalises over: which call names the member (neither, the
 //! create only, the update only, both), each value of the enum
@@ -65,12 +64,13 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "neither call names the member: the update leaves the create's value standing",
+        case: "neither call names the member: the update settles a service that never had a \
+                value set",
         created_with: None,
         updated_with: None,
         update_also: None,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "neither call names the member, the update carrying a desired count",
@@ -78,7 +78,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "the create STATES the create default, so the update keeps it",
@@ -155,9 +155,9 @@ fn reported(document: &Value, case: &str) -> String {
     string(document, "availabilityZoneRebalancing", case)
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` leaves the value the service
-/// already reports standing — whether a request set it or the create resolved it — and that
-/// value is what every later read reports.
+/// RULE: an update that names no `availabilityZoneRebalancing` leaves the value a REQUEST set
+/// on the service standing, and settles a service that never had one set at the off position
+/// — and that value is what every later read reports.
 #[tokio::test]
 async fn an_update_that_names_no_rebalancing_keeps_the_value_the_service_reports() {
     let router = service();

@@ -12,11 +12,11 @@
 //! > AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! Every service HAS a value: a create that named none reports the create's own default
-//! ("when no value is specified ... Amazon ECS defaults the value to ENABLED") and the record
-//! carries it from then on, so the existing service's value is what an update that names none
-//! defaults to, whether a request set it or the create resolved it; the closing sentence's
-//! `DISABLED` is what a record carrying no value at all would read as.
+//! Every service is REPORTED a value: a create that named none reports the create's own
+//! default ("when no value is specified ... Amazon ECS defaults the value to ENABLED"), but a
+//! default a create rendered is not a value a REQUEST set, so the first update that names none
+//! settles such a service at the off position the closing sentence states, and from then on
+//! that is the service's own value.
 //!
 //! The rows span what the rule generalises over: whether the create named a value and which of
 //! the two the enum declares (`smithy_query(query="shape",
@@ -91,28 +91,28 @@ const ROWS: &[Row] = &[
         created_with: None,
         update_carries: desired_count,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that named no value, re-rolled by the update",
         created_with: None,
         update_carries: force_new_deployment,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that named no value, given a grace period by the update",
         created_with: None,
         update_carries: grace_period,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that named no value, re-configured by the update",
         created_with: None,
         update_carries: deployment_configuration,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that SET the on position, scaled by the update",
