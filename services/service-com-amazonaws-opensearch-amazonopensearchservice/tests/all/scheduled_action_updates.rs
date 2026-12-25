@@ -427,10 +427,18 @@ async fn a_reschedule_moves_the_change_to_the_instant_the_request_names() {
                     WINDOWED => (2, 30),
                     TOGGLED_OFF => (17, 0),
                     // The window the SERVICE assigns a domain that named no start
-                    // time: ten at night of the domain's own Region, read as a time of
-                    // the UTC day ([`crate::off_peak_window_default`] holds that rule),
-                    // and this harness signs for a Region five hours behind UTC.
-                    _ => (3, 0),
+                    // time: ten at night of the place the domain's own Region is in,
+                    // read as a time of the UTC day at the instant of the case
+                    // ([`crate::off_peak_window_default`] holds that rule), and this
+                    // harness signs for one Region
+                    // ([`crate::domain_lifecycle::region_window_start`]).
+                    _ => {
+                        let (hours, minutes) = crate::domain_lifecycle::region_window_start();
+                        (
+                            u64::try_from(hours).expect("a time of day is not negative"),
+                            u64::try_from(minutes).expect("a time of day is not negative"),
+                        )
+                    }
                 };
                 // The handler reads its own clock, so the opening is computed from both
                 // readings around the call: a call that straddles the opening second
