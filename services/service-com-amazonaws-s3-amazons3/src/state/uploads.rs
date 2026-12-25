@@ -2569,6 +2569,27 @@ pub fn canonical_user_id() -> String {
     ::hex::encode(digest.finalize())
 }
 
+/// The canonical user id of the Amazon EC2 service — the grantee the `aws-exec-read` canned
+/// ACL gives `READ` to ("Amazon EC2 gets READ access to GET an Amazon Machine Image (AMI)
+/// bundle from Amazon S3", Amazon S3 User Guide, *Canned ACL*), so that an AMI or bundle
+/// written under that ACL is readable by the service the ACL exists for.
+///
+/// AWS publishes no id for it, so this DERIVES one the way the account's own is derived
+/// ([`canonical_user_id`]): SHA-256 over the service's principal, which makes it
+/// deterministic (every read of such an ACL reports the same grantee), of the documented
+/// 64-hexadecimal-digit shape, distinct from the account's own id because the input is, and a
+/// disclosure of nothing — it is a hash of a published service principal.
+pub fn ec2_canonical_user_id() -> String {
+    use ::sha2::Digest;
+    let mut digest = ::sha2::Sha256::new();
+    digest.update(EC2_SERVICE_PRINCIPAL.as_bytes());
+    ::hex::encode(digest.finalize())
+}
+
+/// The service principal the id above is derived from: the name AWS publishes Amazon EC2
+/// under in a policy's `Service` principal (AWS General Reference, *AWS service endpoints*).
+const EC2_SERVICE_PRINCIPAL: &str = "ec2.amazonaws.com";
+
 /// WHO initiated one multipart upload — the principal every reader of the upload reports
 /// as its `Initiator`.
 ///

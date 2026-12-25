@@ -40,10 +40,10 @@
 //!   (HTTP 403).
 
 use service_com_amazonaws_s3_amazons3::state::{
-    canonical_user_id, ALL_USERS_GROUP_URI, AUTHENTICATED_USERS_GROUP_URI, GRANTEE_CANONICAL_USER,
-    GRANTEE_GROUP, LOG_DELIVERY_GROUP_URI, MAX_ACL_GRANTS, OBJECT_CANNED_A_C_L_VALUES,
-    PERMISSION_FULL_CONTROL, PERMISSION_READ, PERMISSION_READ_ACP, PERMISSION_WRITE,
-    PERMISSION_WRITE_ACP,
+    canonical_user_id, ec2_canonical_user_id, ALL_USERS_GROUP_URI, AUTHENTICATED_USERS_GROUP_URI,
+    GRANTEE_CANONICAL_USER, GRANTEE_GROUP, LOG_DELIVERY_GROUP_URI, MAX_ACL_GRANTS,
+    OBJECT_CANNED_A_C_L_VALUES, PERMISSION_FULL_CONTROL, PERMISSION_READ, PERMISSION_READ_ACP,
+    PERMISSION_WRITE, PERMISSION_WRITE_ACP,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -248,13 +248,16 @@ fn round_trip_rows() -> Vec<AclRow> {
             default_acl(),
         ),
         (
-            // "aws-exec-read — Owner gets FULL_CONTROL" (same table); the READ that row
-            // also gives goes to an Amazon EC2 grantee whose canonical user id AWS
-            // publishes nowhere, so none is invented for it.
-            "the canned ACL aws-exec-read: the owner's FULL_CONTROL",
+            // "aws-exec-read — Owner gets FULL_CONTROL. Amazon EC2 gets READ access to GET an
+            // Amazon Machine Image (AMI) bundle from Amazon S3" (same table): two grants, the
+            // second to the EC2 service's own canonical user.
+            "the canned ACL aws-exec-read: the owner's FULL_CONTROL and EC2's READ",
             vec![("x-amz-acl", "aws-exec-read".to_string())],
             String::new(),
-            default_acl(),
+            vec![
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
+                user_grant(&ec2_canonical_user_id(), PERMISSION_READ),
+            ],
         ),
         (
             "one grant header naming the log-delivery group by its URI",
@@ -1318,6 +1321,19 @@ async fn a_write_that_names_an_acl_stores_it_on_the_object_it_writes() {
             vec![
                 user_grant(&owner, PERMISSION_FULL_CONTROL),
                 user_grant(&owner, PERMISSION_READ),
+            ],
+        ),
+        (
+            // "aws-exec-read — Owner gets FULL_CONTROL. Amazon EC2 gets READ access to GET an
+            // Amazon Machine Image (AMI) bundle from Amazon S3" (Amazon S3 User Guide, Canned
+            // ACL): the write stores both grants, the second naming the EC2 service's own
+            // canonical user, so a bundle written under it is readable by the service that
+            // canned ACL exists for.
+            "the canned ACL aws-exec-read",
+            vec![("x-amz-acl", "aws-exec-read".to_string())],
+            vec![
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
+                user_grant(&ec2_canonical_user_id(), PERMISSION_READ),
             ],
         ),
         (

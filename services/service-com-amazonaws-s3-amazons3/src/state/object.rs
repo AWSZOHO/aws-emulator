@@ -1870,6 +1870,21 @@ impl Object {
         (at < self.reported_retain_until(at)?).then_some(retention)
     }
 
+    /// Whether S3 Object Lock PROTECTS this version at `at`: a legal hold is on it, or a
+    /// retention period is still running ([`Self::retention_in_force_at`]).
+    ///
+    /// What a WORM protection protects is the version's stored record: "if you try to delete
+    /// objects protected by … retention and the retention period has not expired, the operation
+    /// fails" (Amazon S3 User Guide, *S3 Object Lock*), and a legal hold "provides the same
+    /// protection as a retention period". So this is what every call that would alter that
+    /// record in place is judged by — the calls carrying no `BypassGovernanceRetention` member,
+    /// which can therefore lift nothing. A call that CAN ask for the governance override reads
+    /// the two facts apart, because the override reaches one of them and not the other
+    /// ([`Bucket::object_lock_delete_refusal`]).
+    pub fn object_lock_protects_at(&self, at: SystemTime) -> bool {
+        self.legal_hold == Some(true) || self.retention_in_force_at(at).is_some()
+    }
+
     /// Whether this object's bytes are ARCHIVED at `instant` — in a storage class that
     /// holds no copy a read can serve, with no restored temporary copy available.
     ///

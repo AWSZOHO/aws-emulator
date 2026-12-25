@@ -61,13 +61,14 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 /// The canned rows are every value `ObjectCannedACL` publishes, classified by what the
 /// published *Canned ACL* table says the row grants and to whom: `private` gives the owner
 /// `FULL_CONTROL` and "no one else has access rights", `bucket-owner-full-control` gives "both
-/// the object owner and the bucket owner" `FULL_CONTROL`, `bucket-owner-read` adds the
-/// bucket owner's `READ` to the object owner's `FULL_CONTROL`, and `aws-exec-read` adds a
-/// `READ` for an Amazon EC2 SERVICE account — each of the four leaves the
+/// the object owner and the bucket owner" `FULL_CONTROL`, and `bucket-owner-read` adds the
+/// bucket owner's `READ` to the object owner's `FULL_CONTROL` — each of the three leaves the
 /// bucket owner in full control and reaches no other account or group, since the setting that
 /// disables ACLs makes the bucket owner the owner of every object. `public-read` and
 /// `public-read-write` grant to `AllUsers` and `authenticated-read` to `AuthenticatedUsers`:
-/// each of those predefined groups stands for people outside the account.
+/// each of those predefined groups stands for people outside the account; and `aws-exec-read`
+/// gives "Amazon EC2 … READ access to GET an Amazon Machine Image (AMI) bundle from Amazon S3",
+/// which reaches that service's own account.
 ///
 /// The grant-header rows are the member's other form — "specify access permissions explicitly
 /// to … grant access permissions to specific Amazon Web Services accounts or groups"
@@ -110,7 +111,7 @@ fn acl_rows() -> Vec<AclRow> {
         (
             "the canned ACL aws-exec-read",
             vec![("x-amz-acl", "aws-exec-read".to_string())],
-            true,
+            false,
         ),
     ];
     rows.extend([

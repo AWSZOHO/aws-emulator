@@ -1307,9 +1307,10 @@ pub fn canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
 /// * `bucket-owner-read` — "Object owner gets FULL_CONTROL. Bucket owner gets READ";
 /// * `bucket-owner-full-control` — "Both the object owner and the bucket owner get
 ///   FULL_CONTROL";
-/// * `aws-exec-read` — "Owner gets FULL_CONTROL", the one grant of that row this emulator
-///   can state: the READ it also gives goes to an Amazon EC2 grantee whose canonical user
-///   id AWS publishes nowhere, and an id is not invented for it.
+/// * `aws-exec-read` — "Owner gets FULL_CONTROL. Amazon EC2 gets READ access to GET an
+///   Amazon Machine Image (AMI) bundle from Amazon S3" (the same table's row), so the ACL
+///   stands for two grants: the owner's, and a `READ` to the EC2 service's own canonical
+///   user ([`ec2_canonical_user_id`] is the grantee this emulator names it by).
 ///
 /// This emulator serves ONE account ([`canonical_user_id`]), so an object's owner and its
 /// bucket's owner are the same grantee: `bucket-owner-full-control` names that one
@@ -1322,7 +1323,11 @@ pub fn object_canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
             owner,
             AclGrant::to_canonical_user(canonical_user_id(), PERMISSION_READ),
         ],
-        "bucket-owner-full-control" | "aws-exec-read" => vec![owner],
+        "bucket-owner-full-control" => vec![owner],
+        "aws-exec-read" => vec![
+            owner,
+            AclGrant::to_canonical_user(ec2_canonical_user_id(), PERMISSION_READ),
+        ],
         shared if OBJECT_CANNED_A_C_L_VALUES.contains(&shared) => canned_acl_grants(shared)?,
         _ => return None,
     };
