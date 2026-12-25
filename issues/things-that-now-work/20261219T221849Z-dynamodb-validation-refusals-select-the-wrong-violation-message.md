@@ -93,3 +93,39 @@ Model evidence (smithy_query, services/service-com-amazonaws-dynamodb-dynamodb-2
 6. Cause 4 — dynamodb-batch-caps-and-unprocessed#task#12: TransactWriteItems with more than 100 Put members over the staged table; capture the full Error.Message from the live 400 and compare it to the recorded echo form (the replay detail is truncated).
 7. Cause 5 — dynamodb-execute-statement-number-literal-exponent-overflow-rejected#task#7: ExecuteStatement with the fixture's out-of-range number literal; the refusal must be the "Statement wasn't well formed, can't be processed: " class, not a number under/overflow sentence.
 8. Re-replay all five fixtures/steps plus their clusters' other members to confirm.
+
+## Resolution (causes 1, 2, 3 and 5 fixed; cause 4 re-filed, NOT fixed)
+
+Causes 1, 2, 3 and 5 are fixed. One rule covers the first three: a request can fall outside the
+set of more than one of its members, and the refusal states the findings about the EARLIEST-read
+of them alone, the order being the one the served operation reads its members in
+(`src/service.rs`, `VALUE_SET_READING_ORDER` / `in_stated_value_set_order`), while a finding of
+another CLASS — a declared bound the validating walk found, an absent member, or a rule this
+service reads off the request itself such as the form a table NAME takes — is the validator's and
+the parameter an operation words with a sentence of its own is then never reached at all
+(`without_the_parameters_the_operation_words`). The form a clause about the combining member
+takes follows the operation (`CHECKED_ENUM_CLAUSE_OVERRIDES` gained the single-item PUT, which
+states the value-echoing form over `[AND, OR]`; the single-item UPDATE and the table WALK still
+state the requirement alone over `[ALL, OR]`). Cause 5 is `state/partiql.rs`: a numeric LITERAL
+whose exponent the statement surface's own reader cannot state is no number the scanner could
+read, so the statement is refused as text that is not well formed, while a magnitude that reader
+does state and the documented exponent range excludes stays a stored-value refusal.
+`tests/all/value_set_reading_order.rs` and
+`tests/all/statement_number_literal_well_formedness.rs` drive both rules over tables of inputs.
+Replay of this issue's units went from 146 to 122 diverged steps, with
+`dynamodb-create-table-name-checked-before-table-class#task#1` and the whole
+`dynamodb-conditional-operator-needs-two-expected-entries` fixture (task#3 and task#7) clean.
+
+Cause 4 is NOT fixed and is re-filed as
+`issues/things-that-do-not-work/20261226T090000Z-dynamodb-the-transactwriteitems-over-cap-refusal-message-is-recorded-two-ways.md`,
+so the part that does not work is not recorded as working. The wire recording of
+`dynamodb-batch-caps-and-unprocessed#task#12` requires the Coral value-echo form of that refusal,
+while the behavioural recording of the SAME refusal requires the member-path form `1 validation
+error detected: Value at 'TransactItems' failed to satisfy constraint: Member must have length
+less than or equal to 100` — the form the emulator answers today, which
+`issues/things-that-now-work/20261223T014257Z-dynamodb-the-transactwriteitems-100-action-cap-validationexception-echoes.md`
+is closed as now working on, and which `tests/all/capped_list_refusal_forms.rs`,
+`tests/all/transact_items_cap_refusal.rs`, `tests/all/validation_message_wording.rs`,
+`tests/all/validation_envelope_member_forms.rs` and `tests/all/fixed_text_refusal_sentences.rs`
+pin. No single text satisfies both recordings, which is why this one cause is carried over rather
+than flipped.
