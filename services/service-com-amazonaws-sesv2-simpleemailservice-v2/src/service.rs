@@ -435,6 +435,19 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizedRoute<Eng> {
             {
                 return announced(req, authorization::refusal_response(&message));
             }
+            // Beside that decision: a send that states per-request CONFIGURATION OVERRIDES asks
+            // for a second thing in the one call — applying them — which is performed under its
+            // own action and decided with the settings the request states as its condition keys
+            // ([`authorization::tracking_override_refusal`]). Taken here, with the operation's
+            // own decision, so a caller that may not apply an override reaches no handler.
+            if let Some(message) = authorization::tracking_override_refusal(
+                &*self.engine,
+                ctx,
+                operation,
+                req.body().bytes().unwrap_or_default(),
+            ) {
+                return announced(req, authorization::refusal_response(&message));
+            }
             // The ONE input refusal this service words per OPERATION rather than per member,
             // stated ahead of the framework's own constraint walk — which is handed the
             // member without the operation that carried it (see
