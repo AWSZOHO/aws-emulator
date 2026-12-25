@@ -12,6 +12,40 @@ Issue-Commit: d3a6ac3fece0bbcbf6d7f362f7fa6b0304708168
 
 > _Note: this issue was identified against the code base at commit `d3a6ac3fece0bbcbf6d7f362f7fa6b0304708168`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+The emulator-side work these two ImportSource checks were blocked by is implemented.
+
+What was actually stopping them when they were replayed against the current tree was not the
+announced host at all: the control-plane `CreateKeyValueStore` was refusing every valid
+`ImportSource` with `InvalidArgument`, so neither check reached a data-plane call. The import read
+of the `SourceARN`'s object was addressed to a Region CloudFront chose (the partition's leader),
+while an Amazon S3 object ARN carries no Region field and a bucket is served only at the endpoint of
+the Region it lives in — so on an emulator that verifies signatures, which is how it serves traffic,
+the object store refused that read for its authorization header and the create answered "the
+ImportSource must name an object holding the key value store's data in JSON format" for a document
+that was exactly that. The read is now put to the endpoint that is not an endpoint for any one
+Region (`services/common/src/s3_object_read.rs::read_object_wherever_it_lives`,
+`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/src/state/key_value_store_import.rs`),
+so an import loads its pairs wherever its bucket lives, and the whole ImportSource path the issue
+asked to have confirmed — the pairs loaded into the store's own data plane, `DescribeKeyValueStore`'s
+`ItemCount`, `GetKey`, and the `EntityAlreadyExists` refusal of a re-import under a taken name with
+the first store's pairs kept — is pinned end to end by
+`tests/all/key_value_store_import_bucket_region.rs` (on the verifying emulator, with buckets in four
+Regions) beside `tests/all/key_value_store_import.rs`.
+
+What remains is outside this repository and unchanged, exactly as
+`things-that-now-work/20261202T063641Z-cloudfront-keyvaluestore-the-data-plane-host-a-client-derives-resolves-nowhere.md`
+records it: the data-plane host is built CLIENT-side by the modelled endpoint rules out of the
+`KvsARN` the caller passes, and a run may dial only the endpoint under test, so
+`<account id>.<endpoint authority>` never becomes a request. Nothing the emulator can put in a
+well-formed `KvsARN` makes that derived host equal the bare authority. The emulator's own half holds
+and is pinned: the ARN carries the twelve-digit account id the rules make a DNS label of, and all six
+data-plane operations are answered at that account-prefixed address
+(`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/tests/all/function_runtime_modules.rs::the_data_plane_answers_every_operation_on_the_account_id_prefixed_host`,
+`core/router/tests/all/cloudfront_key_value_store_derived_host.rs`). The two checks now run the whole
+control plane and stop on that address resolution rather than on anything the emulator answers.
+
 ## Operation
 ListKeys
 
