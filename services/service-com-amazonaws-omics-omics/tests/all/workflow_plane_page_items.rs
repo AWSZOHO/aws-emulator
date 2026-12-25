@@ -51,7 +51,11 @@ const UNHELD_NAME: &str = "nothing-here-carries-this-name";
 
 /// One workflow-plane listing of this suite: every row is a `GET` binding carrying its
 /// filters in the query string, reported in the item member the row names.
-fn page(case: &'static str, uri: String, item_member: &'static str, output_shape: &'static str) -> Listing {
+///
+/// `pub(crate)` with [`assert_empty_array`], because `list_workflows_empty_pages` drives the two
+/// remaining ways a `ListWorkflows` page comes out empty through this same harness rather than a
+/// second copy of it.
+pub(crate) fn page(case: &'static str, uri: String, item_member: &'static str, output_shape: &'static str) -> Listing {
     Listing {
         case,
         method: "GET",
@@ -62,8 +66,10 @@ fn page(case: &'static str, uri: String, item_member: &'static str, output_shape
     }
 }
 
-/// Assert the page `row` answered states its item member as the empty array.
-async fn assert_empty_array(router: &MultiServiceRouter, row: &Listing) {
+/// Assert the page `row` answered states its item member as the empty array, and that it is the
+/// last page of the walk — an empty page has nothing left to resume at, so it carries no
+/// `nextToken`.
+pub(crate) async fn assert_empty_array(router: &MultiServiceRouter, row: &Listing) {
     let body = listed(router, row).await;
     assert_eq!(
         body.get(row.item_member),
@@ -71,6 +77,12 @@ async fn assert_empty_array(router: &MultiServiceRouter, row: &Listing) {
         "case {:?}: a page that produced no item states {} as an empty array, got {body:?}",
         row.case,
         row.item_member
+    );
+    assert!(
+        body.get("nextToken").is_none_or(Value::is_null),
+        "case {:?}: a page that produced no item is the last page, so it carries no nextToken, \
+         got {body:?}",
+        row.case
     );
 }
 
