@@ -103,7 +103,7 @@ fn assert_framed(case: &str, answered: &Invoked, status: u16, expected: &str) {
 /// type's own default body carries and nothing more, whatever about the request earned the
 /// refusal, and the answer announces exactly those bytes.
 #[tokio::test]
-async fn a_refusal_ends_at_its_document_whatever_earned_it() {
+async fn a_refusal_carries_the_ending_of_its_class_whatever_earned_it() {
     let gateway = Gateway::new();
     let (api, _root) = deployed_api(&gateway, "gateway-response-request-shapes").await;
     deploy(&gateway, &api, STAGE).await;

@@ -54,8 +54,10 @@ const UNFRONTED_NAME: &str = "elsewhere.frontdoor.example.com";
 const BASE_PATH: &str = "shop";
 const UNCLAIMED_BASE_PATH: &str = "(none)";
 
-/// The status every refusal of this suite is answered under, and the documents and exception
-/// classes the two classes carry.
+/// The status every refusal of this suite is answered under, and the bodies and exception
+/// classes the two classes carry — the `MISSING_AUTHENTICATION_TOKEN` default body, which AWS
+/// terminates with a single line feed past its document, and the `ACCESS_DENIED` one, which is
+/// its document alone.
 ///
 /// Recorded behaviour of the `execute-api` data plane, which no Smithy model describes: the
 /// model carries the gateway-response surface only (`smithy_query(query="shape",
@@ -219,8 +221,8 @@ async fn a_refusal_on_a_custom_domain_name_ends_at_its_document() {
 }
 
 /// Assert one refused answer read off the wire: its status, the exception class it names, the
-/// body byte for byte — the document, which is where it ends — and that the length the answer
-/// announces is that document's own, which a renderer appending a byte would overstate.
+/// body byte for byte — the document with its own class's ending — and that the length the
+/// answer announces is that body's own, which a renderer appending a byte would overstate.
 fn assert_refused(case: &str, answer: &str, document: &str, class: &str) {
     let expected = document;
     assert!(
@@ -250,7 +252,10 @@ fn assert_refused(case: &str, answer: &str, document: &str, class: &str) {
 
 /// One header field of a raw HTTP answer, by a name compared case-insensitively as an HTTP
 /// field name compares.
-fn header_value<'a>(answer: &'a str, name: &str) -> Option<&'a str> {
+///
+/// `pub(crate)` for the sibling `missing_token_default_body_line_feed` suite, which reads the
+/// announced length off the same published address through this one reader.
+pub(crate) fn header_value<'a>(answer: &'a str, name: &str) -> Option<&'a str> {
     let head = answer
         .split_once("\r\n\r\n")
         .map_or(answer, |(head, _body)| head);

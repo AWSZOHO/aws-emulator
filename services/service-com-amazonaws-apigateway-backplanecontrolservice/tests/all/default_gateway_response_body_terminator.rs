@@ -69,7 +69,7 @@ const REFUSED_TERMINATOR: &str = "\n";
 
 /// The document the endpoint answers the OTHER 403s of this suite with — a key-required method
 /// reached with no key (`INVALID_API_KEY`) and a stage the api does not hold (`ACCESS_DENIED`)
-/// — under the same compact rendering, ending at the document just as that one does.
+/// — under the same compact rendering, which is the whole body for those two types.
 const FORBIDDEN_DOCUMENT: &str = "{\"message\":\"Forbidden\"}";
 
 /// The body the served `MOCK` routes answer from their own response template.

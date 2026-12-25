@@ -423,8 +423,9 @@ fn a_substituted_gateway_context_value_is_never_scanned_for_another_reference() 
 /// type's own default template and the envelope the service serializes itself
 /// (`SERVICE_SERIALIZED_RESPONSE_TYPES`), a class the gateway sets a sentence for and one it
 /// sets none for (JSON `null`), both members a refusal carries its sentence under, a sentence
-/// whose text is read off the request, and the one refusal the endpoint states with a text
-/// media type, whose body is the sentence itself.
+/// whose text is read off the request, the one refusal the endpoint states with a text media
+/// type, whose body is the sentence itself, and the one class whose own default body is
+/// terminated by a line feed past its document.
 #[test]
 fn a_default_gateway_response_body_ends_at_the_document_it_renders() {
     /// One row: what the refusal is, the refusal itself, the document it renders and what
@@ -906,7 +907,8 @@ fn served_body(case: &str, sent: &RtResponse) -> String {
 /// announces is that body's own byte length.
 ///
 /// The tables above span the classes a refusal has been observed in; these rows span the WHOLE
-/// set a stage answers a refusal through, so no other class can take an ending of its own.
+/// set a stage answers a refusal through, so no class can take an ending other than the one its
+/// own default body is recorded with.
 /// They are every value of the modelled gateway response type
 /// (`smithy_query(query="shape", shape="com.amazonaws.apigateway#GatewayResponseType")`, read
 /// off [`crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES`] rather than written out here) plus
@@ -981,8 +983,8 @@ fn every_refusal_class_is_served_under_the_ending_its_serialization_states() {
 ///
 /// Where the tables above weigh each class against a written-out expectation, these rows weigh
 /// it against the DOCUMENT the body itself carries: a JSON refusal is read back through the
-/// parser and re-serialized, and the body has to end where that document ends, so a byte
-/// appended after it fails whatever the wording is. The rows are every value of the modelled
+/// parser, and past the document the body may carry only its own class's terminator, so any
+/// other byte appended after it fails whatever the wording is. The rows are every value of the modelled
 /// gateway response type (`smithy_query(query="shape",
 /// shape="com.amazonaws.apigateway#GatewayResponseType")`, read off
 /// [`crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES`]) plus the class the EDGE answers through

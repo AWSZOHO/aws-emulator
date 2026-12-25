@@ -18,7 +18,7 @@
 //! Why it matters: a refusal body is a requirement of the api's contract, so a client that
 //! compares it byte for byte, hashes it, or trusts the length the answer announced — and the
 //! stage's own access log, whose `$context.responseLength` is that byte count — cannot take back
-//! a byte the service never sent.
+//! a byte the service never sent, nor drop one it does send.
 //!
 //! The sibling `default_gateway_response_body_terminator` suite spans what the API DECLARES for
 //! one response type, and `gateway_response_body_ends_at_the_document` spans what about the
@@ -153,7 +153,7 @@ const ROWS: &[Row] = &[
 ];
 
 #[tokio::test]
-async fn a_served_refusal_body_ends_at_the_document_whatever_class_it_is() {
+async fn a_served_refusal_body_carries_the_ending_its_own_class_states() {
     let gateway = Gateway::new();
     let api = deployed_api(&gateway).await;
     for row in ROWS {
