@@ -42,7 +42,9 @@ use super::domain_lifecycle::{
     baseline_create, create_baseline, error_code, Answer, Emulator, PREFIX,
     RECORDED_NOT_FOUND_STATUS,
 };
-use super::scheduled_actions::{base_instant, base_millis, rows, seed, Row};
+use super::scheduled_actions::{
+    base_instant, base_millis, rows, seed, settle_service_software, Row,
+};
 
 /// `UpdateScheduledAction`:
 /// `PUT /2021-01-01/opensearch/domain/{DomainName}/scheduledAction/update`.
@@ -531,6 +533,7 @@ async fn an_action_id_that_names_no_change_of_the_domain_is_refused() {
     let sibling = "sched-sibling";
     create_baseline(&emulator, domain).await;
     create_baseline(&emulator, sibling).await;
+    settle_service_software(&emulator, sibling);
     let base = base_instant();
     seed(&emulator, domain, base);
     let baseline = list(&emulator, domain, "unknown-id baseline").await;
