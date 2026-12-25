@@ -63,11 +63,31 @@ pub fn validate_policy_document(policy_document: &str) -> Result<(), String> {
     }
 }
 
+/// The document the store keeps for a policy a put accepted: the service's own rendering
+/// of the policy, not the bytes the caller submitted.
+///
+/// A member carrying a policy document is parsed and written out again, so the whitespace
+/// BETWEEN its JSON tokens is gone and an element the policy language types as "String or
+/// Array of strings" that arrived as a one-element array is reported as that string, while
+/// every value the document declares — its version, effects, principals, actions and
+/// resources, member order included — is the caller's own. That rendering is the tree's one
+/// ([`::service_common::iam_policy_rendering::rendered`]), applied where the document is
+/// STORED so the read and every later put cannot disagree about it; it is a fixed point, so
+/// a caller that puts back the document it read sees the same bytes again.
+///
+/// Nothing about SIZE happens here: `PolicyDocument`'s `@length` bound is judged against the
+/// document as SUBMITTED, by the boundary validator that runs before the handler, so a
+/// document on the ceiling is accepted and then reported in this shorter form.
+pub fn stored_policy_document(policy_document: &str) -> String {
+    ::service_common::iam_policy_rendering::rendered(policy_document)
+}
+
 /// One product's sharing policy, as the store holds it.
 #[derive(Debug, Clone, Default)]
 pub struct SharingPolicy {
-    /// The `PolicyDocument` the last put carried, kept as submitted: `policyDocument` is
-    /// `@required` on the read, so whatever a read reports is what some put stored.
+    /// The `PolicyDocument` the last put carried, in the service's own rendering of it
+    /// ([`stored_policy_document`]): `policyDocument` is `@required` on the read, so
+    /// whatever a read reports is what some put stored.
     pub policy_document: String,
     /// The tags this sub-resource carries. `GetProductSharingPolicy` reports them, so
     /// they belong to the policy rather than to the product that owns it.
