@@ -928,6 +928,9 @@ impl FunctionRecord {
             // And nobody has paused, resumed or deleted it, so the clock owes it none of
             // those moves (`crate::state::durable_pause`).
             lifecycle: crate::state::DurableLifecycle::default(),
+            // …so no outcome of its run is waiting for a resume either
+            // (`crate::state::DurableExecutionRecord::paused_outcome`).
+            paused_outcome: None,
         };
         // The history opens with the event the start itself is: "The input payload
         // provided for the durable execution" and "the maximum amount of time that the
