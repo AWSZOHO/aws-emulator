@@ -195,15 +195,15 @@ const CERTIFICATE_PEM_TAG: &str = "CERTIFICATE";
 /// a private key.
 const PRIVATE_KEY_PEM_TAG: &str = "PRIVATE KEY";
 
-/// The line ending a generated certificate's PEM is written with: `LF`, the ending the
+/// The line ending a generated certificate's PEM is written with: `CRLF`, the ending the
 /// encapsulation boundaries and every base64 line of a reported
 /// `ClientCertificate$pemEncodedCertificate` are terminated by — so the text begins with
-/// `-----BEGIN CERTIFICATE-----\n`, the form API Gateway publishes a generated client
+/// `-----BEGIN CERTIFICATE-----\r\n`, the form API Gateway publishes a generated client
 /// certificate's material in (RFC 7468 section 2 admits either ending, and this is the one the
 /// service writes). A client that parses the member byte for byte, or digests it to pin the
 /// certificate, reads the same bytes the service hands out rather than an armour of the host
 /// this emulator was compiled for.
-const PEM_LINE_ENDING: ::pem::LineEnding = ::pem::LineEnding::LF;
+const PEM_LINE_ENDING: ::pem::LineEnding = ::pem::LineEnding::CRLF;
 
 /// What `GenerateClientCertificate` answers when [`mint_client_certificate_pem`] issues no
 /// material.

@@ -145,8 +145,8 @@ pub fn oidc_issuer_authority(
 /// publishes a cluster's issuer under.
 ///
 /// The FORM is the one AWS gives it: "the issuer URL for the OIDC identity provider"
-/// (`OIDC$issuer`) is an `https` URL carrying NO port, userinfo, query or fragment,
-/// whose path is exactly `/id/` and the cluster's 32 upper-case hex resource id. The
+/// (`OIDC$issuer`) is an `https` URL carrying no userinfo, query or fragment, whose path
+/// is exactly `/id/` and the cluster's 32 upper-case hex resource id. The
 /// string is consumed VERBATIM by whoever reads it: `iam:CreateOpenIDConnectProvider`
 /// keys a provider on `<host><path>` and derives its ARN from that, and an IRSA trust
 /// policy embeds the same `<host>/id/<id>` as its federated principal and as its
@@ -156,12 +156,11 @@ pub fn oidc_issuer_authority(
 /// RESOLVES and then dials: a relying party reads
 /// `<issuer>/.well-known/openid-configuration` and the key set that document names, so
 /// the host has to be one that both answers here and ANSWERS A LOOKUP. That is the host
-/// of the endpoint the caller reached this emulator at, with any port it carried dropped
-/// ([`::service_common::data_plane_addressing::host_only`]), since the published form
-/// carries none, and with NO label composed in front of it: a resolver answers the names
-/// a zone reserves and an address literal, never a label somebody prepended to one, so a
-/// composed host resolves inside this process and nowhere else — the same reading every
-/// other address of this emulator is announced by
+/// of the endpoint the caller reached this emulator at
+/// ([`::service_common::data_plane_addressing::host_only`]), with NO label composed in
+/// front of it: a resolver answers the names a zone reserves and an address literal, never
+/// a label somebody prepended to one, so a composed host resolves inside this process and
+/// nowhere else — the same reading every other address of this emulator is announced by
 /// ([`::service_common::data_plane_addressing::announced_dns_host`]). An address no
 /// client can dial a NAME at — a bracketed IPv6 literal, a wildcard bind, a host AWS
 /// serves its own endpoints at
@@ -169,6 +168,14 @@ pub fn oidc_issuer_authority(
 /// as the zone RFC 6761 reserves for the loopback interface
 /// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]), which every resolver
 /// answers with the interface this process is reached on.
+///
+/// The PORT that address carries is kept beside it
+/// ([`::service_common::data_plane_addressing::addressed_port`]), because it is the other
+/// half of the address a relying party dials: this emulator answers only on the port its
+/// listener was opened on, so an issuer published without it names a socket nothing
+/// answers at and the cluster's discovery documents could never be fetched. AWS publishes
+/// no port because its own gallery of regional endpoints answers on the implicit one; an
+/// address that carries none here is published without one for the same reason.
 ///
 /// The documents under the issuer are served by PATH, so each resolves whichever host
 /// the issuer names ([`crate::service::cluster_oidc_provider`]). A cluster created on an
@@ -192,7 +199,17 @@ pub fn derive_oidc_issuer(
                 true => host,
                 false => ::service_common::data_plane_addressing::LOOPBACK_ZONE,
             };
-            format!("https://{announced}/id/{resource_id}")
+            let published = match ::service_common::data_plane_addressing::addressed_port(Some(
+                authority,
+            ))
+            .and_then(|port| u16::try_from(port).ok())
+            {
+                Some(port) => {
+                    ::service_common::data_plane_addressing::host_port_authority(announced, port)
+                }
+                None => announced.to_string(),
+            };
+            format!("https://{published}/id/{resource_id}")
         }
         None => {
             format!("https://{OIDC_ISSUER_HOST_LABEL}.eks.{region}.amazonaws.com/id/{resource_id}")
@@ -521,8 +538,9 @@ mod tests {
 
     /// RULE: the host a cluster's issuer publishes is an address a relying party can
     /// RESOLVE and that leads back to this emulator — the host this emulator is reached
-    /// at, with no port and with no label composed in front of it, and the zone reserved
-    /// for the loopback interface for an address no client can dial a name at.
+    /// at, with no label composed in front of it and with the port that address answers
+    /// on beside it, and the zone reserved for the loopback interface for an address no
+    /// client can dial a name at.
     ///
     /// The rows span the forms the reached authority takes: a loopback literal with a
     /// port, a loopback NAME on another port, a routable address, a name with no port at
@@ -535,17 +553,17 @@ mod tests {
             (
                 "a loopback literal with a port",
                 Some("127.0.0.1:45923"),
-                "127.0.0.1",
+                "127.0.0.1:45923",
             ),
             (
                 "a loopback name on another port",
                 Some("localhost:9297"),
-                "localhost",
+                "localhost:9297",
             ),
             (
                 "a routable address",
                 Some("198.51.100.7:8443"),
-                "198.51.100.7",
+                "198.51.100.7:8443",
             ),
             (
                 "a name with no port",
@@ -555,22 +573,22 @@ mod tests {
             (
                 "an authority carrying userinfo",
                 Some("someone@emulator-host:9297"),
-                "emulator-host",
+                "emulator-host:9297",
             ),
             (
                 "a bracketed IPv6 literal",
                 Some("[::1]:9297"),
-                ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+                "localhost:9297",
             ),
             (
                 "the IPv4 wildcard bind",
                 Some("0.0.0.0:9297"),
-                ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+                "localhost:9297",
             ),
             (
                 "the IPv6 wildcard bind",
                 Some("[::]:9297"),
-                ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+                "localhost:9297",
             ),
             (
                 "an emulator served on no address of its own",

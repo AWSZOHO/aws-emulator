@@ -6,10 +6,11 @@
 //! RULE under test: **a URL this emulator publishes for a caller to FETCH leads back to this
 //! emulator** — so a cluster's `Cluster$identity.oidc.issuer`, which a relying party RESOLVES
 //! and then dials for `<issuer>/.well-known/openid-configuration` and the key set that
-//! document points at, carries the HOST this process answers on AS REACHED, with no port (the
-//! published form carries none) and with no label composed in front of it (a resolver answers
-//! the names a zone reserves and an address literal, never a label prepended to one), and
-//! never a host only AWS answers on — **and it keeps that value for the resource's whole
+//! document points at, carries the ADDRESS this process answers on AS REACHED: the host with
+//! no label composed in front of it (a resolver answers the names a zone reserves and an
+//! address literal, never a label prepended to one) and the port that address answers on
+//! beside it (the listener answers only there), and never a host only AWS answers on — **and
+//! it keeps that value for the resource's whole
 //! life**,
 //! because the issuer is minted once, when the cluster is created, and a change applied to the
 //! cluster IN PLACE neither re-mints nor invalidates it. The documents under it are served by
@@ -363,29 +364,33 @@ async fn published_issuer(router: &MultiServiceRouter, case: &str, body: &str) -
     (issuer, cluster)
 }
 
-/// Hold the published issuer to the rule: its HOST is the host this emulator is SERVED
-/// at, as reached — with no port, as the published form carries none, and with no label
-/// composed in front of it, since a relying party RESOLVES that host before it dials it —
-/// followed by the `/id/<32 hex characters>` path, and it is not a host only AWS answers
-/// on.
+/// Hold the published issuer to the rule: its AUTHORITY is the address this emulator is
+/// SERVED at, as reached — the host with no label composed in front of it, since a relying
+/// party RESOLVES that host before it dials it, and the PORT it answers on beside it, since
+/// the listener answers only there — followed by the `/id/<32 hex characters>` path, and it
+/// is not a host only AWS answers on.
 ///
 /// A bracketed IPv6 literal is no name a client can dial a NAME at, so such an address is
 /// published as the zone RFC 6761 reserves for the loopback interface, which every
 /// resolver answers with the interface this process is reached on.
 fn assert_issuer_is_served_here(case: &str, issuer: &str, served_base: &str) {
-    let authority = served_base.trim_start_matches("https://");
-    let host = match authority.rsplit_once(':') {
+    let authority = served_base.trim_start_matches("https://").trim_end_matches('/');
+    let (host, port) = match authority.rsplit_once(':') {
         Some((head, port)) if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) => {
-            head
+            (head, Some(port))
         }
-        _ => authority,
+        _ => (authority, None),
     };
     let published_host = if host.starts_with('[') {
-        "localhost".to_string()
+        "localhost"
     } else {
-        host.to_string()
+        host
     };
-    let prefix = format!("https://{published_host}/id/");
+    let published = match port {
+        Some(port) => format!("{published_host}:{port}"),
+        None => published_host.to_string(),
+    };
+    let prefix = format!("https://{published}/id/");
     assert!(
         issuer.starts_with(&prefix),
         "case {case:?}: expected the issuer published under {prefix}…, got {issuer:?}"

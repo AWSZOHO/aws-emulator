@@ -196,17 +196,17 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
 
     // The rows span how a client addresses this emulator: a loopback literal with a
     // port, a loopback NAME on another port, a bracketed IPv6 literal — each an
-    // address that names no service, which is the endpoint host the cluster then
-    // announces as reached, with the port dropped — and, as the boundary, a client
-    // that resolves AWS's own hostnames and reached this service's regional endpoint,
-    // where an emulator served on no port of its own has no address to publish and the
-    // documented regional form stands. The IPv6 literal is no name a client can dial a
-    // NAME at, so the zone reserved for the loopback interface is published for it.
-    // (case, the host addressed, the issuer host it publishes)
+    // address that names no service, which is the endpoint the cluster then announces as
+    // reached, port included — and, as the boundary, a client that resolves AWS's own
+    // hostnames and reached this service's regional endpoint, where an emulator served on
+    // no port of its own has no address to publish and the documented regional form
+    // stands. The IPv6 literal is no name a client can dial a NAME at, so the zone
+    // reserved for the loopback interface is published for it.
+    // (case, the host addressed, the issuer authority it publishes)
     let rows: [(&str, &str); 4] = [
-        ("127.0.0.1:45923", "127.0.0.1"),
-        ("localhost:9297", "localhost"),
-        ("[::1]:9297", "localhost"),
+        ("127.0.0.1:45923", "127.0.0.1:45923"),
+        ("localhost:9297", "localhost:9297"),
+        ("[::1]:9297", "localhost:9297"),
         (
             "eks.us-west-2.amazonaws.com",
             "oidc.eks.us-west-2.amazonaws.com",
@@ -244,9 +244,9 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
             "case {host:?}: the issuer's last segment must be the cluster's 32-hex \
              resource id, got {resource_id:?}"
         );
-        // The published host carries NO userinfo, query or fragment, and no port: a
-        // consumer keys an OpenID Connect provider on `<host><path>` verbatim. The
-        // prefix asserted above is the whole authority, so the port is pinned by it.
+        // The published authority carries NO userinfo, query or fragment: a consumer keys
+        // an OpenID Connect provider on `<host><path>` verbatim. The prefix asserted above
+        // is the whole authority, so the port is pinned by it.
         for forbidden in ['@', '?', '#'] {
             assert!(
                 !issuer.contains(forbidden),
