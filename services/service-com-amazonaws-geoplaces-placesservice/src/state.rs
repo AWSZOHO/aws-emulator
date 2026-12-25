@@ -3296,30 +3296,69 @@ pub fn non_empty(values: Option<&[String]>) -> Option<&[String]> {
     values.filter(|values| !values.is_empty())
 }
 
-/// The inclusive maximum number of characters a free-form query may carry.
+/// Refuse a string outside the `@length` its member is modeled with, naming the
+/// member and the bound it broke.
 ///
-/// `SearchTextRequest$QueryText` is modeled `@length 1..200`; Geocode's
-/// `QueryText` is a `SensitiveString` with no length trait, so the service applies
-/// its sibling's published ceiling to it: a free-form query longer than that is
-/// refused rather than matched. That also BOUNDS the matching work one request can
-/// ask for — the tokens a query produces, and so the runs each candidate's text is
-/// located in, cannot grow past this ceiling.
+/// A re-check reads BOTH ends of the modeled bound, because a value below the
+/// floor breaks the member's contract exactly as a value above the ceiling does:
+/// honouring only one end would hold an in-process caller to half the contract the
+/// boundary validator holds a client on the wire to. An absent optional member is
+/// no value at all, so there is nothing to measure.
+pub fn check_modeled_length(
+    value: Option<&str>,
+    member: &str,
+    length: std::ops::RangeInclusive<usize>,
+) -> Result<(), ValidationException> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let characters = value.chars().count();
+    let broken = if characters < *length.start() {
+        Some(must_be_at_least_long(member, *length.start() as i64))
+    } else if characters > *length.end() {
+        Some(must_be_at_most_long(member, *length.end() as i64))
+    } else {
+        None
+    };
+    match broken {
+        Some(message) => Err(validation_exception(
+            REASON_FIELD_VALIDATION_FAILED,
+            member,
+            message,
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The inclusive minimum number of characters a free-form query may carry.
+///
+/// Every free-form query member the model declares carries the SAME `@length`
+/// (`AutocompleteRequest$QueryText`, `SuggestRequest$QueryText`,
+/// `GeocodeRequest$QueryText` and `SearchTextRequest$QueryText` are each `len
+/// 1..200`), so an empty query is a value no such member admits: the service reads
+/// it and refuses it rather than matching it against nothing.
+///
+/// SOURCE: `smithy_query(query="operation",operation="Autocomplete")` and its
+/// siblings.
+pub const QUERY_TEXT_MIN: usize = 1;
+
+/// The inclusive maximum number of characters a free-form query may carry, the
+/// ceiling of that same modeled `@length`.
+///
+/// A free-form query longer than that is refused rather than matched. That also
+/// BOUNDS the matching work one request can ask for — the tokens a query produces,
+/// and so the runs each candidate's text is located in, cannot grow past this
+/// ceiling.
 pub const QUERY_TEXT_MAX: usize = 200;
 
-/// Refuse a free-form query longer than [`QUERY_TEXT_MAX`] characters, naming the
-/// member it was supplied under.
+/// Refuse a free-form query outside the modeled query length
+/// ([`QUERY_TEXT_MIN`]..=[`QUERY_TEXT_MAX`]), naming the member it was supplied
+/// under.
 pub fn check_query_text(
     query_text: Option<&str>,
     member: &str,
 ) -> Result<(), ValidationException> {
-    match query_text {
-        Some(text) if text.chars().count() > QUERY_TEXT_MAX => Err(validation_exception(
-            REASON_FIELD_VALIDATION_FAILED,
-            member,
-            must_be_at_most_long(member, QUERY_TEXT_MAX as i64),
-        )),
-        _ => Ok(()),
-    }
+    check_modeled_length(query_text, member, QUERY_TEXT_MIN..=QUERY_TEXT_MAX)
 }
 
 /// Refuse a `Language` outside the modeled `LanguageTag` length (`len 2..35`).
@@ -3327,31 +3366,7 @@ pub fn check_language(language: Option<&str>) -> Result<(), ValidationException>
     /// `LanguageTag` is modeled `len 2..35`.
     const LANGUAGE_TAG_LENGTH: std::ops::RangeInclusive<usize> = 2..=35;
 
-    let Some(requested) = language else {
-        return Ok(());
-    };
-    let length = requested.chars().count();
-    let broken = if length < *LANGUAGE_TAG_LENGTH.start() {
-        Some(must_be_at_least_long(
-            "Language",
-            *LANGUAGE_TAG_LENGTH.start() as i64,
-        ))
-    } else if length > *LANGUAGE_TAG_LENGTH.end() {
-        Some(must_be_at_most_long(
-            "Language",
-            *LANGUAGE_TAG_LENGTH.end() as i64,
-        ))
-    } else {
-        None
-    };
-    match broken {
-        Some(message) => Err(validation_exception(
-            REASON_FIELD_VALIDATION_FAILED,
-            "Language",
-            message,
-        )),
-        None => Ok(()),
-    }
+    check_modeled_length(language, "Language", LANGUAGE_TAG_LENGTH)
 }
 
 /// The modeled `CountryCode` pattern a `PoliticalView` must satisfy, as the model

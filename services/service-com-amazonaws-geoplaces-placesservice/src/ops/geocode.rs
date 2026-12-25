@@ -257,8 +257,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::GEOCODE_MAX_RESULTS.check(input.max_results),
             crate::state::check_language(input.language.as_deref()),
             crate::state::check_political_view(input.political_view.as_deref()),
-            // A free-form query longer than the published ceiling is refused, not
-            // matched: it also bounds the matching work this request asks for.
+            // `GeocodeRequest$QueryText` is modeled `len 1..200`: a query outside
+            // that length — empty as much as longer than the ceiling — is refused,
+            // not matched. The ceiling also bounds the matching work this request
+            // asks for.
             crate::state::check_query_text(input.query_text.as_deref(), "QueryText"),
         ] {
             if let Err(invalid) = invalid {
