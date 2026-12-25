@@ -99,8 +99,9 @@ pub const PAUSED_BY_OPERATOR: &str = "pausedByOperator";
 ///
 /// It is NOT terminal: the execution still holds the plan and carries no `endTime`, and
 /// the operator calls are what move it on — `UpdatePlanExecutionStep` to take the failed
-/// step out of the way, `UpdatePlanExecution`'s `resume`, or a cancel. A manual-approval
-/// step whose window closes undecided is what this emulator reaches it from.
+/// step out of the way, `UpdatePlanExecution`'s `resume` to put the execution back onto it
+/// and have it performed again, or a cancel. A manual-approval step whose window closes
+/// undecided is what this emulator reaches it from.
 pub const PAUSED_BY_FAILED_STEP: &str = "pausedByFailedStep";
 
 /// The `ExecutionState` values a `resume` lifts, from the model's `ExecutionState` enum.
@@ -1396,7 +1397,9 @@ pub struct StoredExecution {
     pub outcome_due_at: Option<SystemTime>,
     /// The `ExecutionState` a `pause` interrupted, so a `resume` puts the execution back
     /// where it stood instead of guessing a state for it; `None` whenever the execution is
-    /// not paused.
+    /// not paused, and `None` for one stopped on a step whose own outcome failed, which
+    /// stands on that STEP rather than in an interrupted state
+    /// ([`Self::step_failure_stopped_on`]).
     pub resumes_to: Option<String>,
     /// What the clock still owed the execution when a `pause` stopped it — the rest of a
     /// manual-approval window, say. A `resume` serves that remainder from the instant it
@@ -1473,12 +1476,26 @@ impl StoredExecution {
     /// `None` when the execution stands on no step at all: between steps, before the clock
     /// has started it, or past the end of its workflow.
     pub fn step_stopped_on(&self) -> Option<usize> {
-        if let Some(index) = self
-            .step_awaiting_approval()
+        self.step_awaiting_approval()
             .or_else(|| self.step_being_performed())
-        {
-            return Some(index);
-        }
+            .or_else(|| self.step_failure_stopped_on())
+    }
+
+    /// The position of the step whose own negative outcome ([`STEP_FAILED`]) is what the
+    /// execution is stopped on — the latest such step, since the clock reaches the steps in
+    /// order.
+    ///
+    /// That is the execution at [`PAUSED_BY_FAILED_STEP`], and one whose pause recorded that
+    /// stop as the state to go back to ([`Self::resumes_to`]). It is the step a `resume`
+    /// goes back to: the execution stands on it, so what the resume puts it back into is
+    /// performing THAT step again rather than the step behind it (see
+    /// [`apply_execution_update`][apply]).
+    ///
+    /// `None` for every other execution: one that is between steps, one waiting on a step's
+    /// outcome, and one that has ended.
+    ///
+    /// [apply]: ComAmazonawsArcregionswitchArcregionswitchState::apply_execution_update
+    pub fn step_failure_stopped_on(&self) -> Option<usize> {
         let stopped_by_a_failure = self.execution_state == PAUSED_BY_FAILED_STEP
             || (self.execution_state == PAUSED_BY_OPERATOR
                 && self.resumes_to.as_deref() == Some(PAUSED_BY_FAILED_STEP));
@@ -1498,9 +1515,11 @@ impl StoredExecution {
     /// A step is got past when it reached an outcome an operator can no longer move it out
     /// of ([`SETTLED_STEP_STATUSES`]), and also when it reached a negative outcome of its
     /// own ([`STEP_FAILED`]) while the execution is no longer stopped on it
-    /// ([`Self::step_stopped_on`]): a failure the execution has since been carried past — by
-    /// a `resume`, or by the workflow running on from another step — is behind it, and it
-    /// now stands somewhere else.
+    /// ([`Self::step_failure_stopped_on`]): the execution stands somewhere else, so there is
+    /// nothing of this step left in its way. A failure is never stepped over while the
+    /// execution is still running — a `resume` goes back TO the failed step and `skip`
+    /// records the step it takes out of the way — so what this covers is an execution that
+    /// ENDED around the failure.
     ///
     /// A step the clock has NOT reached is not got past: it is still in front of the
     /// execution.
@@ -1513,7 +1532,7 @@ impl StoredExecution {
             return false;
         };
         SETTLED_STEP_STATUSES.contains(&status)
-            || (status == STEP_FAILED && self.step_stopped_on() != Some(index))
+            || (status == STEP_FAILED && self.step_failure_stopped_on() != Some(index))
     }
 
     /// The position of the first step the clock has not reached yet.
@@ -2274,6 +2293,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = PAUSED_BY_FAILED_STEP.to_string();
                     execution.updated_at = at;
+                    // The execution stands ON the step that failed, so there is no
+                    // interrupted state to put it back into: a `resume` goes back to that
+                    // step itself ([`StoredExecution::step_failure_stopped_on`]).
                     execution.resumes_to = None;
                     execution.owed_on_resume = None;
                 }
@@ -2433,8 +2455,15 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     ///   progress left to stop, so nothing changes.
     /// * [`ExecutionUpdate::Resume`] puts a paused one ([`PAUSED_EXECUTION_STATES`]) back
     ///   into the state the pause interrupted, with the clock owing it the remainder it
-    ///   had left, measured from this call. One that is not paused is not waiting on a
-    ///   resume, so nothing changes.
+    ///   had left, measured from this call. An execution standing on a step whose own
+    ///   outcome FAILED ([`StoredExecution::step_failure_stopped_on`]) stands on that step,
+    ///   so what it is put back into is performing THAT step: the step goes back into its
+    ///   way ([`STEP_NOT_STARTED`], with the timestamps of the attempt that failed cleared)
+    ///   and the clock owes it that same step again after [`EXECUTION_START_SPAN`] — it is
+    ///   retried, not stepped over, because taking a step nothing performed OUT of the
+    ///   execution's way is what [`StepUpdate::Skip`] does, and that records the step as
+    ///   [`STEP_SKIPPED`]. One that is not paused is not waiting on a resume, so nothing
+    ///   changes.
     /// * [`ExecutionUpdate::SwitchMode`] re-points it, and every step the clock has NOT
     ///   reached, at the given [`ExecutionMode`][MODE_GRACEFUL]; a step already reached
     ///   keeps the mode it ran in. Only an execution whose own mode AND every step the
@@ -2483,18 +2512,41 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 Some(EVENT_EXECUTION_PAUSED)
             }
             ExecutionUpdate::Resume if execution.is_paused() => {
-                // A state the pause did not record (a step the service paused, which
-                // nothing here produces) resumes as an execution between steps, with the
-                // clock owing it the next one.
-                let resumed = execution
-                    .resumes_to
-                    .clone()
-                    .unwrap_or_else(|| IN_PROGRESS.to_string());
-                let owed = execution.owed_on_resume.unwrap_or(EXECUTION_START_SPAN);
+                // An execution stopped on a step whose own outcome FAILED stands on that
+                // step, so going back where it stood means performing that step again: it
+                // goes back into the execution's way, as a step the clock has not reached,
+                // and the clock owes the execution that same step. Carrying it on to the
+                // step behind would take the workflow past a step nothing performed, which
+                // is what `UpdatePlanExecutionStep`'s skip is for, and that records the step
+                // it took out of the way.
+                //
+                // Otherwise the pause recorded the state it interrupted and what the clock
+                // still owed that state, and the resume serves exactly those from here.
+                let retried = execution.step_failure_stopped_on();
+                let (resumed, owed) = match retried {
+                    Some(_) => (IN_PROGRESS.to_string(), EXECUTION_START_SPAN),
+                    None => (
+                        execution
+                            .resumes_to
+                            .clone()
+                            .unwrap_or_else(|| IN_PROGRESS.to_string()),
+                        execution.owed_on_resume.unwrap_or(EXECUTION_START_SPAN),
+                    ),
+                };
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.execution_state = resumed;
                     execution.resumes_to = None;
                     execution.owed_on_resume = None;
+                    if let Some(step) =
+                        retried.and_then(|index| execution.step_states.get_mut(index))
+                    {
+                        // The attempt that failed is over and the next one has not been
+                        // reached yet, so the step is timestamped with neither a start nor
+                        // an end until the clock reaches it again.
+                        step.status = Some(STEP_NOT_STARTED.to_string());
+                        step.start_time = None;
+                        step.end_time = None;
+                    }
                 }
                 self.schedule(key, Some(now + owed));
                 Some(EVENT_EXECUTION_STARTED)
@@ -2632,7 +2684,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     ///   [`STEP_SKIPPED`] without having been performed, the execution is between steps
     ///   again and the clock owes it the next one after [`EXECUTION_START_SPAN`] — which
     ///   is how an operator gets a switch past the step that [`PAUSED_BY_FAILED_STEP`]
-    ///   stopped it on. Only the step the execution is STOPPED on
+    ///   stopped it on, a `resume` putting that execution back onto the failed step rather
+    ///   than past it ([`Self::apply_execution_update`]). Only the step the execution is
+    ///   STOPPED on
     ///   ([`StoredExecution::step_stopped_on`]) is one it has in its way: a step the clock
     ///   has NOT reached has nothing to take out of the way yet
     ///   ([`StepUpdateOutcome::StepNotStarted`]), and one the execution has already been
