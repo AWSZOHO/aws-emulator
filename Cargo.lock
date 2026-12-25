@@ -25486,6 +25486,8 @@ dependencies = [
  "hex",
  "http",
  "quick-xml",
+ "rust-stemmers",
+ "rustrict",
  "serde_json",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
