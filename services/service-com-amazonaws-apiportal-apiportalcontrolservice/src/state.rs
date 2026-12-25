@@ -135,6 +135,17 @@ pub fn decode_page_token(token: &str) -> Option<String> {
     String::from_utf8(::hex::decode(token).ok()?).ok()
 }
 
+/// The `BadRequestException` message every paginated operation of this service refuses a
+/// `nextToken` it never issued with.
+///
+/// `BadRequestException` is documented as "the message identifies the field or value that
+/// failed validation" (`smithy_query(query="shape", shape="BadRequestException")`), and a
+/// pagination token is opaque, so the only requirement the sentence can state is where a
+/// valid one comes from. One sentence for every listing: the member is the same member,
+/// so two listings must not word the same refusal differently.
+pub const NEXT_TOKEN_NOT_ISSUED_MESSAGE: &str =
+    "The value of nextToken is not valid: it is not a token this service issued.";
+
 /// Per-service state for com-amazonaws-apiportal-apiportalcontrolservice. A handler reaches it through [`service_state`].
 ///
 /// The store holds the resources of exactly one account — the emulator's single

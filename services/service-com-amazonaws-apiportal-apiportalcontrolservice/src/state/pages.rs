@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The product page resource and the page references a product's `displayOrder`
-//! carries.
+//! The product page resource, the product API page resource, and the page references a
+//! product's `displayOrder` carries.
 //!
 //! A product page is "free-form documentation" a product publishes
-//! (`smithy_query(query="operation", operation="CreateProductPage")`), and a product's
-//! navigation order points at those pages by ARN. `CreateProductPage` writes one record
-//! here, `GetProductPage` reads it and `DeleteProductPage` removes it — and because a
+//! (`smithy_query(query="operation", operation="CreateProductPage")`), and an API page is
+//! the documentation it publishes for one Managed API; a product's navigation order
+//! points at both kinds by ARN. `CreateProductPage` writes one product-page record here,
+//! `GetProductPage` reads it and `DeleteProductPage` removes it, and
+//! `ListProductApiPages` reports the API-page records a product holds — and because a
 //! navigation entry is a REFERENCE to one of these records, the same module owns the
 //! forms those ARNs take and the parsing a reference has to go through to be resolved.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
-use crate::ops::types::DisplayContent;
+use crate::ops::types::{
+    ApiId, DisplayContent, ProductApiPageStatusException, ProductApiPageSummaryNoBody,
+};
 
 /// The most product pages one product holds.
 ///
@@ -230,6 +234,61 @@ impl ProductPage {
     /// `@length(min: 1, max: 50)`, so an empty map is not a value the shape admits.
     pub fn tags(&self) -> Option<HashMap<String, String>> {
         super::tags_or_none(&self.tags)
+    }
+}
+
+/// One product API page, as the store holds it.
+///
+/// An API page is the documentation a product publishes for one of its Managed APIs
+/// (`smithy_query(query="operation", operation="CreateProductApiPage")`), so the record
+/// holds what a read of it reports: the API the page documents, the operation name shown
+/// as its title, the invoke URL Try-It calls, whether Try-It is enabled, and the status
+/// of the content generated for it. The page BODY is not part of a listing — "the
+/// results do not include page bodies" — so it belongs to the operations that report one.
+#[derive(Debug, Clone)]
+pub struct ProductApiPage {
+    pub product_api_page_id: String,
+    pub product_api_page_arn: String,
+    /// `apiId`: "the API the page documents", by the resource, method and path that
+    /// identify it.
+    pub api_id: ApiId,
+    /// `operationName`, "the operation name shown as the page title"; absent on a page
+    /// that carries none, which the member's optionality admits.
+    pub operation_name: Option<String>,
+    /// `apiUrl`, "the invoke URL shown on the page and used by Try-It".
+    pub api_url: String,
+    /// A `TryItState` — `ENABLED | DISABLED` (`smithy_query(query="shape",
+    /// shape="TryItState")`) — "whether Try-It is enabled on the page".
+    pub try_it_state: String,
+    /// A `Status` — `AVAILABLE | IN_PROGRESS | FAILED` (`smithy_query(query="shape",
+    /// shape="Status")`) — "the status of the page content".
+    pub status: String,
+    /// `statusException`, the "failure detail attached to a ProductApiPage's status":
+    /// carried only by a page whose content generation failed.
+    pub status_exception: Option<ProductApiPageStatusException>,
+    pub updated_at_millis: i64,
+}
+
+impl ProductApiPage {
+    /// This page as one `ListProductApiPages` item: every member of
+    /// `ProductApiPageSummaryNoBody`, which is the page without its body.
+    pub fn summary(&self) -> ProductApiPageSummaryNoBody {
+        ProductApiPageSummaryNoBody {
+            product_api_page_id: self.product_api_page_id.clone(),
+            product_api_page_arn: self.product_api_page_arn.clone(),
+            api_id: self.api_id.clone(),
+            operation_name: self.operation_name.clone(),
+            api_url: self.api_url.clone(),
+            try_it_state: self.try_it_state.clone(),
+            updated_at: self.updated_at(),
+            status: self.status.clone(),
+            status_exception: self.status_exception.clone(),
+        }
+    }
+
+    /// `updatedAt`, in the modelled timestamp shape.
+    pub fn updated_at(&self) -> ::aws_smithy_types::DateTime {
+        ::aws_smithy_types::DateTime::from_millis(self.updated_at_millis)
     }
 }
 

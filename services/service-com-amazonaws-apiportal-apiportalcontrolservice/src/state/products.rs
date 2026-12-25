@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::pages::ProductPage;
+use super::pages::{ProductApiPage, ProductPage};
 use super::sharing_policy::SharingPolicy;
 use crate::ops::types::{
     ApiSelectionConfiguration, DisplayOrder, ProductSummary, RuleFilter, Section,
@@ -271,12 +271,16 @@ pub struct Product {
     /// product that owns it: its id and ARN are scoped to that product, and deleting
     /// the product takes its pages with it.
     pub pages: BTreeMap<String, ProductPage>,
-    /// The product API pages this product holds, by `productApiPageId` — what a
-    /// `displayOrder` section's `productApiPageArns` entry is resolved against.
+    /// The product API pages this product holds, by `productApiPageId` — what
+    /// `ListProductApiPages` reports and what a `displayOrder` section's
+    /// `productApiPageArns` entry is resolved against. A page lives in the product that
+    /// owns it, for the same reason a product page does: its id and ARN are scoped to
+    /// that product, and deleting the product takes its API pages with it.
     ///
     /// `CreateProductApiPage` is the only operation that mints one and is still
-    /// scaffolded, so this set is empty and every such reference resolves to nothing.
-    pub api_page_ids: BTreeSet<String>,
+    /// scaffolded, so a product holds none until it is implemented and every such
+    /// reference resolves to nothing.
+    pub api_pages: BTreeMap<String, ProductApiPage>,
     /// The sharing policy this product carries, the sub-resource addressed under it at
     /// `/products/{productId}/sharingpolicy`.
     ///
@@ -320,7 +324,7 @@ impl Product {
             tags,
             pages: BTreeMap::new(),
             sharing_policy: None,
-            api_page_ids: BTreeSet::new(),
+            api_pages: BTreeMap::new(),
             member_managed_api_ids: BTreeSet::new(),
         };
         if product.is_rule_based() {
@@ -429,7 +433,7 @@ impl Product {
 
     /// Whether `page_id` names a product API page this product holds.
     pub fn holds_product_api_page(&self, page_id: &str) -> bool {
-        self.api_page_ids.contains(page_id)
+        self.api_pages.contains_key(page_id)
     }
 
     /// Persist a newly minted page of this product.
