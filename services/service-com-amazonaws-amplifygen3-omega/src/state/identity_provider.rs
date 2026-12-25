@@ -18,7 +18,12 @@
 //! states its endpoints in the OpenID Connect discovery document published under its issuer
 //! (RFC 8414 §3): the configured issuer is read for them, and the stored configuration
 //! carries what that document announced, so the authorization and token endpoints a client
-//! is handed are the ones the issuer itself serves.
+//! is handed are the ones the issuer itself publishes.
+//!
+//! Those values NAME THE PROVIDER: a read of this configuration tells its caller which party
+//! an app signs its users in through, so every endpoint it reports carries the authority that
+//! party publishes its own authorization server at — never the authority this emulator is
+//! reached on, which names no provider at all.
 //!
 //! An issuer that publishes no such document to this emulator announces no endpoints, so a
 //! request that leaves one out and names such an issuer cannot be completed and is refused
@@ -40,18 +45,6 @@ use crate::ops::types::{
 /// (`smithy_query shape=IdentityProviderStatus`, whose values are `ACTIVE`, `UPDATING` and
 /// `ROLLED_BACK`).
 pub const IDENTITY_PROVIDER_STATUS_ACTIVE: &str = "ACTIVE";
-
-/// `IdentityProviderStatus`'s value while a written configuration is still being applied.
-pub const IDENTITY_PROVIDER_STATUS_UPDATING: &str = "UPDATING";
-
-/// How long after the write that states it a configuration takes to come into force.
-///
-/// `PutIdentityProviderConfig` answers a `Status`, and the status set carries `UPDATING`
-/// beside `ACTIVE`, so applying a written configuration is work the service does after the
-/// call returns rather than within it: the write reports `UPDATING` and the configuration
-/// reports `ACTIVE` from this span onwards. Stored as an instant and never slept on, so a
-/// read performs no transition of its own and two reads at one instant agree.
-pub const IDENTITY_PROVIDER_ACTIVATION_SPAN: Duration = Duration::from_secs(3);
 
 /// The member of an OpenID Connect discovery document naming the provider's authorization
 /// endpoint (RFC 8414 §2, "authorization_endpoint"), which is the one a relying party sends
@@ -113,21 +106,19 @@ pub struct IdentityProvider {
     pub created_at: SystemTime,
     /// When the configuration was last written.
     pub updated_at: SystemTime,
-    /// The instant from which the written configuration is in force
-    /// ([`IDENTITY_PROVIDER_ACTIVATION_SPAN`]).
-    pub active_at: SystemTime,
 }
 
 impl IdentityProvider {
-    /// The status a read reports at `now`: the transition the CLOCK owes — `UPDATING`
-    /// until [`Self::active_at`] and `ACTIVE` from then on.
-    pub fn reported_status(&self, now: SystemTime) -> String {
-        if now < self.active_at {
-            IDENTITY_PROVIDER_STATUS_UPDATING
-        } else {
-            IDENTITY_PROVIDER_STATUS_ACTIVE
-        }
-        .to_string()
+    /// The status a read reports: `ACTIVE`, the value `IdentityProviderStatus` carries for a
+    /// configuration that is in force.
+    ///
+    /// A write APPLIES the configuration it states before it answers — the next read of the
+    /// app serves it, and the app signs its users in through it from then on — so a
+    /// configuration this service holds is one in force. The other two values of the enum
+    /// describe states nothing here produces: `UPDATING` a rollout that has not finished, and
+    /// `ROLLED_BACK` a configuration that was withdrawn again.
+    pub fn reported_status(&self) -> String {
+        IDENTITY_PROVIDER_STATUS_ACTIVE.to_string()
     }
 
     /// The configuration as a read reports it: the stored provider projected onto the
@@ -307,16 +298,16 @@ pub fn discovered_oidc_endpoints<Eng: Send + Sync + 'static>(
 /// A provider's document is fetched from the provider, so it is read from the service that
 /// SERVES that issuer rather than composed here: an Amazon Cognito user pool publishes one
 /// under its own issuer
-/// ([`::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::published_pool_openid_configuration`]),
-/// and that is the same document a relying party is answered at the issuer's well-known
-/// path, so the endpoints stored here and the endpoints such a party reads cannot disagree.
-/// An issuer outside this emulator is one nothing can be fetched from — no request leaves
-/// this process — and publishes nothing here.
+/// ([`::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::provider_published_openid_configuration`]),
+/// and what it announces there about itself is what this service stores, so the endpoints a
+/// read of this configuration reports are the provider's own published ones. An issuer
+/// outside this emulator is one nothing can be fetched from — no request leaves this process
+/// — and publishes nothing here.
 fn issuer_discovery_document<Eng: Send + Sync + 'static>(
     engine: &Eng,
     issuer_url: &str,
 ) -> Option<::serde_json::Value> {
-    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::published_pool_openid_configuration(
+    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::provider_published_openid_configuration(
         engine, issuer_url,
     )
 }
