@@ -23,6 +23,12 @@
 //! ([`super::DeployedAgent::environment`]), which are the environment the runtime gives
 //! anything running in it.
 //!
+//! Which PROGRAMS the line may name is the container's fact rather than the shell's: a command
+//! runs in the container the deployed version is served out of, so the programs that container
+//! provides — the interpreter of the managed runtime it is an installation of above all — are
+//! programs the command resolves and runs ([`super::runtime_container_programs`]), beside the
+//! shell's own utilities.
+//!
 //! What the shell answers is what the stream reports: the lines the command wrote to standard
 //! output, the lines it wrote to standard error, and the status it exited with — `0` for a
 //! command that succeeded, the shell's own status for one that failed, and the status a shell
@@ -170,8 +176,14 @@ pub const COMMAND_WORKING_DIRECTORY: &str = super::SESSION_STORAGE_ROOT;
 /// against, so a command changing directory, asking which one it is in, or writing under a
 /// directory it made is performed exactly as it is in the container — and the device every
 /// POSIX environment discards a stream to is there to be written to.
+///
+/// `runtime` is the `AgentManagedRuntimeType` the version this command was sent to was deployed
+/// on, which is what the container it runs in is an installation of: the programs that
+/// container provides are therefore programs this line may name
+/// ([`super::runtime_container_programs`]).
 pub fn run_runtime_command(
     command: &str,
+    runtime: &str,
     environment: &BTreeMap<String, String>,
     files: &mut BTreeMap<String, String>,
     allowed: Duration,
@@ -219,6 +231,13 @@ pub fn run_runtime_command(
     .reporting_both_streams()
     .allowing_time(allowed);
 
+    // The programs the CONTAINER provides, which a command naming one of them runs: a runtime
+    // whose container this emulator holds no engine for installs none, and for it the line
+    // resolves against the shell's own utilities alone.
+    if let Some(programs) = super::runtime_container_programs(runtime) {
+        session = session.with_environment_programs(programs);
+    }
+
     let status = session.run(command);
     let exit_code = session.exit_status().unwrap_or(status);
     let timed_out = session.ended_for_time();
@@ -243,6 +262,11 @@ pub fn run_runtime_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `AgentManagedRuntimeType` the deployment a command is sent to names, which is what
+    /// its container is an installation of (source: `smithy_query(query="shape",
+    /// shape="AgentManagedRuntimeType")`).
+    const PYTHON_RUNTIME: &str = "PYTHON_3_12";
 
     /// RULE: the allowance is what the invocation asked for inside the published bounds, and
     /// the published default for one that asked for nothing. Rows cover the default, both
@@ -281,6 +305,7 @@ mod tests {
 
         let wrote = run_runtime_command(
             "echo \"$AGENT_STAGE\" > stage.txt",
+            PYTHON_RUNTIME,
             &environment,
             &mut files,
             allowed_command_time(None),
@@ -301,6 +326,7 @@ mod tests {
 
         let read = run_runtime_command(
             "cat stage.txt",
+            PYTHON_RUNTIME,
             &environment,
             &mut files,
             allowed_command_time(None),
@@ -315,6 +341,7 @@ mod tests {
         // shell says it.
         let unresolved = run_runtime_command(
             "definitely-not-a-utility",
+            PYTHON_RUNTIME,
             &environment,
             &mut files,
             allowed_command_time(None),
@@ -368,7 +395,13 @@ mod tests {
         ];
         for (case, line, stdout, held) in rows {
             let mut files: BTreeMap<String, String> = BTreeMap::new();
-            let run = run_runtime_command(line, &environment, &mut files, allowed_command_time(None));
+            let run = run_runtime_command(
+                line,
+                PYTHON_RUNTIME,
+                &environment,
+                &mut files,
+                allowed_command_time(None),
+            );
             assert_eq!(
                 (run.exit_code, run.stdout.as_str(), run.stderr.as_str()),
                 (0, stdout, ""),
@@ -470,8 +503,13 @@ mod tests {
                 unresolved,
             } = row;
             let mut files: BTreeMap<String, String> = BTreeMap::new();
-            let run =
-                run_runtime_command(line, &environment, &mut files, allowed_command_time(Some(60)));
+            let run = run_runtime_command(
+                line,
+                PYTHON_RUNTIME,
+                &environment,
+                &mut files,
+                allowed_command_time(Some(60)),
+            );
             assert_eq!(
                 (
                     run.stdout.as_str(),
@@ -506,8 +544,13 @@ mod tests {
             let mut files: BTreeMap<String, String> = BTreeMap::new();
             let written = "echo ";
             let line = format!("{written}{}", "a".repeat(length - written.len()));
-            let run =
-                run_runtime_command(&line, &environment, &mut files, allowed_command_time(None));
+            let run = run_runtime_command(
+                &line,
+                PYTHON_RUNTIME,
+                &environment,
+                &mut files,
+                allowed_command_time(None),
+            );
             assert_eq!(
                 (run.exit_code, run.unresolved_program.as_deref(), run.stderr.as_str()),
                 (0, None, ""),
@@ -528,6 +571,7 @@ mod tests {
         let mut files: BTreeMap<String, String> = BTreeMap::new();
         let run = run_runtime_command(
             "echo before; sleep 30; echo after",
+            PYTHON_RUNTIME,
             &environment,
             &mut files,
             allowed_command_time(Some(1)),
@@ -542,5 +586,152 @@ mod tests {
             "case \"a command past its allowance\": expected only what it wrote before, got \
              {run:?}"
         );
+    }
+
+    /// One row of the interpreter table below: a command line, and what performing it in the
+    /// container of a runtime deployed on `runtime` produced.
+    struct Interpreted {
+        case: &'static str,
+        runtime: &'static str,
+        line: &'static str,
+        stdout: &'static str,
+        exit_code: i32,
+        unresolved: Option<&'static str>,
+        /// The file the line's program left in the session's filesystem, and its contents.
+        left: Option<(&'static str, &'static str)>,
+    }
+
+    /// RULE: a command runs in the CONTAINER the version it was sent to was deployed out of, so
+    /// the programs that container provides — the interpreter of the managed runtime it is an
+    /// installation of above all — are programs the line resolves and RUNS, and what the
+    /// program wrote, the status it ended on and what it left in the session's filesystem are
+    /// the program's own.
+    ///
+    /// The rows span what the rule generalises over: the FORM the line hands the program to the
+    /// interpreter in (an inline program, one read on standard input, a file of the session's
+    /// own filesystem), whether the program reads the session (its environment, the stage
+    /// before it in a pipeline) or writes it, how the program ended, and whether the container
+    /// provides the program the line named at all.
+    #[test]
+    fn a_command_runs_the_programs_its_runtimes_container_provides() {
+        let environment: BTreeMap<String, String> =
+            [("AGENT_STAGE".to_string(), "probe".to_string())]
+                .into_iter()
+                .collect();
+        let rows = [
+            Interpreted {
+                case: "an inline program",
+                runtime: PYTHON_RUNTIME,
+                line: "python3 -c 'print(6 * 7)'",
+                stdout: "42\n",
+                exit_code: 0,
+                unresolved: None,
+                left: None,
+            },
+            Interpreted {
+                case: "a program read on standard input",
+                runtime: PYTHON_RUNTIME,
+                line: "python3 - <<'PROGRAM'\nprint('read-on-stdin')\nPROGRAM\n",
+                stdout: "read-on-stdin\n",
+                exit_code: 0,
+                unresolved: None,
+                left: None,
+            },
+            Interpreted {
+                case: "a program held as a file of the session's filesystem",
+                runtime: PYTHON_RUNTIME,
+                line: "printf '%s\\n' \"print('from-a-file')\" > /tmp/program.py && python3 \
+                       /tmp/program.py",
+                stdout: "from-a-file\n",
+                exit_code: 0,
+                unresolved: None,
+                left: Some(("/tmp/program.py", "print('from-a-file')\n")),
+            },
+            Interpreted {
+                case: "a program reading the environment the runtime gives it",
+                runtime: PYTHON_RUNTIME,
+                line: "python3 -c 'import os; print(os.environ.get(\"AGENT_STAGE\", \"\"))'",
+                stdout: "probe\n",
+                exit_code: 0,
+                unresolved: None,
+                left: None,
+            },
+            Interpreted {
+                case: "a program writing a file of the session's filesystem",
+                runtime: PYTHON_RUNTIME,
+                line: "python3 -c 'open(\"/tmp/mark\", \"w\").write(\"kept\\n\")' && cat /tmp/mark",
+                stdout: "kept\n",
+                exit_code: 0,
+                unresolved: None,
+                left: Some(("/tmp/mark", "kept\n")),
+            },
+            Interpreted {
+                case: "a program reading the stage before it in a pipeline",
+                runtime: PYTHON_RUNTIME,
+                line: "echo piped | python3 -c 'import sys; print(sys.stdin.read().strip())'",
+                stdout: "piped\n",
+                exit_code: 0,
+                unresolved: None,
+                left: None,
+            },
+            Interpreted {
+                case: "a program that raised",
+                runtime: PYTHON_RUNTIME,
+                line: "python3 -c 'raise RuntimeError(\"no\")'",
+                stdout: "",
+                exit_code: 1,
+                unresolved: None,
+                left: None,
+            },
+            Interpreted {
+                case: "a program the container of this runtime does not provide",
+                runtime: "NODE_22",
+                line: "python3 -c 'print(1)'",
+                stdout: "",
+                exit_code: 127,
+                unresolved: Some("python3"),
+                left: None,
+            },
+        ];
+        for row in rows {
+            let Interpreted {
+                case,
+                runtime,
+                line,
+                stdout,
+                exit_code,
+                unresolved,
+                left,
+            } = row;
+            let mut files: BTreeMap<String, String> = BTreeMap::new();
+            let run = run_runtime_command(
+                line,
+                runtime,
+                &environment,
+                &mut files,
+                allowed_command_time(Some(60)),
+            );
+            assert_eq!(
+                (
+                    run.stdout.as_str(),
+                    run.exit_code,
+                    run.unresolved_program.as_deref()
+                ),
+                (stdout, exit_code, unresolved),
+                "case {case:?}: expected {stdout:?} / {exit_code} / {unresolved:?}, got {run:?}"
+            );
+            match left {
+                Some((path, contents)) => assert_eq!(
+                    files.get(path).map(String::as_str),
+                    Some(contents),
+                    "case {case:?}: expected {contents:?} at {path:?}, got {files:?}"
+                ),
+                None => assert!(
+                    files.is_empty(),
+                    "case {case:?}: expected nothing left in the session's filesystem, got \
+                     {files:?}"
+                ),
+            }
+        }
     }
 }

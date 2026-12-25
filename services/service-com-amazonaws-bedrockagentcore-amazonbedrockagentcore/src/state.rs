@@ -263,6 +263,12 @@ pub use agent_runtimes::*;
 mod agent_runtime_commands;
 pub use agent_runtime_commands::*;
 
+/// The PROGRAMS the container a command of that plane runs in provides beside the shell's own
+/// utilities: [`runtime_container_programs`], the interpreter the managed runtime the
+/// deployment names is an installation of.
+mod agent_runtime_programs;
+pub use agent_runtime_programs::*;
+
 /// The harness plane: [`resolve_harness`], which says which harness an invocation reached,
 /// and [`harness_turn`], the turn its stream carries.
 mod harness_invocation;
