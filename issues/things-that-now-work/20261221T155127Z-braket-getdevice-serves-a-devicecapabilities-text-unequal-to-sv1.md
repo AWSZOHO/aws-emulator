@@ -75,3 +75,45 @@ Every value quoted here is this device's published catalog value; no request id,
 4. The emulator answers HTTP 200. Take the response body's `deviceCapabilities` string as TEXT (not as a parsed document) and compare it with the recorded one; the replay reports `$.deviceCapabilities: value_mismatch` with both statuses 200.
 5. Diff the two documents section by section — service / each action entry / deviceParameters / the document-level braketSchemaHeader / the paradigm section — and also compare the raw text for member order and inter-token framing. The sections the recorded prefix covers (the whole service section, and the openqasm action entry through `forbiddenArrayOperations`) already agree byte for byte, so start the diff at `supportedResultTypes`, then the six OpenQASM constraint booleans, then the published `deviceParameters` schema, then the paradigm section.
 6. Expected after a fix: the body's `deviceCapabilities` text equals the published document for that device byte for byte, and step task#2 passes (39/39, no divergence cluster).
+
+## Resolution (what was fixed, and the residue that was not)
+
+Fixed in the composer, over the WHOLE published inventory rather than the cited device:
+
+* the `deviceParameters` section is now composed as the schema EXPORTED from that device's
+  device-parameters model, which is the form the section's `definitions` + `$ref` +
+  `allOf`-beside-`default` layout already followed: it is titled with the model's own name,
+  each model it defines under `definitions` with that model's name, and every member it
+  describes carries the title the exporter derives from the member's own name
+  (`braketSchemaHeader` -> `Braketschemaheader`, `qubitCount` -> `Qubitcount`); a member
+  whose model carries a default is published as `title`, `default`, then the reference, and a
+  member described by a reference alone as that reference and nothing else. The JSON Schema
+  dialect the section used to declare (`"$schema": ".../draft-07/schema#"`) is gone: the
+  dialect is the exporter's, so the published document states the model, not the dialect;
+* `action.<type>.supportedOperations` is now the catalog of THAT action's own program
+  language rather than one catalog per device: the legacy `braket.ir.jaqcd.program` entry no
+  longer publishes the OpenQASM `barrier` statement, for which the legacy instruction set has
+  no counterpart, and does publish `unitary` — the instruction a legacy program names a
+  caller-supplied matrix with, where an OpenQASM program asks for one with a pragma — among
+  the standard gates at the position the published catalog carries it at, and only for a
+  device with no native gate layer, which is the same rule that already decides the matrix
+  pragmas.
+
+Pinned by tests: `a_published_section_is_an_exported_model_schema` and
+`an_exported_schema_titles_a_member_from_its_own_name`
+(`src/state/published_device_parameters.rs`) walk every described member of every published
+device's section and of each model it defines; the per-language operation rule is pinned over
+HTTP, over the whole inventory and for both gate-model languages, by
+`a_gate_model_entry_publishes_the_operations_the_service_accepts`
+(`tests/all/device_capabilities.rs`), which carries a hand-written catalog per language.
+
+Residue, still diverging on replay (the key
+`braket|GetDevice|2xx->2xx|$.deviceCapabilities`): the served text is still not equal to the
+recorded one, and the replay withholds the recorded values while this report's printed
+expected text is clipped at `forbiddenArrayOperations`, so no further section can be diffed
+from the evidence available. One difference is known and deliberately not papered over: an
+exported schema also carries each model's own documentation text, which is text of the schema
+package rather than anything this emulator holds — no description was invented to reach
+equality, and nothing was fitted to the recording. A later report that carries the recorded
+tail (the remainder of each action entry, the exported schema's descriptions, or the member
+order after `forbiddenArrayOperations`) should reopen this one.
