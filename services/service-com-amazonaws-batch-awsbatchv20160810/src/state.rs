@@ -200,11 +200,29 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// leaving `CREATING`, a compute environment or job queue leaving `UPDATING`, and
 /// each move a submitted job makes.
 ///
-/// A span chosen by this emulator (AWS documents no duration for it), inside the
-/// 250–750 ms band the project fixes for a transition the clock owes. It is never
-/// zero, so a caller that reads straight after a create still observes `CREATING`,
-/// and a caller that terminates straight after a submit still observes `SUBMITTED`.
-pub const JOB_PHASE_MILLIS: i64 = 500;
+/// A span chosen by this emulator (AWS documents no duration for it), inside the seconds-wide
+/// band this project fixes for a transition the clock owes. It is never zero, so a caller that
+/// reads straight after a create still observes `CREATING`, and a caller that terminates
+/// straight after a submit still observes `SUBMITTED`.
+///
+/// What SIZES it is the CLIENT that reads the statuses it divides. A job walks a LADDER of
+/// these moves — `SUBMITTED` to `RUNNABLE` to `STARTING` to `RUNNING` and on to its terminal
+/// status — and every one of those statuses is one a client learns the progress of its own
+/// submission from, by polling `DescribeJobs` at a cadence of ITS choosing rather than at this
+/// store's. A span of milliseconds is therefore a status no such client can observe at all:
+/// the whole ladder falls due between one of its reads and the next, and a job that queued,
+/// was placed and ran is reported as having gone straight from `SUBMITTED` to a terminal
+/// status. So the span is the order of the gap between two of those reads, like the span this
+/// service spends provisioning the capacity a queue's jobs wait for
+/// ([`ec2_capacity::CAPACITY_STEP_MILLIS`]), which is sized by the same client reading the
+/// same way.
+///
+/// It is held BELOW the span the service that runs a job's container keeps a standalone task
+/// whose container has finished running for (the Amazon ECS crate's `CONTAINER_WORK_SPAN`):
+/// the job's end is its CONTAINER's exit, floored at one span of this clock so `RUNNING` is
+/// observable, and a span at or above that one would leave every such job ending exactly where
+/// the task stops itself — indistinguishable from a job that waited the compute plane out.
+pub const JOB_PHASE_MILLIS: i64 = 2_000;
 
 /// What this emulator will store for one caller, and the answer past it.
 ///

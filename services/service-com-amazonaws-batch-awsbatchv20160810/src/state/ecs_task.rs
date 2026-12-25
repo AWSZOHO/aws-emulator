@@ -1622,17 +1622,22 @@ mod tests {
                 settled: Some((JOB_SUCCEEDED, ESSENTIAL_CONTAINER_EXITED_REASON)),
             },
         ];
+        // The instant the task is read at: one whole span of this service's clock after the
+        // job started running, so `RUNNING` has been observable for the span it is owed and
+        // what each row is about is the DETAIL the read found rather than that span.
+        let started_at = 1_000;
+        let read_at = started_at + JOB_PHASE_MILLIS;
         for row in rows {
             let case = row.case;
             let mut store = holding(placed(JOB_RUNNING, JobTaskDispatch::Running));
             let report = TaskReport {
                 last_status: "RUNNING".to_string(),
-                started_at: Some(1_000),
+                started_at: Some(started_at),
                 exit_code: row.exit_code,
                 container_reason: row.container_reason.map(str::to_string),
                 ..TaskReport::default()
             };
-            store.record_task_report("job-1", &report, 2_000);
+            store.record_task_report("job-1", &report, read_at);
             let job = store.jobs.get("job-1").expect("the job is held");
             match row.settled {
                 Some((status, reason)) => {
@@ -1657,7 +1662,7 @@ mod tests {
                     );
                     assert_eq!(
                         job.next_phase_due_at,
-                        Some(2_000 + JOB_TASK_POLL_MILLIS),
+                        Some(read_at + JOB_TASK_POLL_MILLIS),
                         "case {case}: expected the next read of the task to be owed, got {job:?}"
                     );
                 }
