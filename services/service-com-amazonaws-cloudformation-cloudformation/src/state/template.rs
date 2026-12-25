@@ -743,6 +743,32 @@ pub fn missing_capabilities(template: &Template, provided: &[String]) -> Vec<Str
         .collect()
 }
 
+/// [`missing_capabilities`] over a SET of templates — the nested-stack hierarchy a request
+/// covers — which is what a caller has to acknowledge to go ahead with all of them.
+///
+/// The acknowledgement is ONE statement over every template the request covers, and
+/// [`CAPABILITY_NAMED_IAM`] is the stronger of the two ("if you have IAM resources, you can
+/// specify either capability"), so what is reported missing is the STRONGEST capability any of
+/// the templates requires and the request withheld: naming the weaker one beside it would ask
+/// for an acknowledgement the stronger one already makes.
+pub fn missing_capabilities_across<'a>(
+    templates: impl Iterator<Item = &'a Template>,
+    provided: &[String],
+) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    for template in templates {
+        for required in missing_capabilities(template, provided) {
+            if !missing.contains(&required) {
+                missing.push(required);
+            }
+        }
+    }
+    if missing.iter().any(|required| required == CAPABILITY_NAMED_IAM) {
+        missing.retain(|required| required != CAPABILITY_IAM);
+    }
+    missing
+}
+
 /// The `InsufficientCapabilitiesException` message naming the capabilities a request did
 /// not acknowledge, as the service words it: `Requires capabilities :
 /// [CAPABILITY_NAMED_IAM]`.

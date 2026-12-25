@@ -1026,6 +1026,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // ...and so is the acknowledgement the templates BELOW it require: capabilities are
+        // acknowledged for the whole stack hierarchy a change set is created for, so a child
+        // template that declares a resource requiring one this request did not carry leaves
+        // the plan unexecutable. That requirement is found while the change set is being
+        // created — the child templates are read for the hierarchy, not by the call that
+        // submits the root — so it is not this call's to refuse: the change set SETTLES
+        // `FAILED` with the same refusal as its reason (below), and no execution can carry a
+        // plan that would create an un-acknowledged resource. It is read across the WHOLE
+        // hierarchy at once, so the reason names the acknowledgement that lets every level go
+        // ahead rather than only the first level's
+        // ([`crate::state::template::missing_capabilities_across`]).
+        let nested_capabilities = {
+            let missing = crate::state::template::missing_capabilities_across(
+                nested_children.values().map(|child| &child.declared),
+                input.capabilities.as_deref().unwrap_or_default(),
+            );
+            (!missing.is_empty())
+                .then(|| crate::state::template::insufficient_capabilities_message(&missing))
+        };
         // The macro acknowledgement (`CAPABILITY_AUTO_EXPAND`) that `CreateStack` and
         // `UpdateStack` hold a transform-declaring template to is deliberately NOT asked
         // for here: "this capacity doesn't apply to creating change sets, and specifying it
@@ -1567,6 +1586,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(format!(
                     "The template's transforms could not be applied: {reason}"
                 )),
+            ),
+            // A capability a template of the hierarchy requires and this request did not
+            // acknowledge: the plan is not offered for execution, with the refusal naming
+            // what was withheld as its reason.
+            None if nested_capabilities.is_some() => (
+                change_set_status::FAILED,
+                execution_status::UNAVAILABLE,
+                nested_capabilities.clone(),
             ),
             // A name this plan would ADOPT that another stack already manages is not this
             // plan's to take: the change set fails naming the stack that holds the resource,
