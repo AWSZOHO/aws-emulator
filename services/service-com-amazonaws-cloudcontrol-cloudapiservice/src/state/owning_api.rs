@@ -723,14 +723,31 @@ pub async fn settle<Eng: Send + Sync + 'static>(
                     .await
                     .map(|()| identifier.clone())
             }
-            (stacks::TYPE_NAME, crate::state::OPERATION_UPDATE) => stacks::update(
-                ctx,
-                &work.region,
-                &identifier,
-                &work.properties.clone().unwrap_or_default(),
-            )
-            .await
-            .map(|()| identifier.clone()),
+            (stacks::TYPE_NAME, crate::state::OPERATION_UPDATE) => {
+                match stacks::update(
+                    ctx,
+                    &work.region,
+                    &identifier,
+                    &work.properties.clone().unwrap_or_default(),
+                )
+                .await
+                {
+                    // The owning service started a deployment, so the request goes on to
+                    // follow that stack's own lifecycle.
+                    Ok(stacks::Update::Started) => Ok(identifier.clone()),
+                    // There was nothing for it to deploy — the stack already is what the
+                    // model states — so no lifecycle was started and there is none to
+                    // follow: the request is complete, carrying the model that stack
+                    // reports.
+                    Ok(stacks::Update::Nothing(model)) => {
+                        state
+                            .lock()
+                            .owning_service_settled(&work.request_token, Some(model));
+                        continue;
+                    }
+                    Err(refusal) => Err(refusal),
+                }
+            }
             (stacks::TYPE_NAME, _) => {
                 stacks::create(
                     ctx,
