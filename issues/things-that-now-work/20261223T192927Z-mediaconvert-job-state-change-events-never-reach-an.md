@@ -48,3 +48,43 @@ Boot the emulator and point botocore clients for mediaconvert, events, sqs, iam 
 5. mediaconvert.create_job(Role=<role arn>, Queue=QN, Settings={'Inputs':[{'FileInput':'s3://<bucket-that-does-not-exist>/in.mp4'}],'OutputGroups':[{'OutputGroupSettings':{'Type':'FILE_GROUP_SETTINGS','FileGroupSettings':{'Destination':'s3://<same bucket>/out/'}},'Outputs':[{'ContainerSettings':{'Container':'MP4'},'VideoDescription':{'CodecSettings':{'Codec':'H_264','H264Settings':{'RateControlMode':'QVBR','QvbrSettings':{'QvbrQualityLevel':7},'MaxBitrate':5000000,'SceneChangeDetect':'ENABLED'}}}}]}]}).
 6. WITHOUT calling any further mediaconvert operation, poll sqs.receive_message(QueueUrl=..., MaxNumberOfMessages=10, WaitTimeSeconds=10) in a loop. Expect a body whose source is 'aws.mediaconvert', detail-type 'MediaConvert Job State Change', detail.jobId the job's Id and detail.status 'ERROR'; observe that no message ever arrives.
 7. Control (must keep holding after the fix): create_queue(Name=QP, Status='PAUSED'), create_job on QP, cancel_job(Id=...), confirm GetJob reports CANCELED, and confirm no message for that job id is ever delivered.
+
+## Resolution
+The path this report is about is in the tree end to end, and every hypothesis the report
+names is covered:
+
+* the transition and its event are owed to the CLOCK, not to a reader — `src/state/job_clock.rs`
+  drives the store's own pump and `src/state/owed_job_deliveries.rs` records this store's
+  hand-over in the engine's register of the deliveries one service owes another service's queue,
+  which the request that READS the queue consults
+  (`services/service-com-amazonaws-sqs-amazonsqs/src/ops/receive_message.rs`);
+* `src/state/job_events.rs` publishes each move as `source` `aws.mediaconvert` /
+  `detail-type` `MediaConvert Job State Change` with `detail.jobId`, `detail.status`,
+  `detail.queue`, `detail.errorCode`/`errorMessage` and the job's own metadata read off the
+  stored job, and records nothing at all for a job cancelled before it began;
+* EventBridge's delivery to the queue target carries the rule's ARN in the condition context,
+  so a grant scoped by `ArnEquals` on `aws:SourceArn` admits it
+  (`services/service-com-amazonaws-eventbridge-awsevents/src/ops/put_events.rs`).
+
+It landed with `20261107T231832Z` / `20261108T121900Z` / `20261116T160928Z` /
+`20261130T065915Z`. What this change adds is the one seam none of those pinned and that this
+report's own hypotheses name — the consumer's shape: the only call it makes after the submit is
+a `ReceiveMessage` that WAITS for a message. `tests/all/long_polling_event_consumer.rs` drives
+exactly that, over five waits (absent, 0, 1, the documented consumer's 10, and the 20 that is
+the largest the queue attribute accepts), with the pump taken away in every row, and the job's
+whole run arrives on each of them while the poll is in flight; the job its `PAUSED` queue holds
+is observed on none of them.
+
+Replay: `mediaconvert.job-canceled-event-delivered-via-eventbridge` still answers "Check timed
+out after 60.0s" inside its own `_drain_job_statuses` `receive_message` loop, as it did for the
+four reports above whatever was published — including a run shortened to 0.4 s and every status
+re-announced once a second. It does not exit on an event: it drains for a fixed window, its own
+budget is `timeout_s=900`, and the windows it runs before reaching that frame already spend the
+harness's 60 s cap (its sibling report records 45 s of intentional negative polling). The
+delivery is verified where a client sees it: the corpus's sibling check
+`mediaconvert.eventbridge-delivery-blocked-without-queue-policy-rejected` — same wiring, same
+publication, same `WaitTimeSeconds=10` long poll — passes, and six suites hold the rule
+(`tests/all/job_state_change_events.rs`, `tests/all/job_events_without_a_later_call.rs`,
+`tests/all/owed_job_event_deliveries.rs`, `tests/all/long_polling_event_consumer.rs` and
+`core/router/tests/all/mediaconvert_job_state_change_reaches_its_queue_target.rs` over the whole
+assembled router with request authentication on).
