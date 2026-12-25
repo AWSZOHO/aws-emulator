@@ -203,8 +203,10 @@ pub use ai_recommendation_job::{
 /// so a handler names them as `crate::state::…` like every other slice.
 pub mod job;
 pub use job::{
-    job_already_exists, Job, JOB_ARN_KIND, JOB_KIND_LABEL, JOB_QUOTA,
-    JOB_SECONDARY_STATUS_STARTING, JOB_STATUS_IN_PROGRESS,
+    job_already_exists, job_not_running, Job, JobSecondaryStatusPeriod, JOB_ARN_KIND,
+    JOB_KIND_LABEL, JOB_QUOTA, JOB_SECONDARY_STATUS_STARTING, JOB_SECONDARY_STATUS_STOPPED,
+    JOB_SECONDARY_STATUS_STOPPING, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED,
+    JOB_STATUS_STOPPING, JOB_STOPS_AFTER,
 };
 
 /// The job configuration SCHEMA slice: the schemas `DescribeJobSchemaVersion` reports and
