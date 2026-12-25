@@ -1532,9 +1532,35 @@ pub const RESTRICTION_SHIELD_BOX: u32 = 24;
 /// `sprites.json` index the Maps asset endpoint serves for a sheet, the icon
 /// catalog `GetSprites`' own model documentation points at ("Style iconography
 /// with sprites" in the Amazon Location Service Developer Guide).
+/// A sign this list does not name is reported at the family's square, which is
+/// the fallback and not a figure of that sign's own: a footprint belongs here
+/// as soon as the published index gives one for it.
+///
+/// A figure is read from the published index either as the rectangle the index
+/// reports for that entry or as the difference between two of its offsets,
+/// because an entry's `x` is the running sum of the widths listed before it on
+/// its row — so a published offset states the width of the entry it follows just
+/// as directly as the entry's own `width` member does. The sign rows below carry,
+/// in order: two whose rectangle the index reports, then the signs of the run
+/// whose WIDTH the published offsets of that run state, each at the square the
+/// index reports for the signs it draws at that width (30 and 34, read from the
+/// three signs of this family whose rectangle the index reports directly). Where
+/// the index reports neither, the sign is left to the fallback rather than given
+/// an invented figure: a footprint is the published artwork's own size, and a
+/// wrong rectangle is served to every client that crops by it.
 const RESTRICTION_SHIELD_BOXES: &[(&str, u32, u32)] = &[
+    // The rectangle the published index reports for these two.
     ("shield-hgv-axle_number_restriction", 30, 38),
     ("shield-hgv-axle_number_restriction_usa", 34, 40),
+    // The width the published offsets of the run state, at the square size the
+    // index reports for the signs it draws that wide.
+    ("shield-hgv-general_truck_restriction", 30, 30),
+    ("shield-hgv-general_truck_restriction_usa", 30, 30),
+    ("shield-hgv-hazmat_any_jpn", 30, 30),
+    ("shield-hgv-hazmat_any_usa", 30, 30),
+    ("shield-hgv-hazmat_corrosive_usa", 34, 34),
+    ("shield-hgv-hazmat_explosives_usa", 34, 34),
+    ("shield-hgv-hazmat_explosivesandflammable_usa", 34, 34),
 ];
 
 /// The box the restriction sign `name` occupies at `pixelRatio` 1: its own

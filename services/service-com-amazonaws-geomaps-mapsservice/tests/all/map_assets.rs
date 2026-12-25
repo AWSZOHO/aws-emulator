@@ -3354,13 +3354,18 @@ type PlatePerColourScheme = (&'static str, (u32, u32), (u32, u32));
 /// the family's box, including the widest and the tallest of the run, the
 /// widest plate of a kite family, a plate NARROWER than the box its own `-3`
 /// digit capacity would state, and the Moldovan plate, which the index reports
-/// taller than the family at a width of its own. Source: the `sprites.json`
-/// index the Maps asset endpoint publishes for a sheet (the icon catalog
-/// `GetSprites`' own model documentation points at).
+/// taller than the family at a width of its own. Then the heavy-goods-vehicle
+/// restriction signs of the same row whose published footprints this catalog
+/// reads: two the index reports TALLER than they are wide (one of them the
+/// tallest icon of the row) and seven squares at the two widths this family
+/// publishes — a regulatory sign is drawn art exactly as a route plate is, so
+/// it is reported at its own rectangle and not at the family's square either.
+/// Source: the `sprites.json` index the Maps asset endpoint publishes for a
+/// sheet (the icon catalog `GetSprites`' own model documentation points at).
 #[tokio::test]
 async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
     let emulator = Emulator::new();
-    let plates: [PlatePerColourScheme; 14] = [
+    let plates: [PlatePerColourScheme; 23] = [
         ("shield-US-Hwy-1-2", (20, 20), (22, 22)),
         ("shield-US-Hwy-3", (24, 20), (26, 22)),
         ("shield-US-state", (25, 21), (25, 21)),
@@ -3375,6 +3380,15 @@ async fn a_plate_is_reported_at_the_footprint_its_own_sheet_publishes() {
         ("shield-green-hexagon", (40, 22), (40, 22)),
         ("shield-green-red-kite-long", (32, 27), (32, 27)),
         ("shield-md:national", (23, 26), (23, 26)),
+        ("shield-hgv-axle_number_restriction", (30, 38), (30, 38)),
+        ("shield-hgv-axle_number_restriction_usa", (34, 40), (34, 40)),
+        ("shield-hgv-general_truck_restriction", (30, 30), (30, 30)),
+        ("shield-hgv-general_truck_restriction_usa", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_any_jpn", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_any_usa", (30, 30), (30, 30)),
+        ("shield-hgv-hazmat_corrosive_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_explosives_usa", (34, 34), (34, 34)),
+        ("shield-hgv-hazmat_explosivesandflammable_usa", (34, 34), (34, 34)),
     ];
 
     for style in MapStyleKind::ALL {
@@ -3655,12 +3669,15 @@ async fn a_sheet_is_the_raster_its_index_addresses_at_the_requested_ratio() {
 /// [`a_published_footprint_reaches_past_the_plate_it_belongs_to`] — spread
 /// across the plates whose footprints this catalog reads and the plates between
 /// them, so an offset is a figure the widths before it have to produce rather
-/// than a restatement of one plate. Source: the `sprites.json` index the Maps
-/// asset endpoint publishes for a sheet.
+/// than a restatement of one plate. The light-scheme rows run on into the
+/// heavy-goods-vehicle restriction signs of the same row, ending on the sign
+/// whose own footprint this catalog reads NO figure for, so that offset is
+/// produced entirely by the widths listed before it. Source: the `sprites.json`
+/// index the Maps asset endpoint publishes for a sheet.
 #[tokio::test]
 async fn the_second_rows_offsets_follow_each_sheets_own_plates() {
     let emulator = Emulator::new();
-    let light: [(&str, u32); 8] = [
+    let light: [(&str, u32); 16] = [
         ("shield-US-Hwy-3", 518),
         ("shield-US-state", 542),
         ("shield-UY", 567),
@@ -3669,6 +3686,14 @@ async fn the_second_rows_offsets_follow_each_sheets_own_plates() {
         ("shield-autostrade-2-3", 631),
         ("shield-ch:national", 791),
         ("shield-cy:national", 827),
+        ("shield-hgv-general_truck_restriction", 1028),
+        ("shield-hgv-general_truck_restriction_usa", 1058),
+        ("shield-hgv-hazmat_any_jpn", 1088),
+        ("shield-hgv-hazmat_any_usa", 1118),
+        ("shield-hgv-hazmat_corrosive_usa", 1148),
+        ("shield-hgv-hazmat_explosives_usa", 1182),
+        ("shield-hgv-hazmat_explosivesandflammable_usa", 1216),
+        ("shield-hgv-hazmat_flammable_usa", 1250),
     ];
     let dark: [(&str, u32); 7] = [
         ("shield-US-Hwy-3", 520),
