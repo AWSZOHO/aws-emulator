@@ -59,3 +59,24 @@ Model grounding (services/service-com-amazonaws-docdb-amazonrdsv19/smithy-model/
 2. Cause 1 — replay fixture docdb-catalog-describe-engine-default-cluster-parameters, step task#1: call DescribeEngineDefaultClusterParameters with DBParameterGroupFamily='docdb8.0'. Read EngineDefaults.Parameters.Parameter[*]: every entry reports Source 'engine-default' (AWS: 'system'), audit_logs reports DataType 'string' (AWS: 'list') and AllowedValues 'enabled,disabled,all,ddl,dml_read,dml_write' (AWS: 'enabled,disabled,ddl,dml_read,dml_write,all,none'), and change_stream_log_retention_duration reports AllowedValues '3600-86400' (AWS: '3600-604800') with a reworded Description.
 3. Cause 2 — replay fixture docdb-catalog-describe-event-categories, step task#1: call DescribeEventCategories with no SourceType filter. The response carries only eleven EventCategoriesMap entries; the source types 'db-cluster-group', 'integration-s3tables' and 'db-cluster-group-snapshot' are absent. Expected: fourteen entries including those three with the category lists given in the evidence.
 4. Equivalently, replay the whole simparity-wire-aws-v1 corpus and read the docdb divergence clusters for DescribeEngineDefaultClusterParameters (Parameter[0..9]) and DescribeEventCategories (EventCategoriesMap[11..13]).
+
+## Resolution
+
+Cause 2 — closed. The shared event-category catalogue
+(`services/common/src/rds_event_categories.rs`) enumerates the full set of source types, the
+three this issue named among them, and the fixture replays clean.
+
+Cause 1 — the four faults this report states are closed: a cluster parameter of this engine is
+now reported under the source its published value comes from (`system`: every entry of the
+catalogue bounds a facility the managed service runs around the engine), `audit_logs` publishes
+`list` with the domain `enabled,disabled,ddl,dml_read,dml_write,all,none`, and
+`change_stream_log_retention_duration` publishes `3600-604800` with the service's own sentence.
+The recorded report for `docdb8.0` also carries entries from `Parameter[2]` onward that this
+front door publishes no record of; their names and metadata are recorded behaviour this report
+does not state and no source in this repository names, so the catalogue's MEMBERSHIP for that
+family is still short and the replay key
+`docdb|DescribeEngineDefaultClusterParameters|2xx->2xx|…Parameter[*]` still diverges there.
+Publishing invented parameter names and domains to close the index would be worse than a short
+catalogue; a later report naming those entries can extend
+`service_common::rds_cluster_parameters::DOCDB_CLUSTER_PARAMETERS` (per-family narrowing already
+exists, keyed on each entry's `minimum_engine_version`).

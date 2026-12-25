@@ -1222,7 +1222,7 @@ pub fn cluster_engine_default_parameter_to_wire(
         ),
         source: Some(
             crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_value_source(
-                spec.name,
+                family, spec.name,
             )
             .to_string(),
         ),

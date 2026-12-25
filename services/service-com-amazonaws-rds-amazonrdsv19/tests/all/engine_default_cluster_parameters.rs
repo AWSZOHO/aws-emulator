@@ -256,7 +256,7 @@ async fn every_published_cluster_family_reports_its_engines_cluster_defaults() {
             // service for one whose value the service supplies
             // (`crate::static_catalog_member_presence::cluster_source`, which owns that
             // list).
-            let expected_source = cluster_source(name);
+            let expected_source = cluster_source(family, name);
             assert_eq!(
                 parameter.source.as_deref(),
                 Some(expected_source),

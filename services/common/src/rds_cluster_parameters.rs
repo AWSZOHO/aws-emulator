@@ -184,11 +184,18 @@ impl ClusterParameterSpec {
     /// comma-separated SELECTION of the published words, so each word is held to the domain on
     /// its own and the part at fault is the first word outside it — which is what a refusal
     /// names ([`validate_known_setting`]), since the request's other words are legal. A
-    /// selection of no words at all is the empty value, which selects nothing and is admitted.
+    /// selection of no words at all is the empty value, admitted for an entry whose published
+    /// value IS that empty selection and refused for one the published list carries a value
+    /// for.
     pub fn unadmitted_part<'a>(&self, value: &'a str) -> Option<&'a str> {
         if self.data_type == DATA_TYPE_LIST {
             if value.is_empty() {
-                return None;
+                // The empty value selects no word at all. It is admitted where the published
+                // list states it as the parameter's OWN value — the engine runs that setting
+                // at the empty selection, which is how a catalog writes "none of them" for a
+                // parameter publishing no word for it — and is otherwise a value outside the
+                // published domain, refused like any other word the domain does not carry.
+                return (!self.default_value.is_empty()).then_some(value);
             }
             return value
                 .split(',')
@@ -287,6 +294,25 @@ pub const DOCDB_PARAMETER_GROUP_FAMILY_PREFIX: &str = "docdb";
 pub const DOCDB_PARAMETER_GROUP_FAMILIES: [&str; 4] =
     ["docdb3.6", "docdb4.0", "docdb5.0", "docdb8.0"];
 
+/// The `Parameter$Source` a report carries for a cluster parameter of
+/// [`DOCDB_CLUSTER_PARAMETERS`] whose value no caller has set.
+///
+/// `Parameter$Source` is "the source of the parameter value"
+/// (`smithy_query(query="doc", shape="Parameter", member="Source")`), and the three sources it
+/// names are the caller ([`PARAMETER_SOURCE_USER`]), the engine's own build
+/// ([`PARAMETER_SOURCE_ENGINE_DEFAULT`]) and the managed service around that engine
+/// ([`PARAMETER_SOURCE_SYSTEM`]). EVERY parameter this catalog publishes bounds a facility the
+/// managed SERVICE runs around the document engine — the audit log, the change-stream log and
+/// how long it is kept, the profiler and the operations it records, the TLS termination of a
+/// connection, and the monitor that expires documents — rather than a setting the engine's own
+/// build settles, so the value published for each of them comes from the service and a report
+/// of one carries that source until a caller sets it.
+///
+/// Recorded behaviour: the cluster-level engine-default report of a `docdb` family carries
+/// `system` on every entry of this catalog, where the relational engines' cluster catalogs
+/// carry it on the entries bounding a service facility alone.
+pub const DOCDB_PUBLISHED_PARAMETER_SOURCE: &str = PARAMETER_SOURCE_SYSTEM;
+
 /// The cluster parameters the Amazon DocumentDB families publish.
 ///
 /// Source: the Amazon DocumentDB Developer Guide's "Amazon DocumentDB cluster parameters"
@@ -310,8 +336,15 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
     ClusterParameterSpec {
         name: "audit_logs",
         apply_type: APPLY_TYPE_DYNAMIC,
-        data_type: "string",
-        allowed_values: "enabled,disabled,all,ddl,dml_read,dml_write",
+        // The setting names WHICH operations are audited rather than one word of a domain:
+        // a value is a comma-separated selection of the event classes below, which is what
+        // the published `DataType` says it is ([`DATA_TYPE_LIST`]) and how each word of a
+        // submitted value is held to the domain on its own.
+        data_type: DATA_TYPE_LIST,
+        // The published domain, in the order the published record carries it: the two
+        // switches, the three event classes, and the two words that select all of them and
+        // none of them.
+        allowed_values: "enabled,disabled,ddl,dml_read,dml_write,all,none",
         default_value: "disabled",
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
@@ -321,12 +354,14 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         name: "change_stream_log_retention_duration",
         apply_type: APPLY_TYPE_DYNAMIC,
         data_type: "integer",
-        allowed_values: "3600-86400",
+        // One hour to SEVEN DAYS, in seconds: the published range of how long the change
+        // stream log is kept.
+        allowed_values: "3600-604800",
         default_value: "10800",
         is_modifiable: true,
         minimum_engine_version: "4.0.0",
-        description: "Duration of time in seconds change stream log is retained and can be \
-                      consumed.",
+        description: "Duration of time in seconds that the change stream log is retained and \
+                      can be consumed.",
     },
     ClusterParameterSpec {
         name: "profiler",
@@ -1151,10 +1186,52 @@ mod tests {
                         );
                     }
                 }
-                for value in ["", "not-a-published-value", "enabledd"] {
+                for value in ["not-a-published-value", "enabledd"] {
                     assert!(
                         !spec.admits(value),
                         "case {}: {value:?} is not published for it, so it must be refused",
+                        spec.name
+                    );
+                }
+                if spec.data_type == DATA_TYPE_LIST {
+                    // A list-valued entry takes a SELECTION of the published words, so a
+                    // comma-separated value of them is admitted and a selection carrying one
+                    // word outside the domain is not. The empty selection is admitted only
+                    // where the published list states it as the entry's own value
+                    // ([`ClusterParameterSpec::unadmitted_part`]).
+                    let published: Vec<&str> = spec.allowed_values.split(',').collect();
+                    let selection = published.join(",");
+                    assert!(
+                        spec.admits(&selection),
+                        "case {}: {selection:?} selects published words alone, so it must be \
+                         admitted",
+                        spec.name
+                    );
+                    let with_an_unpublished_word = format!("{},not-a-published-value", published[0]);
+                    assert!(
+                        !spec.admits(&with_an_unpublished_word),
+                        "case {}: {with_an_unpublished_word:?} selects a word outside the \
+                         published domain, so it must be refused",
+                        spec.name
+                    );
+                    // Every list-valued entry of THIS catalog publishes a word for selecting
+                    // nothing (`none`) and a value of its own, so the empty selection names no
+                    // published value and is refused. The entry whose published value IS the
+                    // empty selection belongs to another engine's catalog, which resolves it
+                    // per release
+                    // (`service-com-amazonaws-rds-amazonrdsv19`'s `postgres_log_connections_record`).
+                    assert!(
+                        !spec.admits(""),
+                        "case {}: this entry publishes the value {:?}, so the empty selection \
+                         names no published value and must be refused",
+                        spec.name,
+                        spec.default_value
+                    );
+                } else {
+                    assert!(
+                        !spec.admits(""),
+                        "case {}: the empty value is not published for it, so it must be \
+                         refused",
                         spec.name
                     );
                 }
