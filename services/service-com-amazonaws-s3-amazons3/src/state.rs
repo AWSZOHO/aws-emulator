@@ -4914,3 +4914,7 @@ pub use completed_upload_document::*;
 /// The schemas the remaining write documents of this service are judged against.
 mod write_document_schemas;
 pub use write_document_schemas::*;
+
+/// The schema a re-encryption's `ObjectEncryption` payload is judged against.
+mod object_encryption_document;
+pub use object_encryption_document::*;

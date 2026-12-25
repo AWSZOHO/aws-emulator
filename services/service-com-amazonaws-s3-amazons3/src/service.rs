@@ -2263,10 +2263,9 @@ fn front_door<Eng: Send + Sync + 'static>(
     // UNION, and a document that names none of its members — `<ObjectEncryption/>` — is one
     // the published schema cannot read at all, which S3 answers with the same refusal as a
     // document it reads and does not validate rather than with the codec's own report of a
-    // union with nothing set. What the call is refused for AHEAD of that document — the OBJECT
-    // it addresses, and an encryption type the payload names that this operation does not
-    // update to — answers first
-    // ([`ahead_of_the_document::object_encryption_target`] holds both, and
+    // union with nothing set. What the call is refused for AHEAD of that document — a target
+    // key stated outside the form its member publishes, and the OBJECT the call addresses —
+    // answers first ([`ahead_of_the_document::object_encryption_target`] holds both, and
     // [`readable_document`] says why a schema refusal never speaks first).
     table.add_operation(
         crate::ops::update_object_encryption::UpdateObjectEncryption::<Eng>::NAME,

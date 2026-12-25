@@ -316,6 +316,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
 
+        // WHETHER THE DOCUMENT VALIDATES against the schema S3 publishes for this payload: the
+        // codec reads an element it does not know by IGNORING it, so a document that invents,
+        // misspells or repeats one builds an input that no longer says the caller spelled it and
+        // is a document S3 read nothing out of rather than a request it can carry out. Read from
+        // the BYTES the request carried, through the one reading of that question for this
+        // payload ([`crate::state::object_encryption_document_is_malformed`]), and answered with
+        // the one refusal S3 words every document that does not validate. After the object, for
+        // the reason every refusal of this call is: a schema refusal says nothing about the
+        // object the call named.
+        if crate::service::wire::request_document().is_some_and(|document| {
+            crate::state::object_encryption_document_is_malformed(&document)
+        }) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                crate::state::MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         // The S3 BUCKET KEY the payload asks the new encryption to be applied with: its
         // published values are two words and nothing else
         // (`SSEKMSEncryption$BucketKeyEnabled`), so a document stating anything else asks for

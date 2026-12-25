@@ -1659,23 +1659,52 @@ pub fn malformed_target_kms_key_arn_message(diagnosis: &str) -> String {
 }
 
 /// What S3 answers a `KMSKeyArn` outside the form `SSEKMSEncryption$KMSKeyArn` publishes,
-/// whichever way it falls short — the one place the two sentences of that refusal are chosen
+/// whichever way it falls short — the one place the sentences of that refusal are chosen
 /// between.
 ///
 /// The judgement is made in the order the service makes it: ARN SYNTAX first, so a value the
 /// one ARN parse of this tree (`::service_common::arn::malformed_diagnosis`) cannot read as an
 /// ARN is refused with that parse's diagnosis relayed
-/// ([`malformed_target_kms_key_arn_message`]); and then, for a value that IS an ARN, whether it
-/// names the full KMS key the member requires, which is the sentence naming that form
-/// ([`INVALID_KMS_KEY_ARN_FORMAT_MESSAGE`]). Both travel as the 400
-/// [`INVALID_REQUEST_CODE`] this operation models, and neither echoes the submitted value.
+/// ([`malformed_target_kms_key_arn_message`]); then an ARN that names a resource KIND and no
+/// resource of it, which the parse reports as the empty resource it is
+/// ([`EMPTY_ARN_RESOURCE_DIAGNOSIS`]); and then, for a value that IS the ARN of some resource,
+/// whether it names the full KMS key the member requires, which is the sentence naming that form
+/// ([`INVALID_KMS_KEY_ARN_FORMAT_MESSAGE`]). All of them travel as the 400
+/// [`INVALID_REQUEST_CODE`] this operation models, and none echoes the submitted value.
 #[must_use]
 pub fn invalid_target_kms_key_arn_message(submitted: &str) -> String {
-    match ::service_common::arn::malformed_diagnosis(submitted) {
-        Some(diagnosis) => malformed_target_kms_key_arn_message(diagnosis),
-        None => INVALID_KMS_KEY_ARN_FORMAT_MESSAGE.to_string(),
+    if let Some(diagnosis) = ::service_common::arn::malformed_diagnosis(submitted) {
+        return malformed_target_kms_key_arn_message(diagnosis);
     }
+    if addresses_no_resource(submitted) {
+        return malformed_target_kms_key_arn_message(EMPTY_ARN_RESOURCE_DIAGNOSIS);
+    }
+    INVALID_KMS_KEY_ARN_FORMAT_MESSAGE.to_string()
 }
+
+/// Whether `value` is an ARN whose resource part names a KIND and no resource OF that kind — its
+/// last segment is empty, which is a value that addresses nothing.
+///
+/// The ARN parse of this tree reads such a value as an ARN (its resource part is not empty: it
+/// carries the kind and the separator), so this is the question that parse's own diagnoses do not
+/// answer, asked through that same parse (`::service_common::arn::parse`) so this reading cannot
+/// disagree with it about where an ARN's resource begins. Both separators AWS writes a resource
+/// kind with — `/` and `:` — end that kind.
+fn addresses_no_resource(value: &str) -> bool {
+    ::service_common::arn::parse(value).is_some_and(|arn| {
+        arn.resource
+            .split(['/', ':'])
+            .next_back()
+            .is_some_and(str::is_empty)
+    })
+}
+
+/// How an ARN parse reports a value whose resource part addresses nothing, as
+/// [`malformed_target_kms_key_arn_message`] relays it.
+///
+/// Recorded behaviour, and a sentence about the ARN rather than about the member: it states which
+/// PART of the value is empty and nothing of the value itself.
+const EMPTY_ARN_RESOURCE_DIAGNOSIS: &str = "resource cannot be empty";
 
 /// The REASON clause S3 refuses an upload that supplies its own encryption key into a bucket
 /// whose default encryption configuration blocks that type with, as [`authorization_denial`]
