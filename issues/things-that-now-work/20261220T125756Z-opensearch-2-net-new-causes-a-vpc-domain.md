@@ -60,3 +60,37 @@ In both cases CreateDomain / CreateApplication themselves answered 200 with a we
 1. git clone the repo and run run_behavioral_suite so the emulator is built and serving.
 2. Cause 1: CreateSecurityGroup in the test VPC, then CreateDomain(DomainName=<name>, EngineVersion=OpenSearch_2.19, VPCOptions={SubnetIds:[<subnet>], SecurityGroupIds:[<sg>]}, ClusterConfig={InstanceType:t3.small.search, InstanceCount:1, DedicatedMasterEnabled:false, ZoneAwarenessEnabled:false}, EBSOptions={EBSEnabled:true, VolumeType:gp3, VolumeSize:10}, AccessPolicies=<account-root allow es:*>). Poll DescribeDomain(DomainName=<name>) for DomainStatus with Created=true, Processing=false and Endpoint (or Endpoints) present. Observe DomainStatus carries no Processing value and the poll never terminates, so AuthorizeVpcEndpointAccess/CreateIndex/GetIndex are never reached. Replay: opensearch.get-index-returns-schema-members-set-by-create-index.
 3. Cause 2: CreateApplication(name=<3-30 char lowercase name>, tagList=[...]) and take `id` from the response. Poll GetApplication(id=<id>) until status is ACTIVE or FAILED. Observe the response carries no `status` member on every read, so the poll never terminates and the ListApplications-vs-GetApplication comparison on arn/createdAt/endpoint/id/lastUpdatedAt/name/status never runs. Replay: opensearch.list-applications-summary-matches-get-application.
+
+## Resolution: both causes are DECLINED as a per-run wall clock, and the invariant behind them is now pinned over the wire
+
+Neither call is refused: both are served, and the member each poll keys on is in every answer this
+service gives.
+
+* `DomainStatus$Created` and `$Processing` are filled unconditionally by `Domain::to_status`
+  (`src/state/domains.rs`), and the single read, the batch read, the create's answer and the
+  delete's answer all project through the one `reported_status`
+  (`src/service/domain_configuration.rs`), so no `DomainStatus` this emulator serves can carry
+  `Processing` absent. `DescribeDomain` materialises the owed `Creating`->settled move on the read
+  itself (`store.settled_mut(name, now)`), so a client whose only further call is `DescribeDomain`
+  converges one `DOMAIN_PROVISIONING` span after the create and then reads `Created=true`,
+  `Processing=false` and its hosts under `Endpoints`.
+* An OpenSearch UI application is up when its create answers — `CreateApplicationResponse` declares
+  no `status` member — so `GetApplication`, the `ListApplications` summary and the endpoint the
+  application publishes all report `ACTIVE` from the FIRST read, out of the one stored record.
+
+What is left in both checks is the wall clock the reports themselves record as a per-run value: the
+`_active` / `_settled` waits retain no answer at all (`last … =None` is the helper's unassigned
+`last`, not a member this service left out), and the sibling report
+`20261216T230851Z-firehose-3-net-new-causes-a-just-created.md` records the same wait on the same
+emulator being entered with `-360 s` of budget left. A span that is deliberately NOT zero is what
+makes the transient state — `Processing=true`, the `Creating` status, the properties being modified,
+the refusal a second change to a domain with work in flight earns — observable at all.
+
+Pinned by `tests/all/polled_members_are_never_absent.rs`: over three domains (public, VPC-access,
+dual-stack VPC-access) every path that answers a `DomainStatus` carries both members in the
+transient, settled and torn-down states, the settled state is reached through `DescribeDomain` reads
+ALONE, and each domain publishes the endpoint member its placement calls for; and over three
+application creates both read paths carry `status` from `ApplicationStatus` while the application is
+up and while its delete is in flight. The VALUES these members take stay pinned by
+`vpc_domain_readiness.rs`, `provisioning_is_observable_after_a_create.rs`,
+`created_application_readiness.rs`, `application_listing.rs` and `application_deletion.rs`.
