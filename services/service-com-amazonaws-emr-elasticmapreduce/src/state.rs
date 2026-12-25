@@ -928,50 +928,65 @@ pub fn is_cluster_id_shaped(cluster_id: &str) -> bool {
     is_minted_id_shaped(cluster_id)
 }
 
-/// A cluster id as Amazon EMR REPORTS it: the prefix exactly as the request sent it, and
-/// the BODY behind that prefix in the upper case Amazon EMR mints a body in
-/// ([`ComAmazonawsEmrElasticmapreduceState::mint_cluster`] draws one from uppercase base-36
-/// digits).
+/// A cluster id as Amazon EMR REPORTS it: the prefix it mints such an id with
+/// ([`CLUSTER_ID_PREFIX`]) and the BODY behind that prefix in the upper case Amazon EMR
+/// mints a body in ([`ComAmazonawsEmrElasticmapreduceState::mint_cluster`] draws one from
+/// uppercase base-36 digits).
 ///
 /// Recorded behavior: a request whose cluster id carries a LOWER-case body is refused with
 /// that body upper-cased — on the cluster id a listing names and on the job flow id a
 /// launch mutation names alike — so the value the sentence quotes is the id in the one case
 /// such an id is written in rather than the case the request happened to use. Nothing else
-/// of the value changes: its characters, its width and its prefix are the request's own, and
-/// a value with no prefix separator carries no body to report and is quoted as sent.
+/// of the value changes: its characters and its width are the request's own.
+///
+/// A value carrying no such prefix is no id of that FORM at all — an ARN, a console URL, a
+/// path, a sentence — so it has no body to report in a minted body's case and is quoted
+/// exactly as sent, which is what a refusal that names such a value back states.
 pub fn cluster_id_as_amazon_emr_reports_it(cluster_id: &str) -> String {
-    match cluster_id.split_once(ID_PREFIX_SEPARATOR) {
-        Some((prefix, body)) => {
-            format!("{prefix}{ID_PREFIX_SEPARATOR}{}", body.to_ascii_uppercase())
-        }
+    match cluster_id.strip_prefix(CLUSTER_ID_PREFIX) {
+        Some(body) => format!("{CLUSTER_ID_PREFIX}{}", body.to_ascii_uppercase()),
         None => cluster_id.to_string(),
     }
 }
 
-/// What separates the prefix of a minted id from its body: every prefix this service mints
-/// an id with ends in it ([`CLUSTER_ID_PREFIX`], [`SESSION_ID_PREFIX`],
-/// [`PERSISTENT_APP_UI_ID_PREFIX`], [`STUDIO_ID_PREFIX`]).
-const ID_PREFIX_SEPARATOR: char = '-';
-
 /// How a cluster-scoped operation refuses a `ClusterId` that is not a cluster id at all.
 ///
 /// Recorded behavior for the text: Amazon EMR states the MEMBER the value came in on,
-/// named in the casing the wire uses for it, then the value exactly as the request sent
-/// it, then that it is not valid — the same form the session surface states a malformed
-/// session id in ([`malformed_session_id_message`]). This is the request-validation
-/// refusal, which is why it names the member rather than the resource: nothing has been
-/// looked up.
+/// named in the casing the wire uses for it, then the value as it REPORTS an id of that
+/// class ([`cluster_id_as_amazon_emr_reports_it`]), then that it is not valid — the same
+/// form the session surface states a malformed session id in
+/// ([`malformed_session_id_message`]). This is the request-validation refusal, which is why
+/// it names the member rather than the resource: nothing has been looked up.
 pub fn malformed_cluster_id_message(cluster_id: &str) -> String {
-    malformed_identifier_message(CLUSTER_ID_MEMBER_PATH, cluster_id)
+    malformed_identifier_message(
+        CLUSTER_ID_MEMBER_PATH,
+        &cluster_id_as_amazon_emr_reports_it(cluster_id),
+    )
+}
+
+/// How the legacy job-flow surface refuses a `JobFlowId` that is not a cluster id at all:
+/// the SAME sentence over the same class of ids, naming the member that surface takes the
+/// cluster by.
+///
+/// Recorded behavior: a legacy mutation naming a job flow id outside the class states
+/// `jobFlowId '<value>' is not valid.` — the member the request carried the value on rather
+/// than the cluster member another operation takes the same cluster by, and the value as
+/// Amazon EMR reports an id of this class.
+pub fn malformed_job_flow_id_message(job_flow_id: &str) -> String {
+    malformed_identifier_message(
+        JOB_FLOW_ID_MEMBER_PATH,
+        &cluster_id_as_amazon_emr_reports_it(job_flow_id),
+    )
 }
 
 /// The `ClusterId` member as a validator member path spells it, which is how the sentence
-/// above names it.
+/// above names it, and the `JobFlowId` member beside it.
 const CLUSTER_ID_MEMBER_PATH: &str = "clusterId";
+const JOB_FLOW_ID_MEMBER_PATH: &str = "jobFlowId";
 
 /// How ANY operation refuses an identifier member's value that is outside the class the ids
 /// of that member are drawn from: the member, named as a validator member path spells it,
-/// the value exactly as the request sent it, and that it is not valid.
+/// the value as that member's refusals quote one, and that it is not valid.
 ///
 /// Recorded behavior for the text, and ONE template for every identifier member of this
 /// service — the cluster id above, the session id beside it
