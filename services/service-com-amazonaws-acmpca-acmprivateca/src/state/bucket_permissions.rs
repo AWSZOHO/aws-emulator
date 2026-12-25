@@ -246,14 +246,26 @@ pub async fn bucket_withholds_deposit(
     let CarriedPolicy::Stated(document) = carried_policy(ctx, region, bucket).await else {
         return false;
     };
+    !document_admits_deposit(&document, bucket, key, source_arn, source_account)
+}
+
+/// Whether the policy document `document` ADMITS that deposit — the reading itself, taken apart
+/// from how the document was obtained, so the rule is decided in one place whatever asked.
+fn document_admits_deposit(
+    document: &str,
+    bucket: &str,
+    key: &str,
+    source_arn: &str,
+    source_account: &str,
+) -> bool {
     let context = deposit_context(source_arn, source_account);
     let calls = [
         (BUCKET_ACL_READ_ACTION, bucket_arn(bucket)),
         (OBJECT_WRITE_ACTION, bucket_object_arn(bucket, key)),
     ];
-    !calls
+    calls
         .iter()
-        .all(|(action, resource)| admits(&document, action, resource, &context))
+        .all(|(action, resource)| admits(document, action, resource, &context))
 }
 
 /// What Amazon S3 says the bucket `bucket` carries as its policy, as the reading the decisions
@@ -565,6 +577,242 @@ mod tests {
             assert_eq!(
                 object, expected,
                 "case {case:?}: expected {expected:?}, got {object:?}"
+            );
+        }
+    }
+
+    /// The bucket a deposit is judged for, and the object the report would be written at.
+    const DESTINATION: &str = "pca-audit-reports";
+    const DEPOSIT_KEY: &str =
+        "audit-report/0f9e3a21-4b5c-4d6e-8f70-1a2b3c4d5e6f/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d.json";
+
+    /// The authority the report is about, and the account it belongs to.
+    const SUBJECT_AUTHORITY: &str = "arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/\
+                                     0f9e3a21-4b5c-4d6e-8f70-1a2b3c4d5e6f";
+    const SUBJECT_ACCOUNT: &str = "000000000000";
+
+    /// ANOTHER authority of the same account and Region — what a grant scoped to a different
+    /// certificate authority names. It is only ever a value a statement is written against.
+    const OTHER_AUTHORITY: &str = "arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/\
+                                   99999999-9999-4999-8999-999999999999";
+
+    /// AWS's documented bucket policy for an audit-report destination, with the
+    /// `aws:SourceArn` clause written under `operator` with `arn` as its value: the
+    /// bucket-level reads on the bucket itself and the object write on the objects under it,
+    /// the write scoped by the canned ACL it carries.
+    fn documented_policy(operator: &str, arn: &str) -> String {
+        ::serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": {"Service": PRIVATE_CA_SERVICE_PRINCIPAL},
+                    "Action": [BUCKET_ACL_READ_ACTION, BUCKET_LOCATION_ACTION],
+                    "Resource": bucket_arn(DESTINATION),
+                    "Condition": {
+                        "StringEquals": {SOURCE_ACCOUNT_CONDITION_KEY: SUBJECT_ACCOUNT},
+                        operator: {SOURCE_ARN_CONDITION_KEY: arn},
+                    },
+                },
+                {
+                    "Effect": "Allow",
+                    "Principal": {"Service": PRIVATE_CA_SERVICE_PRINCIPAL},
+                    "Action": [OBJECT_WRITE_ACTION, "s3:PutObjectAcl"],
+                    "Resource": format!("{}/*", bucket_arn(DESTINATION)),
+                    "Condition": {
+                        "StringEquals": {
+                            SOURCE_ACCOUNT_CONDITION_KEY: SUBJECT_ACCOUNT,
+                            OBJECT_CANNED_ACL_CONDITION_KEY: REPORT_OBJECT_CANNED_ACL,
+                        },
+                        operator: {SOURCE_ARN_CONDITION_KEY: arn},
+                    },
+                },
+            ],
+        })
+        .to_string()
+    }
+
+    /// A single statement granting this service `actions` on the bucket and its objects, under
+    /// `condition` when a row names one.
+    fn grant(actions: &[&str], condition: Option<::serde_json::Value>) -> String {
+        let mut statement = ::serde_json::json!({
+            "Effect": "Allow",
+            "Principal": {"Service": PRIVATE_CA_SERVICE_PRINCIPAL},
+            "Action": actions,
+            "Resource": [
+                bucket_arn(DESTINATION),
+                format!("{}/*", bucket_arn(DESTINATION)),
+            ],
+        });
+        if let Some(condition) = condition {
+            statement["Condition"] = condition;
+        }
+        ::serde_json::json!({"Version": "2012-10-17", "Statement": [statement]}).to_string()
+    }
+
+    /// RULE: the deposit this service makes is the object write it performs, so the request the
+    /// destination's policy is judged against carries what that write carries — the canned ACL
+    /// the object is written with ([`OBJECT_CANNED_ACL_CONDITION_KEY`]) beside the
+    /// confused-deputy keys naming the authority the report is about and its account — and the
+    /// deposit is admitted only by a document admitting EVERY call it is made of, under
+    /// whichever of IAM's ARN comparisons the grant's `aws:SourceArn` clause is written with.
+    ///
+    /// The rows differ along what the rule generalises over: the operator the `aws:SourceArn`
+    /// clause is written with (`StringEquals`, `ArnEquals`, `ArnLike`, the last with a wildcard
+    /// — the three spellings AWS's documented policy for this service is published in), the
+    /// authority that clause names, the canned ACL the write is conditioned on, which calls of
+    /// the deposit are granted, and an explicit refusal.
+    #[test]
+    fn the_deposit_is_admitted_only_by_a_policy_admitting_the_write_it_carries() {
+        // (case, the bucket's policy document, whether it admits the deposit)
+        let rows = [
+            (
+                "AWS's documented policy, its source ARN under StringEquals",
+                documented_policy("StringEquals", SUBJECT_AUTHORITY),
+                true,
+            ),
+            (
+                "AWS's documented policy, its source ARN under ArnEquals",
+                documented_policy("ArnEquals", SUBJECT_AUTHORITY),
+                true,
+            ),
+            (
+                "AWS's documented policy, its source ARN under ArnLike",
+                documented_policy("ArnLike", SUBJECT_AUTHORITY),
+                true,
+            ),
+            (
+                "AWS's documented policy, its source ARN an ArnLike wildcard over the account's \
+                 authorities",
+                documented_policy(
+                    "ArnLike",
+                    "arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/*",
+                ),
+                true,
+            ),
+            (
+                "the same policy scoped by StringEquals to another authority",
+                documented_policy("StringEquals", OTHER_AUTHORITY),
+                false,
+            ),
+            (
+                "the same policy scoped by ArnEquals to another authority",
+                documented_policy("ArnEquals", OTHER_AUTHORITY),
+                false,
+            ),
+            (
+                "the same policy scoped by ArnLike to another authority",
+                documented_policy("ArnLike", OTHER_AUTHORITY),
+                false,
+            ),
+            (
+                "the same policy scoped by an ArnLike wildcard over another Region's authorities",
+                documented_policy(
+                    "ArnLike",
+                    "arn:aws:acm-pca:us-east-1:000000000000:certificate-authority/*",
+                ),
+                false,
+            ),
+            (
+                "a grant of every call, unconditioned",
+                grant(&[BUCKET_ACL_READ_ACTION, OBJECT_WRITE_ACTION], None),
+                true,
+            ),
+            (
+                "a grant conditioned on the canned ACL this write carries",
+                grant(
+                    &[BUCKET_ACL_READ_ACTION, OBJECT_WRITE_ACTION],
+                    Some(::serde_json::json!({
+                        "StringEquals": {
+                            OBJECT_CANNED_ACL_CONDITION_KEY: REPORT_OBJECT_CANNED_ACL,
+                        },
+                    })),
+                ),
+                true,
+            ),
+            (
+                "a grant conditioned on another canned ACL",
+                grant(
+                    &[BUCKET_ACL_READ_ACTION, OBJECT_WRITE_ACTION],
+                    Some(::serde_json::json!({
+                        "StringEquals": {OBJECT_CANNED_ACL_CONDITION_KEY: "public-read"},
+                    })),
+                ),
+                false,
+            ),
+            (
+                "a grant of the object write alone",
+                grant(&[OBJECT_WRITE_ACTION], None),
+                false,
+            ),
+            (
+                "a grant of the bucket-level read alone",
+                grant(&[BUCKET_ACL_READ_ACTION], None),
+                false,
+            ),
+            (
+                "a grant naming neither call",
+                grant(&[BUCKET_LOCATION_ACTION], None),
+                false,
+            ),
+            (
+                "a bucket carrying no policy at all",
+                String::new(),
+                false,
+            ),
+        ];
+
+        for (case, document, admitted) in rows {
+            let reached = document_admits_deposit(
+                &document,
+                DESTINATION,
+                DEPOSIT_KEY,
+                SUBJECT_AUTHORITY,
+                SUBJECT_ACCOUNT,
+            );
+            assert_eq!(
+                reached, admitted,
+                "case {case:?}: expected the deposit to be admitted={admitted}, got {reached} \
+                 (document {document})"
+            );
+        }
+    }
+
+    /// RULE: the condition context that decision is taken with carries the two confused-deputy
+    /// keys AWS documents such a grant being scoped by AND the canned ACL the object write
+    /// names, so a grant written as AWS documents it is satisfied by the write it was written
+    /// for.
+    #[test]
+    fn the_deposit_context_carries_the_canned_acl_beside_the_confused_deputy_keys() {
+        let context = deposit_context(SUBJECT_AUTHORITY, SUBJECT_ACCOUNT);
+        // (case, the condition key, the value the request carries for it)
+        let rows = [
+            (
+                "the authority the report is about",
+                SOURCE_ARN_CONDITION_KEY,
+                SUBJECT_AUTHORITY,
+            ),
+            (
+                "the account it belongs to",
+                SOURCE_ACCOUNT_CONDITION_KEY,
+                SUBJECT_ACCOUNT,
+            ),
+            (
+                "the canned ACL the deposit is written with",
+                OBJECT_CANNED_ACL_CONDITION_KEY,
+                REPORT_OBJECT_CANNED_ACL,
+            ),
+        ];
+        for (case, key, value) in rows {
+            let carried = context
+                .iter()
+                .find(|(carried_key, _)| carried_key == key)
+                .map(|(_, carried_value)| carried_value.as_str());
+            assert_eq!(
+                carried,
+                Some(value),
+                "case {case:?}: expected the context to carry {key:?}={value:?}, got {carried:?} \
+                 ({context:?})"
             );
         }
     }
