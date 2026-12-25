@@ -685,7 +685,8 @@ pub fn pending_change_refusal(
 }
 
 /// How every `If-Match`-bearing operation refuses a tag that is not the subscription's
-/// current one.
+/// current one: the modelled `ValidationException` (HTTP 400), naming the rejected tag and
+/// the remedy — re-read the subscription for its current tag and retry.
 ///
 /// An `If-Match` that is not the record's current entity tag is a VALUE the caller has to
 /// correct in its own request — re-read the subscription and send the tag it publishes — so

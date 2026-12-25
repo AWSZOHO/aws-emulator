@@ -12,8 +12,8 @@
 //! modelled business-rule refusal (`ValidationException`, HTTP 400 — "The request failed a
 //! business rule validation … or the subscription might not be in the required state for
 //! this operation") and never the HTTP 409 conflict, which this service reserves for a
-//! request that carries the record's CURRENT version and is refused by the record's own
-//! state — a change already pending on it. The refusal writes nothing, and it names the
+//! state of the STORED record no correction of the request gets past — a change already
+//! pending on it. The refusal writes nothing, and it names the
 //! status the record stands in and the status the approval is admitted in, in the one
 //! sentence every mutator of a subscription refuses a wrong state with.
 //!
