@@ -42,6 +42,37 @@ Expected (AWS, as the check asserts):
 
 Actual: the process was killed at the 60 s budget with no response compared — no status, no error code and no message were produced to compare. The generated application and environment names, the VPC/subnet ids, the IAM role and instance-profile names and the solution-stack string are this run's values and are not part of any requirement; the requirements are the Launching → Ready transition, the prompt removal of a deleted environment-less application from DescribeApplications, and the InvalidParameterValue refusal with the message template above.
 
+## Resolution (cause 1: the one path that could spend a client budget inside an accepted call)
+
+The two waits this report asks a fixer to check are each driven by the clock and settle one
+status-transition span after the call that starts them, and both are pinned end to end over the
+services the sequence spans:
+
+* `tests/all/application_lifecycle_guard.rs` drives the whole sequence — the environment-less
+  application deleted and no longer described, the launch answering `Launching` and reading `Ready`,
+  the unforced delete refused `400` / `InvalidParameterValue` with `Unable to delete application
+  <ApplicationName> because it has a version that is deployed to a running environment.` while
+  destroying nothing, and the forced delete served — with the caller's VPC and IAM records built
+  through Amazon EC2's and IAM's own calls;
+* `tests/all/state_guard_refusals.rs` and `tests/all/lifecycle.rs` pin the refusal's own status, code
+  and sentence.
+
+What this change fixes is the one path of this service that could withhold a lifecycle call's answer
+for tens of seconds: for an environment whose `aws:elasticbeanstalk:cloudwatch:logs` configuration
+streams its instance logs and whose version carries an application this emulator runs,
+`CreateEnvironment`, `UpdateEnvironment` and `ComposeEnvironments` awaited that application's FIRST
+RUN — a run-slot wait plus the engine's own wall clock — before answering. A control-plane call
+reports the work it started, so the application is now started beside the call in every case, the
+groups the configuration calls for are still published by the call itself, and the start-up output is
+still delivered into the group of the file it goes to. Pinned by
+`tests/all/lifecycle_calls_answer_beside_the_application.rs`.
+
+The replayed units of this cluster still report `the check timed out: its process outlived its 60s
+budget and was killed`, unchanged, with no call of this service ever compared — including the two
+whose only assertion is a `DescribeInstancesHealth` refusal this crate pins
+(`tests/all/instances_health_request_shape.rs`,
+`tests/all/instances_health_validation_message.rs`).
+
 ## Steps to Reproduce
 1. git_clone the repo and let the behavioral suite build and boot the emulator.
 2. Re-replay elasticbeanstalk.delete-application-with-running-environment-must-fail and observe where the 60 s budget is consumed.
