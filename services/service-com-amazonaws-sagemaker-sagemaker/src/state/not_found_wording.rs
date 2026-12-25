@@ -633,3 +633,73 @@ pub const HUB_KIND: &str = "hub";
 pub fn hub_not_found(hub_name: &str) -> String {
     format!("Hub with name {hub_name} does not exist.")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a HyperPod cluster identifier this account holds no cluster under is worded by the
+    /// lookup the identifier's FORM selects, and a class token belongs to the one lookup whose
+    /// refusal carries it rather than to the fact itself: the lookup that answers for the
+    /// cluster RESOURCE addressed by its minted ARN states its class in front of the condition,
+    /// while the node-inventory listing — which resolves the identifier only to reach the nodes
+    /// it reports — states the condition alone, leaving the error's class to the response's
+    /// error-code field. The NAME form reaches the control plane's directory for both, which
+    /// states the identifier the request carried and no class.
+    ///
+    /// The rows differ along the identifier's form and shape over `ClusterNameOrArn`
+    /// (`^((arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:cluster/[a-z0-9]{12})|([a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}))$`,
+    /// smithy_query query="operation" operation="ListClusterNodes"): two ARNs differing in
+    /// Region and minted id, and names spanning the shortest, a digit-leading, a mixed-case and
+    /// the 63-character maximum. The sentences are spelled out here rather than read from the
+    /// constants under test, so a changed constant fails these rows instead of following them.
+    #[test]
+    fn only_the_cluster_resource_lookup_states_its_class_in_the_sentence() {
+        let arns = [
+            "arn:aws:sagemaker:us-east-1:000000000000:cluster/0123456789ab",
+            "arn:aws:sagemaker:eu-west-1:123456789012:cluster/abcdef012345",
+        ];
+        for identifier in arns {
+            let addressed = cluster_not_found(identifier);
+            assert_eq!(
+                addressed, "ClusterNotExistsException: Specified cluster not found",
+                "case {identifier:?} addressed as the cluster resource: got {addressed:?}"
+            );
+            let listed = listed_nodes_cluster_not_found(identifier);
+            assert_eq!(
+                listed, "Specified cluster not found",
+                "case {identifier:?} resolved to reach its nodes: got {listed:?}"
+            );
+            assert!(
+                !listed.contains("Exception"),
+                "case {identifier:?} resolved to reach its nodes: the class travels in the \
+                 error code, not the sentence, got {listed:?}"
+            );
+            assert!(
+                !addressed.contains(identifier) && !listed.contains(identifier),
+                "case {identifier:?}: neither sentence echoes the ARN, got {addressed:?} and \
+                 {listed:?}"
+            );
+        }
+
+        for name in ["c", "9thcluster", "Absent-Cluster-9", &format!("c{}", "l".repeat(62))] {
+            let expected = format!("Cluster with name {name} not found");
+            for (case, reported) in [
+                ("addressed as the cluster resource", cluster_not_found(name)),
+                (
+                    "resolved to reach its nodes",
+                    listed_nodes_cluster_not_found(name),
+                ),
+            ] {
+                assert_eq!(
+                    reported, expected,
+                    "case {name:?} {case}: expected {expected:?}, got {reported:?}"
+                );
+                assert!(
+                    !reported.contains("Exception"),
+                    "case {name:?} {case}: the directory states no class, got {reported:?}"
+                );
+            }
+        }
+    }
+}
