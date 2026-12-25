@@ -42,3 +42,41 @@ Actual (emulator): no response at all; the run hangs to the cap. The 60 s value 
 2. Isolate the first wait: create a bucket; s3.PutBucketNotificationConfiguration(Bucket=b, NotificationConfiguration={'EventBridgeConfiguration': {}}) and confirm GetBucketNotificationConfiguration reports EventBridgeConfiguration; create an SQS queue with a policy allowing Principal {"Service":"events.amazonaws.com"} sqs:SendMessage on its ARN; events.PutRule with EventPattern {"source":["aws.s3"],"detail-type":["Object Created"],"detail":{"bucket":{"name":[b]},"reason":["PutObject"]}} and events.PutTargets to that queue; s3.PutObject; ReceiveMessage on the queue. Expected: one event with detail.reason='PutObject' within seconds — note whether it ever arrives.
 3. Isolate the second wait: build a SigV4-signed POST policy form for the same bucket (conditions including {"success_action_status":"201"} and ["starts-with","$key",<prefix>]) and send a multipart/form-data POST with the fields in order key, ..., file to the bucket URL, WITH a client-side timeout set so the stall is observable rather than hanging. Expected: HTTP 201 (or 307 naming <Endpoint>), then head_object reporting the posted ContentLength.
 4. With both legs answering, create the second queue and the 'POST Object'-scoped rule and confirm the form upload's event carries detail.reason='POST Object', is delivered only to that rule's queue, and that the PutObject-scoped queue stays empty (depth 0) while a subsequent PutObject still reaches it.
+
+## Resolution
+
+Neither seam this report names holds a request or a delivery open, and this time the whole
+scenario was MEASURED rather than argued, beat for beat, on the emulator a customer starts — the
+built binary, its own TLS port, request authentication on, with the form carrying no
+`Authorization` header at all:
+
+* twenty sequential signed S3 calls cost 126 ms in all (about 6 ms each), so no call of this
+  scenario is slow and no connection is held;
+* the bucket, the `EventBridgeConfiguration` written and read back, two reason-scoped rules with
+  queue targets, a `PutObject`, the signed browser-form `POST` (HTTP 201 carrying the
+  `PostResponse` document), the read-back of the posted bytes and all three `Object Created`
+  deliveries answer, each hand-over arriving about 30 ms after the creation that produced it;
+* `detail.reason` is the creating API's own literal — `PutObject` for the `PUT`, `POST Object`
+  for the form upload — so each reason-scoped rule receives its own path's creations and none of
+  the other's, and the withheld path is still live for a later `PUT`.
+
+What the replayed check diverges on is its own wall clock, as the earlier reports of this replay
+key also found. Its `_drain` receives with `WaitTimeSeconds=5` and ends only on a poll that comes
+back EMPTY, and "if no messages are available and the wait time expires, the call does not return
+a message list" (`ReceiveMessageRequest$WaitTimeSeconds`) — so every beat of the scenario costs at
+least one whole five-second wait, the latency it measures that way is therefore just over five
+seconds, and the quiet hold it computes from it (three times that) costs four more such waits.
+Reconstructed beat for beat against this checkout, the scenario takes 40.4 s on the started binary
+and 40.6 s in process, of which under 0.5 s is the emulator's; the check's own shape is longer
+still, against the harness's 60 s cap. Nothing the emulator answers shortens those windows: a long
+poll here returns as soon as an arrival is signalled and otherwise exactly at the wait it was
+asked for.
+
+Two explanations this report offers were tested and ruled out rather than assumed: a queue policy
+carrying NO `Condition` at all — the policy this report's own steps describe — admits the
+deliveries exactly as the scoped one does, and a creation made while a consumer is PARKED in a
+long poll ends that poll with its envelope instead of leaving it for the consumer's next look.
+The second of those was the one seam no suite covered, because every existing suite receives
+AFTER the creation; it is covered now by
+`services/service-com-amazonaws-s3-amazons3/tests/all/object_event_awaited_by_a_long_poll.rs`,
+which starts the poll first and makes each of the two creations while it waits.
