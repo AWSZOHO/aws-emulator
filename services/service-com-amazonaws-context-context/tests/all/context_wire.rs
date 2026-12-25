@@ -55,6 +55,7 @@ pub const ONTOLOGY_ID: &str = "ont-sales";
 /// which is also what applies the modelled input constraints before a handler runs.
 pub struct Wire {
     router: MultiServiceRouter,
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Wire {
@@ -62,8 +63,16 @@ impl Wire {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(context::EmulatedService::new(engine));
-        Self { router }
+        router.register_service(context::EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
+    }
+
+    /// This emulator's store, reached through the SAME accessor the handlers use: for a
+    /// case whose precondition no sequence of calls can reach, such as a resource
+    /// standing at a ceiling the API would take a million calls to climb to.
+    pub fn store(&self) -> ::engine::ServiceState<context::ComAmazonawsContextContextState> {
+        context::state::service_state(&*self.engine)
+            .expect("the in-memory engine holds this service's store")
     }
 
     /// The same emulator with the DATA PLANE a SQL query reads mounted beside it, over the
@@ -83,8 +92,8 @@ impl Wire {
         router.register_service(service_com_amazonaws_glue_awsglue::EmulatedService::new(
             Arc::clone(&engine),
         ));
-        router.register_service(context::EmulatedService::new(engine));
-        Self { router }
+        router.register_service(context::EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
     }
 
     /// One AWS Glue call (`awsJson1_1` under the `AWSGlue` target prefix), which must
