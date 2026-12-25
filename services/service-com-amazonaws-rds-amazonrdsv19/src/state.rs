@@ -94,7 +94,7 @@ use crate::ops::types::{
     CreateDBClusterEndpointOutput, CreateDBShardGroupOutput,
     DBCapacityReservation, DBCapacityReservationCommitmentInfo,
     DBCluster, DBClusterAutomatedBackup, DBClusterGroup, DBClusterGroupAutomatedBackup,
-    DBClusterGroupMember, DBClusterMember,
+    DBClusterGroupMember, DBClusterGroupPendingModifiedValues, DBClusterMember,
     DBClusterOptionGroupStatus,
     DBClusterParameterGroup, DBClusterRole, DBClusterSnapshot, DBClusterSnapshotAttribute,
     DBClusterSnapshotAttributesResult, DBInstance, DBInstanceAutomatedBackup,
@@ -437,6 +437,10 @@ pub use cluster_automated_backups::*;
 // the `retained` record a delete that asked to keep them leaves behind.
 mod cluster_group_automated_backups;
 pub use cluster_group_automated_backups::*;
+// The ROUTING ENDPOINT of a DB cluster group: the one resolution of the placement a create or a
+// modify asks for, against the services that own subnets and security groups.
+mod cluster_group_routing;
+pub use cluster_group_routing::*;
 // And the REPLICATION of those automated backups to another Amazon Web Services Region: the
 // destination Region's own record of one, which the start enables and the stop ends.
 mod instance_backup_replication;
@@ -495,7 +499,9 @@ pub use instance_modification::*;
 // failover and the switchover of a global database both perform.
 mod global_cluster_promotion;
 pub use global_cluster_promotion::*;
-pub use maintenance_window::{stored_maintenance_window, window_is_open};
+pub use maintenance_window::{
+    change_is_due, published_maintenance_window, stored_maintenance_window, window_is_open,
+};
 // The Data API HTTP endpoint of a DB cluster: the one write `EnableHttpEndpoint` and
 // `DisableHttpEndpoint` share, and the preconditions both hold a request to.
 mod data_api_endpoint;
