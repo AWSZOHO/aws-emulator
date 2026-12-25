@@ -739,10 +739,20 @@ const BABELFISH_COMPATIBILITY_RELEASE: &str = "13.4";
 /// below are settings of the PostgreSQL server Amazon Aurora PostgreSQL runs — the
 /// SQL-dialect compatibility layer that build carries — and the PostgreSQL configuration
 /// reference documents no setting of those names, so a family of Amazon RDS for PostgreSQL
-/// publishes none of them.
+/// publishes none of them; the `apg_` entries beside them are the same fact about the
+/// cluster-level facilities that build adds.
 const PARAMETERS_OF_ONE_ENGINE: &[(&str, &str)] = &[
     (
         "ansi_constraint_trigger_ordering",
+        crate::state::AURORA_POSTGRESQL_ENGINE,
+    ),
+    // Cluster cache management and the write-forwarding layer are facilities of an Amazon
+    // Aurora DB cluster, published as settings of the server THAT build runs; the PostgreSQL
+    // configuration reference documents no setting of either name, so a family of Amazon RDS
+    // for PostgreSQL publishes neither.
+    ("apg_ccm_enabled", crate::state::AURORA_POSTGRESQL_ENGINE),
+    (
+        "apg_write_forward.connect_timeout",
         crate::state::AURORA_POSTGRESQL_ENGINE,
     ),
     (

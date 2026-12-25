@@ -96,6 +96,10 @@ const POSTGRES_SETTINGS: &[&str] = &[
     "ansi_constraint_trigger_ordering",
     "ansi_force_foreign_key_checks",
     "ansi_qualified_update_set_target",
+    // Cluster cache management, the setting of the Amazon Aurora PostgreSQL facility that warms
+    // the buffer cache of the reader that would be promoted. The forwarding layer's own
+    // settings are dotted names, which the rule in [`carries`] admits.
+    "apg_ccm_enabled",
     "application_name",
     "archive_command",
     "archive_library",
