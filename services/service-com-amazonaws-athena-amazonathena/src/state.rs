@@ -280,6 +280,16 @@ pub use system_tables::*;
 mod reported_timestamps;
 pub use reported_timestamps::*;
 
+/// The page-size bound this service states as a rule of its own at the LOW end: a request
+/// asking a listing for a page of no results at all.
+mod page_size;
+pub use page_size::*;
+
+/// The constraints a MAP's KEY is held to — the one constrained leaf of an input no walk
+/// ahead of a handler measures.
+mod map_key_constraints;
+pub use map_key_constraints::*;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
