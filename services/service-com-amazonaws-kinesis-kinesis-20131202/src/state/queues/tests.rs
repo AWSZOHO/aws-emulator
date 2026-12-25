@@ -52,7 +52,219 @@ fn delivery(receive_count: i32, visible_at: SystemTime) -> QueueDelivery {
         receive_count,
         receipt_handle: Some("handle".to_string()),
         visible_at,
+        delivered_at: Some(anchor()),
+        issued_on: Some(QueueRecordPath::Queue),
         deliveries: 1,
+    }
+}
+
+/// One row of the table below: the case, the queue's `MaxReceiveCount`, the record's receive
+/// count, the receive that issued the handle (`None` for a record no delivery is outstanding
+/// for), the instant the record becomes visible again, and the path the handle addresses.
+type HandlePathRow = (
+    &'static str,
+    Option<i32>,
+    i32,
+    Option<QueueRecordPath>,
+    SystemTime,
+    QueueRecordPath,
+);
+
+/// RULE: the path a receipt handle addresses its record through is the path of the RECEIVE that
+/// issued it while the delivery it was issued for is in flight — its consumer holds that handle
+/// and has until the visibility timeout to act on the record through that path's operations —
+/// and, once that delivery is over, the dead-letter path when the record has reached the queue's
+/// receive ceiling and the receive path otherwise. A value the queue holds no record under
+/// addresses neither.
+///
+/// The rows differ along what the rule generalises over: which receive issued the handle, whether
+/// its delivery is still in flight, where the receive count sits relative to the ceiling, and
+/// whether the queue has a ceiling at all.
+#[test]
+fn a_handle_addresses_its_record_through_the_path_that_record_is_on() {
+    let now = anchor() + Duration::from_secs(10);
+    let in_flight = now + Duration::from_secs(5);
+    let lapsed = now - Duration::from_secs(1);
+    let rows: [HandlePathRow; 8] = [
+        (
+            "a live delivery under the ceiling",
+            Some(2),
+            1,
+            Some(QueueRecordPath::Queue),
+            in_flight,
+            QueueRecordPath::Queue,
+        ),
+        (
+            "a live delivery AT the ceiling",
+            Some(1),
+            1,
+            Some(QueueRecordPath::Queue),
+            in_flight,
+            QueueRecordPath::Queue,
+        ),
+        (
+            "a dead-letter delivery still in flight",
+            Some(1),
+            2,
+            Some(QueueRecordPath::DeadLetter),
+            in_flight,
+            QueueRecordPath::DeadLetter,
+        ),
+        (
+            "a live delivery that lapsed at the ceiling",
+            Some(1),
+            1,
+            Some(QueueRecordPath::Queue),
+            lapsed,
+            QueueRecordPath::DeadLetter,
+        ),
+        (
+            "a live delivery that lapsed under the ceiling",
+            Some(3),
+            1,
+            Some(QueueRecordPath::Queue),
+            lapsed,
+            QueueRecordPath::Queue,
+        ),
+        (
+            "a dead-letter delivery that lapsed",
+            Some(1),
+            2,
+            Some(QueueRecordPath::DeadLetter),
+            lapsed,
+            QueueRecordPath::DeadLetter,
+        ),
+        (
+            "no ceiling at all, delivery over",
+            None,
+            9,
+            Some(QueueRecordPath::Queue),
+            lapsed,
+            QueueRecordPath::Queue,
+        ),
+        (
+            "a record no delivery is outstanding for",
+            Some(1),
+            1,
+            None,
+            lapsed,
+            QueueRecordPath::DeadLetter,
+        ),
+    ];
+    for (case, ceiling, receive_count, issued_on, visible_at, expected) in rows {
+        let mut held = queue(QUEUE_STARTING_POSITION_LATEST, None, ceiling);
+        let mut tracked = delivery(receive_count, visible_at);
+        tracked.issued_on = issued_on;
+        held.tracked.push(tracked);
+
+        let actual = held.path_of_handle("handle", now);
+        assert_eq!(
+            actual,
+            Some(expected),
+            "case {case:?}: expected the handle to address {expected:?}, got {actual:?}"
+        );
+        // The operation of the OTHER path reports the entry and consumes nothing.
+        let other = expected.other();
+        let refused = held.acknowledge_on(other, "handle", now);
+        assert_eq!(
+            refused,
+            RecordEntry::OnTheOtherPath(expected),
+            "case {case:?}: expected the other path to report the entry, got {refused:?}"
+        );
+        assert_eq!(
+            record_entry_failure_message(refused),
+            format!(
+                "The receipt handle was returned by {}.",
+                expected.receive_operation()
+            ),
+            "case {case:?}: expected the sentence to name the receive of the record's own path"
+        );
+        // And the operation of its own path acts on it, which is what was not consumed.
+        let acted = held.acknowledge_on(expected, "handle", now);
+        assert_eq!(
+            acted,
+            RecordEntry::Done,
+            "case {case:?}: expected the record still to be there for its own path, got {acted:?}"
+        );
+    }
+}
+
+/// RULE: the in-flight span a receive OBSERVES is the shorter of the span the record's current
+/// delivery granted and the span that request names, counted from that delivery — so a record
+/// taken for a long span and never acknowledged is visible again to a consumer that asks for a
+/// short one, and a record no delivery is outstanding for is visible exactly when its stored
+/// instant says.
+///
+/// The rows differ along what the rule generalises over: the span the delivery granted, the span
+/// the looking request names, and how long ago the delivery began.
+#[test]
+fn the_in_flight_span_a_receive_observes_is_the_shorter_of_the_two() {
+    let delivered_at = anchor();
+    // (case, when the delivery granted visibility again, how long ago the delivery was, the span
+    // the looking request names, whether that request sees the record in flight)
+    let rows: [(&str, u64, u64, u64, bool); 7] = [
+        ("a long grant, a short look, early", 600, 1, 5, true),
+        ("a long grant, a short look, past it", 600, 6, 5, false),
+        ("a long grant, a long look", 600, 6, 600, true),
+        ("a short grant, a long look, past it", 5, 6, 600, false),
+        ("a short grant, a long look, inside it", 5, 1, 600, true),
+        ("the span just elapsed", 30, 30, 30, false),
+        ("one second left of both", 30, 29, 30, true),
+    ];
+    for (case, granted, ago, asked, expected) in rows {
+        let now = delivered_at + Duration::from_secs(ago);
+        let mut tracked = delivery(1, delivered_at + Duration::from_secs(granted));
+        tracked.delivered_at = Some(delivered_at);
+        let actual = tracked.is_in_flight_for(now, Duration::from_secs(asked));
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected in flight = {expected}, got {actual}"
+        );
+        // A record no delivery is outstanding for is read off its stored instant alone.
+        tracked.delivered_at = None;
+        let stored = tracked.is_in_flight_for(now, Duration::from_secs(asked));
+        assert_eq!(
+            stored,
+            ago < granted,
+            "case {case:?}: expected the stored instant to decide with no delivery outstanding, \
+             got {stored}"
+        );
+    }
+}
+
+/// RULE: a visibility change is refused for the ENTRY when the span it asks for would take the
+/// record's total time in flight, counted from the delivery it is in flight for, past the longest
+/// one delivery may hold it; a record no delivery is outstanding for has its whole budget.
+///
+/// The rows differ along how long the record has been in flight and how much the entry asks for,
+/// at each side of the limit.
+#[test]
+fn a_visibility_change_past_the_total_time_in_flight_is_refused_for_the_entry() {
+    let delivered_at = anchor();
+    let limit = u64::try_from(MAX_VISIBILITY_TIMEOUT_SECONDS).expect("the limit");
+    // (case, how long ago the delivery began, the span the entry asks for, whether it is beyond)
+    let rows: [(&str, u64, u64, bool); 6] = [
+        ("the whole limit at the delivery", 0, limit, false),
+        ("the whole limit a second later", 1, limit, true),
+        ("a second under the limit, a second later", 1, limit - 1, false),
+        ("a second under the limit, two seconds later", 2, limit - 1, true),
+        ("nothing asked for, long in flight", limit, 0, false),
+        ("one second asked for, at the limit", limit, 1, true),
+    ];
+    for (case, ago, asked, expected) in rows {
+        let now = delivered_at + Duration::from_secs(ago);
+        let mut tracked = delivery(1, now);
+        tracked.delivered_at = Some(delivered_at);
+        let actual = tracked.in_flight_total_beyond_the_limit(now, Duration::from_secs(asked));
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected beyond the limit = {expected}, got {actual}"
+        );
+        tracked.delivered_at = None;
+        assert!(
+            !tracked.in_flight_total_beyond_the_limit(now, Duration::from_secs(asked)),
+            "case {case:?}: a record no delivery is outstanding for has its whole budget"
+        );
     }
 }
 
@@ -263,20 +475,23 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_one_se
                 VisibilityChange::HandleNotValid,
                 "case {case:?}: expected the handle to resolve to no record, got {changed:?}"
             );
-            assert!(
-                !held_queue.acknowledge_on(path, &value, now),
+            assert_eq!(
+                held_queue.acknowledge_on(path, &value, now),
+                RecordEntry::HandleNotValid,
                 "case {case:?}: expected nothing to acknowledge, got a record acknowledged"
             );
             if path == QueueRecordPath::DeadLetter {
-                assert!(
-                    !held_queue.restore(&value, now),
+                assert_eq!(
+                    held_queue.restore(&value, now),
+                    RecordEntry::HandleNotValid,
                     "case {case:?}: expected nothing to restore, got a record restored"
                 );
             }
             // The contrast on the same queue: the handle it DID issue names its record on that
             // path, so the misses above are misses of the VALUE and not of the path.
-            assert!(
+            assert_eq!(
                 held_queue.acknowledge_on(path, held, now),
+                RecordEntry::Done,
                 "case {case:?}: expected the handle the queue issued to name its record, got \
                  nothing acknowledged"
             );

@@ -135,10 +135,15 @@ pub fn starting_position_timestamp_unsupported_message(position_type: &str) -> S
 
 /// How a create or an update refuses built-in dead-letter handling that names no receive
 /// count: "If you specify it with a TargetType of BUILT_IN, you must also specify
-/// MaxReceiveCount" (`QueueAttributes$DeadLetterConfiguration`). FIXED text — it carries no
-/// request- or state-derived value.
+/// MaxReceiveCount" (`QueueAttributes$DeadLetterConfiguration`), and "Required when TargetType
+/// is BUILT_IN" (`DeadLetterConfiguration$MaxReceiveCount`).
+///
+/// RECORDED: entirely FIXED text — the member that is missing, the member whose value makes it
+/// required, and that value, in the order AWS states them; it carries nothing of the request,
+/// so a create and an update naming any other attributes beside it are refused in the same
+/// words.
 pub const MAX_RECEIVE_COUNT_REQUIRED_MESSAGE: &str =
-    "DeadLetterConfiguration.MaxReceiveCount is required when TargetType is BUILT_IN";
+    "MaxReceiveCount is required when DeadLetterConfiguration TargetType is BUILT_IN.";
 
 /// How a delete of a STREAM refuses one that still carries queues: "You must delete every
 /// queue on a data stream before you can delete the stream, or switch it from on-demand to
@@ -186,6 +191,63 @@ pub fn stream_has_queues_for_mode_change_message(stream_name: &str) -> String {
 /// words one entry failure differently from the rest.
 pub const RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
 
+/// How a batch entry of the queue record surface states that the handle it carried names a record
+/// this queue holds on its OTHER record path — the handle is live, and it is the other operation of
+/// the pair that addresses the record it names.
+///
+/// RECORDED on the dead-letter acknowledgement of a record the queue is still delivering on its
+/// receive path: fixed text naming the receive that serves the path the record is on, which is
+/// where its handle came from. The entry is reported under
+/// [`ENTRY_ERROR_CODE_INVALID_ARGUMENT`] like every other fault about the VALUE an entry carried,
+/// and the record it names is left exactly as it was, so the same handle still works through the
+/// operation that addresses that path.
+///
+/// THE one owner of it for both directions and for every batch operation of the surface, so the
+/// live and the dead-letter batch cannot word one entry failure differently.
+pub fn receipt_handle_of_the_other_path_message(path: QueueRecordPath) -> String {
+    format!(
+        "The receipt handle was returned by {}.",
+        path.receive_operation()
+    )
+}
+
+/// The sentence a batch entry of the record surface reports for a receipt handle the operation
+/// could not act on: the ONE fixed sentence for a value this queue holds no record under, and the
+/// other-path sentence for one whose record the other operation of the pair addresses.
+///
+/// ONE place for both, so the five batch operations of the surface cannot word them differently.
+pub fn record_entry_failure_message(failure: RecordEntry) -> String {
+    match failure {
+        RecordEntry::OnTheOtherPath(on) => receipt_handle_of_the_other_path_message(on),
+        RecordEntry::Done | RecordEntry::HandleNotValid => {
+            RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string()
+        }
+    }
+}
+
+/// The member a queue listing resumes a page at, as the model names it
+/// (`ListQueuesInput$NextToken`): "The NextToken returned by a previous ListQueues request. Use
+/// it to retrieve the next page of queue summaries."
+pub const LIST_QUEUES_NEXT_TOKEN_PARAMETER: &str = "NextToken";
+
+/// The member a queue listing narrows itself by, as the model names it
+/// (`ListQueuesInput$StreamFilter`): "Lists only the queues created on the specified data
+/// stream."
+pub const LIST_QUEUES_STREAM_FILTER_PARAMETER: &str = "StreamFilter";
+
+/// How a queue listing refuses a request carrying BOTH of those members.
+///
+/// RECORDED: a cursor already names the listing it resumes — the page it was issued for, filter
+/// and all — so the two are alternatives rather than a pair, and a request carrying both is
+/// refused instead of being served a page under one of them. FIXED text: it names the two
+/// members as the API spells them and carries no value from the request, so a token of any
+/// shape beside a filter naming any stream is refused in the same words.
+pub fn next_token_and_stream_filter_message() -> String {
+    format!(
+        "{LIST_QUEUES_NEXT_TOKEN_PARAMETER} and {LIST_QUEUES_STREAM_FILTER_PARAMETER} cannot be \
+         provided together."
+    )
+}
 
 /// The longest a receipt handle a request carries may be, as its own member declares
 /// (`smithy_query(query="shape",shape="ReceiptHandle")` -> `@length` 1..1024).
@@ -223,6 +285,25 @@ pub fn visibility_timeout_outside_its_range_message(visibility_timeout_seconds: 
         &format!(
             "{VISIBILITY_TIMEOUT_SECONDS_PARAMETER} must be an integer between \
              {MIN_VISIBILITY_TIMEOUT_SECONDS} and {MAX_VISIBILITY_TIMEOUT_SECONDS}."
+        ),
+    )
+}
+
+/// How a batch entry of a visibility update states that the timeout it carried, while inside the
+/// range its member admits, would take the record's TOTAL time in flight past the longest one
+/// delivery may hold it ([`MAX_VISIBILITY_TIMEOUT_SECONDS`]).
+///
+/// The same parameter-value sentence a value outside the member's range earns
+/// ([`visibility_timeout_outside_its_range_message`]) with the other reason: the value the entry
+/// asked for, the member as the API spells it, and the limit, which comes off the model and never
+/// off one request.
+pub fn visibility_timeout_total_beyond_the_limit_message(visibility_timeout_seconds: i32) -> String {
+    ::service_common::validation_message::parameter_value_refusal(
+        VISIBILITY_TIMEOUT_SECONDS_PARAMETER,
+        &visibility_timeout_seconds.to_string(),
+        &format!(
+            "Total {VISIBILITY_TIMEOUT_SECONDS_PARAMETER} for the record is beyond the limit \
+             [{MAX_VISIBILITY_TIMEOUT_SECONDS} seconds]."
         ),
     )
 }
