@@ -781,33 +781,23 @@ const DOCDB: VersionProfile =
 /// units, which this report carries in the one member that publishes a serverless capacity
 /// range (`ServerlessV2FeaturesSupport`), so a client reads the range it may configure from
 /// the version it is about to create a cluster with — exactly as an Aurora version
-/// publishes its ACU range. The range this front door reports for a Neptune Serverless
-/// cluster is the one its control plane is RECORDED answering with — half a capacity unit
-/// ([`SERVERLESS_V2_MIN_CAPACITY`], the same figure the Aurora versions publish) up to
-/// [`SERVERLESS_V2_EARLIER_MAX_CAPACITY`] — rather than the whole-unit floor the Neptune
-/// User Guide's "Using Amazon Neptune Serverless" page documents for a cluster's own
-/// configuration; where the recording and the prose differ about what this MEMBER carries,
-/// the recording is what the API reports. The floor is NOT zero either way: a zero
-/// `ServerlessV2FeaturesSupport$MinCapacity` is the member's own way of reporting the
-/// automatic pause/resume feature, which this engine's serverless clusters do not have.
-/// The lower bound of the capacity range a NEPTUNE SERVERLESS cluster is configured in.
+/// publishes its ACU range.
 ///
-/// A capacity value this engine's control plane will not take is refused naming "the valid
-/// scaling range for this cluster", and the range that refusal states for a Neptune
-/// Serverless cluster is RECORDED as starting at zero capacity — which is a different fact
-/// from the floor the engine VERSION publishes in `ServerlessV2FeaturesSupport`
-/// ([`SERVERLESS_V2_MIN_CAPACITY`]), the member that reports the smallest capacity a
-/// cluster runs AT. Where the two differ, each is answered where it belongs.
-const NEPTUNE_SERVERLESS_CONFIGURED_MIN_CAPACITY: f64 = 0.0;
-
+/// Both ranges are the GRAPH ENGINE's own published facts rather than figures of this view, so
+/// they live beside that engine's version catalogue
+/// ([`::service_common::neptune_engine_catalog::SERVERLESS_CAPACITY_WINDOW`] for the window a
+/// version reports and
+/// [`::service_common::neptune_engine_catalog::SERVERLESS_CONFIGURED_CAPACITY_RANGE`] for the
+/// range a cluster is configured in, which starts at zero capacity): the other view of this one
+/// front door publishes them too, and the two cannot report different limits for one engine.
 const NEPTUNE: VersionProfile = NEPTUNE_BEFORE_SERVERLESS
     .serverless_v2(
-        SERVERLESS_V2_MIN_CAPACITY,
-        SERVERLESS_V2_EARLIER_MAX_CAPACITY,
+        ::service_common::neptune_engine_catalog::SERVERLESS_CAPACITY_WINDOW.0,
+        ::service_common::neptune_engine_catalog::SERVERLESS_CAPACITY_WINDOW.1,
     )
     .serverless_v2_configured(
-        NEPTUNE_SERVERLESS_CONFIGURED_MIN_CAPACITY,
-        SERVERLESS_V2_EARLIER_MAX_CAPACITY,
+        ::service_common::neptune_engine_catalog::SERVERLESS_CONFIGURED_CAPACITY_RANGE.0,
+        ::service_common::neptune_engine_catalog::SERVERLESS_CONFIGURED_CAPACITY_RANGE.1,
     );
 
 /// An Amazon Neptune version from before Neptune Serverless: the cluster engine's
