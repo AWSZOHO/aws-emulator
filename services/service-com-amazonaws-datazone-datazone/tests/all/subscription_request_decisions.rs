@@ -770,10 +770,10 @@ async fn a_decided_request_takes_no_further_decision_whichever_one_is_asked_for(
     // A decision is taken ONCE, so the rows span the statuses a decided request can carry
     // — one an accept took, one a reject took — and the inner loop asks BOTH decision
     // operations of each: the one the request already carries as much as the opposite.
-    // The OPPOSITE one has no decision left to take and is refused 400
-    // `ValidationException` with its own wording; the one already carried is a REPEAT of
-    // the decision taken, which both operations are `@idempotent` under, so it answers the
-    // stored record. Neither writes anything or materialises a further subscription.
+    // Neither has a decision left to take, so each is refused 400 `ValidationException`
+    // with its own wording — the accept's is fixed text, the reject's names the status the
+    // request carries NOW — and neither writes anything or materialises a further
+    // subscription.
     let already: Vec<(&str, &str, &str, Option<&str>, usize)> = vec![
         (
             "a request an accept decided",
@@ -829,9 +829,8 @@ async fn a_decided_request_takes_no_further_decision_whichever_one_is_asked_for(
         let recorded = read_back(&dz, &catalog.domain, &id).await;
 
         // Both decisions against the decided request: the one it already carries and the
-        // opposite one. The opposite is refused in its own wording — the accept's is fixed
-        // text, the reject's names the status the request carries NOW — while the one
-        // already carried is answered with the record that first decision left.
+        // opposite one. Each is refused in its own wording — the accept's is fixed text,
+        // the reject's names the status the request carries NOW.
         for asked_for in ["accept", "reject"] {
             let answered = dz
                 .call(
@@ -843,56 +842,46 @@ async fn a_decided_request_takes_no_further_decision_whichever_one_is_asked_for(
                     Some(json!({ "decisionComment": "a second opinion" })),
                 )
                 .await;
-            if asked_for == decided_by {
-                assert_eq!(
-                    (answered.status, answered.error_code.as_str()),
-                    (200, ""),
-                    "case {label:?}: a repeated {asked_for}: got {} {:?}",
-                    answered.status,
-                    answered.body
-                );
+            let expect_message = if asked_for == "accept" {
+                SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string()
             } else {
-                let expect_message = if asked_for == "accept" {
-                    SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string()
-                } else {
-                    cannot_reject_message(expect_status)
-                };
-                assert_eq!(
-                    (answered.status, answered.error_code.as_str()),
-                    (400, "ValidationException"),
-                    "case {label:?}: an {asked_for} after the {decided_by}: got {} {:?}",
-                    answered.status,
-                    answered.body
-                );
-                assert_eq!(
-                    member(&answered.body, "message"),
-                    expect_message,
-                    "case {label:?}: the {asked_for}'s refusal message, got {:?}",
-                    answered.body
-                );
-            }
+                cannot_reject_message(expect_status)
+            };
+            assert_eq!(
+                (answered.status, answered.error_code.as_str()),
+                (400, "ValidationException"),
+                "case {label:?}: an {asked_for} after the {decided_by}: got {} {:?}",
+                answered.status,
+                answered.body
+            );
+            assert_eq!(
+                member(&answered.body, "message"),
+                expect_message,
+                "case {label:?}: the {asked_for}'s refusal message, got {:?}",
+                answered.body
+            );
 
-            // Neither wrote anything: the whole stored record, the status and the comment
+            // It wrote nothing: the whole stored record, the status and the comment
             // it carries, and the access the first decision granted, are as they were.
             let read = read_back(&dz, &catalog.domain, &id).await;
             assert_eq!(
                 read, recorded,
-                "case {label:?}: the repeated {asked_for} wrote nothing, got {read:?}"
+                "case {label:?}: the refused {asked_for} wrote nothing, got {read:?}"
             );
             assert_eq!(
                 member(&read, "status"),
                 expect_status,
-                "case {label:?}: the repeated {asked_for} left the status alone, got {read:?}"
+                "case {label:?}: the refused {asked_for} left the status alone, got {read:?}"
             );
             assert_eq!(
                 read.get("decisionComment").and_then(Value::as_str),
                 comment,
-                "case {label:?}: the repeated {asked_for} left the comment alone, got {read:?}"
+                "case {label:?}: the refused {asked_for} left the comment alone, got {read:?}"
             );
             assert_eq!(
                 stored_subscription_ids(&engine, &catalog.domain),
                 held,
-                "case {label:?}: the repeated {asked_for} materialised no subscription"
+                "case {label:?}: the refused {asked_for} materialised no subscription"
             );
         }
     }

@@ -46,7 +46,8 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508::state::{
 // The messages and enum members as the service states them, so a drift between these and
 // what goes on the wire fails here.
 use service_com_amazonaws_datazone_datazone::state::{
-    cannot_reject_message, SUBSCRIPTION_REQUEST_STATUS_ACCEPTED, SUBSCRIPTION_REQUEST_STATUS_PENDING,
+    cannot_reject_message, SUBSCRIPTION_ALREADY_DECIDED_MESSAGE,
+    SUBSCRIPTION_REQUEST_STATUS_ACCEPTED, SUBSCRIPTION_REQUEST_STATUS_PENDING,
 };
 use std::sync::Arc;
 
@@ -607,10 +608,9 @@ async fn a_second_identity_owns_only_what_the_domain_records_for_it() {
 async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
     // Both decisions, each on a request of its own, so neither answer is given out of what
     // the other left behind: the rows differ along which decision is taken and whether it
-    // carries a comment. This request was resolved ACCEPTED when it was made, so the accept
-    // it already carries is a REPEAT of that resolution — the operation is `@idempotent`,
-    // so it answers the stored record — while the reject has no decision left to take and
-    // is refused, naming the status the record carries now.
+    // carries a comment. This request was resolved ACCEPTED when it was made, so NEITHER
+    // decision has one left to take on it: the accept asked for again is refused with its
+    // fixed sentence, and the reject naming the status the record carries now.
     let rows: Vec<(&str, &str, Option<&str>)> = vec![
         (
             "the accept the ask itself resolved, asked for again",
@@ -621,10 +621,14 @@ async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
     ];
 
     for (label, decision, comment) in rows {
-        // The reject has no decision left to take on an ACCEPTED request, so it is refused
-        // naming the status the record carries now; the accept already carried is a repeat.
-        let refusal = (decision == "reject")
-            .then(|| cannot_reject_message(SUBSCRIPTION_REQUEST_STATUS_ACCEPTED));
+        // Neither decision has one left to take on an ACCEPTED request, so each is refused
+        // in its own wording: the accept's is fixed text, the reject's names the status the
+        // record carries now.
+        let refusal = if decision == "accept" {
+            SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string()
+        } else {
+            cannot_reject_message(SUBSCRIPTION_REQUEST_STATUS_ACCEPTED)
+        };
         let (dz, _engine) = Emulator::with_engine();
         let catalog = catalog(&dz, &format!("owner-ask-{decision}"), "DecidedType").await;
         let created = ask_as(
@@ -685,29 +689,18 @@ async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
                 comment.map(|comment| json!({ "decisionComment": comment })),
             )
             .await;
-        // The accept this request already carries is the effect that call asks for, so it
-        // is answered with the stored record; the reject is refused, in its own wording.
-        match refusal.clone() {
-            None => assert_eq!(
-                (answered.status, answered.error_code.as_str()),
-                (200, ""),
-                "case {label:?}: expected the decision already carried to be answered, got \
-                 {} {:?}",
+        // Each is refused, in its own wording, and writes nothing.
+        assert_eq!(
+            (
                 answered.status,
-                answered.body
+                answered.error_code.as_str(),
+                member(&answered.body, "message")
             ),
-            Some(refusal) => assert_eq!(
-                (
-                    answered.status,
-                    answered.error_code.as_str(),
-                    member(&answered.body, "message")
-                ),
-                (400, "ValidationException", refusal.clone()),
-                "case {label:?}: expected 400 ValidationException {refusal:?}, got {} {:?}",
-                answered.status,
-                answered.body
-            ),
-        }
+            (400, "ValidationException", refusal.clone()),
+            "case {label:?}: expected 400 ValidationException {refusal:?}, got {} {:?}",
+            answered.status,
+            answered.body
+        );
 
         // Neither wrote anything: the record still reads exactly as the ask left it,
         // beside the name of the user that made it, which only the reader reports.
