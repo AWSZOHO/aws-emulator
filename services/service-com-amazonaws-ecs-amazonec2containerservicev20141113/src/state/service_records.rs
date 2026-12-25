@@ -1371,6 +1371,11 @@ pub struct AttachmentRecord {
     /// ([`AttachmentRecord::report_allocated_interface`]). `None` until the allocation pass
     /// has created it, and for an attachment whose subnet Amazon VPC holds no record of.
     pub allocated: Option<AllocatedInterface>,
+    /// Whether a pass is already CREATING the interface above in Amazon VPC: the create is
+    /// made with this store's lock released, so the claim is what keeps two passes that both
+    /// read this attachment as unallocated from creating one interface each
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::interfaces_awaiting_allocation`]).
+    pub interface_allocation_taken: bool,
     /// Whether the interface above has been DELETED in Amazon VPC, which the stop of the
     /// task that held it is what does: the record keeps the details it reported (they are
     /// what a client reading a stopped task resolves the interface it held by), and this is

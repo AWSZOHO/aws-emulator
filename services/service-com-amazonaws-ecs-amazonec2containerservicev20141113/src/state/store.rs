@@ -863,6 +863,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // guard of this store held ([`super::awsvpc_interfaces`]), which is also where
             // its identity comes from.
             allocated: None,
+            interface_allocation_taken: false,
             interface_released: false,
         }]
     }
