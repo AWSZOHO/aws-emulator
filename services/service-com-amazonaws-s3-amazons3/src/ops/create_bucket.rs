@@ -410,6 +410,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // surface on.
         let configuration = input.create_bucket_configuration.as_ref();
 
+        // The CONFIGURATION and the NAME have to describe the SAME KIND of bucket, and
+        // whether they do is settled BEFORE either half is judged on its own. Every member of
+        // a `CreateBucketConfiguration` is scoped to one kind of bucket: the `Location` that
+        // places the bucket and the `Bucket` that states what kind it is are both "only
+        // supported by directory buckets", and the `LocationConstraint` that names the Region
+        // is one where "this functionality is not supported for directory buckets" (each
+        // member's own documentation). The NAME states that same kind, because the `--x-s3`
+        // suffix is reserved to directory buckets
+        // ([`crate::state::DIRECTORY_BUCKET_SUFFIX`]). So a document carrying members scoped
+        // to the OTHER kind than the name states is no configuration the published schema
+        // declares for that request: what did not validate is the BODY, which
+        // `MalformedXML` is the refusal for ([`malformed_configuration_document`], recorded
+        // behaviour in both directions — a directory-shaped name sent with a general purpose
+        // `LocationConstraint`, and a general purpose name sent with a directory placement).
+        //
+        // Judged ahead of BOTH naming rules below: those answer `InvalidBucketName`, which
+        // tells the caller the NAME is the half to change, and a caller whose name is the half
+        // it meant re-sends the same body forever. A document stating no kind at all leaves
+        // the name as the only statement of one, so such a create is judged by the naming
+        // rules exactly as before.
+        if let Some(refusal) = mismatched_configuration_kind(
+            &input.bucket,
+            configuration,
+            rejected_constraint.as_deref(),
+        ) {
+            return Err(refusal);
+        }
+
         // The NAME is judged BEFORE the document that places the bucket. A name S3 can hold no
         // bucket under is a name no create of any body could be served under, so the refusal
         // that says so — `InvalidBucketName` (400) with the `<BucketName>` naming the rejected
@@ -1134,15 +1162,17 @@ fn directory_placement(
     // naming another zone than the `Location` does describes no bucket this create could
     // place.
     //
-    // Whether the name is a directory bucket's AT ALL, and whether the zone it states is one
-    // this endpoint can place a bucket in, are settled before this runs
+    // Whether the name is a directory bucket's AT ALL is settled before this runs
+    // ([`mismatched_configuration_kind`], which answers the document refusal a placement under
+    // a general purpose name earns), and so is whether a name that IS one is spelled the way
+    // those rules require and states a zone this endpoint can place a bucket in
     // ([`directory_bucket_name_refusal`], which answers the NAME refusal for both) — so what
     // is left here is the two halves of the request DISAGREEING, which S3 reports against the
     // `Location` configuration's own `Name` ([`invalid_location_name`]): a client branching on
     // "the name is malformed" against "the name and the location disagree" reads the two apart
     // from the code.
     let Some((_, named_zone)) = crate::state::directory_bucket_name_parts(bucket) else {
-        return Err(invalid_bucket_name(bucket));
+        return Err(malformed_configuration_document());
     };
     let Some(zone_kind) = crate::state::express_one_zone_kind(endpoint_region, named_zone) else {
         return Err(invalid_bucket_name(bucket));
@@ -1231,6 +1261,77 @@ fn malformed_configuration_document() -> CreateBucketError {
         crate::state::MALFORMED_XML_STATUS,
         crate::state::MALFORMED_XML_MESSAGE,
     )
+}
+
+/// Which KIND of bucket a `CreateBucketConfiguration` states, read off the members it CARRIES
+/// rather than off any value in them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfiguredBucketKind {
+    /// The document states no kind at all: it carries none of the members scoped to one — an
+    /// absent body, or one naming only members (the tag set) that both kinds share.
+    Unstated,
+    /// The document states where a GENERAL PURPOSE bucket goes: it names the Region in a
+    /// `LocationConstraint`, "not supported for directory buckets" (that member's own
+    /// documentation).
+    GeneralPurpose,
+    /// The document states where a DIRECTORY bucket goes: it carries the `Location` that places
+    /// the bucket in a zone, or the `Bucket` that states the kind and redundancy, both "only
+    /// supported by directory buckets" (those members' own documentation).
+    Directory,
+}
+
+/// The kind of bucket `configuration` states, by [`ConfiguredBucketKind`]'s reading.
+///
+/// A `LocationConstraint` whose value the model's own enum does not publish was withheld from
+/// the codec, so the Region the document names is stated whether or not it reached the member
+/// (`rejected_constraint` carries the text the request spelled): the document says the same
+/// thing either way.
+fn configured_bucket_kind(
+    configuration: Option<&CreateBucketConfiguration>,
+    rejected_constraint: Option<&str>,
+) -> ConfiguredBucketKind {
+    let places_in_a_zone = configuration.is_some_and(|configuration| configuration.location.is_some());
+    let states_a_kind = configuration.is_some_and(|configuration| configuration.bucket.is_some());
+    let names_a_region = rejected_constraint.is_some()
+        || configuration.is_some_and(|configuration| configuration.location_constraint.is_some());
+    match (places_in_a_zone, states_a_kind, names_a_region) {
+        (false, false, false) => ConfiguredBucketKind::Unstated,
+        // A `Bucket` beside a `LocationConstraint` and no `Location` at all places the bucket
+        // nowhere and names the REGION a bucket is created in, so what it asks for is the
+        // general purpose create that constraint states and the `Bucket` container says
+        // nothing such a create could carry out (recorded behaviour, carried out by
+        // [`directory_placement`]). Every other document carrying one of the two directory
+        // containers states a directory bucket's placement.
+        (false, true, true) => ConfiguredBucketKind::GeneralPurpose,
+        (false, false, true) => ConfiguredBucketKind::GeneralPurpose,
+        _ => ConfiguredBucketKind::Directory,
+    }
+}
+
+/// The refusal a create earns when the kind of bucket its NAME states and the kind its
+/// `CreateBucketConfiguration` states disagree, or `None` when they agree or the document
+/// states no kind.
+///
+/// The name states the kind by its SUFFIX: `--x-s3` is reserved to directory buckets
+/// ([`crate::state::DIRECTORY_BUCKET_SUFFIX`]), so a name carrying it is a directory bucket's
+/// and every other name a general purpose bucket's. The document states it by the members it
+/// carries ([`configured_bucket_kind`]), each of which the model scopes to one kind. A document
+/// scoped to the kind the name is NOT describes a bucket this API declares no such
+/// configuration for, so what did not validate is the document
+/// ([`malformed_configuration_document`]) — in BOTH directions, since each half of the request
+/// states the kind on its own and neither is the one the other has to follow.
+fn mismatched_configuration_kind(
+    bucket: &str,
+    configuration: Option<&CreateBucketConfiguration>,
+    rejected_constraint: Option<&str>,
+) -> Option<CreateBucketError> {
+    let named_kind = match bucket.ends_with(crate::state::DIRECTORY_BUCKET_SUFFIX) {
+        true => ConfiguredBucketKind::Directory,
+        false => ConfiguredBucketKind::GeneralPurpose,
+    };
+    let stated_kind = configured_bucket_kind(configuration, rejected_constraint);
+    (stated_kind != ConfiguredBucketKind::Unstated && stated_kind != named_kind)
+        .then(malformed_configuration_document)
 }
 
 /// The refusal S3 answers a create that asks for a DIRECTORY bucket and states no `Location`
