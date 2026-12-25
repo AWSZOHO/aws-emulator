@@ -19359,6 +19359,7 @@ dependencies = [
  "service-com-amazonaws-apigatewayv2-apigatewayv2",
  "service-com-amazonaws-appconfig-amazonappconfig",
  "service-com-amazonaws-appconfigdata-appconfigdata",
+ "service-com-amazonaws-athena-amazonathena",
  "service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda",
  "service-com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice",
  "service-com-amazonaws-cloudtrail-cloudtrail-20131101",
