@@ -307,6 +307,9 @@ impl GuestAwsCli {
         default_region: &str,
     ) -> ProgramStreams {
         let region = call.region.as_deref().unwrap_or(default_region);
+        if let Some(answered) = self.unreachable(STS_SERVICE, region) {
+            return answered;
+        }
         // What the machine's own network carries, decided before the call is made — the same
         // control this module's object calls are held to ([`Self::admits_call`]).
         if let Err(detail) = self.admits_call(
@@ -382,6 +385,9 @@ impl GuestAwsCli {
         region: &str,
         body: &str,
     ) -> Result<::aws_sdk_ssm::Client, ProgramStreams> {
+        if let Some(answered) = self.unreachable(SSM_SERVICE, region) {
+            return Err(answered);
+        }
         if let Err(detail) = self.admits_call(SSM_SERVICE, operation, region, body) {
             return Err(failed(cli_options::COMMAND_SERVICE_ERROR, &detail));
         }
@@ -405,6 +411,9 @@ impl GuestAwsCli {
         default_region: &str,
     ) -> ProgramStreams {
         let region = command.region.as_deref().unwrap_or(default_region);
+        if let Some(answered) = self.unreachable(SQS_SERVICE, region) {
+            return answered;
+        }
         // What the request SAYS, as the decision on the machine's own network reads one: the
         // member that names the queue it addresses.
         let body = match &command.call {
@@ -449,6 +458,13 @@ impl GuestAwsCli {
         region: &str,
         files: &mut dyn ProgramFiles,
     ) -> ProgramStreams {
+        // A call the machine's own network carries nowhere is one the client could not connect to
+        // the service's endpoint for ([`Self::unreachable`]), reported before anything of the
+        // command is carried out.
+        let region = call.region.as_deref().unwrap_or(region);
+        if let Some(answered) = self.unreachable(S3_SERVICE, region) {
+            return answered;
+        }
         let operation = &call.operation;
         let answered = match operation {
             ApiOperation::PutObject {
@@ -825,6 +841,12 @@ impl GuestAwsCli {
         region: &str,
         body: &str,
     ) -> Result<(), String> {
+        // WHETHER the machine reaches that service's endpoint at all is asked first: a call
+        // nothing carries to the service is one no policy of it ever reads
+        // ([`Self::no_path_to`]).
+        if let Some(detail) = self.no_path_to(service, region) {
+            return Err(detail);
+        }
         let Some(egress) = self.egress.as_ref() else {
             return Ok(());
         };
@@ -836,6 +858,34 @@ impl GuestAwsCli {
             &refused.code,
             &refused.message,
         ))
+    }
+
+    /// What the CLI reports for a call the machine's own NETWORK carries nowhere — nothing carried
+    /// the connection's packets to `service`'s endpoint in `region`, so the attempt ended at its
+    /// own deadline and no call was made
+    /// ([`::service_common::aws_cli_options::connect_timeout`]) — and `None` for a service whose
+    /// endpoint that network does carry a call to.
+    ///
+    /// The endpoint the sentence names is that service's own REGIONAL endpoint, which is the
+    /// address a command addressed to that Region resolves and dials
+    /// ([`::service_common::data_plane_addressing::service_endpoint_host`]).
+    fn no_path_to(&self, service: &str, region: &str) -> Option<String> {
+        let egress = self.egress.as_ref()?;
+        (!egress.carries(service)).then(|| {
+            cli_options::connect_timeout(&format!(
+                "https://{}/",
+                ::service_common::data_plane_addressing::service_endpoint_host(service, region)
+            ))
+        })
+    }
+
+    /// [`Self::no_path_to`] as the whole answer a command of the groups whose failures are the
+    /// CLI's own diagnostics gives: the sentence on standard error with the status the CLI gives a
+    /// command it could not carry out, and nothing on standard output. `None` where the network
+    /// carries the call, which is where the command is performed.
+    fn unreachable(&self, service: &str, region: &str) -> Option<ProgramStreams> {
+        let detail = self.no_path_to(service, region)?;
+        Some(failed(cli_options::COMMAND_ERROR, &detail))
     }
 
     /// The Amazon S3 client this command's calls are made with, addressed to `region`: the

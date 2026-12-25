@@ -241,20 +241,17 @@ impl Requested {
 /// group's commands are ([`ApiCall::region`]).
 ///
 /// The CLI takes an option's value in either of two spellings — the next word, or after an `=`
-/// in the option's own word — so both name the same Region here ([`named_region`]).
+/// in the option's own word — so both name the same Region here ([`parameter_of`], which reads
+/// both for every option of every group).
 pub const REGION_OPTION: &str = "--region";
-
-/// The Region `word` names when it is [`REGION_OPTION`] written with its value attached
-/// (`--region=eu-west-1`), and `None` for every other word.
-fn attached_region(word: &str) -> Option<&str> {
-    word.strip_prefix(REGION_OPTION)?.strip_prefix('=')
-}
 
 /// What the command line `arguments` — the words AFTER the program name — asks of the CLI, or
 /// `None` for every invocation this program performs nothing of.
 ///
-/// It performs `aws s3 cp|mv|rm` over the operands those commands take and the one option that
-/// changes nothing about the transfer ([`REGION_OPTION`], read with [`requested_region`]), and
+/// It performs `aws s3 cp|mv|rm` over the operands those commands take and the options that
+/// change nothing about the transfer — the ones EVERY command of every group takes
+/// ([`crate::aws_cli_options::GLOBAL_PARAMETERS`], the Region among them, read with
+/// [`requested_region`]) — and
 /// nothing else: an invocation naming another command group or another command of this one,
 /// carrying any OTHER option (a recursive transfer, a filter and the rest each change what the
 /// command does, so a line carrying one is not this invocation), carrying the wrong number of
@@ -279,34 +276,49 @@ pub fn requested_region(arguments: &[String]) -> Option<String> {
 /// What one transfer command line asks for, and the Region it asks it in: the ONE reading of
 /// such a line, which both halves above answer from.
 fn parsed_transfer(arguments: &[String]) -> Option<(Requested, Option<String>)> {
-    let mut words = arguments.iter();
-    if words.next()?.as_str() != S3_COMMAND_GROUP {
+    let mut words = arguments.iter().map(String::as_str);
+    if words.next()? != S3_COMMAND_GROUP {
         return None;
     }
-    let command = words.next()?.as_str();
+    let command = words.next()?;
     if !PERFORMED_S3_COMMANDS.contains(&command) {
         return None;
     }
-    let mut operands: Vec<&String> = Vec::new();
+    let mut operands: Vec<&str> = Vec::new();
     let mut region: Option<String> = None;
+    // The options every command takes that this command line carries, each read once.
+    let mut carried: Vec<&str> = Vec::new();
     while let Some(word) = words.next() {
-        // The Region in either spelling the CLI takes it in: attached to the option's own word,
-        // or as the word after it.
-        let named = match attached_region(word) {
-            Some(attached) => Some(attached.to_string()),
-            None if word.as_str() == REGION_OPTION => Some(words.next()?.clone()),
-            None => None,
-        };
-        if let Some(named) = named {
-            // The option given twice, or with no Region in it at all, is not an invocation of
-            // these commands either.
-            if region.is_some() || named.is_empty() {
+        if word.starts_with("--") {
+            // A switch of the CLI's own takes no value at all, so nothing after it is read as
+            // one.
+            if crate::aws_cli_options::GLOBAL_SWITCHES.contains(&word.trim_start_matches('-')) {
+                continue;
+            }
+            // Both forms the CLI takes a parameter's value in, read the one way this workspace
+            // reads them ([`parameter_of`]).
+            let (parameter, value) = parameter_of(word, &mut words)?;
+            // Only the options every command of every group takes: every other one changes what
+            // the transfer is, and a value one of them does not take, or one of them written
+            // twice, is a line the CLI refuses before it carries anything.
+            if !crate::aws_cli_options::GLOBAL_PARAMETERS.contains(&parameter)
+                || carried.contains(&parameter)
+                || !crate::aws_cli_options::global_value_accepted(parameter, &value)
+            {
                 return None;
             }
-            region = Some(named);
+            carried.push(parameter);
+            if parameter == crate::aws_cli_options::REGION_PARAMETER {
+                // The option with no Region in it at all is not an invocation of these commands
+                // either.
+                if value.is_empty() {
+                    return None;
+                }
+                region = Some(value);
+            }
             continue;
         }
-        if word.starts_with('-') && word.as_str() != STREAM_OPERAND {
+        if word.starts_with('-') && word != STREAM_OPERAND {
             return None;
         }
         operands.push(word);
@@ -317,7 +329,7 @@ fn parsed_transfer(arguments: &[String]) -> Option<(Requested, Option<String>)> 
 
 /// What the `operands` of the transfer command `command` ask for, with the options above
 /// already taken off.
-fn asked_for(command: &str, operands: &[&String]) -> Option<Requested> {
+fn asked_for(command: &str, operands: &[&str]) -> Option<Requested> {
     if command == "rm" {
         let [target] = operands[..] else {
             return None;
@@ -540,6 +552,9 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
     // the call is, read by the one reading of them this workspace has
     // ([`crate::aws_cli_options`]).
     let (mut output, mut query, mut color) = (None, None, None);
+    // The options every command takes that this reading carries nothing of beyond their value
+    // being one the option takes, each read once.
+    let mut carried: Vec<&str> = Vec::new();
     let mut operands: Vec<String> = Vec::new();
     while let Some(word) = words.next() {
         if !word.starts_with("--") {
@@ -565,6 +580,20 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
             "output" => &mut output,
             "query" => &mut query,
             "color" => &mut color,
+            // The rest of the options EVERY command of every group takes, which decide nothing
+            // about the call this command makes
+            // ([`crate::aws_cli_options::GLOBAL_PARAMETERS`]): a line carrying one is still the
+            // invocation it writes, so what it names is read for its value alone and nothing of
+            // the call follows from it.
+            _ if crate::aws_cli_options::GLOBAL_PARAMETERS.contains(&parameter) => {
+                if !crate::aws_cli_options::global_value_accepted(parameter, &value)
+                    || carried.contains(&parameter)
+                {
+                    return None;
+                }
+                carried.push(parameter);
+                continue;
+            }
             // Every other parameter changes what the command does, so a line carrying one is
             // not an invocation this program performs.
             _ => return None,
@@ -1583,6 +1612,93 @@ mod tests {
             object_shown(&address),
             "s3://reports/a/b.txt",
             "an address is shown as the command line writes it"
+        );
+    }
+
+    /// RULE: the options EVERY command of every group takes decide nothing about which call the
+    /// command makes, so a line of either of this module's groups that carries one is the
+    /// invocation it writes — and a value one of them does not take is still a line the CLI
+    /// refuses.
+    ///
+    /// The rows span what the rule generalises over: the GROUP the command belongs to (the
+    /// low-level object commands and the file-oriented transfers), WHICH option the line carries
+    /// (the two socket timeouts of the CLI's own client, the switches, the colouring, the Region),
+    /// both spellings a value is written in, and a value the option does not take.
+    #[test]
+    fn the_options_every_command_takes_leave_either_groups_invocation_as_written() {
+        // (case, the arguments after `aws`, whether the line is the invocation it writes)
+        let rows: [(&str, &str, bool); 10] = [
+            (
+                "a low-level write bounding how long its client waits",
+                "s3api put-object --bucket reports --key out.txt --body /tmp/out.txt \
+                 --cli-connect-timeout 5 --cli-read-timeout 20",
+                true,
+            ),
+            (
+                "the same with the values attached to the options",
+                "s3api put-object --bucket=reports --key=out.txt --cli-read-timeout=70",
+                true,
+            ),
+            (
+                "a low-level read bounding the same waits",
+                "s3api get-object --bucket reports --key in.txt --cli-read-timeout 0 /tmp/in.txt",
+                true,
+            ),
+            (
+                "a wait that spells no whole number of seconds",
+                "s3api put-object --bucket reports --key out.txt --cli-read-timeout fast",
+                false,
+            ),
+            (
+                "an UPLOAD bounding how long its client waits",
+                "s3 cp /tmp/out.txt s3://reports/out.txt --cli-connect-timeout 5",
+                true,
+            ),
+            (
+                "a transfer with the pager and the pagination turned off",
+                "s3 cp s3://reports/in.txt /tmp/in.txt --no-cli-pager --no-paginate",
+                true,
+            ),
+            (
+                "a transfer naming the Region beside a timeout",
+                "s3 rm s3://reports/out.txt --region eu-west-1 --cli-read-timeout 30",
+                true,
+            ),
+            (
+                "a transfer asking for a colouring the option does not take",
+                "s3 cp /tmp/out.txt s3://reports/out.txt --color maybe",
+                false,
+            ),
+            (
+                // One of the options that DO decide something about the call.
+                "a transfer addressed to another endpoint",
+                "s3 cp /tmp/out.txt s3://reports/out.txt --endpoint-url https://example.invalid",
+                false,
+            ),
+            (
+                "a transfer carrying an option that changes what it carries",
+                "s3 cp /tmp/out s3://reports/out --recursive",
+                false,
+            ),
+        ];
+        for (case, line, performed) in rows {
+            let held = words(line);
+            let asked = requested_api(&held).is_some() || requested(&held).is_some();
+            assert_eq!(
+                asked, performed,
+                "case {case:?}: expected the line to be performed={performed}, got {asked}"
+            );
+        }
+        // ... and the Region such a line names is still the Region its calls go to, whichever
+        // group's command it is.
+        let region = requested_region(&words(
+            "s3 cp /tmp/out.txt s3://reports/out.txt --cli-read-timeout 30 --region=eu-west-1",
+        ));
+        assert_eq!(
+            region.as_deref(),
+            Some("eu-west-1"),
+            "case \"a transfer naming the Region beside a timeout\": expected the Region the line \
+             names, got {region:?}"
         );
     }
 }

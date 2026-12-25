@@ -1549,6 +1549,40 @@ impl EnvironmentPrograms for UnitFilePrograms {
         Some(streams)
     }
 
+    /// The same for a program whose output is the BYTES it computed, and for every other program
+    /// this catalog's own control program does not perform: the catalog beneath this one performs
+    /// it — a unit's own control program writes lines — and what such a program BOUND is recorded
+    /// exactly as the form above records it.
+    fn performed_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<::service_common::posix_shell_session::ProgramAnswer> {
+        if let Some(outcome) = self.controlled(
+            invocation.name,
+            invocation.arguments,
+            invocation.working_directory,
+            invocation.environment,
+            files,
+        ) {
+            return Some(::service_common::posix_shell_session::ProgramAnswer::Lines(
+                written(outcome),
+            ));
+        }
+        let answered = self.inner.performed_invocation(invocation, files)?;
+        for server in self.inner.bound_served_programs() {
+            self.held().listen_server(
+                invocation.name,
+                server.port,
+                invocation.working_directory,
+                false,
+                invocation.error_stream_file,
+                Some(server.program),
+            );
+        }
+        Some(answered)
+    }
+
     /// The init system's control program returns once the job it was asked for is done, so
     /// nothing of this layer runs on; every other program is the layer below's own answer.
     fn runs_on(&self, name: &str, arguments: &[String]) -> bool {
