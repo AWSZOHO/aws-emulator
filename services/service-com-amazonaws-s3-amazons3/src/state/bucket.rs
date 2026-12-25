@@ -653,7 +653,7 @@ impl Bucket {
     ///   "Governance-mode restrictions"
     ///   (`DeleteObjectRequest$BypassGovernanceRetention`) and nothing else; or
     /// * the version's retention period is still running
-    ///   ([`ObjectRetention::in_force_at`]) — unless it is a [`GOVERNANCE_RETENTION_MODE`]
+    ///   ([`Object::retention_in_force_at`]) — unless it is a [`GOVERNANCE_RETENTION_MODE`]
     ///   one, the request asked to bypass it, and the caller may perform
     ///   [`BYPASS_GOVERNANCE_RETENTION_ACTION`]
     ///   ([`Self::governance_bypass_denied`]), since the header alone is not the privilege.
@@ -676,10 +676,7 @@ impl Bucket {
         if object.legal_hold == Some(true) {
             return Some(OBJECT_LOCK_ACCESS_DENIED_MESSAGE.to_string());
         }
-        let retention = object
-            .retention
-            .as_ref()
-            .filter(|retention| retention.in_force_at(at))?;
+        let retention = object.retention_in_force_at(at)?;
         if !bypass_requested || retention.mode != GOVERNANCE_RETENTION_MODE {
             return Some(OBJECT_LOCK_ACCESS_DENIED_MESSAGE.to_string());
         }

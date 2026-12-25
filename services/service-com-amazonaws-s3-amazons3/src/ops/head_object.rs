@@ -841,7 +841,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The Object Lock state this HEAD reports, rendered off the version's own record by
         // the renderer `GetObject` reports it through — see the three members below.
-        let lock = object.reported_object_lock();
+        let lock = object.reported_object_lock(::std::time::SystemTime::now());
 
         // The SSE-KMS encryption context this object's data key is bound to, which an answer
         // about the object reports on `x-amz-server-side-encryption-context`: the pairs the

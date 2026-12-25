@@ -298,9 +298,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // on the object before you issue your UpdateObjectEncryption request" (this
             // operation's own list of `AccessDenied` messages).
             let locked = object.legal_hold == Some(true)
-                || object.retention.as_ref().is_some_and(|retention| {
-                    retention.in_force_at(::std::time::SystemTime::now())
-                });
+                || object
+                    .retention_in_force_at(::std::time::SystemTime::now())
+                    .is_some();
             if locked {
                 return Err(access_denied(OBJECT_LOCK_DENIAL_MESSAGE));
             }
