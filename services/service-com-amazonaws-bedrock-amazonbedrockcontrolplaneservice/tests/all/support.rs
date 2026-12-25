@@ -202,8 +202,10 @@ pub fn routed_region_count(region: &str, model_id: &str) -> usize {
 /// them (`crate::state`'s `PAST_END_OF_LIFE_MODELS`).
 ///
 /// A model carries a profile while it ANSWERS WITH A TURN OF TEXT (`outputModalities` is
-/// `["TEXT"]`) and is not the `:`-qualified spelling of a model already published — that
-/// names the same model, and one model carries one profile per geography.
+/// `["TEXT"]`), is one the capability's own supported-models table lists (`crate::state`'s
+/// `MODELS_CROSS_REGION_INFERENCE_DOES_NOT_CARRY` names the text models it does not) and is
+/// not the `:`-qualified spelling of a model already published — that names the same model,
+/// and one model carries one profile per geography.
 pub async fn published_profile_ids_by_rule(emu: &Emulator, region: &str) -> Vec<String> {
     let Some(geography) = inference_profile_geography_of(region) else {
         return Vec::new();
@@ -257,6 +259,8 @@ pub async fn published_profile_ids_by_rule(emu: &Emulator, region: &str) -> Vec<
         .filter(|(model_id, output_modalities)| {
             output_modalities.len() == 1
                 && output_modalities[0] == "TEXT"
+                && !bedrock::state::MODELS_CROSS_REGION_INFERENCE_DOES_NOT_CARRY
+                    .contains(&model_id.as_str())
                 && !qualified_spelling_of_another(model_id, &published)
                 && routed_region_count(region, model_id)
                     >= bedrock::state::MIN_CROSS_REGION_ROUTED_REGIONS
@@ -1102,6 +1106,22 @@ pub struct Emulator {
     pub engine: Arc<engine::InMemoryEngine>,
 }
 
+/// One document a client FETCHED at an address a response ANNOUNCED: the status it was
+/// answered with, the media type it is served as, and its bytes.
+pub struct Fetched {
+    pub status: u16,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+impl Fetched {
+    /// The document as text, for one served as a page.
+    #[must_use]
+    pub fn as_text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
 pub fn emulator() -> Emulator {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = smithy_server_runtime::MultiServiceRouter::new();
@@ -1315,6 +1335,37 @@ impl Emulator {
 
         let response = self.router.dispatch(request).await;
         reply_of(response)
+    }
+
+    /// Fetch `url` the way a client holding an ANNOUNCED address does: no credential, no
+    /// target header, just the address this emulator published — which is how a browser,
+    /// probe or test opens a document a response handed it the address of.
+    ///
+    /// Here rather than in one suite because the router is this harness's own, and a document
+    /// this emulator serves at its front door is fetched the same way wherever it is asserted.
+    pub async fn fetch(&self, method: &str, url: &str) -> Fetched {
+        let without_scheme = url.split_once("://").map_or(url, |(_scheme, rest)| rest);
+        let (host, path) = match without_scheme.find('/') {
+            Some(at) => (&without_scheme[..at], &without_scheme[at..]),
+            None => (without_scheme, "/"),
+        };
+        let request = http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", host)
+            .body(bytes::Bytes::new())
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        Fetched {
+            status: response.status().as_u16(),
+            content_type: response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string(),
+            body: response.body().to_vec(),
+        }
     }
 
     /// One control-plane call signed with `access_key_id`, which is what names the principal

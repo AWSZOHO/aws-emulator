@@ -111,6 +111,7 @@
 //! which covers a response no operation produced (a routing failure, a transport failure
 //! detected up front, a pre-dispatch authentication refusal).
 
+pub mod agreement_legal_term_page;
 pub mod authorization;
 mod clause_order;
 pub mod data_automation_tagging;
@@ -281,12 +282,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `model-customization-jobs`, …), matched by EXACT segment equality. `None` for
         // the RPC argument: every operation of this model is bound to a URI, so it names
         // no service out of band.
-        service_common::bedrock::claims_request(
+        if service_common::bedrock::claims_request(
             parts,
             self.definition(),
             crate::ROUTE_PATH_SEGMENTS,
             None,
-        )
+        ) {
+            return true;
+        }
+        // And a fetch of the LEGAL TERM document an agreement offer of a published model
+        // publishes the address of: that address is this service's own
+        // (`crate::state::legal_term_document_path`), under the reserved plane segment no
+        // modelled route of any service can collide with, and it is opened by whatever client
+        // holds it rather than by an SDK. The path is a CAPABILITY rather than a shape: it
+        // carries the authenticator this process minted for the document, checked before
+        // anything is served, so an address a caller assembled out of the plane's layout is
+        // claimed by nobody. Without this the router answers `404 UnknownService` for an
+        // address this service handed out. See [`agreement_legal_term_page`].
+        agreement_legal_term_page::claimed(parts)
     }
 
     fn override_operation(
@@ -370,8 +383,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        // The addresses this service serves that no modelled operation describes: the
+        // legal-term document an agreement offer publishes for a client to fetch. It is
+        // answered here because the router consults this seam before it authenticates
+        // anything, which is how such a document is opened: by a browser, probe or test
+        // holding the address, with no credential of its own and no modelled operation named.
+        // What stands in for the read that handed the address out is the ADDRESS itself: the
+        // path carries the authenticator this process minted for the document
+        // (`crate::state`), which is verified before anything is served, so a path a caller
+        // assembled out of this plane's layout is answered by nothing.
+        agreement_legal_term_page::answer(req)
     }
 
     fn override_framework_error(
