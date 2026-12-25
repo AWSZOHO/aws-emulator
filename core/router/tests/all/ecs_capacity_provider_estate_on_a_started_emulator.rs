@@ -22,7 +22,14 @@
 //! The rows differ along what the rule generalises over: HOW the placement names the provider —
 //! the strategy the run itself carries, and the cluster's own
 //! `defaultCapacityProviderStrategy`, which a run that names neither a strategy nor a launch
-//! type is placed through.
+//! type is placed through — and WHETHER the caller releases the task it placed before it takes
+//! the stack down, because a client that is done with an estate deletes the stack and nothing
+//! else: the teardown takes the group, and so the host the task runs on, away itself.
+//!
+//! Every row also reads the registration AGAIN after it first appears
+//! ([`registration_holds`]): the capacity a client places on is what its own polls, seconds
+//! apart, keep reading, so a registration that reports itself ready for one instant is not
+//! capacity at all.
 //!
 //! Why this suite drives the STARTED binary rather than the assembled router, which
 //! [`crate::ecs_capacity_provider_stack_is_usable_for_run_task`] already does: the capacity a
@@ -60,7 +67,15 @@ const TERMINAL_STATUSES: [&str; 7] = [
 const ECS_OPTIMIZED_IMAGE_PARAMETER: &str =
     "/aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id";
 
-/// One row: the estate it declares, and whether the run names the provider itself.
+/// For how long a client's repeated reads must keep reporting a registration as capacity, and
+/// so how long [`registration_holds`] goes on looking.
+///
+/// Generous rather than tight: nothing published bounds it, because a registration holds for as
+/// long as the machine under it runs — the span is here only so the suite reads the registration
+/// over a span a client's own polls would span, rather than in the instant after it appeared.
+const REGISTRATION_HELD_FOR: Duration = Duration::from_secs(4);
+
+/// One row: the estate it declares, how the run names the provider, and how the caller ends.
 struct Row {
     case: &'static str,
     stack: &'static str,
@@ -71,6 +86,10 @@ struct Row {
     /// not carries neither a strategy nor a launch type, so the cluster's default strategy is
     /// what routes it.
     strategy_in_the_request: bool,
+    /// Whether the caller stops the task it placed before it deletes the stack. A row that does
+    /// not leaves the task RUNNING on the capacity the stack declared, which is what a client
+    /// that simply tears its estate down does.
+    releases_the_task_first: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -81,6 +100,7 @@ const ROWS: &[Row] = &[
         provider: "cpstarted-named-provider",
         family: "cpstarted-named-task",
         strategy_in_the_request: true,
+        releases_the_task_first: true,
     },
     Row {
         case: "the cluster's own default capacity-provider strategy",
@@ -89,6 +109,16 @@ const ROWS: &[Row] = &[
         provider: "cpstarted-default-provider",
         family: "cpstarted-default-task",
         strategy_in_the_request: false,
+        releases_the_task_first: true,
+    },
+    Row {
+        case: "the estate torn down with the task it placed still running",
+        stack: "cpstarted-running",
+        cluster: "cpstarted-running-cluster",
+        provider: "cpstarted-running-provider",
+        family: "cpstarted-running-task",
+        strategy_in_the_request: true,
+        releases_the_task_first: false,
     },
 ];
 
@@ -277,6 +307,51 @@ fn active_container_instance(
     }
 }
 
+/// Read `instance` again, over [`REGISTRATION_HELD_FOR`], and assert every read still reports it
+/// as the cluster's capacity: `ACTIVE`, agent-connected, and naming `provider`.
+///
+/// What a client places on is not the registration one read caught but the one its own polls keep
+/// reading — the machine under it is running throughout, and "only instances connected to an agent
+/// can accept task placement requests" (`ContainerInstance$agentConnected`), so a registration
+/// that stops reporting itself connected while its host is still up is capacity no later caller
+/// can use.
+fn registration_holds(
+    started: &Started,
+    case: &str,
+    cluster: &str,
+    instance: &str,
+    provider: &str,
+) {
+    let until = Instant::now() + REGISTRATION_HELD_FOR;
+    loop {
+        let (code, described) = ecs(
+            started,
+            "DescribeContainerInstances",
+            &json!({ "cluster": cluster, "containerInstances": [instance] }),
+        );
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected HTTP 200 from DescribeContainerInstances, got {code} with \
+             {described}"
+        );
+        let held = &described["containerInstances"][0];
+        assert_eq!(
+            (
+                held["status"].as_str(),
+                held["agentConnected"].as_bool(),
+                held["capacityProviderName"].as_str(),
+            ),
+            (Some("ACTIVE"), Some(true), Some(provider)),
+            "case {case:?}: expected {instance} to keep reporting itself as capacity of \
+             {provider:?}, got {described}"
+        );
+        if Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(LOOK_AGAIN_AFTER);
+    }
+}
+
 /// One task of `cluster`, read until its placement has settled.
 fn settled_task(started: &Started, case: &str, cluster: &str, task: &str) -> Value {
     let deadline = Instant::now() + SETTLE_DEADLINE;
@@ -400,6 +475,8 @@ fn a_declared_capacity_provider_is_usable_capacity_on_the_started_emulator() {
             "case {case:?}: expected {instance} to report the provider that launched it, got \
              {reported_provider:?}"
         );
+        // And it is still that capacity when the client looks again, which is when it places.
+        registration_holds(&started, case, row.cluster, &instance, row.provider);
 
         let (code, registered) = ecs(
             &started,
@@ -466,16 +543,20 @@ fn a_declared_capacity_provider_is_usable_capacity_on_the_started_emulator() {
             row.provider,
         );
 
-        // The teardown a client makes once it has released the task it placed.
-        let (code, stopped) = ecs(
-            &started,
-            "StopTask",
-            &json!({ "cluster": row.cluster, "task": task, "reason": "the case is over" }),
-        );
-        assert_eq!(
-            code, 200,
-            "case {case:?}: expected HTTP 200 from StopTask, got {code} with {stopped}"
-        );
+        // The teardown: a client that released the task it placed, and one that leaves it
+        // running and simply deletes the stack — the estate comes down either way, because the
+        // deletion takes the group, and so the host the task runs on, away itself.
+        if row.releases_the_task_first {
+            let (code, stopped) = ecs(
+                &started,
+                "StopTask",
+                &json!({ "cluster": row.cluster, "task": task, "reason": "the case is over" }),
+            );
+            assert_eq!(
+                code, 200,
+                "case {case:?}: expected HTTP 200 from StopTask, got {code} with {stopped}"
+            );
+        }
         let (code, deleted) = started.cloudformation("DeleteStack", &[("StackName", row.stack)]);
         assert_eq!(
             code, 200,
