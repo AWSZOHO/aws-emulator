@@ -43,6 +43,41 @@ Actual (emulator): the check process was killed at its 60 s budget with no respo
 
 Not requirements: the generated application/environment names, the VPC and subnet ids, the IAM role and instance-profile names, the solution-stack string and any request ids or timestamps are this run's values. The requirements are the Launching → Ready transition, the prompt removal of a deleted environment-less application from the DescribeApplications read path, and the HTTP 400 / InvalidParameterValue refusal with the message template quoted above.
 
+## Resolution (cause 1 fixed; the guard's SCOPE is now pinned as well)
+
+Both waits this report asks a fixer to check were re-measured on the current tree, and the
+replayed check `elasticbeanstalk.delete-application-with-running-environment-must-fail`
+now PASSES:
+
+* `CreateEnvironment` answers `Status` `Launching` and `DescribeEnvironments` reports
+  `Ready` one status-transition span later, for a single-instance web tier launched into a
+  caller-supplied VPC with an instance profile, a service role and enhanced health
+  (`src/state/environment_launch.rs`, `src/state.rs::materialize_due_transitions`);
+* a plain `DeleteApplication` on an environment-less application is served and the
+  application stops being returned by `DescribeApplications` one span later
+  (`src/ops/delete_application.rs`, `src/state.rs::materialize_due_application_deletions`);
+* the same call against an application that still holds a non-`Terminated` environment is
+  refused HTTP 400 / `InvalidParameterValue` with `Unable to delete application <name>
+  because it has a version that is deployed to a running environment.`, leaving the
+  application described and the environment `Ready`; with `TerminateEnvByForce=true` it is
+  served and the application stops being described.
+
+What this change ADDS is the one dimension of that rule no suite drove: the guard's SCOPE.
+Every existing suite (`state_guard_refusals`, `delete_application_environment_statuses`,
+`application_lifecycle_guard`) runs a store holding ONE application, so a guard that counted
+every environment of the store — or a forced delete that terminated every environment of it
+— would answer all of them exactly as the correct one does.
+`tests/all/delete_application_guard_scope.rs` drives a store holding several applications:
+an application holding no environment of its own is deleted while neighbours run theirs, the
+refusal names the application from the REQUEST and never a neighbour, and the forced delete
+terminates only the named application's environments while every neighbour goes on reporting
+`Ready`.
+
+The other four checks this report lists under `Issue-Trace-Ids` still report `the check
+timed out: its process outlived its 60s budget and was killed`; they are the
+CloudFormation/S3-source-bundle and enhanced-health cluster this report itself declares as
+covered by other open issues, not by cause 1.
+
 ## Steps to Reproduce
 1. git_clone the repo and let the behavioral suite build and boot the emulator.
 2. Re-replay elasticbeanstalk.delete-application-with-running-environment-must-fail.
