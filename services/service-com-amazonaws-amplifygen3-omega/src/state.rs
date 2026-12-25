@@ -99,8 +99,8 @@ use crate::ops::types::{
     DatabaseConfig, DatabaseConfigRequest, EnvironmentBackend, EnvironmentBackendConfigRequest,
     EnvironmentAliasConfig, EnvironmentGitSource, EnvironmentNetworkConfig,
     EnvironmentNetworkConfigRequest, EnvironmentSourceConfig, EnvironmentWebConfig,
-    EnvironmentWebConfigRequest, GradualRolloutConfig, PresetConfig, SkewProtectionConfig,
-    WafConfig, WafLogConfig,
+    EnvironmentWebConfigRequest, GetEnvironmentOutput, GradualRolloutConfig, PresetConfig,
+    SkewProtectionConfig, WafConfig, WafLogConfig,
 };
 
 /// The ARN namespace and SigV4 signing name of this service (`OPERATIONS.md`, the
@@ -509,6 +509,35 @@ impl Environment {
     /// list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
     pub fn reported_waf_log_configs(&self) -> Option<Vec<WafLogConfig>> {
         (!self.waf_log_configs.is_empty()).then(|| self.waf_log_configs.clone())
+    }
+
+    /// This environment's REPRESENTATION: the member set `GetEnvironmentResponse` models
+    /// (`smithy_query query="operation" operation="GetEnvironment"`), built from what is
+    /// stored right now.
+    ///
+    /// Derived here rather than in each handler, so every operation that answers with an
+    /// environment — the read of it, and the update that has just changed it — reports one
+    /// stored environment identically.
+    pub fn reported(&self) -> GetEnvironmentOutput {
+        GetEnvironmentOutput {
+            app_name: self.app_name.clone(),
+            environment_name: self.environment_name.clone(),
+            environment_arn: self.environment_arn.clone(),
+            r#type: self.environment_type.clone(),
+            environment_role_arn: self.environment_role_arn.clone(),
+            environment_role_permission_mode: self.environment_role_permission_mode.clone(),
+            source_config: self.source_config.clone(),
+            // "Omitted when the environment has no WAF log configuration", which is every
+            // environment until `UpdateEnvironment` states one — and what keeps the
+            // reported list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
+            waf_log_configs: self.reported_waf_log_configs(),
+            gradual_rollout_config: Some(self.gradual_rollout_config.clone()),
+            web: Some(self.web.clone()),
+            backend: self.backend.clone(),
+            network_config: Some(self.network_config.clone()),
+            created_at: wire_timestamp(self.created_at),
+            updated_at: Some(wire_timestamp(self.updated_at)),
+        }
     }
 }
 
