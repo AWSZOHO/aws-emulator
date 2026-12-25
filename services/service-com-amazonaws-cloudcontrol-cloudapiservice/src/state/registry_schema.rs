@@ -830,11 +830,12 @@ fn item_required_failure(property: &str, position: usize, member: &str) -> Strin
 /// is read from the workspace's own record of what a schema declares
 /// ([`::service_common::cfn_provisioning::declared_item_definition`]) — the same record the
 /// root `required` above comes from, so one catalogue answers for every level of a schema and a
-/// row cannot drift from it. Each such member is declared `string`, so the two ways an item can
-/// break its definition are the two the validator states at that level: a member the item does
-/// not carry at all is the required-key clause ([`item_required_failure`]), located at the ITEM,
-/// and a member carrying a value of another JSON type is the type clause, located at the MEMBER
-/// — exactly as the root states both for a property of the type itself.
+/// row cannot drift from it. Each such member is declared `string`, so the ways an item can
+/// break its definition are the three stated at that level: a member the item does not carry at
+/// all is the required-key clause ([`item_required_failure`]), located at the ITEM; a member
+/// carrying a value of another JSON type is the type clause, located at the MEMBER — exactly as
+/// the root states both for a property of the type itself; and a member carried with NO VALUE
+/// is the item reader's own sentence ([`null_item_member_failure`]).
 ///
 /// Fail-open, as every schema reading in this module is: a property the record states no item
 /// definition for, one whose value is not a list of objects (a type whose schema carries its
@@ -842,7 +843,7 @@ fn item_required_failure(property: &str, position: usize, member: &str) -> Strin
 /// owning service's handler.
 fn item_definition_failure(properties: &::serde_json::Map<String, Value>) -> Option<String> {
     properties.iter().find_map(|(property, value)| {
-        let (_definition, required) =
+        let (definition, required) =
             ::service_common::cfn_provisioning::declared_item_definition(property)?;
         value
             .as_array()?
@@ -854,6 +855,10 @@ fn item_definition_failure(properties: &::serde_json::Map<String, Value>) -> Opt
                     .iter()
                     .find(|member| !item.get(**member).is_some_and(Value::is_string))
                     .map(|member| match item.get(*member) {
+                        // A member the item names with NO VALUE never reaches the schema's
+                        // `type` keyword: the reader of the item's own definition states it
+                        // ([`null_item_member_failure`]).
+                        Some(Value::Null) => null_item_member_failure(definition, member),
                         // A member the item names with a value of another JSON type is judged by
                         // the `type` keyword, at that member's own pointer.
                         Some(carried) => type_failure(
@@ -865,6 +870,25 @@ fn item_definition_failure(properties: &::serde_json::Map<String, Value>) -> Opt
                     })
             })
     })
+}
+
+/// How the reader of an ITEM of a list-valued property states a member that item carries with no
+/// value at all: its own fixed sentence, naming the member and the definition the item is of.
+///
+/// RECORDED behaviour, and the one failure of an item the schema's own keywords do NOT report:
+/// a member carried as JSON `null` has a value of no type to hold against the `string` the
+/// definition declares, so what refuses it is the reader of the items themselves, which requires
+/// the member to be a string with a value. The fixed text is `'`, `' in `, ` must be a non-null
+/// string.`; the variable parts are the MEMBER the item left empty and the definition its items
+/// are of, written as that definition names itself. The two failures the schema's keywords DO
+/// report keep their own clauses: a member the item does not carry at all is the required-key
+/// clause at that item ([`item_required_failure`]), and a member carrying a value of another
+/// JSON type is the type clause at that member ([`type_failure`]).
+fn null_item_member_failure(definition: &str, member: &str) -> String {
+    format!(
+        "'{member}' in {} must be a non-null string.",
+        definition.to_ascii_lowercase()
+    )
 }
 
 /// The properties the registry schema of `type_name` declares `required`: the ones a model of
@@ -1082,10 +1106,13 @@ mod tests {
     /// diagnostic naming what it failed — a value outside a constraint or the declared JSON
     /// type, a required key the model does not carry, or a key the schema does not declare —
     /// whichever type, property and keyword it is; and a model the schema admits is refused
-    /// by nothing here.
+    /// by nothing here. A member an ITEM of a list-valued property carries with no value at
+    /// all is the one failure the schema's keywords do not state, so the reader of those items
+    /// states it instead, in its own sentence.
     ///
-    /// The rows span every keyword the catalogue states, across several types, and each
-    /// keyword's own admitted side.
+    /// The rows span every keyword the catalogue states, across several types, each keyword's
+    /// own admitted side, and the three ways one item can break the definition its items are
+    /// of.
     #[test]
     fn a_model_outside_the_declared_schema_is_refused_naming_what_it_failed() {
         let cases: &[(&str, &str, Value, Option<String>)] = &[
@@ -1222,6 +1249,46 @@ mod tests {
                 "AWS::Logs::LogGroup",
                 ::serde_json::json!({"LogGroupName": "orders", "Flavour": "vanilla"}),
                 Some(extraneous_failure("Flavour")),
+            ),
+            // The three ways ONE ITEM of a list-valued property can break the definition its
+            // items are of, each stated by the reading that owns it: the schema's required-key
+            // clause, the schema's type clause, and the item reader's own sentence for a member
+            // carried with no value at all.
+            (
+                "a tag entry carrying no Key at all",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "Tags": [{"Value": "orders"}],
+                }),
+                Some(item_required_failure("Tags", 0, "Key")),
+            ),
+            (
+                "a tag entry whose Key is a value of another JSON type",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "Tags": [{"Key": 7, "Value": "orders"}],
+                }),
+                Some(type_failure("Tags/0/Key", "String", "Integer")),
+            ),
+            (
+                "a tag entry whose Key carries no value",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "Tags": [{"Key": null, "Value": "orders"}],
+                }),
+                Some(null_item_member_failure("Tag", "Key")),
+            ),
+            (
+                "a later tag entry whose Value carries no value",
+                "AWS::Logs::LogGroup",
+                ::serde_json::json!({
+                    "LogGroupName": "orders",
+                    "Tags": [{"Key": "team", "Value": "orders"}, {"Key": "owner", "Value": null}],
+                }),
+                Some(null_item_member_failure("Tag", "Value")),
             ),
             (
                 "a log stream model naming no group to be in",

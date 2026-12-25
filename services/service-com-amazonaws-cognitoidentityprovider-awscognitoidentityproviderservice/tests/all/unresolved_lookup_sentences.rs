@@ -210,9 +210,10 @@ async fn a_domain_removal_reports_the_pair_it_cannot_resolve() {
     .await;
 
     // The rows differ along the form and length of the name, along what it resolves to
-    // elsewhere in the store, and along whether the pool half is stored at all. The lengths
-    // are the published bounds of `DomainType`, length 1..63
-    // (`smithy_query(query="shape",shape="DomainType")`).
+    // elsewhere in the store, and along whether the pool half is stored at all. Every one of
+    // them resolves to no domain of the pool the request names, which is ONE refusal class
+    // however the resolution failed. The lengths are the published bounds of `DomainType`,
+    // length 1..63 (`smithy_query(query="shape",shape="DomainType")`).
     let longest = format!("d{}", "x".repeat(62));
     let rows: Vec<(&str, String, String, &str)> = vec![
         (

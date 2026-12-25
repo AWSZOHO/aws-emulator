@@ -347,6 +347,13 @@ async fn a_domain_is_named_by_the_form_of_the_kind_the_request_asks_for() {
 async fn a_delete_addressed_by_a_name_of_neither_form_resolves_no_domain() {
     let router = router();
     let user_pool_id = pool(&router, "domain-form-delete-pool").await;
+    let neighbour_pool_id = pool(&router, "domain-form-neighbour-pool").await;
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": neighbour_pool_id.clone(), "Domain": "neighbour-prefix" }),
+    )
+    .await;
 
     // The rows span the ways a name can be outside both forms, beside WELL-FORMED names of
     // either form the pool holds no domain under: every one of them resolves to no domain of

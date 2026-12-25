@@ -5,8 +5,9 @@
 //! The rule, asserted over a SET of inputs rather than over one recorded request: a name
 //! another router of this account and region already holds cannot be given to a SECOND router,
 //! so a create under it collides with the router that is already there and is refused 400
-//! `ConflictException` — the resource-state conflict the operation models — in the sentence
-//! naming the name asked for and the id of the router holding it. WHAT ELSE the second request
+//! `ValidationException` — Amazon Bedrock reports the taken name as a fault of the submitted
+//! name rather than as a resource-state conflict — in the sentence
+//! naming the name asked for. WHAT ELSE the second request
 //! carries does not change that: the same criteria or another, the optional members or none, a
 //! `clientRequestToken` or none, all collide with the same router and earn the same refusal.
 //! Being a refusal, it writes nothing: the router holding the name keeps every member it was
@@ -54,27 +55,28 @@ const MODEL_ARNS: &[&str] = &[
 ];
 
 /// The class a create under a name another router of the account and region already holds is
-/// refused under: the create collides with a router that exists, which is the resource-state
-/// conflict the operation models (`@httpError 400`, documented "Error occurred because of a
-/// conflict while performing an operation").
+/// refused under: Amazon Bedrock reports the taken name as a fault of the name the request
+/// submitted, the modelled `ValidationException` (`@httpError 400`, documented "Input
+/// validation failed. Check your request parameters and retry the request."), rather than as
+/// the resource-state conflict `ConflictException` reports.
 ///
 /// `pub(crate)` for the sibling suite that reads WHICH of a create's faults the one sentence
 /// reports ([`crate::prompt_router_create_refusal_classes`]).
-pub(crate) const COLLISION_CLASS: &str = "ConflictException";
+pub(crate) const COLLISION_CLASS: &str = "ValidationException";
 
 /// The sentence Amazon Bedrock answers a create whose name another router already holds. The
-/// fixed text is `A router named `, ` already exists: ` and the closing `.`; the
-/// variable parts are the name THE REQUEST asked for and the id of the router that holds it,
-/// read off that router's ARN.
+/// fixed text is `Failed to create the resource because the prompt router with name ` and
+/// ` already exists.`; the one variable part is the name THE REQUEST asked for, and the router
+/// that holds the name is not disclosed.
 ///
 /// `pub(crate)` because the sibling suite that reads WHICH of a create's faults the one
 /// sentence reports ([`crate::prompt_router_create_refusal_classes`]) compares against this
 /// same wording: one statement of it, not one per suite.
-pub(crate) fn already_exists(prompt_router_name: &str, held_by_arn: &str) -> String {
-    let id = held_by_arn
-        .rsplit_once('/')
-        .map_or(held_by_arn, |(_, id)| id);
-    format!("A router named {prompt_router_name} already exists: {id}.")
+pub(crate) fn already_exists(prompt_router_name: &str) -> String {
+    format!(
+        "Failed to create the resource because the prompt router with name \
+         {prompt_router_name} already exists."
+    )
 }
 
 /// A create body with only the required members, at a routing criteria the service accepts.
@@ -222,9 +224,9 @@ async fn a_name_another_router_holds_is_the_conflict_with_that_router() {
             refused.status, refused.body
         );
         // Whatever else the second create carries, it collides with the router that already
-        // holds the name: the resource-state conflict with that router, in the sentence
-        // naming it.
-        let expected = already_exists(&row.name, &arn);
+        // holds the name: the fault of the submitted name, in the sentence naming the router
+        // that holds it.
+        let expected = already_exists(&row.name);
         assert_eq!(
             refused.error.as_deref(),
             Some(COLLISION_CLASS),
@@ -241,13 +243,13 @@ async fn a_name_another_router_holds_is_the_conflict_with_that_router() {
             "case {case}: expected the message {expected:?}, got {:?}",
             refused.body
         );
-        // The sentence's two variable parts: the name the request asked for, and the id of
-        // the router holding it, so the caller can read, adopt or delete that router.
+        // The sentence's one variable part: the name the request asked for. The id of the
+        // router holding it is NOT disclosed.
         let held_id = arn.rsplit_once('/').map_or(arn.as_str(), |(_, id)| id);
         assert!(
-            stated.contains(held_id),
-            "case {case}: the sentence names the router holding the name ({held_id}), got \
-             {stated:?}"
+            !stated.contains(held_id),
+            "case {case}: the sentence does not disclose the router holding the name \
+             ({held_id}), got {stated:?}"
         );
         assert!(
             stated.contains(row.name.as_str()),
@@ -404,7 +406,7 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
          router holding it, got {:?}",
         refused.error
     );
-    let expected = already_exists(held, &held_arn);
+    let expected = already_exists(held);
     let stated = refused
         .body
         .get("message")
@@ -427,7 +429,7 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
         resubmitted.status,
         resubmitted.body
     );
-    let expected = already_exists(held, &held_arn);
+    let expected = already_exists(held);
     let stated = resubmitted
         .body
         .get("message")

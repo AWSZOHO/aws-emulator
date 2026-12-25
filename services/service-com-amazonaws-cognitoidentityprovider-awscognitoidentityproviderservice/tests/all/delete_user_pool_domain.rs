@@ -9,11 +9,11 @@
 //! slots (`UserPoolType.Domain`, `UserPoolType.CustomDomain`) holds it, and
 //! whatever status the clock has that domain in — so afterwards neither the pool
 //! nor a read of that domain string reports it, the name is free again, and the
-//! pool's other domain is untouched; a request naming a pool that does not
-//! exist, or a name that pool does not hold (including one another pool holds),
-//! deletes nothing and is refused as a bad parameter reporting the pool's
-//! configuration, while a value no domain name could ever be is refused as the
-//! name that resolves to nothing at all.
+//! pool's other domain is untouched; a request that resolves to no domain of the
+//! NAMED pool — a pool that does not exist, a name nothing created, a name a
+//! delete took away, a name ANOTHER pool holds and a value no domain name could
+//! ever be — deletes nothing and is refused as the one pair that names no domain
+//! and no pool.
 //!
 //! Note on the domain strings below: `DomainType`'s modelled pattern
 //! `^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?$` admits no dots, and the framework
@@ -551,7 +551,7 @@ async fn a_delete_that_names_no_stored_domain_is_refused() {
             "No such domain or user pool exists.",
         ),
         (
-            "a name no domain could have, which names no configuration either",
+            "a name no domain could have, which resolves to no live domain either",
             json!({ "UserPoolId": user_pool_id, "Domain": "held_domain" }),
             "No such domain or user pool exists.",
         ),
@@ -602,6 +602,143 @@ async fn a_delete_that_names_no_stored_domain_is_refused() {
         "deleting a domain twice is refused the second time, got {status} with {payload}"
     );
 }
+
+/// RULE: a pair this operation cannot resolve to a domain of the pool it names is ONE
+/// refusal class, whatever the half that failed to resolve and whatever shape either value
+/// has — a name nothing created, a name a delete took away, a value no domain could be named
+/// by, a pool nothing created, and a name ANOTHER pool holds a live domain under all report
+/// the one sentence for a pair that names no domain and no pool.
+#[tokio::test]
+async fn the_refusal_sentence_follows_what_the_pair_resolves_to() {
+    let router = router();
+    let holder = pool(&router, "sentence-holder-pool").await;
+    let neighbour = pool(&router, "sentence-neighbour-pool").await;
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": neighbour, "Domain": "neighbour-prefix" }),
+    )
+    .await;
+    // A name the holder took and gave up again, so one row names a domain that USED to
+    // resolve and no longer does.
+    ok(
+        &router,
+        "CreateUserPoolDomain",
+        &json!({ "UserPoolId": holder, "Domain": "dropped-prefix" }),
+    )
+    .await;
+    ok(
+        &router,
+        "DeleteUserPoolDomain",
+        &json!({ "UserPoolId": holder, "Domain": "dropped-prefix" }),
+    )
+    .await;
+
+    // The rows differ along what the name resolves to (nothing, a live domain of another
+    // pool, a name a delete took away), along the length and form of the name — the
+    // published bounds of `DomainType`, length 1..63
+    // (`smithy_query(query="shape",shape="DomainType")`) — and along whether the pool half
+    // is stored at all.
+    let longest = format!("d{}", "x".repeat(62));
+    let rows: Vec<(&str, String, String, &str)> = vec![
+        (
+            "a name nothing ever created",
+            holder.clone(),
+            "never-created".to_string(),
+            NO_SUCH_DOMAIN,
+        ),
+        (
+            "a one-character name, the published length minimum",
+            holder.clone(),
+            "a".to_string(),
+            NO_SUCH_DOMAIN,
+        ),
+        (
+            "a 63-character name, the published length maximum",
+            holder.clone(),
+            longest,
+            NO_SUCH_DOMAIN,
+        ),
+        (
+            "a name a delete already took away",
+            holder.clone(),
+            "dropped-prefix".to_string(),
+            NO_SUCH_DOMAIN,
+        ),
+        (
+            "a live name of another pool, on a pool nothing created",
+            "us-east-1_absentpool".to_string(),
+            "neighbour-prefix".to_string(),
+            NO_SUCH_DOMAIN,
+        ),
+        (
+            "a name ANOTHER stored pool holds a live domain under",
+            holder.clone(),
+            "neighbour-prefix".to_string(),
+            NO_SUCH_DOMAIN,
+        ),
+    ];
+
+    for (label, user_pool_id, domain, expected) in &rows {
+        let (status, payload) = call(
+            &router,
+            "DeleteUserPoolDomain",
+            &json!({ "UserPoolId": user_pool_id, "Domain": domain }),
+        )
+        .await;
+        let message = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("<no message>")
+            .to_string();
+        assert_eq!(
+            (status, error_code(&payload), message.as_str()),
+            (400, "InvalidParameterException", *expected),
+            "case {label:?}: expected a 400 InvalidParameterException saying {expected:?}, \
+             got {status} with {payload}"
+        );
+    }
+
+    // The neighbour's domain is still there: every refusal above resolved a name and
+    // removed nothing.
+    let read = ok(
+        &router,
+        "DescribeUserPoolDomain",
+        &json!({ "Domain": "neighbour-prefix" }),
+    )
+    .await;
+    assert_eq!(
+        read["DomainDescription"]["UserPoolId"],
+        json!(neighbour),
+        "a refused delete leaves the live domain with the pool that holds it, got {read}"
+    );
+
+    // And once the neighbour gives that name up, the very same cross-pool request still
+    // reports the one sentence: the pair resolves to no domain of the pool it names either
+    // way.
+    ok(
+        &router,
+        "DeleteUserPoolDomain",
+        &json!({ "UserPoolId": neighbour, "Domain": "neighbour-prefix" }),
+    )
+    .await;
+    let (status, payload) = call(
+        &router,
+        "DeleteUserPoolDomain",
+        &json!({ "UserPoolId": holder, "Domain": "neighbour-prefix" }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&payload), payload["message"].clone()),
+        (400, "InvalidParameterException", json!(NO_SUCH_DOMAIN)),
+        "case \"a cross-pool name the other pool gave up\": expected {NO_SUCH_DOMAIN:?}, got \
+         {status} with {payload}"
+    );
+}
+
+/// The sentence a pair that resolves to no domain of the pool it names is refused with.
+/// Entirely fixed text: it names neither half of the pair.
+const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
 
 #[tokio::test]
 async fn a_delete_outside_a_modelled_constraint_is_refused() {

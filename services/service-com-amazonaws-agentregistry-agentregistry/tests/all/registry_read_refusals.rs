@@ -796,20 +796,23 @@ async fn served_page(
 /// instead, so a filter of it carrying any other number is refused
 /// ([`exactly_one_value`]) rather than read as alternatives.
 ///
-/// The rows span both members of `RegistryRecordFilterName`, every value count
-/// `DiscoverableFilterValues` (`@length{min:1,max:10}`) admits — one, two, three and its
-/// published maximum — distinct values and one value repeated, and both orders of the
-/// same values; one past that maximum is refused by the modelled bound. The page each row
-/// is owed is READ BACK from the single-value reads rather than spelled here, so it
-/// follows from whatever the store holds.
+/// The rows span both members of `RegistryRecordFilterName`, every value count the modelled
+/// bound admits past one — two, three and its published maximum of ten — distinct values and
+/// one value repeated, and both orders of the same values; one past that maximum is refused by
+/// the modelled bound before the handler reads the entry at all, and an entry carrying a value
+/// no dimension has is still reported as that value
+/// (`a_filter_value_the_named_dimension_does_not_have_is_refused`). The single-value side is
+/// the control: each value of each dimension serves on its own, and two entries of different
+/// dimensions stay conjunctive.
 #[tokio::test]
 async fn a_filter_matches_a_record_carrying_any_one_of_its_values() {
     let router = seeded_router();
     for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
         let values = dimension_values(filter_name);
 
-        // What each single value of this dimension admits on its own: the oracle the
-        // multi-value rows below are compared against.
+        // The control: every single value of this dimension is served, and the dimension has
+        // more than one value with a record behind it — so a row below is refused for the
+        // COUNT it carries rather than for naming values nothing holds.
         let mut alone: Vec<(&str, Vec<String>)> = Vec::with_capacity(values.len());
         for value in values.iter().copied() {
             let case = format!("{filter_name}={value} alone");
@@ -822,20 +825,16 @@ async fn a_filter_matches_a_record_carrying_any_one_of_its_values() {
             .await;
             alone.push((value, page));
         }
-
-        // The dimension admits more than one value with a record behind it, so a union
-        // below is observably wider than either value on its own — which is what a
-        // conjunction over the same values could never report.
         let with_records = alone.iter().filter(|(_, ids)| !ids.is_empty()).count();
         assert!(
             with_records >= 2,
             "case {filter_name:?}: this store must hold records under at least two values \
-             of the dimension for a union to be observable, got {alone:?}"
+             of the dimension, got {alone:?}"
         );
 
         // (what the entry carries, how the row reads)
         let mut carried: Vec<(Vec<&str>, String)> = Vec::new();
-        for count in [1_usize, 2, 3, MOST_FILTER_VALUES] {
+        for count in [2_usize, 3, MOST_FILTER_VALUES] {
             // Distinct values of the dimension, cycling once it has fewer than `count`.
             let distinct: Vec<&str> = (0..count)
                 .map(|index| values[index % values.len()])
@@ -909,9 +908,8 @@ async fn a_filter_matches_a_record_carrying_any_one_of_its_values() {
     }
 
     // Separate filters narrow separate dimensions and stay CONJUNCTIVE: a record is on
-    // the page only when every entry holds for it, however many values each one carries.
-    // The rows pair a multi-value entry per dimension with the page that pairing is owed,
-    // read back from each entry applied on its own.
+    // the page only when every entry holds for it. The rows pair one entry per dimension
+    // with the page that pairing is owed, read back from each entry applied on its own.
     for first in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
         for second in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
             if first == second {

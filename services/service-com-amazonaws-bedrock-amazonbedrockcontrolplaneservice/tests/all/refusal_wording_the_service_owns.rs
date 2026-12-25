@@ -16,10 +16,10 @@
 //!    that no test workflow has run) and the FORM of the id refused, over two policies.
 //! 2. **A create re-submitting the router that already holds a name names that name and the
 //!    holder**:
-//!    the refusal is `400` `ConflictException` carrying
-//!    `A router named <promptRouterName> already exists: <id of the router holding it>.` — the
-//!    name comes from the request and the id from the router that holds it, which
-//!    still reads back `200`. A create asking for a DIFFERENT router under that name is the
+//!    the refusal is `400` `ValidationException` carrying
+//!    `Failed to create the resource because the prompt router with name <promptRouterName> already exists.` — the
+//!    name comes from the request, and the router that holds it still reads back `200`. A
+//!    create asking for a DIFFERENT router under that name is the
 //!    other refusal, held by [`crate::prompt_router_name_collision_is_a_conflict`].
 //!    The rows span the name's form and length, including the modelled maximum.
 //! 3. **A delete refused for a stale `lastUpdatedAt` states the concurrency fault alone**:
@@ -286,14 +286,13 @@ async fn a_duplicate_router_name_names_the_name_that_is_already_taken() {
         let again = create_router(&emu, name).await;
         assert_eq!(
             (again.status, again.error.as_deref()),
-            (400, Some("ConflictException")),
-            "case {name:?}: a create re-submitting the router holding the name is the \
-             conflict with that router, got {} {:?}",
+            (400, Some("ValidationException")),
+            "case {name:?}: a create re-submitting the router holding the name is refused as \
+             the taken name it asks for, got {} {:?}",
             again.status,
             again.body
         );
-        let expected =
-            crate::prompt_router_name_collision_is_a_conflict::already_exists(name, &arn);
+        let expected = crate::prompt_router_name_collision_is_a_conflict::already_exists(name);
         let stated = again.text("message");
         assert_eq!(
             stated, expected,
