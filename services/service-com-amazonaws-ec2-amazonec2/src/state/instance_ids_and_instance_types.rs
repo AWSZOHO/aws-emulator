@@ -1227,6 +1227,47 @@ pub fn private_dns_name(private_ip: &str, region: &str) -> String {
     format!("ip-{host}.{domain}", domain = private_dns_domain(region))
 }
 
+/// The private IPv4 DNS hostname EC2 gives the instance `instance_id` holding `private_ip`
+/// under the hostname type `hostname_type`.
+///
+/// "The type of hostname for EC2 instances. For IPv4 only subnets, an instance DNS name must be
+/// based on the instance IPv4 address. … For dual-stack subnets, you can specify whether DNS
+/// names use the instance IPv4 address or the instance ID" (`HostnameType`): an `ip-name`
+/// hostname is built from the ADDRESS ([`private_dns_name`]) and a `resource-name` hostname from
+/// the instance's own ID, each under the Region's private DNS domain
+/// ([`private_dns_domain`]) — so the name an instance answers to follows the hostname type in
+/// force for it ([`hostname_type_in_force`]) rather than always naming the address.
+///
+/// A word outside the `HostnameType` catalog cannot reach this — every writer of the setting
+/// resolves it against that catalog first ([`requested_word`]) — and is given the address-based
+/// name, which is the type every IPv4 subnet assigns.
+pub fn private_dns_name_of_hostname_type(
+    hostname_type: &str,
+    instance_id: &str,
+    private_ip: &str,
+    region: &str,
+) -> String {
+    if hostname_type == HOSTNAME_TYPE_RESOURCE_NAME {
+        return format!("{instance_id}.{domain}", domain = private_dns_domain(region));
+    }
+    private_dns_name(private_ip, region)
+}
+
+/// The hostname type in force for one instance: the type its own launch chose, the on-launch
+/// type of the SUBNET it runs in for a launch that chose none, and [`HOSTNAME_TYPE_IP_NAME`]
+/// where neither states one.
+///
+/// "The options for the instance hostname" (`Instance$PrivateDnsNameOptions`) are the launch's
+/// own (`RunInstancesRequest$PrivateDnsNameOptions`), and a launch that named none takes the
+/// subnet's (`Subnet$PrivateDnsNameOptionsOnLaunch`), whose own default is the address-based
+/// type ([`HOSTNAME_TYPE_IP_NAME`]). The ONE reading of that precedence, so the name an
+/// instance is GIVEN and the options a read REPORTS for it cannot disagree.
+pub fn hostname_type_in_force<'a>(chosen: Option<&'a str>, subnet_on_launch: Option<&'a str>) -> &'a str {
+    chosen
+        .or(subnet_on_launch)
+        .unwrap_or(HOSTNAME_TYPE_IP_NAME)
+}
+
 /// The `ArchitectureValues` member every Apple silicon Mac instance type reports: the
 /// catalog's `arm64_mac` (the generated catalog is
 /// `crate::ops::types::ARCHITECTURE_VALUES_VALUES`), which [`architecture_for`] answers for

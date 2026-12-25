@@ -2581,37 +2581,19 @@ impl ComAmazonawsEc2Amazonec2State {
         for (endpoint_id, moved_to) in due_endpoint_moves {
             // The move is applied once; nothing is owed on this endpoint any more.
             self.vpc_endpoint_moves.remove(&endpoint_id);
-            let unpublished_names = self
-                .vpc_endpoints
-                .get(&endpoint_id)
-                .map(|endpoint| {
-                    endpoint
-                        .dns_entries
-                        .iter()
-                        .flatten()
-                        .filter(|entry| {
-                            entry.hosted_zone_id.as_deref() == Some(HOSTED_ZONE_ID_PENDING)
-                        })
-                        .count()
-                })
-                .unwrap_or_default();
-            let published_zones: Vec<String> = if moved_to == VPC_ENDPOINT_STATE_AVAILABLE {
-                (0..unpublished_names)
-                    .map(|_| self.mint_hosted_zone_id())
-                    .collect()
-            } else {
-                Vec::new()
-            };
             if let Some(endpoint) = self.vpc_endpoints.get_mut(&endpoint_id) {
-                endpoint.state = Some(moved_to);
-                let mut zones = published_zones.into_iter();
-                for entry in endpoint.dns_entries.iter_mut().flatten() {
-                    if entry.hosted_zone_id.as_deref() == Some(HOSTED_ZONE_ID_PENDING) {
-                        if let Some(zone) = zones.next() {
-                            entry.hosted_zone_id = Some(zone);
-                        }
-                    }
-                }
+                endpoint.state = Some(moved_to.clone());
+            }
+            if moved_to == VPC_ENDPOINT_STATE_AVAILABLE {
+                // An endpoint in service HAS the private hosted zones its private DNS names are
+                // answered by — one zone per name the service publishes, through the one home of
+                // those ids ([`Self::publish_endpoint_private_hosted_zones`]) — and the entries it
+                // announces for those names carry the zone that answers each of them
+                // ([`Self::apply_endpoint_private_hosted_zones`]). An endpoint serving no
+                // interface announces no name at all and still has the zones, the zone being what
+                // its setting associated with the VPC.
+                let _ = self.publish_endpoint_private_hosted_zones(&endpoint_id);
+                self.apply_endpoint_private_hosted_zones(&endpoint_id);
             }
         }
         // The outcome of a verification a `StartVpcEndpointServicePrivateDnsVerification`

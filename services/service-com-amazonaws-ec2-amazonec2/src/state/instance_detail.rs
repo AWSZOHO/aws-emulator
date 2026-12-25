@@ -46,7 +46,7 @@ use crate::scaffolded::Scaffolded;
 use super::{
     AccountInstanceMetadataDefaults, BOOT_MODE_UEFI_PREFERRED, ComAmazonawsEc2Amazonec2State,
     DEFAULT_DISABLE_API_STOP,
-    DEFAULT_SHUTDOWN_BEHAVIOR, HOSTNAME_TYPE_IP_NAME,
+    DEFAULT_SHUTDOWN_BEHAVIOR,
     IMAGE_HYPERVISOR_XEN, IMAGE_ROOT_DEVICE_TYPE_EBS, IMAGE_VIRTUALIZATION_TYPE_HVM,
     IMDS_SUPPORT_V2, ImageSpec, InstanceRecord, InstanceStateName, MAX_METADATA_HOP_LIMIT,
     MIN_METADATA_HOP_LIMIT,
@@ -1483,15 +1483,19 @@ impl ComAmazonawsEc2Amazonec2State {
             .and_then(|subnet_id| self.subnets.get(&subnet_id))
             .and_then(|subnet| subnet.private_dns_name_options_on_launch.clone());
         view.private_dns_name_options = Some(PrivateDnsNameOptionsResponse {
-            hostname_type: detail
-                .private_dns_hostname_type
-                .map(str::to_string)
-                .or_else(|| {
+            // The type in force for the instance, through the ONE reading of that precedence
+            // ([`super::hostname_type_in_force`]) — the same one the launch derived the
+            // instance's private DNS name from, so the name the instance answers to and the
+            // type reported here cannot disagree.
+            hostname_type: Some(
+                super::hostname_type_in_force(
+                    detail.private_dns_hostname_type,
                     subnet_options
                         .as_ref()
-                        .and_then(|options| options.hostname_type.clone())
-                })
-                .or_else(|| Some(HOSTNAME_TYPE_IP_NAME.to_string())),
+                        .and_then(|options| options.hostname_type.as_deref()),
+                )
+                .to_string(),
+            ),
             enable_resource_name_dns_a_record: detail
                 .private_dns_a_record
                 .or_else(|| {

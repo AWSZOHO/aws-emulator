@@ -595,6 +595,18 @@ impl ComAmazonawsEc2Amazonec2State {
         let subnet_cidr_block = self
             .launch_subnet(launch.subnet_id.as_deref(), &availability_zone)
             .and_then(|subnet| subnet.cidr_block.clone());
+        // WHICH private DNS name the placed instance answers to: a placement carries no hostname
+        // options of its own (`LaunchSpecification` declares none), so the type in force is the
+        // on-launch type of the subnet it lands in, read through the one reading of that
+        // precedence ([`hostname_type_in_force`]) — the same one the on-demand launch path and
+        // the instance report take.
+        let subnet_hostname_type = self
+            .launch_subnet(launch.subnet_id.as_deref(), &availability_zone)
+            .and_then(|subnet| subnet.private_dns_name_options_on_launch.as_ref())
+            .and_then(|options| options.hostname_type.clone());
+        let hostname_type =
+            hostname_type_in_force(None, subnet_hostname_type.as_deref()).to_string();
+
         let private_ip = match subnet_cidr_block.as_deref() {
             Some(cidr_block) => self.mint_private_ip_in_cidr(&launch_vpc_id, cidr_block)?,
             None => self.allocate_private_ip(&launch_vpc_id)?,
@@ -629,7 +641,12 @@ impl ComAmazonawsEc2Amazonec2State {
                 .flatten()
                 .map(|group| (group.group_id.clone(), group.group_name.clone()))
                 .collect(),
-            private_dns_name: private_dns_name(&private_ip, spec.region),
+            private_dns_name: private_dns_name_of_hostname_type(
+                &hostname_type,
+                &instance_id,
+                &private_ip,
+                spec.region,
+            ),
             private_ip,
             // A public address comes from a default-VPC subnet or an Elastic IP, neither of
             // which this slice models — the same answer `RunInstances` gives.

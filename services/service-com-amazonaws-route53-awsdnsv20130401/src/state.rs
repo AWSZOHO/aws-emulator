@@ -58,6 +58,10 @@ pub mod monitored_alarm;
 /// against.
 pub mod account_vpcs;
 
+/// The private hosted zones an Amazon Web Services SERVICE owns in a VPC — the ones an interface
+/// VPC endpoint with private DNS gives it — as this service lists them and refuses reads of them.
+pub mod endpoint_service_zones;
+
 /// Who may associate a VPC with a private hosted zone, and the sentence a caller
 /// that may not is refused with.
 pub mod vpc_association_authority;

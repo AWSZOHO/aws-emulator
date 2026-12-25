@@ -3861,6 +3861,15 @@ mod local_gateways_and_filter_patterns;
 /// re-exported below, so a reader reaches it as `crate::state::vpc_endpoint_name_addresses`
 /// like any other primitive of this module.
 mod vpc_endpoint_name_resolution;
+/// The private hosted ZONES an interface VPC endpoint with private DNS gives its VPC, and the
+/// Amazon Web Services service that owns each of them. Everything it declares is re-exported
+/// below, so a reader reaches it as `crate::state::endpoint_private_hosted_zones` like any other
+/// primitive of this module.
+mod endpoint_private_hosted_zones;
+/// The AMAZON-PROVIDED PRIVATE HOSTNAME of an instance, as the DNS of the VPC holding it answers
+/// that name. Everything it declares is re-exported below, so a reader reaches it as
+/// `crate::state::vpc_instance_name_address` like any other primitive of this module.
+mod vpc_instance_names;
 pub mod outpost_lags;
 mod service_link_virtual_interfaces;
 /// Every tag this store holds, as `DescribeTags` reports one — read off the same list of
@@ -3995,6 +4004,8 @@ pub use prefix_lists_and_dedicated_hosts::*;
 pub use host_reservations::*;
 pub use vpc_endpoints_and_transit_gateway_attachments::*;
 pub use vpc_endpoint_name_resolution::*;
+pub use endpoint_private_hosted_zones::*;
+pub use vpc_instance_names::*;
 pub use ipam::*;
 pub use ipam_deletion::*;
 pub use ipam_resource_discovery_deletion::*;
