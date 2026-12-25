@@ -886,6 +886,38 @@ pub fn require_known_instances<E>(
     }
 }
 
+/// Resolve every instance id a BATCH named, refusing the FIRST id the account holds no instance
+/// for — after refusing any id outside the form EC2 issues, wherever it sits in the list.
+///
+/// The resolution the batches whose recorded refusal names ONE id make: `Enable` and
+/// `DisableInstanceSqlHaStandbyDetections` are recorded answering
+/// `InvalidInstanceID.NotFound` for a single id of a request that named several, where the
+/// describes resolve their whole selection together and name every id at fault
+/// ([`require_known_instances`]). Both halves are the same rule as there — syntax is a fact of
+/// the request where existence is a fact of the account, so an id the service cannot read is
+/// refused wherever it sits among ids that merely name nothing — and only HOW MANY ids the
+/// not-found sentence names differs.
+///
+/// The ONE place that resolution lives, so the handlers that make it and the front door that
+/// makes it ahead of a refusal the request has already earned
+/// (`crate::service::resolution_order`) cannot drift apart.
+pub fn require_known_instances_in_order<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    instance_ids: &[String],
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    require_well_formed_instance_ids(instance_ids)?;
+    match instance_ids
+        .iter()
+        .find(|instance_id| instance_record_in_region(store, region, instance_id).is_none())
+    {
+        Some(absent) => Err(crate::scaffolded::Scaffolded::invalid_instance_id_not_found(
+            absent,
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The ids of `instance_ids` this account holds no instance for in this Region, in the order
 /// the request named them and each named once — or the MALFORMED refusal for the first id whose
 /// long-form identifier this service spent on a resource of another kind, which is no instance
@@ -1080,7 +1112,7 @@ pub fn require_looked_up_instance_record<'store, E>(
 /// The reading of the operations whose recorded refusals carry that one code for an id that
 /// resolves to nothing, whatever its form: `CreateReplaceRootVolumeTask`
 /// (`ec2-instance-dependent-ops-error-paths#task#4`, a 17-hexadecimal-digit id of the issued
-/// shape), the two Mac modification task creates ([`require_mac_instance`], whose own
+/// shape), `CreateDelegateMacVolumeOwnershipTask` ([`require_mac_instance`], whose own
 /// recorded refusals carry it for the all-zero placeholder AND for an unallocated id of the
 /// issued form), and `GetInstanceTpmEkPub`, recorded answering it for a well-formed id the
 /// account never held an instance under as well as for a value in no id form at all. Such an
