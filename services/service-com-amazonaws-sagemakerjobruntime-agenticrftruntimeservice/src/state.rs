@@ -17,8 +17,9 @@
 //!   reward-received status".
 //!
 //! Each of the last two is ONE transition of the stored trajectory, admitted only
-//! from a status that allows it ([`TrajectoryStatus::admits`]) and refused with one
-//! sentence when it is not ([`seal_refusal_message`], [`transition_message`]) — but a call
+//! from a status that allows it ([`TrajectoryStatus::admits`]) and refused as a CONFLICT
+//! with the trajectory's current state when it is not ([`admit_lifecycle_transition`],
+//! worded by [`seal_refusal_message`] and [`transition_message`]) — but a call
 //! repeating the very call that took the transition is re-answered rather than refused by
 //! it, for BOTH of them, each under the identifier it binds
 //! ([`Trajectory::is_seal_retry`], [`Trajectory::is_reward_retry`], over [`is_retry_of`]).
@@ -161,7 +162,8 @@ impl TrajectoryStatus {
     /// nothing else is a transition at all — a status that is already terminal
     /// cannot be re-entered, re-sealed or moved on, including by a call asking for
     /// the status it already holds. Every rollout-lifecycle call of this service is
-    /// admitted by this one predicate ([`transition_message`] words the refusal), so
+    /// admitted by this one predicate ([`admit_lifecycle_transition`] classes the refusal
+    /// and [`transition_message`] words it), so
     /// `CompleteRollout` and `UpdateReward` cannot come to model two lifecycles.
     ///
     /// A repeated call that asks for no further transition at all — the same call arriving
@@ -231,6 +233,54 @@ pub fn seal_refusal_message(
         platform_termination_message(trajectory_id)
     } else {
         transition_message(trajectory_id, target, current)
+    }
+}
+
+/// Why a rollout-lifecycle call was refused by the trajectory's own status: the sentence,
+/// in the class such a refusal belongs to.
+///
+/// Nothing the REQUEST carries is wrong when a call is refused this way — its syntax and
+/// its parameters are the ones the model admits, and the same call would have been served
+/// a moment earlier — what it disagrees with is the current state of the trajectory it
+/// names. That is the class the model declares for exactly the two operations that
+/// transition a trajectory, and for nothing else: `ConflictException`, 409, "The request
+/// conflicts with the current state of the resource"
+/// (`smithy_query(query="shape",shape="ConflictException")`), where the 400 is documented
+/// as "The request is not valid. Check the request syntax and parameters". So every
+/// refusal this type carries is reported through the 409, which leaves the 400 to requests
+/// whose own values this service will not accept, and leaves a caller able to tell the two
+/// apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LifecycleConflict {
+    message: String,
+}
+
+impl LifecycleConflict {
+    /// The sentence this conflict is reported with, consuming it.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        self.message
+    }
+}
+
+/// Admit one rollout-lifecycle transition from `current` to `target`, or answer the
+/// conflict the call asking for it is refused with.
+///
+/// WHETHER the lifecycle admits the transition ([`TrajectoryStatus::admits`]) and WHICH
+/// class refuses it ([`LifecycleConflict`]) are decided here for both rollout-lifecycle
+/// operations, so neither can come to report a state conflict as something else. What is
+/// left to each of them is the one thing they genuinely differ on: `word` states the
+/// sentence the refusal carries, a seal having a second wording for the rollout the
+/// platform failed ([`seal_refusal_message`]).
+pub fn admit_lifecycle_transition(
+    current: TrajectoryStatus,
+    target: TrajectoryStatus,
+    word: impl FnOnce() -> String,
+) -> Result<(), LifecycleConflict> {
+    if current.admits(target) {
+        Ok(())
+    } else {
+        Err(LifecycleConflict { message: word() })
     }
 }
 

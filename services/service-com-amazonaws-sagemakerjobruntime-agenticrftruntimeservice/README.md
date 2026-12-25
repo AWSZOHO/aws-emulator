@@ -224,10 +224,15 @@ append turns, then the terminal status `CompleteRollout` sealed it with (`ready`
 `failed`), then `reward_received` once `UpdateReward` has recorded the scores. Each of
 the last two is ONE transition of the stored trajectory, admitted only from a status
 that allows it (`state::TrajectoryStatus::admits`) and otherwise refused
-`400 ValidationException` with the one sentence the lifecycle words such a refusal with
+`409 ConflictException` with the one sentence the lifecycle words such a refusal with
 (`state::transition_message`) — including a seal asking for the status the trajectory
 already holds, and a reward submission under a new `ClientToken` for a trajectory whose
-scores are already recorded. Both operations are `@idempotent` and bind a
+scores are already recorded. Such a call is well formed: what it disagrees with is the
+current state of the trajectory it names, which is the class the model declares for
+exactly these two operations, so the `400 ValidationException` the model documents as
+being about the request's syntax and parameters is left to a request whose own values
+this service will not accept (`state::admit_lifecycle_transition` decides the class for
+both operations at once). Both operations are `@idempotent` and bind a
 `@idempotencyToken` `ClientToken`, which is recorded with the transition it took and is
 also compared with the one a later call carries (`state::is_retry_of`, through
 `state::Trajectory::is_seal_retry` and `state::Trajectory::is_reward_retry`): a call

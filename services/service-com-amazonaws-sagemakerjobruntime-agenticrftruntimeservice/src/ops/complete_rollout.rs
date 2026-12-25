@@ -103,10 +103,12 @@
 //! holds is that seal arriving again — a retry after a timeout or a retried server error —
 //! and is answered the way it was answered then, writing nothing
 //! ([`crate::state::Trajectory::is_seal_retry`], the comparison the sibling reward
-//! submission makes under the identifier IT binds). Nothing in this lifecycle
-//! answers the modelled
-//! `ConflictException`; the 409 this operation's error set declares is unreachable, and a
-//! conflicting re-seal is a refused TRANSITION rather than a conflict.
+//! submission makes under the identifier IT binds). A seal that is NOT such a retry and
+//! that the lifecycle does not admit is well formed — what it disagrees with is the state
+//! of the trajectory it names — so it is refused the modelled 409 `ConflictException`, the
+//! class every refusal by the trajectory's own status is carried in
+//! ([`crate::state::admit_lifecycle_transition`]), which leaves the 400 to requests whose
+//! own values this service will not accept.
 //!
 //! How the call ADDRESSES the job is settled before any of that, by the one reading of an
 //! input ARN this data plane performs ([`crate::state::unservable_job_arn_message`], reached
@@ -225,6 +227,14 @@ fn enum_violation(value: &str) -> CompleteRolloutError {
     validation(message)
 }
 
+/// This operation's own modelled 409 `ConflictException`, which is how it reports a seal
+/// the trajectory's current status does not admit
+/// ([`crate::state::admit_lifecycle_transition`] decides that the refusal belongs to this
+/// class, for both rollout-lifecycle operations at once).
+fn conflict(message: String) -> CompleteRolloutError {
+    CompleteRolloutErrorModeled::ConflictException(ConflictException { message }).into()
+}
+
 /// This operation's own modelled 402 `ServiceQuotaExceededException`, which is how it
 /// reports the emulator's ceiling on how many trajectories the store holds
 /// (`crate::state::MAX_TRAJECTORIES`): sealing a rollout nothing sampled creates the
@@ -334,8 +344,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // One lifecycle, one predicate: a trajectory already in a terminal status
                 // cannot be sealed again, not even with the status it already holds — the
                 // mark is a TRANSITION of the trajectory, so a NEW later one asks for a
-                // transition already taken and is refused as one.
+                // transition already taken and is refused as one. Such a call is refused by
+                // the trajectory's own state rather than by anything it carries, so it is
+                // answered through the class the shared admission puts that refusal in, with
+                // the sentence a SEAL states it with.
                 let target = requested.lifecycle_status();
+                let current = trajectory.status;
 
                 // "A unique, case-sensitive identifier that you provide to ensure the
                 // idempotency of the request": a seal arriving again under the identifier
@@ -348,13 +362,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Ok(CompleteRolloutOutput {});
                 }
 
-                if !trajectory.status.admits(target) {
-                    return Err(validation(crate::state::seal_refusal_message(
-                        &input.trajectory_id,
-                        target,
-                        trajectory.status,
-                    )));
-                }
+                crate::state::admit_lifecycle_transition(current, target, || {
+                    crate::state::seal_refusal_message(&input.trajectory_id, target, current)
+                })
+                .map_err(|refused| conflict(refused.into_message()))?;
+
                 trajectory.status = target;
                 trajectory.completion_status = Some(requested);
                 trajectory.complete_rollout_token = input.client_token.clone();
