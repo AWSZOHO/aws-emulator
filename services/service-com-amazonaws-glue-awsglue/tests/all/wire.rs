@@ -247,16 +247,15 @@ pub fn qualified_asset_type_id(name: &str) -> String {
 }
 
 /// Whether a refusal body states NOTHING about the request: it carries no modelled `Message`
-/// member at all, so the error CLASS is the whole refusal — and the DOCUMENT the
-/// business-metadata front end carries for such a body is therefore the EMPTY object, which
-/// is the whole document of a body that states nothing
+/// member at all, so the error CLASS is the whole refusal — and the business-metadata front
+/// end reports no sentence for such a body either, because there is none to report
 /// (`crate::metadata_front_door_refusal_documents` pins that rule; [`constraint_message`] and
 /// [`error_message`] read the two members a wording can arrive in).
 ///
 /// One copy, shared: the attachment delete answers a name the asset holds nothing under that
 /// way, and a suite that drives that refusal asserts the same thing.
 pub fn states_no_message(body: &Value) -> bool {
-    body.get("Message").is_none() && body.get("message").and_then(Value::as_str) == Some("{}")
+    body.get("Message").is_none() && body.get("message").is_none()
 }
 
 /// The `Message` the metadata-form surface refuses a write whose form type this account has

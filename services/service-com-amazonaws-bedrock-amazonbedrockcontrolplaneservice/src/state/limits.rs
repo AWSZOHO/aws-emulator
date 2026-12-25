@@ -508,13 +508,13 @@ pub const MAX_MODEL_COPY_JOBS_PER_ACCOUNT: usize = 100;
 /// runs asynchronously, so this is the status it carries from the call that starts it.
 ///
 /// It is a NON-TERMINAL status: the run it names ends, and the job leaves it for the status
-/// that run ended in — at once for a run this emulator performed inside the call that
-/// accepted the job ([`crate::state::EvaluationJobRecord::record_run`]), and after
-/// [`EVALUATION_JOB_COMPLETE_AFTER`] for a job whose run nothing performed, the way an
-/// accepted model import job is owed [`IMPORT_JOB_STATUS_COMPLETED`]. `Failed` names a
-/// run that ended without its results. `Stopping` and `Stopped` are reached by a caller's own
-/// `StopEvaluationJob` (see [`EVALUATION_JOB_STATUS_STOPPING`]) and `Deleting` by
-/// `BatchDeleteEvaluationJob`.
+/// that run was headed for after [`EVALUATION_JOB_COMPLETE_AFTER`], the way an accepted model
+/// import job is owed [`IMPORT_JOB_STATUS_COMPLETED`] — whether this emulator performed that
+/// run inside the call that accepted the job
+/// ([`crate::state::EvaluationJobRecord::record_run`] writes WHICH status it ended in) or
+/// performs none of it at all. `Failed` names a run that ended without its results.
+/// `Stopping` and `Stopped` are reached by a caller's own `StopEvaluationJob` (see
+/// [`EVALUATION_JOB_STATUS_STOPPING`]) and `Deleting` by `BatchDeleteEvaluationJob`.
 pub const EVALUATION_JOB_STATUS_IN_PROGRESS: &str = "InProgress";
 
 /// `EvaluationJobStatus` — the job is winding down because a caller stopped it.
@@ -545,17 +545,15 @@ pub const EVALUATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 /// was performed reports, and one of the statuses a batch delete accepts a job in.
 pub const EVALUATION_JOB_STATUS_COMPLETED: &str = "Completed";
 
-/// How long after `CreateEvaluationJob` an accepted job whose run NOTHING PERFORMED is owed
-/// its move out of [`EVALUATION_JOB_STATUS_IN_PROGRESS`].
+/// How long after `CreateEvaluationJob` an accepted job is owed its move out of
+/// [`EVALUATION_JOB_STATUS_IN_PROGRESS`].
 ///
-/// The span belongs to the work that is still owed, not to the clock alone: a job whose run
-/// this emulator performed inside the call that accepted it
-/// ([`crate::state::evaluation_run::run_evaluation`]) has nothing left to wait for and is
-/// reported in the status that run ended in from the moment the run was recorded
-/// ([`crate::state::EvaluationJobRecord::record_run`]). What this span covers is the job
-/// whose configuration names work this emulator performs none of — a `human` evaluation,
-/// whose records its own workers rate — where no run decides the status and the move is the
-/// clock's alone.
+/// Owed from the create, whatever the job's configuration names: a run this emulator
+/// performed inside the call that accepted the job
+/// ([`crate::state::evaluation_run::run_evaluation`]) decides WHICH status that move leads to
+/// ([`crate::state::EvaluationJobRecord::record_run`]) while this span decides WHEN it is
+/// made, and a job whose configuration names work this emulator performs none of — a `human`
+/// evaluation, whose records its own workers rate — is moved by the clock alone.
 ///
 /// CHOSEN, not documented: AWS publishes no duration for running an evaluation (the real
 /// run depends on the dataset, the metrics and the models being evaluated), so this is the
