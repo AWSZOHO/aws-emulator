@@ -1217,9 +1217,12 @@ fn guest_ports_behind(
         if !store.instance_guest_listening_is_known(&target.id) {
             continue;
         }
+        // Every port of that machine a CONNECTION is answered on: the servers its own program
+        // started AND the sockets the daemons its image ships ENABLED hold, since a check
+        // opens a connection and whatever holds the socket answers it.
         listening.insert(
             target.id.clone(),
-            store.instance_guest_server_ports(&target.id),
+            store.instance_guest_listening_tcp_ports(&target.id),
         );
     }
     listening
@@ -1415,13 +1418,14 @@ fn observe(target: &Checked, held: Option<&Inventory>) -> Observation {
 ///   are the whole answer for a registration carrying them — such a scheduler knows what its
 ///   own workload listens on;
 /// * for a registration naming an INSTANCE of this account, the ports the GUEST of that
-///   instance is listening on ([`guest_ports_behind`]), the servers its own user data started:
-///   what a check of such a registration connects to is a port of that machine, and what
-///   answers on a port of that machine is what Amazon EC2 holds for it. Those ports are the
-///   whole answer where they are known AT ALL, the empty set included — a guest whose own
-///   program this emulator performed in full and that runs no server answers on no port, so a
-///   check of any port of it, the port its own registration names as much as a
-///   `HealthCheckPort` of the group's own, is answered by nothing.
+///   instance is listening on ([`guest_ports_behind`]) — the servers its own user data started
+///   and the daemons its image ships enabled: what a check of such a registration connects to
+///   is a port of that machine, and what answers on a port of that machine is whatever holds
+///   that socket, which is what Amazon EC2 holds for it. Those ports are the whole answer where
+///   they are known AT ALL — a guest whose own program this emulator performed in full, that
+///   runs no server and holds no socket of its image either, answers on no port, so a check of
+///   any port of it, the port its own registration names as much as a `HealthCheckPort` of the
+///   group's own, is answered by nothing.
 ///
 /// A port none of them names is a port nothing answers on, so every check of it fails and the
 /// registration reaches the `unhealthy` its group's own `UnhealthyThresholdCount` takes.
