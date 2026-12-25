@@ -1079,11 +1079,50 @@ pub const MODEL_INVOCATION_JOB_STATUS_STOPPING: &str = "Stopping";
 /// stopped: "Stopped – This job was stopped by a user".
 pub const MODEL_INVOCATION_JOB_STATUS_STOPPED: &str = "Stopped";
 
+/// `ModelInvocationJobStatus` — the terminal status of a batch inference job whose turn to
+/// run never came in time: "Expired – This job timed out because it was scheduled but
+/// didn't begin before the set timeout duration. Submit a new job request."
+pub const MODEL_INVOCATION_JOB_STATUS_EXPIRED: &str = "Expired";
+
+/// The `ModelInvocationJobStatus` values a batch inference job is FINISHED in: the status
+/// doc describes each of them as a job that has completed, failed, timed out or been
+/// stopped, with no queued or running inference left and nothing further the service will
+/// move it to (`smithy_query(query="doc",shape="ModelInvocationJobSummary",member="status")`).
+///
+/// This is the whole terminal part of the enum
+/// (`crate::ops::types::MODEL_INVOCATION_JOB_STATUS_VALUES`): every other value names a job
+/// that is still on its way somewhere — the four a stop winds down
+/// ([`MODEL_INVOCATION_JOB_STOPPABLE_STATUSES`]) and
+/// [`MODEL_INVOCATION_JOB_STATUS_STOPPING`], which is a stop already in flight.
+pub const MODEL_INVOCATION_JOB_TERMINAL_STATUSES: &[&str] = &[
+    MODEL_INVOCATION_JOB_STATUS_COMPLETED,
+    MODEL_INVOCATION_JOB_STATUS_PARTIALLY_COMPLETED,
+    MODEL_INVOCATION_JOB_STATUS_FAILED,
+    MODEL_INVOCATION_JOB_STATUS_STOPPED,
+    MODEL_INVOCATION_JOB_STATUS_EXPIRED,
+];
+
+/// What `StopModelInvocationJob` answers as its `ValidationException` message for a stop of
+/// a batch inference job that has already finished: the precondition the stop failed, naming
+/// the job the request addressed and the status the store holds it in.
+///
+/// `Job with ARN ` and ` is not in a stoppable state. State was: ` are the fixed text; `arn`
+/// is the job's own `ModelInvocationJobArn` ([`ModelInvocationJobRecord::arn`]) — the
+/// spelling a caller that addressed the job by its bare id never submitted — and `status` is
+/// the `ModelInvocationJobStatus` read off the stored job
+/// ([`ModelInvocationJobRecord::status`]), so the sentence reports the state the refusal was
+/// decided on rather than any one run's.
+#[must_use]
+pub fn model_invocation_job_not_stoppable(arn: &str, status: &str) -> String {
+    format!("Job with ARN {arn} is not in a stoppable state. State was: {status}")
+}
+
 /// The `ModelInvocationJobStatus` values a batch inference job can still be stopped from:
 /// a job that has been submitted, is being validated, is queued or is running has work a
 /// stop winds down (`smithy_query(query="doc",shape="ModelInvocationJobSummary",member="status")`).
-/// Every other value of the enum is either terminal or a stop already in flight, which is
-/// why a stop of one of those changes nothing.
+/// Every other value of the enum is either terminal
+/// ([`MODEL_INVOCATION_JOB_TERMINAL_STATUSES`], which a stop is REFUSED on) or a stop
+/// already in flight, which is why a stop of one of those changes nothing.
 pub const MODEL_INVOCATION_JOB_STOPPABLE_STATUSES: &[&str] = &[
     MODEL_INVOCATION_JOB_STATUS_SUBMITTED,
     MODEL_INVOCATION_JOB_STATUS_VALIDATING,
@@ -1335,6 +1374,14 @@ pub struct ModelInvocationJobRecord {
 }
 
 impl ModelInvocationJobRecord {
+    /// Whether this job has FINISHED: its status is one of the terminal
+    /// [`MODEL_INVOCATION_JOB_TERMINAL_STATUSES`], so no inference of it is queued or
+    /// running and nothing moves it any further.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        MODEL_INVOCATION_JOB_TERMINAL_STATUSES.contains(&self.status)
+    }
+
     /// Whether a stop has work to wind down on this job: its status is one a job that has
     /// not finished carries ([`MODEL_INVOCATION_JOB_STOPPABLE_STATUSES`]).
     #[must_use]
