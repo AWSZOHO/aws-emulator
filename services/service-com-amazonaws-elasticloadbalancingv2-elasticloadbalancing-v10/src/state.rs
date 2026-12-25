@@ -4701,6 +4701,10 @@ impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
         }
         for group in self.target_groups.values_mut() {
             group.load_balancer_arns.retain(|lb| lb != arn);
+            // A registration still draining through this load balancer has no connection
+            // left to finish once it is gone, so the deregistration of it takes effect now
+            // ([`TargetGroupRecord::release_drains_without_connections`]).
+            group.release_drains_without_connections();
         }
         true
     }
@@ -4768,6 +4772,11 @@ impl ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State {
                 }
             } else if holds {
                 group.load_balancer_arns.retain(|lb| lb != load_balancer_arn);
+                // Nothing of this load balancer forwards here any more, so a registration
+                // that was draining its connections has nothing left to finish and the
+                // deregistration of it takes effect now
+                // ([`TargetGroupRecord::release_drains_without_connections`]).
+                group.release_drains_without_connections();
             }
         }
     }

@@ -1065,6 +1065,29 @@ impl TargetGroupRecord {
             .retain(|_, target| target.draining_until.is_none_or(|due| now < due));
     }
 
+    /// Release every registration that is draining connections this target group no longer
+    /// has: the removal the deregistration of it owes once nothing routes to the group.
+    ///
+    /// The drain of a deregistration is the LOAD BALANCER letting in-flight traffic finish
+    /// on the connections it holds ([`Self::drains_connections`]), so it lasts only while a
+    /// load balancer routes to the group — the same reading that decides whether a
+    /// deregistration drains at all ([`Self::deregister`]). A group the last
+    /// forwarding action has been taken away from holds no such connection any more, so
+    /// what was still draining through it has nothing left to finish and leaves the group
+    /// at once, exactly as a deregistration from a group nothing routes to does.
+    ///
+    /// Called where a target group STOPS being one a load balancer forwards to — the
+    /// listener or the load balancer behind it going away, or its actions being pointed
+    /// elsewhere — so the release is made by the call that took the routing away rather
+    /// than by whatever reads the group next.
+    pub fn release_drains_without_connections(&mut self) {
+        if self.drains_connections() {
+            return;
+        }
+        self.targets
+            .retain(|_, target| target.draining_until.is_none());
+    }
+
     /// The health of one registered target, derived from what is stored plus the clock:
     /// a deregistering target is draining, a target group no load balancer forwards to
     /// has nothing checking its targets, a group whose health checks are off reports them
