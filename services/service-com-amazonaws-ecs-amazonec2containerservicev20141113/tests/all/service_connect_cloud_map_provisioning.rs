@@ -27,6 +27,12 @@
 //!   makes `DeleteNamespace` refuse that namespace while the service is registered in it. (The
 //!   entry shapes a service that names its namespace ITSELF is discovered under are
 //!   [`crate::service_connect_cloud_map_services`]'s.)
+//! * That default is RESOLVED rather than echoed: the deployment of a service whose
+//!   configuration turns Service Connect on and leaves `namespace` out reads back the Cloud Map
+//!   namespace ARN of the cluster's default, however the request that set that default spelled
+//!   it, through both operations that write a Service Connect configuration — while a service
+//!   that names a namespace of its own overrides it, and nothing is created in a namespace no
+//!   service joined.
 //!
 //! Every namespace and service asserted on is read back through CLOUD MAP's own reads
 //! (`GetNamespace`, `ListNamespaces`, `ListServices`), so a resource that is not in Cloud Map's
@@ -36,8 +42,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    cloud_map, cloud_map_answered, cluster_with_capacity, create_cluster, list, ok, poll_until,
-    refusal, string, ACCOUNT, SIGNED_REGION,
+    assert_absent, cloud_map, cloud_map_answered, cluster_with_capacity, create_cluster, list, ok,
+    poll_until, refusal, register_capacity, string, ACCOUNT, SIGNED_REGION,
 };
 
 /// The task-definition family every service below runs, the container it declares and the
@@ -604,6 +610,356 @@ async fn a_namespace_holding_a_service_connect_service_cannot_be_deleted() {
         case,
     )
     .await;
+}
+
+/// How a request spells the namespace it names: the two forms every `namespace` member
+/// documents ("The namespace name or full Amazon Resource Name (ARN) of the Cloud Map
+/// namespace"), over a namespace Cloud Map already holds and over a name nothing holds — which
+/// a cluster default provisions.
+#[derive(Clone, Copy)]
+enum Spelling {
+    /// The ARN of a namespace Cloud Map holds.
+    HeldArn,
+    /// The name of that same namespace.
+    HeldName,
+    /// A name Cloud Map holds no namespace of.
+    UnheldName,
+}
+
+/// One Cloud Map service as CLOUD MAP's own `GetService` reports it, read by the id the
+/// `discoveryArn` a deployment published ends with — the read a client that holds that ARN
+/// makes.
+async fn cloud_map_service_of(
+    router: &MultiServiceRouter,
+    discovery_arn: &str,
+    case: &str,
+) -> Value {
+    let id = discovery_arn.rsplit('/').next().unwrap_or(discovery_arn);
+    let read = cloud_map(router, "GetService", json!({ "Id": id }), case).await;
+    read["Service"].clone()
+}
+
+/// The PRIMARY deployment of one reported service — the deployment whose
+/// `serviceConnectConfiguration` names the namespace the service joined.
+fn primary_deployment(service: &Value, case: &str) -> Value {
+    let deployments = list(service, "deployments", case);
+    deployments
+        .iter()
+        .find(|deployment| deployment["status"] == json!("PRIMARY"))
+        .or_else(|| deployments.first())
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a deployment, got {service}"))
+}
+
+/// One service of `cluster` as `DescribeServices` reports it.
+async fn described_service(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    service: &str,
+    case: &str,
+) -> Value {
+    let described = ok(
+        router,
+        "DescribeServices",
+        json!({ "cluster": cluster, "services": [service] }),
+        case,
+    )
+    .await;
+    list(&described, "services", case)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the service {service} back, got {described}")
+        })
+}
+
+/// The `serviceConnectConfiguration$namespace` one deployment reports, and `None` for a
+/// deployment whose configuration carries no namespace at all.
+fn deployment_namespace(deployment: &Value) -> Option<String> {
+    deployment
+        .pointer("/serviceConnectConfiguration/namespace")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// The one `serviceConnectResources` entry of a deployment that publishes exactly one, with the
+/// Cloud Map service its `discoveryArn` resolves to asserted to be that discovery name in
+/// `namespace_id` — the registration a client locates by the ARN the deployment published.
+async fn assert_sole_resource(
+    router: &MultiServiceRouter,
+    deployment: &Value,
+    discovery_name: &str,
+    namespace_id: &str,
+    case: &str,
+) {
+    let resources = list(deployment, "serviceConnectResources", case);
+    assert_eq!(
+        resources.len(),
+        1,
+        "case {case:?}: expected the deployment to publish one Service Connect resource, got \
+         {deployment}"
+    );
+    let resource = &resources[0];
+    assert_eq!(
+        string(resource, "discoveryName", case),
+        discovery_name,
+        "case {case:?}: expected the port mapping's name as the discovery name, got {resource}"
+    );
+    let discovery_arn = string(resource, "discoveryArn", case);
+    let held = cloud_map_service_of(router, &discovery_arn, case).await;
+    assert_eq!(
+        (
+            string(&held, "Name", case).as_str(),
+            string(&held, "NamespaceId", case).as_str(),
+            string(&held, "Arn", case).as_str(),
+        ),
+        (discovery_name, namespace_id, discovery_arn.as_str()),
+        "case {case:?}: expected Cloud Map to hold the published registration, got {held}"
+    );
+}
+
+/// The port a published entry's one client alias is reached on.
+const CLIENT_PORT: i64 = 7070;
+
+#[tokio::test]
+async fn an_omitted_namespace_reads_back_as_the_clusters_default_namespace() {
+    let router = fixture().await;
+
+    // A namespace no service below joins: whatever a row's service registers, it registers
+    // nothing here.
+    let (unrelated_id, _) = http_namespace(&router, "scunrelated-namespace", "fixture").await;
+
+    /// Every row: how the request that set the CLUSTER's default spelled the namespace, and
+    /// whether the service names a namespace of its OWN — "you can set the namespace of each
+    /// service individually in the ServiceConnectConfiguration to override this default
+    /// parameter" — instead of leaving it out.
+    struct Row {
+        case: &'static str,
+        spelling: Spelling,
+        names_its_own: bool,
+    }
+    let rows: [Row; 4] = [
+        Row {
+            case: "a default spelled as the ARN of a namespace Cloud Map holds",
+            spelling: Spelling::HeldArn,
+            names_its_own: false,
+        },
+        Row {
+            case: "a default spelled as the name of a namespace Cloud Map holds",
+            spelling: Spelling::HeldName,
+            names_its_own: false,
+        },
+        Row {
+            case: "a default spelled as a name nothing holds, which Amazon ECS provisions",
+            spelling: Spelling::UnheldName,
+            names_its_own: false,
+        },
+        Row {
+            case: "a service that names a namespace of its own, overriding the default",
+            spelling: Spelling::HeldArn,
+            names_its_own: true,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+
+        // The namespace the CLUSTER defaults to, spelled as this row spells it.
+        let requested_default = match row.spelling {
+            Spelling::HeldArn => {
+                http_namespace(&router, &format!("scdefaultheld-{index}"), case)
+                    .await
+                    .1
+            }
+            Spelling::HeldName => {
+                let name = format!("scdefaultnamed-{index}");
+                http_namespace(&router, &name, case).await;
+                name
+            }
+            Spelling::UnheldName => format!("scdefaultfresh-{index}"),
+        };
+        let cluster = format!("scomitted-{index}");
+        ok(
+            &router,
+            "CreateCluster",
+            json!({
+                "clusterName": cluster,
+                "serviceConnectDefaults": { "namespace": requested_default },
+            }),
+            case,
+        )
+        .await;
+        register_capacity(&router, &cluster, case).await;
+        let default_arn = default_namespace(&router, &cluster, case)
+            .await
+            .unwrap_or_else(|| panic!("case {case:?}: expected the cluster's default namespace"));
+        let default_id = namespace_id_of(&default_arn, case);
+
+        // The namespace a row that overrides the default names for itself, by its own name.
+        let own_name = format!("scown-{index}");
+        let own_id = if row.names_its_own {
+            Some(http_namespace(&router, &own_name, case).await.0)
+        } else {
+            None
+        };
+
+        // The service: Service Connect on, one published entry whose discovery name is left to
+        // default to the port mapping's name, and a namespace only an overriding row states.
+        let mut configuration = json!({
+            "enabled": true,
+            "services": [{
+                "portName": PORT_NAME,
+                "clientAliases": [{ "port": CLIENT_PORT }],
+            }],
+        });
+        if row.names_its_own {
+            configuration["namespace"] = json!(own_name);
+        }
+        let service = format!("scomittedsvc-{index}");
+        ok(
+            &router,
+            "CreateService",
+            json!({
+                "cluster": cluster,
+                "serviceName": service,
+                "taskDefinition": FAMILY,
+                "desiredCount": 0,
+                "launchType": "EC2",
+                "serviceConnectConfiguration": configuration,
+            }),
+            case,
+        )
+        .await;
+
+        // Where the registration belongs, and the namespace that must hold none of it: the
+        // service's own namespace where it named one, and the cluster's default otherwise.
+        let (joined_id, empty_id) = match &own_id {
+            Some(own_id) => (own_id.clone(), default_id.clone()),
+            None => (default_id.clone(), unrelated_id.clone()),
+        };
+        poll_registered_services(&router, &joined_id, &[PORT_NAME], case).await;
+
+        let described = described_service(&router, &cluster, &service, case).await;
+        let deployment = primary_deployment(&described, case);
+        let reported = deployment_namespace(&deployment);
+        match &own_id {
+            // A service that named a namespace of its own joined THAT one, however it spelled
+            // it — never the cluster's default.
+            Some(_) => {
+                let own_arn = format!("{}{}", namespace_arn_prefix(), joined_id);
+                assert!(
+                    reported
+                        .as_deref()
+                        .is_some_and(|namespace| namespace == own_name || namespace == own_arn),
+                    "case {case:?}: expected the deployment to name the namespace the service \
+                     stated, got {reported:?}"
+                );
+            }
+            // A service that named none joined the cluster's default, and the deployment names
+            // that namespace by the ARN the cluster holds it as.
+            None => assert_eq!(
+                reported.as_deref(),
+                Some(default_arn.as_str()),
+                "case {case:?}: expected the deployment to name the cluster's default namespace, \
+                 got {described}"
+            ),
+        }
+        assert_sole_resource(&router, &deployment, PORT_NAME, &joined_id, case).await;
+
+        // And nothing was created in the namespace this row's service never joined.
+        let untouched = registered_services(&router, &empty_id, case).await;
+        assert!(
+            untouched.is_empty(),
+            "case {case:?}: expected no Cloud Map service in the namespace the service did not \
+             join, got {untouched:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_update_that_omits_the_namespace_joins_the_clusters_default() {
+    let router = fixture().await;
+    let case = "an update that turns Service Connect on without naming a namespace";
+
+    let (held_id, held_arn) = http_namespace(&router, "scupdatedefault-namespace", case).await;
+    let cluster = "scupdatedefault";
+    ok(
+        &router,
+        "CreateCluster",
+        json!({
+            "clusterName": cluster,
+            "serviceConnectDefaults": { "namespace": held_arn },
+        }),
+        case,
+    )
+    .await;
+    register_capacity(&router, cluster, case).await;
+
+    // A service created with Service Connect turned OFF joins no namespace: the default
+    // applies to a configuration that turns it on, so nothing is filled in for this one.
+    let service = "scupdatedefaultsvc";
+    let created = ok(
+        &router,
+        "CreateService",
+        json!({
+            "cluster": cluster,
+            "serviceName": service,
+            "taskDefinition": FAMILY,
+            "desiredCount": 0,
+            "launchType": "EC2",
+            "serviceConnectConfiguration": { "enabled": false },
+        }),
+        case,
+    )
+    .await;
+    let disabled = primary_deployment(&created["service"], case);
+    assert_absent(&disabled["serviceConnectConfiguration"], "namespace", case);
+    let before = registered_services(&router, &held_id, case).await;
+    assert!(
+        before.is_empty(),
+        "case {case:?}: a service with Service Connect off registers nothing, got {before:?}"
+    );
+
+    // The update turns it on and names no namespace, so the service joins the cluster's
+    // default — which is what the deployment the update starts reads back.
+    let updated = ok(
+        &router,
+        "UpdateService",
+        json!({
+            "cluster": cluster,
+            "service": service,
+            "serviceConnectConfiguration": {
+                "enabled": true,
+                "services": [{
+                    "portName": PORT_NAME,
+                    "clientAliases": [{ "port": CLIENT_PORT }],
+                }],
+            },
+        }),
+        case,
+    )
+    .await;
+    poll_registered_services(&router, &held_id, &[PORT_NAME], case).await;
+
+    for (source, reported) in [
+        (
+            "the update's own answer",
+            primary_deployment(&updated["service"], case),
+        ),
+        (
+            "DescribeServices",
+            primary_deployment(&described_service(&router, cluster, service, case).await, case),
+        ),
+    ] {
+        let case = format!("{case}, read through {source}");
+        assert_eq!(
+            deployment_namespace(&reported).as_deref(),
+            Some(held_arn.as_str()),
+            "case {case:?}: expected the deployment to name the cluster's default namespace, got \
+             {reported}"
+        );
+        assert_sole_resource(&router, &reported, PORT_NAME, &held_id, &case).await;
+    }
 }
 
 /// The `Id` of the Cloud Map service called `name` in `namespace_id`, read through that
