@@ -49,7 +49,10 @@
 //! awaited with no guard held, so an endpoint can never be created or deleted behind a lock.
 //! Every ask below is awaited under the one bound this crate puts on an ask of another service
 //! ([`crate::state::peer_answers`]), so an ask that does not come back is read as the
-//! unanswered ask it is and the operation that made it still answers its own caller.
+//! unanswered ask it is and the operation that made it still answers its own caller — and a
+//! pass that asks about one resource after another ([`instantiate_all`], [`settle_placements`])
+//! is held to that same bound as a WHOLE, so the number of Availability Zones a firewall spans
+//! cannot multiply it.
 
 /// The `VpcEndpointType` a firewall endpoint is created as: a Gateway Load Balancer
 /// endpoint, the one type a route can name as its `VpcEndpointId` target ("The ID of a VPC
@@ -550,7 +553,17 @@ pub async fn settle_placements<Eng: ::std::marker::Send + ::std::marker::Sync + 
             .map(|record| record.attachments_awaiting_placement(now))
             .unwrap_or_default()
     };
+    // One pass over the attachments, held as a whole to the bound an ask of a peer runs under
+    // ([`super::peer_answers::pass_deadline`]): a healthy pass asks about every attachment in
+    // well under a millisecond, and a pass whose asks are not coming back stops instead of
+    // making the caller wait that bound once per Availability Zone the firewall spans. An
+    // attachment the pass did not reach is left `CREATING`, the state it was already in, and
+    // the next read settles it.
+    let deadline = super::peer_answers::pass_deadline();
     for (subnet_id, endpoint_id) in due {
+        if super::peer_answers::pass_spent(deadline) {
+            break;
+        }
         let Some((endpoint_state, placed_in)) =
             endpoint_placement(ctx, region, &endpoint_id).await
         else {
@@ -594,7 +607,16 @@ pub async fn instantiate_all(
     if subnet_ids.len() > crate::state::MAX_AVAILABILITY_ZONES {
         return created;
     }
+    // One pass, held as a whole to the bound an ask of a peer runs under, for the reason
+    // [`super::peer_answers::pass_deadline`] states: a subnet this pass stopped before is a
+    // subnet no endpoint was asked for, which is the unanswered-ask case the module docs
+    // already state — its attachment falls back to a minted id.
+    let deadline = super::peer_answers::pass_deadline();
     for subnet_id in subnet_ids {
+        if super::peer_answers::pass_spent(deadline) {
+            unasked(subnet_id, "this pass had already spent the bound it is awaited under");
+            break;
+        }
         if let Some(endpoint_id) = instantiate(ctx, region, vpc_id, subnet_id, service_name).await
         {
             created.insert(subnet_id.clone(), endpoint_id);

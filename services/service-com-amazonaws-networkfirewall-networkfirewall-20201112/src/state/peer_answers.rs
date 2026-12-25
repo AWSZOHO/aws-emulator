@@ -48,3 +48,27 @@ pub async fn answered<T>(what: &str, ask: impl Future<Output = T>) -> Option<T> 
         }
     }
 }
+
+/// The instant from which a PASS that asks a peer per resource stops asking, so the whole of
+/// one operation's waiting is held to [`PEER_ANSWER_BOUND`] rather than each of its asks.
+///
+/// [`answered`] bounds ONE ask. An operation that walks a firewall's attachments asks about
+/// each of them ([`super::firewall_endpoints`]), so a firewall spanning every Availability Zone
+/// this service allows ([`crate::state::MAX_AVAILABILITY_ZONES`]) would multiply that bound by
+/// the zones it spans and leave its own caller waiting for minutes — which is the hang the
+/// bound exists to prevent, arrived at the long way round. The operation driving such a pass
+/// takes this instant before its first ask and stops at it: every ask of a healthy pass is
+/// answered in well under a millisecond, so one never comes close to it, while a pass whose
+/// asks are not coming back makes no more of them.
+///
+/// Stopping resolves nothing and refuses nothing, exactly as a passed per-ask bound does: what
+/// the pass did not reach is left as it was, and the next pass — the next call that reports
+/// those same records — picks it up.
+pub fn pass_deadline() -> ::tokio::time::Instant {
+    ::tokio::time::Instant::now() + PEER_ANSWER_BOUND
+}
+
+/// Whether the pass bounded by `deadline` ([`pass_deadline`]) asks nothing more.
+pub fn pass_spent(deadline: ::tokio::time::Instant) -> bool {
+    ::tokio::time::Instant::now() >= deadline
+}
