@@ -4337,9 +4337,34 @@ pub fn effective_environment(mut environment: ProjectEnvironment) -> ProjectEnvi
             .image_pull_credentials_type
             .unwrap_or_else(|| DEFAULT_IMAGE_PULL_CREDENTIALS_TYPE.to_string()),
     );
-    environment.environment_variables =
-        Some(environment.environment_variables.unwrap_or_default());
+    environment.environment_variables = Some(
+        environment
+            .environment_variables
+            .unwrap_or_default()
+            .into_iter()
+            .map(effective_environment_variable)
+            .collect(),
+    );
     environment
+}
+
+/// One environment variable as a started run — and the stored project it runs — reports it: the
+/// value the request carried, under the type it is read as.
+///
+/// A variable that states no type is read as one carrying its value in plain text:
+/// `EnvironmentVariable$type` documents `PLAINTEXT` as "an environment variable in plain text
+/// format. This is the default value", and a build of the project sets such a variable from the
+/// value itself rather than resolving it through another service
+/// ([`buildspec::PLAINTEXT_VARIABLE_TYPE`], the reading every part of this service gives an
+/// untyped variable). So the record states the type the variable is read under rather than
+/// leaving the member absent for each reader to default again.
+fn effective_environment_variable(mut variable: EnvironmentVariable) -> EnvironmentVariable {
+    variable.r#type = Some(
+        variable
+            .r#type
+            .unwrap_or_else(|| buildspec::PLAINTEXT_VARIABLE_TYPE.to_string()),
+    );
+    variable
 }
 
 /// How long a build may sit queued when nothing named a `queuedTimeoutInMinutes`.

@@ -479,6 +479,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(message));
         }
 
+        // Each build of this batch CHECKS OUT the secondary sources the configuration leaves in
+        // force and pins each at the version named for it, so every secondary source version has
+        // to name one of those sources — the rule
+        // `crate::state::secondary_source_versions_violation` states, applied to the RESOLVED
+        // configuration exactly as `crate::ops::start_build` applies it to its own, and before
+        // anything is minted for this batch.
+        if let Some(message) = crate::state::secondary_source_versions_violation(
+            input
+                .secondary_sources_version_override
+                .as_deref()
+                .or(project.secondary_source_versions.as_deref())
+                .unwrap_or_default(),
+            input
+                .secondary_sources_override
+                .as_deref()
+                .or(project.secondary_sources.as_deref())
+                .unwrap_or_default(),
+        ) {
+            return Err(invalid_input(message.to_string()));
+        }
+
         // How the build statuses of this batch are REPORTED to the source provider belongs
         // only to a source configured to report them — the rule
         // `crate::state::batch_report_mode_violation` states, asked here about the

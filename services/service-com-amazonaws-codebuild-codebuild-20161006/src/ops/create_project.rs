@@ -325,6 +325,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A secondary source VERSION is the version of one of those sources, named by the very
+        // identifier the rule above requires — so every entry has to name a secondary source
+        // this configuration holds, the rule in
+        // `crate::state::secondary_source_versions_violation`, which `UpdateProject` applies to
+        // the configuration one of its requests would leave behind and the starts apply to the
+        // sources a build of it would check out. Judged on the request alone, so it needs no
+        // state either; a request whose versions are over the bound the model puts on the LIST
+        // is refused by this rule too, before the walk's bound, which the seam that words such a
+        // refusal states (`crate::service`).
+        if let Some(message) = crate::state::secondary_source_versions_violation(
+            input.secondary_source_versions.as_deref().unwrap_or_default(),
+            input.secondary_sources.as_deref().unwrap_or_default(),
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A project's BUILD BADGE reports the state of the builds of its repository, so it is
         // refused for a source that names none — the rule in
         // `crate::state::badge_source_violation`, which `UpdateProject` applies to the

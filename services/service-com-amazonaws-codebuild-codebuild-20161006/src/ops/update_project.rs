@@ -506,6 +506,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same discipline for the resulting SECONDARY SOURCE VERSIONS: each names the
+        // secondary source it is the version of
+        // (`crate::state::secondary_source_versions_violation`), so an update that would leave
+        // the project with a version of no source — whichever of the two members this request
+        // changed — is refused and the project stays as it was.
+        if let Some(message) = crate::state::secondary_source_versions_violation(
+            project
+                .secondary_source_versions
+                .as_deref()
+                .unwrap_or_default(),
+            project.secondary_sources.as_deref().unwrap_or_default(),
+        ) {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // The same discipline for the resulting BADGE: a badge reports the state of the builds
         // of the project's repository (`crate::state::badge_source_violation`), so an update
         // that would leave a badge enabled on a source that has none — whichever of the two
