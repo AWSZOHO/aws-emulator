@@ -3834,6 +3834,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // beside the instants of its clock and the summaries of its deployment.
     SSM_QUICKSETUP_CONFIGURATION_MANAGER,
     STEP_FUNCTIONS_ACTIVITY,
+    // The four Amazon Transcribe CUSTOM-INPUT resources, each publishing the ARN its `Ref`
+    // returns — built around the name its own declaration states — with the processing state
+    // Amazon Transcribe reports the build in beside it for the two vocabulary types.
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_MEDICAL_VOCABULARY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_CALL_ANALYTICS_CATEGORY,
     TRANSFER_SERVER,
     // The four AWS Transfer Family resources beside the server, each publishing the
     // identifier that service assigned and the ARN it built around it.

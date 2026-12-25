@@ -4978,6 +4978,12 @@ pub(crate) fn return_values(
         // "Ref returns the profiling group name"; its one attribute is the ARN that service
         // identifies the group by ([`codeguru_profiler`]).
         CODEGURUPROFILER_PROFILING_GROUP => codeguru_profiler::row(region, name, attributes),
+        // Amazon Transcribe's own control plane: the custom vocabulary, the medical custom
+        // vocabulary, the vocabulary filter and the Call Analytics category, whose rows live
+        // beside each other ([`transcribe`]) rather than inline here.
+        other if crate::state::provisioner::transcribe_resources::resource_of(other).is_some() => {
+            transcribe::transcribe_return_values(other, region, name, attributes)
+        }
         _ => (name.to_string(), attributes),
     }
 }

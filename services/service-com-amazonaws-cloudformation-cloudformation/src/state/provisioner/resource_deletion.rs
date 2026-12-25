@@ -1918,6 +1918,18 @@ impl Provisioner {
             Self::ServiceCatalogServiceActionAssociation => {
                 disassociate_service_catalog_service_action(ctx, region, resource).await
             }
+            // Each of the four Amazon Transcribe deletes addresses its resource by the NAME it
+            // was created under, which is the one its physical id carries. Boxed, as the arms
+            // that reach a service through another of this emulator's own are.
+            Self::TranscribeResource(kind) => {
+                Box::pin(delete_transcribe_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
         }
     }
 }

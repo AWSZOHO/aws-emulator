@@ -591,6 +591,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // the limit's amount and its period and no device at all, so a declaration naming
         // another device asks for a different limit.
         BRAKET_SPENDING_LIMIT => &["DeviceArn"],
+        // A vocabulary FILTER keeps the language its words are in: `UpdateVocabularyFilter`
+        // takes the filter's own name together with the words it is rebuilt from and takes no
+        // `LanguageCode` at all, so a declaration naming another language asks for a DIFFERENT
+        // filter. (Its NAME is in that position through [`name_is_create_only`], and every
+        // other property of the type is a member of that update. The two VOCABULARY types and
+        // the Call Analytics CATEGORY have no property in this position: each of their updates
+        // takes every property of its type but the name.)
+        crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER => {
+            &["LanguageCode"]
+        }
         // An Amazon Managed Service for Prometheus WORKSPACE keeps the customer managed key its
         // data is encrypted with: `CreateWorkspace` takes the `kmsKeyArn` and no call of that
         // service re-keys a workspace that exists, so a declaration naming another key asks for

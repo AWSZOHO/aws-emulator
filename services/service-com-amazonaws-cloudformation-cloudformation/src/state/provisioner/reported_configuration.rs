@@ -1957,6 +1957,19 @@ impl Provisioner {
             Self::ServiceCatalogServiceActionAssociation => {
                 describe_service_catalog_service_action_association(ctx, region, resource).await
             }
+            // Amazon Transcribe's own read of the resource this physical id names — its `Get…`
+            // of the one kind the declaration is, addressed by the name inside that
+            // identifier. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::TranscribeResource(kind) => {
+                Box::pin(describe_transcribe_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
         }
     }
 }

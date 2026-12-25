@@ -1797,6 +1797,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // Amazon Timestream
     "AWS::Timestream::Database",
     "AWS::Timestream::Table",
+    // Amazon Transcribe. The custom vocabulary, the medical custom vocabulary, the vocabulary
+    // filter and the Call Analytics category are each created in the owning service
+    // (`super::provisioner::transcribe_resources`), through that service's own
+    // `CreateVocabulary`, `CreateMedicalVocabulary`, `CreateVocabularyFilter` and
+    // `CreateCallAnalyticsCategory`, and removed by its matching `Delete…`; every type name
+    // lives beside those arms.
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_CALL_ANALYTICS_CATEGORY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_MEDICAL_VOCABULARY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY,
+    crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER,
     // AWS Transfer Family
     "AWS::Transfer::Agreement",
     "AWS::Transfer::Certificate",

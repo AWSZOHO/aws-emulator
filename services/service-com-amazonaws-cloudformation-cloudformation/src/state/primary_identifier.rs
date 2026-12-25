@@ -833,6 +833,15 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // the lexicon's ARN — the handle that service reports one under — built around the
         // name it is stored by rather than minted by Amazon Polly.
         POLLY_LEXICON => "Id",
+        // Each of the four Amazon Transcribe CUSTOM-INPUT types is identified by the `Arn` its
+        // own type publishes, which is the resource's ARN — the handle that service's tagging
+        // calls take for one — built around the name the declaration states rather than minted
+        // by Amazon Transcribe.
+        other
+            if crate::state::provisioner::transcribe_resources::resource_of(other).is_some() =>
+        {
+            crate::state::provisioner::transcribe_resources::TRANSCRIBE_ARN_ATTRIBUTE
+        }
         // The types whose own service assigns an opaque id: an experiment template, a
         // GuardDuty detector and IP set, a hosted zone, a health check, a KMS key, an
         // Amazon MQ broker and either kind of Amazon MSK cluster.

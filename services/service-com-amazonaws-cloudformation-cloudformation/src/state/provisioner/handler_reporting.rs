@@ -322,6 +322,24 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // Each of the four Amazon Transcribe CUSTOM-INPUT providers maps that service's own
+        // CONFLICT exception onto the plugin's already-exists class: a name of the family the
+        // account already holds is the one collision those creates answer, and what the provider
+        // reports for it is its own account of a resource that is already there
+        // ([`transcribe_resources`] words it, and cites the recorded reasons it is read from)
+        // under the class a client reads as a name to change rather than as a resource in a
+        // state that will clear. The class is stated HERE rather than carried as the refusal's
+        // own code because that code is also what decides whether CloudFormation replaces the
+        // handler's sentence with its own report of the stack holding the name
+        // ([`super::provisioning::already_managed_reason`]), which those recorded resources do
+        // not carry. Decided — as everywhere here — by the CODE that service answered rather
+        // than by its message, so every refusal it answers under that code is reported this way;
+        // its other refusals keep the class their own codes fall in.
+        if matches!(self, Self::TranscribeResource(_))
+            && code == transcribe_resources::TRANSCRIBE_CONFLICT
+        {
+            return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
+        }
         // The `AWS::ApiGatewayV2::VpcLink` provider maps none of API Gateway v2's own
         // refusals of the create it makes: a link whose declared security groups belong to a
         // VPC other than the one its subnets place it in is one, and the plugin reports an

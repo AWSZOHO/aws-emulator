@@ -2831,6 +2831,15 @@ pub(super) enum Provisioner {
     /// `DisassociateServiceActionFromProvisioningArtifact` removes. It declares no resource of
     /// its own, so its identity is the triple it binds.
     ServiceCatalogServiceActionAssociation,
+    /// One of the four Amazon Transcribe CUSTOM-INPUT types [`transcribe_resources`] creates
+    /// in that service: the custom vocabulary, the medical custom vocabulary, the vocabulary
+    /// filter and the Call Analytics category. Each is made by that service's own `Create…`,
+    /// changed by its own `Update…` and removed by its own `Delete…`, and none of those
+    /// creates mints an identifier — every one of them takes the NAME the declaration states
+    /// — so what the stack publishes for one is the ARN built around that name. Which of the
+    /// four the declaration is travels with the variant, the four sharing one set of arms
+    /// ([`transcribe_resources::Resource`]).
+    TranscribeResource(transcribe_resources::Resource),
 }
 
 // ---------------------------------------------------------------------------
@@ -3914,6 +3923,18 @@ use enclave_certificate_associations::*;
 /// their entries for them by those names.
 pub(in crate::state) mod rekognition_resources;
 use rekognition_resources::*;
+
+/// The Amazon Transcribe CUSTOM-INPUT family — a custom vocabulary, a medical custom
+/// vocabulary, a vocabulary filter and a Call Analytics category — whose arms are
+/// [`transcribe_resources`]'s. Visible to the rest of this service's state because all four
+/// types' own NAMES live there, beside the arms that provision them, and the catalogue of
+/// declarable types, the naming rules and the return-value catalogue key their entries for
+/// them by those names.
+pub(in crate::state) mod transcribe_resources;
+use transcribe_resources::{
+    create_transcribe_resource, delete_transcribe_resource, describe_transcribe_resource,
+    transcribe_ready_attributes, transcribe_resource_readiness, update_transcribe_resource,
+};
 
 /// The AWS End User Messaging SMS and Voice family — the configuration set, the opt-out
 /// list, the protect configuration, the resource policy, the RCS agent, the registration and

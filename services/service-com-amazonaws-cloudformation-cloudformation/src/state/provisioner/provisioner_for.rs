@@ -743,6 +743,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             .or_else(|| {
                 service_catalog_tag_options::resource_of(resource_type)
                     .map(Provisioner::ServiceCatalogTagOptionResource)
+            })
+            // The four Amazon Transcribe CUSTOM-INPUT types are catalogued beside their own
+            // arms the same way ([`transcribe_resources`]).
+            .or_else(|| {
+                transcribe_resources::resource_of(resource_type)
+                    .map(Provisioner::TranscribeResource)
             }),
     }
 }
