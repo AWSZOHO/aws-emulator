@@ -1961,9 +1961,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // kept for a sample that genuinely cannot be read.
         if let Some(sample) = input.output_sample_location.as_ref() {
             let region = crate::state::request_region(ctx.parts());
-            let text = crate::state::read_edi_object(ctx, &region, sample, "outputSampleLocation")
-                .await
-                .map_err(sample_unreadable)?;
+            let text =
+                crate::state::read_edi_object(ctx.callback(), &region, sample, "outputSampleLocation")
+                    .await
+                    .map_err(sample_unreadable)?;
             // Parsing a caller-supplied document is synchronous CPU work, so it runs on a
             // blocking thread: the `.await` leaves a cancelled request, a request timeout and
             // graceful shutdown a point to land on while it runs.

@@ -447,7 +447,7 @@ async fn a_transformation_this_emulator_cannot_perform_fails_the_job() {
         );
         assert_eq!(
             report["outputFiles"],
-            Value::Null,
+            json!([]),
             "case {case:?}: a failed job reports no output file, got {report}"
         );
     }
@@ -515,7 +515,7 @@ async fn a_mapping_that_runs_away_fails_its_job() {
         );
         assert_eq!(
             report["outputFiles"],
-            Value::Null,
+            json!([]),
             "case {case:?}: a job stopped by a bound writes no output file, got {report}"
         );
     }
@@ -1259,7 +1259,7 @@ async fn the_first_read_of_a_job_reports_what_the_run_reached() {
             );
             assert_eq!(
                 first["outputFiles"],
-                Value::Null,
+                json!([]),
                 "case {case:?}: a failed run reports no output file, got {first}"
             );
         }
