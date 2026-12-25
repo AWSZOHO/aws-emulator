@@ -14,16 +14,22 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::ComAmazonawsApiportalApiportalcontrolserviceState;
 
-/// A tag set as a response reports it: absent when it is empty.
+/// A tag set as a response reports it: always present, and empty for a resource that
+/// carries no tags.
 ///
-/// `Tags` is `@length(min: 1, max: 50)` (`smithy_query(query="shape", shape="Tags")`),
-/// so an empty map is not a value the shape admits — a resource carrying no tags
-/// reports none rather than an empty map. The one place that rule is applied, so every
-/// shape of this service that carries `tags` reports an untagged resource alike.
-pub fn tags_or_none(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
-    if tags.is_empty() {
-        return None;
-    }
+/// Reporting a tag set is not supplying one: `Tags` is `@length(min: 1, max: 50)`
+/// (`smithy_query(query="shape", shape="Tags")`), which bounds what a tag WRITE may
+/// carry, while a read reports the tag set the resource actually holds — the empty map
+/// when that set is empty, so a caller can tell "this resource has no tags" from "this
+/// response does not report them". Dropping the entries never drops the MEMBER that
+/// lists them, exactly as [`super::ComAmazonawsApiportalApiportalcontrolserviceState::resolved_display_order`]
+/// keeps an empty navigation list. The one place that rule is applied, so every shape of
+/// this service that carries `tags` reports an untagged resource alike.
+///
+/// The `Option` is the shape's, not a judgement: `tags` is an optional member on every
+/// output that carries it, and this reporter fills it in every case — the member is
+/// present whenever the resource the response describes exists.
+pub fn reported_tags(tags: &BTreeMap<String, String>) -> Option<HashMap<String, String>> {
     Some(
         tags.iter()
             .map(|(key, value)| (key.clone(), value.clone()))

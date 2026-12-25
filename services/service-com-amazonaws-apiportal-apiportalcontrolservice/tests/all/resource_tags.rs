@@ -37,9 +37,8 @@ struct TagCase {
     /// The `tags` member of the `CreateProduct` request, or `Value::Null` for a create
     /// that supplies none.
     tags: Value,
-    /// What `ListTagsForResource` must report: the same map, or `Value::Null` for a
-    /// resource carrying no tags, since `Tags` is `@length(min: 1)` and so admits no
-    /// empty map.
+    /// What `ListTagsForResource` must report: the same map, and the EMPTY map for a
+    /// resource carrying no tags — the member is reported whatever the tag set holds.
     expected: Value,
 }
 
@@ -66,7 +65,7 @@ fn tag_cases() -> Vec<TagCase> {
         TagCase {
             case: "a create that supplies no tags",
             tags: Value::Null,
-            expected: Value::Null,
+            expected: json!({}),
         },
         TagCase {
             case: "the fewest tags the Tags bound admits",
@@ -295,8 +294,8 @@ async fn list_tags_for_resource_reports_a_pages_own_tags() {
     let untagged = emulator.list_tags_for_resource(&page_arn).await;
     assert_eq!(
         (untagged.status, &untagged.body["tags"]),
-        (200, &Value::Null),
-        "a page created with no tags must report none, got {} {:?}",
+        (200, &json!({})),
+        "a page created with no tags must report an empty tag set, got {} {:?}",
         untagged.status,
         untagged.body
     );
@@ -325,7 +324,7 @@ async fn list_tags_for_resource_reports_a_pages_own_tags() {
     let product_tags = emulator.list_tags_for_resource(&product_arn).await;
     assert_eq!(
         (product_tags.status, &product_tags.body["tags"]),
-        (200, &Value::Null),
+        (200, &json!({})),
         "the owning product must report its own tags, got {} {:?}",
         product_tags.status,
         product_tags.body
@@ -404,13 +403,13 @@ async fn untag_resource_removes_only_the_keys_the_request_names() {
             "a product page, both its keys named",
             &page_arn,
             vec!["team", "tier"],
-            Value::Null,
+            json!({}),
         ),
         (
             "a sharing policy, the only key it carries named",
             &policy_arn,
             vec!["tier"],
-            Value::Null,
+            json!({}),
         ),
     ];
 
