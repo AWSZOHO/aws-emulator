@@ -71,6 +71,11 @@ pub mod validation;
 /// decision every send of this service takes before it reads the account's identities.
 pub mod authorization;
 
+/// The member constraints this service does NOT apply at the wire — the ones declared on the
+/// IAM role a receipt rule's `ConnectAction` is carried out under — and the layer that serves
+/// such a request past the framework's constraint walk.
+mod connect_action_role_arn;
+
 /// Every call this service serves is a MANAGEMENT EVENT of this account, recorded in the
 /// shared event history CloudTrail reports and a logging trail delivers from.
 pub mod management_events;

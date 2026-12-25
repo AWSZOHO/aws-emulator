@@ -283,6 +283,188 @@ async fn a_receipt_action_role_must_name_a_role_iam_could_hold() {
     }
 }
 
+/// The member's own modelled bounds: `IAMRoleARN` is declared `@length` 20..2048
+/// (`smithy_query(query="shape",shape="IAMRoleARN",model_path="services/\
+/// service-com-amazonaws-ses-simpleemailservice/smithy-model/\
+/// com-amazonaws-ses-simpleemailservice.json")`), which both role members of a receipt
+/// action target.
+const MIN_ROLE_ARN: usize = 20;
+/// The other end of that bound.
+const MAX_ROLE_ARN: usize = 2048;
+
+/// The error code this query API answers a request its structural walk refused with.
+const VALIDATION_ERROR: &str = "ValidationError";
+
+/// `UpdateReceiptRule` replacing the rule named `rule_name` of `rule_set_name` with one whose
+/// single action is `action` acting under `role_arn`.
+async fn update_rule(
+    router: &MultiServiceRouter,
+    rule_set_name: &str,
+    rule_name: &str,
+    action: Action,
+    role_arn: &str,
+) -> (u16, String) {
+    let mut params = vec![
+        field("RuleSetName", rule_set_name),
+        field("Rule.Name", rule_name),
+    ];
+    params.extend(action.fields(role_arn));
+    call(router, "UpdateReceiptRule", &params).await
+}
+
+/// A role-member value of exactly `characters` characters: the opening of a role ARN of this
+/// account, filled out with the role charset to the length asked for — and cut to it for a
+/// length no role ARN could fit into.
+fn role_value_of(characters: usize) -> String {
+    let opening = format!("arn:aws:iam::{}:role/", account());
+    match characters.checked_sub(opening.len()) {
+        Some(name) => format!("{opening}{}", "n".repeat(name)),
+        None => opening[..characters].to_string(),
+    }
+}
+
+#[tokio::test]
+async fn a_connect_actions_role_is_refused_by_what_it_names_not_by_the_members_bounds() {
+    // RULE: Amazon SES does not hold a `ConnectAction`'s role to the `@length` and `@pattern`
+    // its model declares — it reads the value itself and refuses one naming no role IAM could
+    // hold with `InvalidParameterValue` and its own sentence for that member. So a value on
+    // EITHER side of each published bound, and a value outside the expression, earn the same
+    // answer; the rows differ along which bound the value breaks and how.
+    let router = emulator_with_rule_set().await;
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "one character short of the member's minimum",
+            role_value_of(MIN_ROLE_ARN - 1),
+        ),
+        ("at the member's minimum", role_value_of(MIN_ROLE_ARN)),
+        ("at the member's maximum", role_value_of(MAX_ROLE_ARN)),
+        (
+            "one character past the member's maximum",
+            role_value_of(MAX_ROLE_ARN + 1),
+        ),
+        (
+            "inside the bounds but naming an IAM user",
+            format!("arn:aws:iam::{}:user/mail-writer", account()),
+        ),
+        (
+            "inside the bounds and no ARN at all",
+            "a-role-named-in-plain-text".to_string(),
+        ),
+    ];
+
+    for (index, (case, role)) in rows.iter().enumerate() {
+        let rule_name = format!("connect-role-{index}");
+        let (status, body) =
+            create_rule(&router, RULE_SET, &rule_name, Action::Connect, role).await;
+        let (code, message) = error_envelope(&body);
+        assert_eq!(
+            (status, code.as_deref(), message.as_deref()),
+            (
+                400,
+                Some(INVALID_PARAMETER_VALUE),
+                Some(Action::Connect.refusal(role).as_str())
+            ),
+            "case {case:?}: expected {INVALID_PARAMETER_VALUE} and {:?}, got {status} with \
+             {body}",
+            Action::Connect.refusal(role)
+        );
+        // A refused rule is a rule that was never stored.
+        let (read_status, read_body) = call(
+            &router,
+            "DescribeReceiptRule",
+            &[
+                field("RuleSetName", RULE_SET),
+                field("RuleName", &rule_name),
+            ],
+        )
+        .await;
+        assert_eq!(
+            read_status, 400,
+            "case {case:?}: expected the refused rule to be absent, got {read_status} with \
+             {read_body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_sibling_actions_role_keeps_the_structural_refusal_of_its_bounds() {
+    // The rule reaches the `ConnectAction`'s member and no other: `S3Action$IamRoleArn` is
+    // held to the same shape's `@length` and `@pattern` at the request layer, which is the
+    // structural refusal this API words for every constrained member.
+    let router = emulator_with_rule_set().await;
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "one character short of the member's minimum",
+            role_value_of(MIN_ROLE_ARN - 1),
+        ),
+        (
+            "one character past the member's maximum",
+            role_value_of(MAX_ROLE_ARN + 1),
+        ),
+        (
+            "inside the bounds but naming an IAM user",
+            format!("arn:aws:iam::{}:user/mail-writer", account()),
+        ),
+    ];
+
+    for (index, (case, role)) in rows.iter().enumerate() {
+        let rule_name = format!("s3-role-{index}");
+        let (status, body) = create_rule(&router, RULE_SET, &rule_name, Action::S3, role).await;
+        let (code, _) = error_envelope(&body);
+        assert_eq!(
+            (status, code.as_deref()),
+            (400, Some(VALIDATION_ERROR)),
+            "case {case:?}: expected {VALIDATION_ERROR}, got {status} with {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_update_reads_a_connect_actions_role_the_same_way_a_create_does() {
+    // The reading belongs to the MEMBER, so the other operation that stores a receipt rule
+    // answers a value outside the member's bounds exactly as the create does — and leaves the
+    // stored rule at its last-good state.
+    let router = emulator_with_rule_set().await;
+    let stored = role_arn("/", "Contacts");
+    let rule_name = "updated-connect-rule";
+    let (status, body) = create_rule(&router, RULE_SET, rule_name, Action::Connect, &stored).await;
+    assert_eq!(
+        status, 200,
+        "case setup CreateReceiptRule: expected 200, got {status} with {body}"
+    );
+
+    let refused = role_value_of(MIN_ROLE_ARN - 1);
+    let (status, body) = update_rule(&router, RULE_SET, rule_name, Action::Connect, &refused).await;
+    let (code, message) = error_envelope(&body);
+    assert_eq!(
+        (status, code.as_deref(), message.as_deref()),
+        (
+            400,
+            Some(INVALID_PARAMETER_VALUE),
+            Some(Action::Connect.refusal(&refused).as_str())
+        ),
+        "case an update short of the member's minimum: got {status} with {body}"
+    );
+
+    let (read_status, read_body) = call(
+        &router,
+        "DescribeReceiptRule",
+        &[
+            field("RuleSetName", RULE_SET),
+            field("RuleName", rule_name),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (
+            read_status,
+            element(&read_body, Action::Connect.reported_member()).as_deref()
+        ),
+        (200, Some(stored.as_str())),
+        "case a refused update leaves the stored role: got {read_status} with {read_body}"
+    );
+}
+
 #[tokio::test]
 async fn an_s3_action_role_is_read_before_the_bucket_it_writes_into() {
     // The destination's own reachability is a question for the service that owns the
