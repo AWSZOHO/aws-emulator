@@ -424,6 +424,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // blob is encrypted under the public half of the key pair THIS launch named, so it is
         // minted where the launch is recorded ([`Self::mint_windows_password_data`]).
         self.mint_windows_password_data(&instance_id);
+        // And the public key of that same key pair, installed on the machine's own storage as
+        // the `authorized_keys` file of the guest's login user — the way a launch that names a
+        // key pair comes up with that key able to log in
+        // ([`Self::install_launch_authorized_key`]).
+        self.install_launch_authorized_key(&instance_id);
         // And the other Amazon EBS volumes the launch's own block device mapping names, by
         // the same rule and in the same place ([`Self::mint_launched_data_volumes`]).
         self.mint_launched_data_volumes(&instance_id);

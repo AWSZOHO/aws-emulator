@@ -2513,6 +2513,12 @@ pub use launch_template_parameters::*;
 pub mod ssm_image_aliases;
 pub use ssm_image_aliases::*;
 
+/// WHICH Systems Manager parameters reference an image, asked of the service that owns
+/// parameters — the resources of that type an image-reference report lists. Everything it
+/// declares is re-exported below.
+pub mod ssm_parameter_image_references;
+pub use ssm_parameter_image_references::*;
+
 /// The FORM an `ImageId` a launch-template write stores has to be printed in — an AMI id or a
 /// Systems Manager parameter reference, and nothing else — read by both writers so neither can
 /// store a launch parameter the other would refuse. Everything it declares is re-exported
@@ -3019,6 +3025,12 @@ pub use guest_metadata::*;
 /// reason [`image_usage_reports`] is one.
 pub mod guest_managed_ssh_keys;
 pub use guest_managed_ssh_keys::*;
+
+/// The public key of the key pair a LAUNCH named, installed on the machine's own storage as the
+/// `authorized_keys` file of the guest's login user. A SUBMODULE for the same reason
+/// [`image_usage_reports`] is one.
+pub mod guest_authorized_keys;
+pub use guest_authorized_keys::*;
 
 /// The CREDENTIALS one instance's guest is served for the IAM role its instance profile
 /// carries — a session of that role, minted by the token service and published by the guest's
