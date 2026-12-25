@@ -95,6 +95,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// that is not an id of one, served INSTEAD of the operation the request named: it has no
     /// scope to authorize the caller against ([`front_door`]).
     unauthorized_target: ::service_common::front_door::UnauthorizedTarget,
+    /// The answer that door gives a request on the one route it binds nothing for, served
+    /// INSTEAD of the operation the model names for it: the door cannot place the request on
+    /// an action to authorize at all, so no resource is resolved for it ([`front_door`]).
+    unauthorizable_request: front_door::UnauthorizableRequest,
 }
 
 /// One [`page_size_bounds::PageSizeBounds`] per operation named, keyed by the operation's own
@@ -138,6 +142,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 crate::ops::list_network_scope_principals::ListNetworkScopePrincipals<Eng>,
             ]),
             unauthorized_target: ::service_common::front_door::UnauthorizedTarget,
+            unauthorizable_request: ::service_common::front_door::UnauthorizableRequest,
         }
     }
 }
@@ -168,9 +173,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // addresses before it dispatches anything, and a value that is not an id of a scope
         // leaves it nothing to authorize the call against, so it is refused there rather than
         // answered about the resource ([`front_door`]). It is read first, because authorizing
-        // the call comes before reading what the call says.
+        // the call comes before reading what the call says — and ahead of the stage below,
+        // because a path that addresses no resource of the kind it names is refused whatever
+        // route carries it.
         if front_door::names_no_network_scope(req.uri()) {
             return Some(&self.unauthorized_target);
+        }
+
+        // The stage behind it: WHICH action the door would authorize. It derives that from the
+        // request line, and the one route this endpoint binds nothing for names no action at
+        // all, so a request on it is refused there — before the operation the model names for
+        // it is dispatched, so nothing about the resource the path addresses is read
+        // ([`front_door`]).
+        if front_door::names_no_authorizable_operation(req.method(), req.uri()) {
+            return Some(&self.unauthorizable_request);
         }
 
         // Every operation is served through the one seam that states the two rules this

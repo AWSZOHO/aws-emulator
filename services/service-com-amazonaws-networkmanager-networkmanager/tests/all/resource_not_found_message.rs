@@ -589,14 +589,11 @@ async fn network_scope_not_found_refusals_name_the_kind_and_the_id() {
             resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
             resource_type: NETWORK_SCOPE,
         },
-        NotFoundCase {
-            case: "DisassociateNetworkScopePrincipal from a scope that never existed",
-            method: "DELETE",
-            uri: format!("/network-scopes/{UNKNOWN_SCOPE_WIDEST}/principals/{SOME_ACCOUNT}"),
-            body: None,
-            resource_id: UNKNOWN_SCOPE_WIDEST.to_string(),
-            resource_type: NETWORK_SCOPE,
-        },
+        // The removal of ONE principal is published on the one route this endpoint's front
+        // door can place on no action to authorize, so it is refused there whatever scope the
+        // path names — never answered about the resource. That refusal is tabled beside the
+        // rest of the network-scope surface, in
+        // `global_network_lifecycle::network_scopes`.
         // The id travels inside the ARN this route carries rather than in a label of its own:
         // the refusal still names the scope the way every refusal about one does.
         NotFoundCase {
