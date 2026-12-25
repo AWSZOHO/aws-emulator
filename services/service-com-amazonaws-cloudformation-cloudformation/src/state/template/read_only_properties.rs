@@ -63,6 +63,12 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
         read_only: crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES,
     },
+    // `AWS::CodeStarConnections::Connection`: the same three values of a connection at that API's
+    // earlier endpoint, and no member of the call that creates one there either.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION,
+        read_only: crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES,
+    },
     // `AWS::CodeConnections::Host`: the ARN that service minted for the host, the id inside that
     // ARN and the status it holds the host in — none of them a member of `CreateHost` or
     // `UpdateHost`.

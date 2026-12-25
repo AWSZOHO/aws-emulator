@@ -292,6 +292,23 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The `AWS::CodeStarConnections::Connection` provider maps none of that endpoint's own
+        // input-constraint refusals — a declared provider type outside the value set it admits is
+        // one — so the plugin reports it under the same class for a service that failed. Recorded
+        // behaviour, read from the reason of the failed resource of a stack declaring such a
+        // connection (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__codestar-connections.deploy-cfn-codestarconnections-connection-\
+        // invalid-provider-type-rejected`, whose reason closes `HandlerErrorCode:
+        // GeneralServiceException`), and decided — as everywhere here — by the CODE that endpoint
+        // answered rather than by its message, so every refusal it answers under that code is
+        // reported this way whichever property earned it. Its refusals carrying another code keep
+        // the class their own codes fall in, the missing-connection exception of its own read and
+        // delete among them.
+        if matches!(self, Self::CodeStarConnectionsConnection)
+            && code == codestarconnections_resources::CODESTARCONNECTIONS_VALIDATION_EXCEPTION
+        {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // The `AWS::DevOpsAgent::Association` provider maps none of the DevOps Agent control
         // plane's own validation refusals either — a configuration naming a role that service
         // will not assume is one — so the plugin reports it under the same class for a service

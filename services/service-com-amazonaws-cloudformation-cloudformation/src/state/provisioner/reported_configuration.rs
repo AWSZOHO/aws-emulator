@@ -679,6 +679,15 @@ impl Provisioner {
                 )
                 .await
             }
+            // ...and the EARLIER endpoint's own read of the connection the stack created there.
+            Self::CodeStarConnectionsConnection => {
+                codestarconnections_resources::describe_codestarconnections_connection(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
             // That service's own read of the scaling plan the stack created, by the name the
             // resource's identity carries.
             Self::AutoScalingPlansScalingPlan => {

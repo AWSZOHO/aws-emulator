@@ -2435,6 +2435,14 @@ impl Provisioner {
                 )
                 .await
             }
+            // The connection of the EARLIER endpoint of that API is retagged the same way, by the
+            // same `ResourceArn` member of that endpoint's own tagging calls.
+            Self::CodeStarConnectionsConnection => {
+                codestarconnections_resources::retag_codestarconnections_connection(
+                    ctx, region, resource, declared, propagated,
+                )
+                .await
+            }
             // An ACME endpoint's and an external account binding's tags are ACM's own
             // `TagResource`/`UntagResource`, and a certificate's that service's
             // `AddTagsToCertificate`/`RemoveTagsFromCertificate`: each create's `Tags` list

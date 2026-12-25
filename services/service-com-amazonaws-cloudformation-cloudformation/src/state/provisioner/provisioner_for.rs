@@ -237,6 +237,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             Some(Provisioner::CodeConnectionsConnection)
         }
         codeconnections_resources::CODECONNECTIONS_HOST => Some(Provisioner::CodeConnectionsHost),
+        // The same connection at the EARLIER endpoint of that API, created in that endpoint
+        // itself ([`codestarconnections_resources`]).
+        codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
+            Some(Provisioner::CodeStarConnectionsConnection)
+        }
         // The AWS Auto Scaling SCALING PLAN, created in that service itself
         // ([`autoscaling_plans`]).
         autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN => {

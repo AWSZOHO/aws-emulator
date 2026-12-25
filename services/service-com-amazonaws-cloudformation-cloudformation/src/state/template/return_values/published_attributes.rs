@@ -759,6 +759,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION => {
             crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES
         }
+        // The connection of that API's earlier endpoint publishes the same three values, read off
+        // that endpoint's own answer ([`crate::state::provisioner::codestarconnections_resources`]).
+        crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES
+        }
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
             crate::state::provisioner::codeconnections_resources::HOST_ATTRIBUTES
         }

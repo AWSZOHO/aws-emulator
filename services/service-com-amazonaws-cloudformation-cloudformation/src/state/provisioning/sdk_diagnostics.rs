@@ -413,6 +413,24 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "CodeConnections",
         SdkDiagnostic::Operation,
     ),
+    // The EARLIER endpoint of that same API has an SDK client of its own, which names it
+    // `CodeStarConnections` — that model's own `sdkId` (`CodeStar connections`,
+    // `smithy_query(query="service_info")` on that service's model) written as one word. The
+    // shape is the ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::CodeStarConnections::Connection` whose declared `ProviderType` is outside that
+    // endpoint's value set carries it (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `cloudformation__codestar-connections.deploy-cfn-codestarconnections-connection-\
+    // invalid-provider-type-rejected`, whose reason reads `Resource handler returned message:
+    // "<the service's sentence> (Service: CodeStarConnections, Status Code: 400, Request ID: …)
+    // (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: GeneralServiceException)`) — so
+    // the two endpoints of one API are reported in DIFFERENT shapes, each its own SDK's. The one
+    // resource type this emulator provisions over this signing name is that endpoint's
+    // ([`crate::state::provisioner::codestarconnections_resources`]).
+    (
+        crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_SIGNING_NAME,
+        "CodeStarConnections",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS CodeDeploy's SDK names it by that model's own `sdkId` (`CodeDeploy`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type names of its resources carry, so the name is its signing

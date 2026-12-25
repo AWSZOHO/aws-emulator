@@ -556,6 +556,11 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
             crate::state::provisioner::codeconnections_resources::HOST_ARN_ATTRIBUTE
         }
+        // ...and a connection of that API's earlier endpoint by the ARN that endpoint minted, the
+        // `ConnectionArn` its own calls take.
+        crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_ARN_ATTRIBUTE
+        }
         // An AWS Auto Scaling scaling plan, identified by the plan's ARN ("Ref returns the
         // scaling plan ARN") — built around the name the plan was created under, which is the
         // `ScalingPlanName` every call of that service on a plan takes. The type publishes no

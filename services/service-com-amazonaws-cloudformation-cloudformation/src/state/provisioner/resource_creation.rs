@@ -955,6 +955,14 @@ impl Provisioner {
                 )
                 .await
             }
+            // The connection of the EARLIER endpoint of that API publishes the same `Tags`, which
+            // travel on its create the same way.
+            Self::CodeStarConnectionsConnection => {
+                codestarconnections_resources::create_codestarconnections_connection(
+                    ctx, region, resource, propagated,
+                )
+                .await
+            }
             // `AWS::AutoScalingPlans::ScalingPlan` publishes no `Tags` property: a scaling plan
             // is no taggable resource of AWS Auto Scaling, so there is no call a propagated tag
             // could travel on and none is propagated to it.

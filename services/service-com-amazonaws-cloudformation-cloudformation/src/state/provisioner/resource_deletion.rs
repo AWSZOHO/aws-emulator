@@ -744,6 +744,16 @@ impl Provisioner {
                 )
                 .await
             }
+            // ...and the connection of the EARLIER endpoint of that API by the ARN that endpoint
+            // minted for it, which its own delete takes.
+            Self::CodeStarConnectionsConnection => {
+                codestarconnections_resources::delete_codestarconnections_connection(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
             // A scaling plan is removed by the NAME it was created under together with the
             // VERSION AWS Auto Scaling assigned it, which `DeleteScalingPlan` takes: the name is
             // the segment the resource's identity carries and the version only the record does, so

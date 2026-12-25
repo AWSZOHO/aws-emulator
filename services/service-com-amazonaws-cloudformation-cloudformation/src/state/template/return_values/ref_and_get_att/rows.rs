@@ -3887,9 +3887,11 @@ pub(crate) fn return_values(
         // AWS CodeConnections' own control plane: the CONNECTION an
         // `AWS::CodeConnections::Connection` declares and the HOST an `AWS::CodeConnections::Host`
         // declares, whose identity is in each case the ARN that service minted — carried beside
-        // the rest of their own naming ([`codeconnections`]) rather than inline here.
+        // the rest of their own naming ([`codeconnections`]) rather than inline here, the
+        // connection of that API's EARLIER endpoint with them.
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION
-        | crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
+        | crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST
+        | crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
             codeconnections::codeconnections_return_values(resource_type, region, name, attributes)
         }
         // AWS Auto Scaling's own control plane: the SCALING PLAN an

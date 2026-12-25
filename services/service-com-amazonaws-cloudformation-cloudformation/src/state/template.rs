@@ -3468,6 +3468,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // for it: the connection's status and owning account, and the host's own id and status.
     crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
     crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST,
+    // ...and the connection of that API's earlier endpoint, whose ARN that endpoint mints the
+    // same way.
+    crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION,
     CODEBUILD_PROJECT,
     CODEBUILD_REPORT_GROUP,
     // The CodePipeline pipeline, publishing the ARN that service keys it by and the version

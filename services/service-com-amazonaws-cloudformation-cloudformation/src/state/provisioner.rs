@@ -1506,6 +1506,15 @@ pub(super) enum Provisioner {
     ///
     /// Its identity is the ARN that service mints too, for the same reason.
     CodeConnectionsHost,
+    /// `AWS::CodeStarConnections::Connection`: the same connection at the EARLIER endpoint of
+    /// that API, which CloudFormation publishes a type of its own for. `CreateConnection` makes
+    /// it there and `DeleteConnection` removes it; that endpoint publishes no call that
+    /// reconfigures one either, so every property of the type is create-only
+    /// ([`codestarconnections_resources`]).
+    ///
+    /// Its identity is the ARN that endpoint MINTS, for the reason the renamed endpoint's
+    /// connection's is.
+    CodeStarConnectionsConnection,
     /// `AWS::AutoScalingPlans::ScalingPlan`: the scaling plan AWS Auto Scaling holds, which
     /// `CreateScalingPlan` makes, `UpdateScalingPlan` rewrites and `DeleteScalingPlan` removes.
     ///
@@ -3339,6 +3348,11 @@ pub(in crate::state) mod arc_region_switch_plans;
 /// recognised types, the return-value catalogue, the primary-identifier reading and the
 /// replacement rules each key their entries by.
 pub(in crate::state) mod codeconnections_resources;
+/// The arm of the EARLIER endpoint of that same API: the connection an
+/// `AWS::CodeStarConnections::Connection` declares, beside the type's own name — which the
+/// registry of recognised types, the return-value catalogue, the primary-identifier reading and
+/// the replacement rules each key their entries by.
+pub(in crate::state) mod codestarconnections_resources;
 /// The AWS Auto Scaling SCALING PLAN arm: the plan an `AWS::AutoScalingPlans::ScalingPlan`
 /// declares, beside the type's own name and the attributes it publishes — which the registry of
 /// recognised types, the return-value catalogue and the primary-identifier reading each key

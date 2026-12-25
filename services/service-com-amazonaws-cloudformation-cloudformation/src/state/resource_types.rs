@@ -768,6 +768,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // back from the service that is supposed to own it.)
     crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
     crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST,
+    // The same API's EARLIER namespace, which CloudFormation publishes a CONNECTION type of its
+    // own under: a connection declared there is created at that endpoint
+    // (`super::provisioner::codestarconnections_resources`), which holds its own resources. (That
+    // namespace's other published types have no entry yet, for the reason the renamed namespace's
+    // have none.)
+    crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION,
     // AWS CodeDeploy
     "AWS::CodeDeploy::Application",
     "AWS::CodeDeploy::DeploymentConfig",

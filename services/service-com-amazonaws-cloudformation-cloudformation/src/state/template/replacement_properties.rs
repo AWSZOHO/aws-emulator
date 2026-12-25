@@ -204,6 +204,11 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION => {
             crate::state::provisioner::codeconnections_resources::CONNECTION_REPLACEMENT_PROPERTIES
         }
+        // A connection of that API's earlier endpoint keeps the same two: that endpoint publishes
+        // no update of a connection either.
+        crate::state::provisioner::codestarconnections_resources::CODESTARCONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_REPLACEMENT_PROPERTIES
+        }
         // A HOST keeps the provider installed on it: `UpdateHost` carries the host's
         // `ProviderEndpoint` and `VpcConfiguration` and no member for its provider type — so a
         // declaration restating that asks for a DIFFERENT host, which CloudFormation replaces.
