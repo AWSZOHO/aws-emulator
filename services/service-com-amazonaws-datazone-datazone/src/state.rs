@@ -38,6 +38,12 @@ pub use data_products::*;
 mod subscription_requests;
 pub use subscription_requests::*;
 
+/// WHO may DECIDE a subscription request: the authorization both decision operations take
+/// before they write anything. A concern of its own, so it lives in its own module beside
+/// this one; what it declares are methods on this store's own types, which a handler reaches
+/// through them wherever it holds one.
+mod subscription_decisions;
+
 /// Subscription targets: the stored record, and the lookup that says whether a published
 /// listing has one behind it. A concern of its own, so it lives in its own module beside
 /// this one; everything it declares is re-exported here, so a handler reaches it as

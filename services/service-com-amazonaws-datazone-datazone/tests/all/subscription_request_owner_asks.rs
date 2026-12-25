@@ -170,8 +170,10 @@ fn member(body: &Value, name: &str) -> String {
 /// authorizes every call against the identity-based policies in force on the caller
 /// (`crate::identity_policy_authorization`), so an IAM user holding none could make no call at
 /// all — what this suite's cases are about is what the DOMAIN records for an identity, which is
-/// a different question from what IAM lets it do.
-fn seed_iam_user(
+/// a different question from what IAM lets it do. Shared with the suite whose cases are about
+/// WHO may decide a request ([`crate::subscription_decision_authorization`]), so the tree
+/// carries one copy of it.
+pub(crate) fn seed_iam_user(
     engine: &Arc<engine::InMemoryEngine>,
     user_name: &str,
     access_key_id: &str,
@@ -228,7 +230,7 @@ fn seed_iam_user(
 
 /// Create a user profile for `identifier` in `domain`, answering the `UserProfileId` it
 /// reports.
-async fn user_profile(dz: &Emulator, domain: &str, identifier: &str) -> String {
+pub(crate) async fn user_profile(dz: &Emulator, domain: &str, identifier: &str) -> String {
     let created = dz
         .call(
             "POST",
@@ -255,7 +257,7 @@ const SERVICE_ROLE_PATH: &str = "/service-role/";
 /// A domain create resolves the roles it names against this account's own IAM, so a suite
 /// that mounts IAM (the only way to hold the second identity's access key) has to hold that
 /// role as well — the same seam [`crate::domain_execution_role`] exercises on purpose.
-fn seed_domain_execution_role(engine: &Arc<engine::InMemoryEngine>) {
+pub(crate) fn seed_domain_execution_role(engine: &Arc<engine::InMemoryEngine>) {
     let arn = role_arn(SERVICE_ROLE_PATH, DOMAIN_EXECUTION_ROLE_NAME);
     assert_eq!(
         arn,

@@ -55,7 +55,7 @@
 //!    subscription the page before it ended on even when the store changed in between,
 //!    and a domain holding no access at all still reports the required `items`.
 
-use crate::harness::Emulator;
+use crate::harness::{Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 // Percent-encoding a query-parameter value: the one encoder this test target shares, so
 // nothing here carries a second copy of it.
 use crate::domain_project_lifecycle::urlencode;
@@ -116,7 +116,7 @@ async fn catalog(
     let producer = dz.project(&domain, "producer").await;
     let consumer = dz.project(&domain, "consumer").await;
     let (asset, listing) = publish_asset_listing(dz, &domain, &producer, asset_type).await;
-    hand_to_another_owner(engine, &domain, &producer);
+    hand_to_another_owner(dz, engine, &domain, &producer).await;
 
     Catalog {
         domain,
@@ -195,14 +195,23 @@ pub(crate) async fn publish_asset_listing(
 }
 
 /// Attribute `project` of `domain` to [`ANOTHER_OWNER`], so the calling identity does not
-/// own it.
+/// own it, and record that identity as a non-owner MEMBER of it.
 ///
 /// The second fixture seam this suite documents at the top, through the shared helper every
 /// suite that needs a project the caller does not own uses
-/// ([`crate::harness::attribute_project_to`]). What the cases here need from it is only
-/// that the asker is not the producing project's owner.
-fn hand_to_another_owner(engine: &Arc<engine::InMemoryEngine>, domain: &str, project: &str) {
+/// ([`crate::harness::attribute_project_to`]). What the cases here need from it is that the
+/// asker is not the producing project's owner — so every ask awaits a decision — while still
+/// being one of that project's members, which is who a decision over what the project
+/// publishes is taken by ([`Emulator::add_member`], a served wire call rather than a seam).
+async fn hand_to_another_owner(
+    dz: &Emulator,
+    engine: &Arc<engine::InMemoryEngine>,
+    domain: &str,
+    project: &str,
+) {
     crate::harness::attribute_project_to(engine, domain, project, ANOTHER_OWNER);
+    dz.add_member(domain, project, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+        .await;
 }
 
 /// Put a subscription target into `catalog`'s domain, applicable to the asset types
@@ -1130,7 +1139,7 @@ async fn granted(dz: &Emulator, engine: &Arc<engine::InMemoryEngine>, name: &str
         publish_asset_listing(dz, &catalog.domain, &producer_b, "AccessTypeB").await;
     // Both producing projects belong to somebody else, so every ask below awaits the
     // decision these cases then take on it.
-    hand_to_another_owner(engine, &catalog.domain, &producer_b);
+    hand_to_another_owner(dz, engine, &catalog.domain, &producer_b).await;
 
     let as_project = json!({ "project": { "identifier": catalog.consumer } });
     let as_iam = json!({ "iam": { "identifier": CONSUMER_ROLE } });

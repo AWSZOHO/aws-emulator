@@ -203,10 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, cannot_reject_message, now_ms, ResourceKind,
+            caller_principal_arn, caller_user_id, cannot_reject_message, now_ms, ResourceKind,
             SUBSCRIPTION_REQUEST_STATUS_REJECTED,
         };
 
@@ -217,6 +217,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // WHICH principal is deciding, resolved from the credential the request presented
+        // before this service's store is locked: the lookup takes the locks of the stores
+        // that own the answer (the token service's sessions and the account's IAM records).
+        let principal_arn = caller_principal_arn(&*self.engine, ctx);
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -239,13 +243,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // decision has none left to take — the refusal names the status it carries NOW,
         // read from the store, and nothing about the request is written.
         //
-        // A decision is taken ONCE, so EVERY request that awaits none is refused here — the
+        // A decision is taken ONCE, so EVERY request that awaits none is refused — the
         // one already resolved ACCEPTED, and the one already resolved REJECTED too. Asking
         // again for the decision a request already carries is redundant rather than
         // idempotent: `@idempotent` says a retry of this call reaches no further state, not
         // that the service takes a decision twice. The state-machine guard
         // `AcceptSubscriptionRequest` applies to its own side, in its own wording.
-        {
+        let decided_status = {
             let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
                 RejectSubscriptionRequestErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -263,14 +267,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-            if !request.awaits_a_decision() {
-                return Err(RejectSubscriptionRequestErrorModeled::ValidationException(
-                    ValidationException {
-                        message: cannot_reject_message(&request.status),
-                    },
-                )
-                .into());
-            }
+            (!request.awaits_a_decision()).then(|| request.status.clone())
+        };
+
+        // A decision is the PUBLISHING side's to take: the ask is made by one principal and
+        // decided by the project whose data it is about, so a caller that is no member of
+        // that project — the asker included — is refused with the denial every
+        // domain-scoped operation of this service words through
+        // `crate::state::not_permitted_message`, and the request is left as it stands with
+        // nothing written. Asked before the request's own status is answered on: a caller
+        // that may take no decision here is told that much, not what the request carries
+        // ([`crate::state::ComAmazonawsDatazoneDatazoneState::subscription_decision_denied`]).
+        if store.subscription_decision_denied(
+            &input.domain_identifier,
+            &input.identifier,
+            &principal_arn,
+        ) {
+            return Err(RejectSubscriptionRequestErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+        if let Some(status) = decided_status {
+            return Err(RejectSubscriptionRequestErrorModeled::ValidationException(
+                ValidationException {
+                    message: cannot_reject_message(&status),
+                },
+            )
+            .into());
         }
 
         // Derived from the caller's own credential scope, never from the request body:

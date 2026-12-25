@@ -30,7 +30,7 @@
 //! 5. An access identifier the domain holds no subscription for is a miss, answered with
 //!    the service's own wording by every operation that resolves one.
 
-use crate::harness::{attribute_project_to, Emulator};
+use crate::harness::{attribute_project_to, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 // `GetSubscriptionRequestDetails` on one stored request: the shared reader the subscription
 // suites use, so nothing here carries a second copy of it.
 use crate::subscription_request_decisions::read_back as details;
@@ -447,6 +447,10 @@ async fn a_decision_asked_for_again_is_refused_and_the_record_stands() {
         .await;
         // The asker does not own the producing project, so the ask awaits a decision.
         hand_to_another_owner(&engine, &domain, &producer);
+        // It still holds a non-owner MEMBERSHIP in that project, which is what a decision
+        // over the project's own data is taken by.
+        dz.add_member(&domain, &producer, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+            .await;
 
         let created = ask(
             &dz,

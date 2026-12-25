@@ -214,12 +214,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, check_asset_references, now_ms, record_approved_subscription,
-            subscribed_asset_ids, AssetReferenceRefusal, ResourceKind,
-            SUBSCRIPTION_ALREADY_DECIDED_MESSAGE, SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
+            caller_principal_arn, caller_user_id, check_asset_references, now_ms,
+            record_approved_subscription, subscribed_asset_ids, AssetReferenceRefusal,
+            ResourceKind, SUBSCRIPTION_ALREADY_DECIDED_MESSAGE,
+            SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -229,6 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // WHICH principal is deciding, resolved from the credential the request presented
+        // before this service's store is locked: the lookup takes the locks of the stores
+        // that own the answer (the token service's sessions and the account's IAM records).
+        let principal_arn = caller_principal_arn(&*self.engine, ctx);
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -237,6 +242,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller holds none on an identifier this store serves no domain for, and the
         // decision is denied before any resource lookup rather than reported as a miss.
         if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(AcceptSubscriptionRequestErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A decision is the PUBLISHING side's to take: the ask is made by one principal and
+        // decided by the project whose data it is about, so a caller that is no member of
+        // that project — the asker included — is refused with the denial every
+        // domain-scoped operation of this service words through
+        // `crate::state::not_permitted_message`, and the request is left as it stands with
+        // nothing written. The same guard `RejectSubscriptionRequest` applies to its own
+        // side of the decision
+        // ([`crate::state::ComAmazonawsDatazoneDatazoneState::subscription_decision_denied`]).
+        if store.subscription_decision_denied(
+            &input.domain_identifier,
+            &input.identifier,
+            &principal_arn,
+        ) {
             return Err(AcceptSubscriptionRequestErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: crate::state::not_permitted_message(Self::NAME),

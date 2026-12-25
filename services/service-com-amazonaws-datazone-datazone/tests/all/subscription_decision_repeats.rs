@@ -28,7 +28,7 @@
 //! ([`crate::subscription_request_decisions::read_back`]), and the access it granted through
 //! theirs ([`crate::subscription_request_served_answers::accesses_of`]).
 
-use crate::harness::{attribute_project_to, Emulator};
+use crate::harness::{attribute_project_to, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 // The listing fixture and the two readers the subscription suites share, so nothing here
 // carries a second copy of any of them: the stored record as
 // `GetSubscriptionRequestDetails` reports it, and the accesses `ListSubscriptions` reports
@@ -47,6 +47,9 @@ use service_com_amazonaws_datazone_datazone::state::{
 /// some OTHER DataZone user: who a producing project the caller does not own belongs to, so
 /// an ask against its listing awaits a decision.
 const ANOTHER_OWNER: &str = "c21d4b73-9e8f-4a05-b6c7-1d2e3f4a5b6c";
+
+/// The DataZone user every call here is made as, read from the service's own constant.
+const CALLER: &str = service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID;
 
 /// One row: a request driven to the status it carries, then both decisions asked for on it —
 /// the one it already carries and the opposite one.
@@ -148,6 +151,10 @@ async fn a_decision_asked_for_again_is_refused_and_writes_nothing() {
         // made against it.
         if !row.resolved_by_the_ask {
             attribute_project_to(&engine, &domain, producer, ANOTHER_OWNER);
+            // The caller still holds a non-owner MEMBERSHIP in it, which is who a decision
+            // over what that project publishes is taken by.
+            dz.add_member(&domain, producer, CALLER, DESIGNATION_PROJECT_CONTRIBUTOR)
+                .await;
         }
 
         let created = dz
