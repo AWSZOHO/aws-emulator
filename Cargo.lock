@@ -16767,6 +16767,7 @@ dependencies = [
  "hex",
  "http",
  "mlua",
+ "proptest",
  "redis-protocol",
  "rustls",
  "serde_json",
