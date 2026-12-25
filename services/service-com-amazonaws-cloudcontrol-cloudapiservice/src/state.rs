@@ -1656,37 +1656,70 @@ pub fn parse_properties(member: &str, desired_state: &str) -> Result<Value, Stri
 /// resource type's schema or the patch reader to judge.
 pub const MIN_DOCUMENT_CHARACTERS: usize = 1;
 
-/// The most characters such a member may carry: the maximum length the model declares on
-/// those same shapes (`@length(max: 262144)`).
+/// The most characters a `PatchDocument` may carry: the maximum length the model declares on
+/// that shape (`@length(max: 262144)`).
 ///
-/// The declared length is applied at the request boundary in FULL, both bounds of it, so a
-/// document of exactly this many characters is read and judged by what it DESCRIBES —
-/// padding one (with whitespace, or with values of properties the call does not turn on)
-/// never decides the call — while one character past it is refused for its length alone,
-/// before anything the request names is resolved. What a document describes is held to
-/// [`MAX_PROPERTIES_CHARACTERS`] separately, wherever this service has to REPORT the model
-/// back ([`properties_within_bound`], [`apply_patch`]), which is the length the `Properties`
-/// shape carries on the way out: ONE modelled number, so this names that constant rather
-/// than repeating its value.
-pub const MAX_DOCUMENT_CHARACTERS: usize = MAX_PROPERTIES_CHARACTERS;
+/// This bound IS applied to the document on the wire — RECORDED behaviour: a patch document
+/// past it is refused for its length alone, before anything the request names is resolved.
+/// The structured-data MODEL members do not share that: a `DesiredState` or a `ResourceModel`
+/// past the maximum their own shape declares is SERVED ([`document_refusal`]), so the two are
+/// stated apart rather than from one number.
+pub const MAX_PATCH_DOCUMENT_CHARACTERS: usize = 262_144;
 
-/// The refusal the FRONT DOOR states for the document member `member` carrying a document
-/// outside the length the model declares for it ([`MIN_DOCUMENT_CHARACTERS`] to
-/// [`MAX_DOCUMENT_CHARACTERS`]), or `None` for one inside it.
+/// The refusal the FRONT DOOR states for the structured-data MODEL member `member`
+/// (`CreateResource$DesiredState`, `ListResources$ResourceModel` — both targeting
+/// `Properties`) carrying no document at all ([`MIN_DOCUMENT_CHARACTERS`]), or `None` for one
+/// carrying any document whatever its length.
+///
+/// Only the MINIMUM of the length those members declare is applied to the document on the
+/// wire: recorded behaviour shows a model document PAST the declared maximum SERVED rather
+/// than refused, so the SIZE of such a document is not judged at the door at all. What a
+/// document DESCRIBES is held to [`MAX_PROPERTIES_CHARACTERS`] instead, wherever this service
+/// has to REPORT the model back ([`properties_within_bound`], [`apply_patch`]) — the length
+/// the `Properties` shape carries on the way out — so padding a document (with whitespace, or
+/// with values of properties the call does not turn on) never decides the call, however far
+/// the padding reaches. A `PatchDocument`, whose declared maximum the door DOES apply, is
+/// stated by [`patch_document_refusal`].
 ///
 /// Worded by the framework's own constraint machinery over the bound the model declares:
 /// the clause, the spelling of the member's path and the envelope are all the boundary
-/// walk's, so each bound is stated exactly as that walk would have stated it, and a member
+/// walk's, so the bound is stated exactly as that walk would have stated it, and a member
 /// whose shape is `@sensitive` quotes no document.
 pub fn document_refusal(member: &str, document: &str) -> Option<String> {
+    if document.chars().count() >= MIN_DOCUMENT_CHARACTERS {
+        return None;
+    }
+    Some(stated_bound(
+        member,
+        ::smithy_server_runtime::ViolationKind::MinLength(MIN_DOCUMENT_CHARACTERS as i64),
+    ))
+}
+
+/// The refusal that same door states for a `PatchDocument` outside the length the model
+/// declares for it ([`MIN_DOCUMENT_CHARACTERS`] to [`MAX_PATCH_DOCUMENT_CHARACTERS`]), or
+/// `None` for one inside it.
+///
+/// BOTH bounds of that length are applied to the document on the wire, which is what sets a
+/// patch apart from the model documents [`document_refusal`] states: a patch carrying nothing
+/// describes no patch, and one past the declared maximum is refused for that length alone,
+/// before anything the request names is resolved. A patch INSIDE it is read by the RFC 6902
+/// reader whatever its size and judged by what it describes.
+pub fn patch_document_refusal(document: &str) -> Option<String> {
     let characters = document.chars().count();
     let kind = if characters < MIN_DOCUMENT_CHARACTERS {
         ::smithy_server_runtime::ViolationKind::MinLength(MIN_DOCUMENT_CHARACTERS as i64)
-    } else if characters > MAX_DOCUMENT_CHARACTERS {
-        ::smithy_server_runtime::ViolationKind::MaxLength(MAX_DOCUMENT_CHARACTERS as i64)
+    } else if characters > MAX_PATCH_DOCUMENT_CHARACTERS {
+        ::smithy_server_runtime::ViolationKind::MaxLength(MAX_PATCH_DOCUMENT_CHARACTERS as i64)
     } else {
         return None;
     };
+    Some(stated_bound("PatchDocument", kind))
+}
+
+/// One broken bound of a document member's declared length, stated as the boundary walk would
+/// have stated it: the framework's own clause and envelope, with the member's path spelled the
+/// way that walk spells one.
+fn stated_bound(member: &str, kind: ::smithy_server_runtime::ViolationKind) -> String {
     let violation = ::smithy_server_runtime::Violation {
         path: ::aws_smithy_schema_server::constraints::path::member(member),
         kind,
@@ -1696,10 +1729,8 @@ pub fn document_refusal(member: &str, document: &str) -> Option<String> {
         sensitive: true,
     };
     let stated = violation.message();
-    Some(
-        ::service_common::validation_message::envelope_over(::std::slice::from_ref(&stated))
-            .unwrap_or(stated),
-    )
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&stated))
+        .unwrap_or(stated)
 }
 
 /// How an operation words a document describing a resource model longer than one this

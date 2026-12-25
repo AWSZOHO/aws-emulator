@@ -434,10 +434,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved because it is what the boundary walk would have stated: a member carrying
         // no document at all describes no patch, and one past the length the model declares
         // is refused for that length alone. A document INSIDE those bounds is read by the
-        // RFC 6902 reader whatever its size (`crate::state::document_refusal`).
-        if let Some(refusal) =
-            crate::state::document_refusal("PatchDocument", &input.patch_document)
-        {
+        // RFC 6902 reader whatever its size (`crate::state::patch_document_refusal`).
+        if let Some(refusal) = crate::state::patch_document_refusal(&input.patch_document) {
             return Err(validation(refusal));
         }
 
