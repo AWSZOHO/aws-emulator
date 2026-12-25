@@ -525,6 +525,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             role_claims,
             signing_keys,
             acr_configuration,
+            tracks_user_sessions,
             access_ttl,
             id_ttl,
             refresh_ttl,
@@ -553,6 +554,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 role_claims: pool.user_group_role_claims(user),
                 signing_keys: pool.signing_keys.clone(),
                 acr_configuration: pool.acr_configuration.clone(),
+                tracks_user_sessions: pool.tracks_user_sessions(),
                 access_ttl: client.access_token_ttl(),
                 id_ttl: client.id_token_ttl(),
                 refresh_ttl: client.refresh_token_ttl(),
@@ -705,6 +707,23 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     "cognito:preferred_role".to_string(),
                     serde_json::Value::String(preferred_role),
                 );
+            }
+        }
+
+        // The TOKEN SESSION these tokens belong to, where the pool tracks its
+        // users' sessions: a sign-in on such a pool opens a session its tokens
+        // name, so both tokens state the id that session is reported and revoked
+        // under ([`token_session_id`], derived from the lineage the session IS).
+        // A refresh joins the lineage it continues, so it states the same id, and
+        // a pool that tracks no session has none for a token to name
+        // ([`UserPool::tracks_user_sessions`], whose configuration is "retained
+        // but dormant" while tracking is off).
+        if tracks_user_sessions {
+            let session = serde_json::Value::String(token_session_id(&origin_jti));
+            for claims in [&mut access_claims, &mut id_claims] {
+                if let Some(members) = claims.as_object_mut() {
+                    members.insert("sid".to_string(), session.clone());
+                }
             }
         }
 
