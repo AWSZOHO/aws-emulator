@@ -15,6 +15,45 @@ Issue-Commit: 3f9268096d7ce99affe2f9b97bb0c7ca7932a35d
 
 # dynamodb: a table created with secondary indexes still never settles ACTIVE with its indexes ACTIVE (6 net-new checks)
 
+## Resolution: the single cause is DECLINED — no answer this emulator can give is read by these six waits
+
+Read, MEASURED and closed without a behaviour change; the six checks still fail, and no change to
+`CreateTable` or `DescribeTable` can alter that. What was measured, each time by replaying all six
+check ids against this checkout:
+
+1. With the table's transient span cut to 1 ms — so the table and its index are `ACTIVE` at the
+   instant `CreateTable` answers — all six fail with the identical assertions, three of them still
+   reporting their last `DescribeTable` reading as `None`.
+2. With `DescribeTable` answering HTTP 200 `TableStatus=ACTIVE` with an `ACTIVE`
+   `GlobalSecondaryIndexes[].IndexStatus` **unconditionally and immediately**, for every request,
+   before any state is read: the same six assertions, the same three `None` readings.
+3. A control, to prove the probes above reached the replayed emulator at all: making `CreateTable`
+   refuse every request moved all six divergences onto `CreateTable` with that refusal's own
+   message. So the checks DO propagate what the create answers, and in the runs above the create
+   SUCCEEDED.
+
+Together these say the wait never reads an answer: its deadline has already passed when it begins,
+which is why three of the six report no reading at all — the same budget arithmetic recorded for the
+firehose readiness waits in
+`issues/things-that-now-work/20261223T020840Z-firehose-a-just-created-delivery-stream-is-still.md`
+(a readiness wait computed as `min(X, time_left - H)`, non-positive before the first poll). What
+differs from the recording is the INSTANT an asynchronous transition completes, a clock time AWS
+varies per run and fixes nowhere in the model, and a zero span is not available to the emulator: it
+would make the transient status and the state errors that go with it unobservable, and advancing a
+status because a table was read would be a read that writes.
+
+What the emulator does serve, pinned over the wire by the suite added with this resolution
+(`services/service-com-amazonaws-dynamodb-dynamodb-20120810/tests/all/index_bearing_create_settles_in_one_transition.rs`),
+over the table shapes these six checks create: the create answers the table `CREATING` with every
+declared index `CREATING`; a client's `DescribeTable` poll — and nothing else — then reads the pair
+settled in ONE reading, because the index declared with the table settles on the table's own
+transition, so no reading ever reports the table `ACTIVE` with one of those indexes still `CREATING`
+(the state a waiter would hang on) or the reverse; and from that reading the work behind the index is
+served: a batch carrying a put beside a delete reports one `ConsumedCapacity` entry naming the table
+and charges the index both entries moved, an update that moves the index key is charged to that index
+and the index answers for the item under its new key only, and an index partition-key value one byte
+past the documented bound refuses the whole batch and stores neither of its requests.
+
 > _Note: this issue was identified against the code base at commit `3f9268096d7ce99affe2f9b97bb0c7ca7932a35d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
