@@ -18,6 +18,14 @@
 //!   named by that ARN answers the owner's refusal instead of reporting a deleted resource as
 //!   a live, untagged one.
 //!
+//! The same refusal is what this service publishes for the resource KINDS it MINTS
+//! ([`publish_owned_resource_kinds`], stated as the service is mounted) beside the ARNs of
+//! those kinds it HOLDS ([`publish_live_resource`], what each of its creates records): a
+//! sibling serving a tagging call cannot read this store, so without the publication it takes
+//! every ARN of one of this service's kinds at its word and reports a resource nothing here
+//! ever held as a live, untagged one. The withdrawal a delete records is the counterpart,
+//! releasing the ARN from that published set.
+//!
 //! Stating it once is what keeps the two directions from drifting: the refusal a sibling
 //! serves for one of this service's deleted ARNs is the refusal this service serves for it,
 //! `Code` — the member a client branches on — included.
@@ -72,6 +80,66 @@ pub fn withdrawal_for(resource_arn: &str) -> Withdrawal {
         ABSENT_TAGGED_RESOURCE_CODE,
         absent_tagged_resource_message(resource_arn),
     )
+}
+
+/// The resource KINDS this service MINTS, as the family's shared directory keys a publication
+/// by: the resource TYPE every ARN of this service carries, with the SEGMENT its resource hangs
+/// off its app instance under and no part of any id.
+///
+/// Built from the crate's own statement of that space ([`super::names_messaging_resource`] admits
+/// exactly these two segments under that type), so a kind published here is the kind the
+/// directory reads back off an ARN this service minted rather than a second spelling of it. A
+/// kind belongs to ONE member: the app instance these hang off, and its user and bot children,
+/// are the Chime SDK Identity member's to publish.
+#[must_use]
+pub fn owned_resource_kinds() -> [String; 2] {
+    [
+        format!(
+            "{}/{}",
+            super::APP_INSTANCE_RESOURCE_TYPE,
+            super::CHANNEL_SEGMENT
+        ),
+        format!(
+            "{}/{}",
+            super::APP_INSTANCE_RESOURCE_TYPE,
+            super::CHANNEL_FLOW_SEGMENT
+        ),
+    ]
+}
+
+/// State, in the family's shared directory, the resource kinds this service OWNS, each with the
+/// refusal above — what the service does as it is MOUNTED.
+///
+/// Which kinds a member mints is a fact about the member and not about what a caller has done
+/// with it, so it is stated before any create: a publication made only by a create speaks for an
+/// absent ARN of its kind only once some OTHER resource of that kind exists, which would leave a
+/// client that created nothing with a never-created channel reported back by a serving sibling as
+/// a live, untagged resource.
+pub fn publish_owned_resource_kinds(
+    directory: &::engine::ServiceState<::service_common::chime_tags::ChimeTagDirectory>,
+) {
+    let mut directory = directory.lock();
+    for kind in owned_resource_kinds() {
+        directory.publish_resource_kind(&kind, withdrawal_for);
+    }
+}
+
+/// Publish `resource_arn` as a LIVE resource of its kind — what each of this service's creates
+/// records once the resource is in this store, so a tagging call naming it is SERVED rather than
+/// answered from the refusal its kind publishes.
+///
+/// The counterpart of the withdrawal a delete records ([`withdrawal_for`]), and the readmission a
+/// create owes an ARN an earlier delete withdrew: a channel's id is the caller's to choose, so
+/// this service hands the same ARN out again after a delete and a re-create, and the resource it
+/// names then exists.
+///
+/// Takes the directory already locked, because a create writes its tags under the same guard:
+/// the publication and the tags state one fact about one resource.
+pub fn publish_live_resource(
+    directory: &mut ::service_common::chime_tags::ChimeTagDirectory,
+    resource_arn: &str,
+) {
+    directory.publish_live_resource(resource_arn, withdrawal_for);
 }
 
 /// How a tagging call that may NOT address the ARN it named is refused: the error CLASS

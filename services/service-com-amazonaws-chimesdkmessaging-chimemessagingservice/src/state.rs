@@ -2988,12 +2988,14 @@ pub use paged_views::{
 };
 
 /// The ONE refusal a tagging call earns for an ARN of this service that names no resource it
-/// holds — served to this service's own callers and PUBLISHED by its deletes for the siblings
-/// that serve the same routes — and the ONE decision the three tagging routes judge a
-/// `ResourceARN` by. See [`tagging_refusal`].
+/// holds — served to this service's own callers and PUBLISHED, for the siblings that serve the
+/// same routes, both for the resource kinds this service mints and for the ARNs of them it has
+/// stopped holding — and the ONE decision the three tagging routes judge a `ResourceARN` by.
+/// See [`tagging_refusal`].
 mod tagging_refusal;
 pub use tagging_refusal::{
-    absent_tagged_resource_message, tagging_refusal, withdrawal_for, TaggingAddressRefusal,
+    absent_tagged_resource_message, owned_resource_kinds, publish_live_resource,
+    publish_owned_resource_kinds, tagging_refusal, withdrawal_for, TaggingAddressRefusal,
     ABSENT_TAGGED_RESOURCE_CODE,
 };
 
