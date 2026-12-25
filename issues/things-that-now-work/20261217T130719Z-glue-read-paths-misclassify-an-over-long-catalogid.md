@@ -58,3 +58,40 @@ Smithy: com.amazonaws.glue#CatalogIdString @length {min 1, max 255}.
 
 ## Steps to Reproduce
 Replay glue-describe-entity-connection-name-and-catalog-id-length-edges step task#4 plus the per-cause steps: issue each read with a CatalogId longer than 255 bytes and compare status, `__type` and `Message`.
+
+## Resolution
+
+The rule the recordings pin: a Data Catalog decides the SIZE it admits for the `CatalogId` it was
+addressed by before it decides anything else about that id — ahead of the id's grammar, ahead of
+which catalog the id would address, ahead of the catalog's own miss and ahead of the cross-account
+authorization decision — and refuses an id whose qualified form is past that size with the
+operation's modelled `InvalidInputException` carrying the catalog's own sentence naming the limit in
+bytes, which interpolates nothing from the request. The size is measured in bytes over the qualified
+id (the account whose Data Catalog holds the catalog, the separator, then the catalog's own path),
+while the member's modelled `@length` is measured in characters over the value as the request spelled
+it, so the two answer different values: a value past the modelled character count keeps the
+centralized constraint walk's own refusal, which the recording confirms for this very fixture
+(`glue-describe-entity-connection-name-and-catalog-id-length-edges#task#3`).
+
+Cause 1 (`DescribeEntity`) is closed in the ORDER the two verdicts those reads word are stated in.
+The reads of a connection's entities are served only for an account-level Data Catalog, so they
+refuse an id naming a catalog held inside one; being no account number, an over-long id is such an id
+by form, and that verdict was asked ahead of the shared pre-check that states the size one — so the
+caller was told the catalog was unsupported rather than that the id is past the size the catalog
+reads. Both verdicts now come from one place, size first
+(`crate::state::account_catalog_id_refusal`), and `ListEntities` takes the same path, because it
+resolves the same id the same way.
+
+Causes 2 to 6 (`GetColumnStatisticsForTable`, `GetDatabases`, `GetPartition`, `GetTableVersion`,
+`GetTableVersions`) were already answered by the shared pre-check in the tree this fix was written
+against (`crate::state::catalog_refusal` states the size verdict ahead of the grammar verdict and the
+catalog miss): all five replay clean. The one remaining difference in the `GetDatabases` fixture is
+at an earlier step and on `glue|GetDatabases|2xx->2xx|$.DatabaseList[*]`, a cause this report does
+not carry, closed in
+`issues/things-that-now-work/20261217T130719Z-glue-read-paths-omit-recorded-response-fields-and.md`
+as content of the recording account's own catalog that this store never created.
+
+Pinned by `tests/all/catalog_id_size_limit.rs`: the entity reads over the id forms the rule
+generalises over, the bound where those reads do read the id, the constraint envelope a value past
+the modelled character count keeps, and the catalog-level listings (`GetDatabases`, `GetTables`,
+`GetConnections`) stating the same sentence.
