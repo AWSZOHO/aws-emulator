@@ -36,7 +36,7 @@ use crate::ops::types::InvalidRequestException;
 
 /// The ARN namespace of the service that owns file systems, as every `FsxFilesystemArn`
 /// pattern in this model spells it.
-const FSX_ARN_NAMESPACE: &str = "fsx";
+pub(crate) const FSX_ARN_NAMESPACE: &str = "fsx";
 
 /// The resource type an `FsxFilesystemArn` names, as that member's own `@pattern` spells it
 /// (`…:fsx:<region>:<account>:file-system/fs-[0-9a-f]+`).
@@ -153,7 +153,9 @@ fn endpoint_holding<'arn>(
 }
 
 /// The Amazon FSx client every question about a caller-named file system is put through, for
-/// the Region that file system lives in.
+/// the Region that file system lives in. Shared with the readings this crate makes OF a
+/// resolved file system (the subnets it was placed in,
+/// [`crate::state::network_interfaces`]), so there is one construction of this hop.
 ///
 /// The endpoint URL names Amazon FSx's public host so the request is signed and routed as
 /// that service's, but the TRANSPORT is the emulator's own in-process connector. Being
@@ -161,7 +163,7 @@ fn endpoint_holding<'arn>(
 /// retries, timeouts, stalled-stream protection and identity caching each need a sleep
 /// implementation the callback transport is not given. The credentials the callback hands
 /// over are the emulator's own: the caller's `Authorization` header is never forwarded.
-fn fsx_client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_fsx::Client {
+pub(crate) fn fsx_client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_fsx::Client {
     let config = ::aws_sdk_fsx::Config::builder()
         .behavior_version(::aws_sdk_fsx::config::BehaviorVersion::latest())
         .http_client(callback.http_client())

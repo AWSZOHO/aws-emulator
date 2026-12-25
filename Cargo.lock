@@ -15795,6 +15795,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "md-5 0.10.6",
  "percent-encoding",
  "regex",
  "serde_json",
