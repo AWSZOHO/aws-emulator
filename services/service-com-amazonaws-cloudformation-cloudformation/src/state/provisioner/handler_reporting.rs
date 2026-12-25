@@ -524,19 +524,26 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_ALREADY_EXISTS;
         }
-        // The `AWS::AppFlow::ConnectorProfile` provider maps none of Amazon AppFlow's
-        // CONNECTOR-ENDPOINT exceptions: a connection test that service could not complete is
-        // the connector failing rather than the declaration being wrong, and the plugin reports
-        // an exception it has no mapping for under its class for a service that failed. Recorded
-        // behaviour, read from the reason of the failed resource of a stack whose profile
-        // declares a Data API role that service's connector cannot take on (in the behavioral
-        // corpus `simparity-behavioral-aws-v1`, check `appflow__cloudformation.deploy-appflow-\
-        // connector-profile-redshift-bad-data-api-role-update-rejected-and-rolled-back`, whose
-        // reason closes `HandlerErrorCode: GeneralServiceException`), and decided — as everywhere
-        // here — by the CODE that service answered rather than by its message. Its refusals of
-        // the request itself keep the class their own codes fall in.
-        if matches!(self, Self::AppFlowConnectorProfile)
-            && code == APPFLOW_CONNECTOR_SERVER_EXCEPTION
+        // The `AWS::AppFlow::ConnectorProfile` and `AWS::AppFlow::Connector` providers map none
+        // of Amazon AppFlow's CONNECTOR-ENDPOINT exceptions: a connection test that service
+        // could not complete, and a connector whose own function declines to publish what it is,
+        // are the connector failing rather than the declaration being wrong, and the plugin
+        // reports an exception it has no mapping for under its class for a service that failed.
+        // Recorded behaviour, read from the reason of the failed resource of a stack whose
+        // profile declares a Data API role that service's connector cannot take on (in the
+        // behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `appflow__cloudformation.deploy-appflow-connector-profile-redshift-bad-data-api-role-\
+        // update-rejected-and-rolled-back`, whose reason closes `HandlerErrorCode:
+        // GeneralServiceException`) and from the reason of the failed connector of a stack whose
+        // provisioning Lambda declines the registration in its configuration answer (the same
+        // corpus, check `appflow__cloudformation.deploy-appflow-custom-connector-lambda-\
+        // reporting-failure-rejected`, whose failure is reported with the same class), and
+        // decided — as everywhere here — by the CODE that service answered rather than by its
+        // message. Their refusals of the request itself keep the class their own codes fall in.
+        if matches!(
+            self,
+            Self::AppFlowConnectorProfile | Self::AppFlowConnector
+        ) && code == APPFLOW_CONNECTOR_SERVER_EXCEPTION
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }

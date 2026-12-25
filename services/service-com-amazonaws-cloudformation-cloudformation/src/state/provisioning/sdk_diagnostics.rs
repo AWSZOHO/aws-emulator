@@ -2178,6 +2178,26 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ("appconfig", "UpdateExperimentRun", SdkDiagnostic::Attempts),
     ("appconfig", "StopExperimentRun", SdkDiagnostic::Attempts),
     ("appconfig", "GetExperimentRun", SdkDiagnostic::Attempts),
+    // The `AWS::AppFlow::Connector` provider — the custom connector an account REGISTERS
+    // ([`crate::state::provisioner::appflow_connectors`]) — words the bare ENVELOPE, with no
+    // attempt count after it, where that service's entry above carries the ATTEMPT-counting
+    // shape its CONNECTOR PROFILE provider words. Read from the recorded
+    // `ResourceStatusReason` of an `AWS::AppFlow::Connector` whose provisioning Lambda declines
+    // the registration in its configuration answer (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `appflow__cloudformation.deploy-appflow-custom-\
+    // connector-lambda-reporting-failure-rejected`, whose reason reads `<the service's
+    // sentence> (Service: Appflow, Status Code: 400, Request ID: …)` and closes there, where
+    // the connector profile's recorded reason carries `(SDK Attempt Count: …)` past the closing
+    // parenthesis). The rows are the calls that provider makes, each named by that service's
+    // own model; a call of its that names none takes its service's own shape.
+    ("appflow", "RegisterConnector", SdkDiagnostic::Envelope),
+    (
+        "appflow",
+        "UpdateConnectorRegistration",
+        SdkDiagnostic::Envelope,
+    ),
+    ("appflow", "UnregisterConnector", SdkDiagnostic::Envelope),
+    ("appflow", "DescribeConnector", SdkDiagnostic::Envelope),
     // The `AWS::ApiGateway::RestApi` type's provider — the api ITSELF
     // ([`provisioning::apigateway_rest_api`]) — words the ATTEMPT-counting shape, where that
     // service's entry above carries the bare envelope its DEPLOYMENT provider words. Read from

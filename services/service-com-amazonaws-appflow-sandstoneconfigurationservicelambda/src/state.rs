@@ -1445,6 +1445,43 @@ pub const DEFAULT_CONNECTOR_PAGE_SIZE: usize = 20;
 /// AppFlow vends (`smithy_query(query="shape", shape="ConnectorType")`).
 pub const CONNECTOR_TYPE_CUSTOM: &str = "CustomConnector";
 
+/// The token AppFlow EMITS for [`CONNECTOR_TYPE_CUSTOM`] in a `ConnectorConfiguration`: the
+/// upper-case spelling of that family, which is also the spelling AppFlow's own inputs name it
+/// by ("The connector type, such as CUSTOMCONNECTOR, Saleforce, Marketo. Please choose
+/// CUSTOMCONNECTOR for Lambda based custom connectors", `smithy_query(query="doc",
+/// shape="DescribeConnectorRequest", member="connectorType")`; the label is "[o]nly needed if
+/// calling for CUSTOMCONNECTOR connector type").
+///
+/// Recorded behaviour, and the ONE `ConnectorType` a configuration emits under a token that is
+/// not the value the enum declares ([`configuration_connector_type`] is where that difference
+/// is applied): a client that reads a connector's type out of a configuration and names it in
+/// the next call is reading this token.
+pub const CONNECTOR_TYPE_CUSTOM_TOKEN: &str = "CUSTOMCONNECTOR";
+
+/// The token a `ConnectorConfiguration` states `connector_type` under: the type itself for every
+/// connector AppFlow vends, and the upper-case token for the custom-connector family
+/// ([`CONNECTOR_TYPE_CUSTOM_TOKEN`]).
+///
+/// Scoped to that ONE member, because AppFlow spells the custom-connector family differently in
+/// each of the three places it reaches the wire, and each is recorded:
+///
+/// * `ConnectorConfiguration$connectorType`, the connector's own type as a READ of it projects
+///   it — the token, which is what this answers;
+/// * `ConnectorDetail$connectorType`, the same connector's type as a LISTING of the account's
+///   registrations reports it (`ListConnectors`, `DescribeConnectors`) — the value the enum
+///   declares, so a listing reports the detail as the store holds it and nothing here touches
+///   it;
+/// * a published LIST of connector types (`supportedDestinationConnectors`) — also the value the
+///   enum declares, which is [`published_connector_token`]'s own question and disagrees with
+///   this one on this very family.
+#[must_use]
+pub fn configuration_connector_type(connector_type: &str) -> &str {
+    if connector_type == CONNECTOR_TYPE_CUSTOM {
+        return CONNECTOR_TYPE_CUSTOM_TOKEN;
+    }
+    connector_type
+}
+
 /// The connection mode a registered connector declares when a flow may READ from it.
 ///
 /// `ConnectorMode` is a free-form string in the model
@@ -1973,6 +2010,9 @@ fn with_derived_members(mut configuration: ConnectorConfiguration) -> ConnectorC
 /// The PROVISIONING of the connector is reported as the registration stated it: the
 /// configuration naming the Lambda the connector is deployed as, which is part of what the
 /// caller registered and so part of what a read of the registration reports.
+///
+/// The TYPE is reported as a configuration states it rather than as the store holds it
+/// ([`configuration_connector_type`]), the one difference between the two.
 pub fn registered_connector_configuration(
     registration: &ConnectorRegistration,
     region: &str,
@@ -1988,7 +2028,10 @@ pub fn registered_connector_configuration(
     let can_use_as_destination = declares(CONNECTOR_MODE_DESTINATION);
 
     with_derived_members(ConnectorConfiguration {
-        connector_type: detail.connector_type.clone(),
+        connector_type: detail
+            .connector_type
+            .as_deref()
+            .map(|connector_type| configuration_connector_type(connector_type).to_string()),
         connector_label: detail.connector_label.clone(),
         connector_name: detail.connector_name.clone(),
         connector_description: detail.connector_description.clone(),
