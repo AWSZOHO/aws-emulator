@@ -202,9 +202,10 @@ pub use service_interfaces::{
 pub mod service_managed_load_balancers;
 
 pub use service_managed_load_balancers::{
-    provision_service_managed_load_balancer, release_service_managed_load_balancer,
-    set_service_managed_load_balancer_attributes, ServiceManagedLoadBalancer,
-    ServiceManagedLoadBalancerSpec, SERVICE_MANAGED_LOAD_BALANCER_TYPE,
+    provision_service_managed_listener, provision_service_managed_load_balancer,
+    release_service_managed_load_balancer, set_service_managed_load_balancer_attributes,
+    ServiceManagedListenerSpec, ServiceManagedLoadBalancer, ServiceManagedLoadBalancerSpec,
+    SERVICE_MANAGED_LOAD_BALANCER_TYPE,
 };
 
 /// The traffic shift another emulated service performs on a listener of this account, and the
@@ -218,8 +219,11 @@ pub use service_managed_traffic_shift::shift_service_managed_traffic;
 pub mod service_managed_listener_rules;
 
 pub use service_managed_listener_rules::{
-    provision_service_managed_listener_rule, release_service_managed_listener_rule,
-    ServiceManagedListenerRule, ServiceManagedListenerRuleSpec,
+    provision_service_managed_host_rule, provision_service_managed_listener_rule,
+    provision_service_managed_target_group, release_service_managed_host_rule,
+    release_service_managed_listener_rule, release_service_managed_target_group,
+    ServiceManagedHostRuleSpec, ServiceManagedListenerRule, ServiceManagedListenerRuleSpec,
+    ServiceManagedTargetGroupSpec,
 };
 
 /// The values this service derives for every load balancer it holds, whoever asked for it.

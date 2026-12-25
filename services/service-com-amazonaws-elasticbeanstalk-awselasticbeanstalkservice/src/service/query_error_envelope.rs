@@ -221,6 +221,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
             // response has been rendered, so it cannot change what this call
             // answers.
             crate::state::provision_environment_queues(&*self.engine, ctx).await;
+            // And the Elastic Load Balancing v2 load balancer, listeners, rules
+            // and target groups an environment configured with one of that
+            // service's families is served by, for the same reason — plus the
+            // releases a termination the clock has completed owes back
+            // (`crate::state::environment_load_balancer`).
+            crate::state::provision_environment_load_balancers(&*self.engine, ctx).await;
             // The DAEMON a worker environment runs is driven from here too: it
             // belongs to the environment rather than to any operation, so this
             // call starts the task that polls its work queue and hands each task

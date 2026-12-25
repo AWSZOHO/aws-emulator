@@ -75,6 +75,10 @@ pub mod environment_health;
 /// that own those resources.
 pub mod environment_capacity;
 pub mod environment_launch;
+/// The ELASTIC LOAD BALANCING v2 resources an environment configured with one of
+/// that service's load balancer families is served by, in the service that owns
+/// them.
+pub mod environment_load_balancer;
 /// Why a launch this service ACCEPTED can still fail, and what the environment
 /// then reports.
 pub mod environment_launch_failure;
@@ -145,6 +149,7 @@ pub use ec2_resource_options::*;
 pub use environment_health::*;
 pub use environment_capacity::*;
 pub use environment_launch::*;
+pub use environment_load_balancer::*;
 pub use environment_launch_failure::*;
 pub use environment_plane_endpoint::*;
 pub use event_notifications::*;
@@ -2151,7 +2156,7 @@ fn due_date_in(span: Duration) -> ::aws_smithy_types::DateTime {
 /// option in it that says whether the environment is load balanced
 /// ("`EnvironmentType`: Set to `SingleInstance` to launch one EC2 instance with
 /// no load balancer"; the documented default is `LoadBalanced`).
-const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
+pub(crate) const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
 /// See [`NAMESPACE_ENVIRONMENT`].
 const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
 
@@ -2904,6 +2909,16 @@ pub struct ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// by the launch that took the prefix and closed with the entry when no live
     /// environment holds it any more.
     pub cname_addresses: BTreeMap<(String, String), EnvironmentPlaneEndpoint>,
+    /// What Elastic Load Balancing v2 holds for each environment this service has
+    /// provisioned ingress for, by `EnvironmentId` — the load balancer serving
+    /// it, the listeners or rules carrying its traffic and the target groups its
+    /// processes receive it through. See [`environment_load_balancer`], which is
+    /// what writes it, and [`EnvironmentLoadBalancerResources`].
+    ///
+    /// An entry stands for the creates having been ASKED FOR, so the reconcile
+    /// asks once; it is removed, and what it names given back, once the
+    /// environment is no longer served by a balancer of that service.
+    pub environment_load_balancers: BTreeMap<String, EnvironmentLoadBalancerResources>,
     /// The `host:port` every environment's published address starts with where
     /// this plane has no socket of its OWN: the address this emulator's own
     /// endpoint is reached at, recorded by the launch that needed an address
@@ -2913,8 +2928,7 @@ pub struct ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     pub served_plane_authority: String,
     /// What tells THIS store's environments from another store's, in the
     /// registers the application PROCESSES are held in
-    /// ([`application_process`]).
-    ///
+    /// ([`application_process`]).    ///
     /// Those registers — the standing interpreters, the log each process has
     /// written and the request in flight in each — are this PROCESS's, while a
     /// store is one ENGINE's: two engines in one process hold two accounts' worth
@@ -2962,6 +2976,9 @@ impl Default for ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             environment_addresses: BTreeMap::new(),
             // Nor is any name answered anywhere yet.
             cname_addresses: BTreeMap::new(),
+            // And no environment has been given ingress in Elastic Load Balancing:
+            // the reconcile that provisions it has nothing to provision for.
+            environment_load_balancers: BTreeMap::new(),
             // And nothing has had to fall back to the address this emulator's own
             // endpoint is reached at either.
             served_plane_authority: String::new(),

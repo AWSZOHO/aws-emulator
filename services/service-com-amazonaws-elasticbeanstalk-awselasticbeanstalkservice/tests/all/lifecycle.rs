@@ -123,6 +123,10 @@ struct Mounts {
     /// Amazon EC2 and Amazon EC2 Auto Scaling, the two services an environment's
     /// own capacity is created in.
     compute: bool,
+    /// Elastic Load Balancing v2, the service that holds the load balancer, the
+    /// listeners, the rules and the target groups an environment configured with
+    /// one of its families is served by.
+    load_balancing: bool,
 }
 
 impl Mounts {
@@ -133,6 +137,7 @@ impl Mounts {
         identity: false,
         log_service: false,
         compute: false,
+        load_balancing: false,
     };
 }
 
@@ -218,6 +223,7 @@ impl Emulator {
             identity: true,
             log_service: true,
             compute: true,
+            load_balancing: true,
         })
     }
 
@@ -249,6 +255,23 @@ impl Emulator {
     pub(crate) fn with_compute_services() -> Self {
         Self::mounting(Mounts {
             compute: true,
+            ..Mounts::NONE
+        })
+    }
+
+    /// A fresh emulator with Elastic Load Balancing v2 mounted beside Elastic
+    /// Beanstalk, and Amazon EC2 beside it — which is what the assembled emulator
+    /// does.
+    ///
+    /// An environment whose `LoadBalancerType` names one of that service's
+    /// families is served by a load balancer THAT service holds, created by
+    /// calling it in process, so a suite that asserts the balancer, its listeners,
+    /// its rules or its target groups needs it answering — and Amazon EC2 beside
+    /// it, because a balancer is placed in that service's subnets.
+    pub(crate) fn with_load_balancing_services() -> Self {
+        Self::mounting(Mounts {
+            compute: true,
+            load_balancing: true,
             ..Mounts::NONE
         })
     }
@@ -310,6 +333,13 @@ impl Emulator {
             );
             router.register_service(
                 service_com_amazonaws_autoscaling_autoscaling_2011_01_01::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+        }
+        if mounts.load_balancing {
+            router.register_service(
+                service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::EmulatedService::new(
                     Arc::clone(&engine),
                 ),
             );
