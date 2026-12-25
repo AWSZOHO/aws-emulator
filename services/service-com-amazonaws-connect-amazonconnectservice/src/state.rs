@@ -64,6 +64,14 @@ pub use chat_streaming::{
 mod contact_attributes;
 pub use contact_attributes::{merged_attributes, stored_attributes_problem};
 
+/// The references a contact of an instance carries, whichever start recorded it: the one
+/// lookup that reaches them and the one projection that reports them. Its own file for the
+/// same reason the attributes above are in theirs — it is one concern of its own, shared by
+/// every operation that addresses a contact's references — and it is re-exported so a
+/// handler reaches it through `crate::state` like everything else here.
+mod contact_references;
+pub use contact_references::reference_summary;
+
 /// The task half of the instance: what `StartTaskContact` records here, and the one reader
 /// of a contact of an instance whatever started it. Its own file because it is one concern
 /// of its own, and it is re-exported so a handler reaches it through `crate::state` like
