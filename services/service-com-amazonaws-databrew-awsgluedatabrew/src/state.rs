@@ -2084,6 +2084,25 @@ impl RecipeRecord {
         }
     }
 
+    /// This recipe AT the version `requested` names, as the modelled `Recipe` a listing
+    /// carries, or `None` when the recipe holds no such version.
+    ///
+    /// A listing that reports ONE version per recipe addresses that version exactly as a
+    /// read of the recipe does ([`RecipeRecord::resolve_version_view`]): the definition
+    /// and the audit are the resolved version's
+    /// ([`RecipeRecord::version_to_wire`]), and the description is the one that VIEW of
+    /// the version reports — what the publish said about the recipe when the
+    /// latest-published view is the one addressed, the definition's own otherwise. A
+    /// recipe no publish has frozen a version of therefore resolves no latest-published
+    /// version, and a listing of that view leaves it out rather than reporting its draft.
+    pub fn version_view_to_wire(&self, requested: Option<&str>) -> Option<Recipe> {
+        let view = self.resolve_version_view(requested)?;
+        Some(Recipe {
+            description: view.description.map(ToString::to_string),
+            ..self.version_to_wire(view.held)
+        })
+    }
+
     /// One page of the versions this recipe holds PUBLISHED, oldest first, from
     /// `resume_after` onwards.
     ///
@@ -2867,6 +2886,24 @@ pub fn page_map_where<V, T>(
     keep: impl Fn(&V) -> bool,
     to_item: impl Fn(&V) -> T,
 ) -> Page<T> {
+    page_map_filter_map(map, resume_after, page_size, |value| {
+        keep(value).then(|| to_item(value))
+    })
+}
+
+/// [`page_map_where`] where deciding whether an entry is reported and converting it are
+/// ONE step: `to_item` answers `None` for an entry this listing does not report (a
+/// resource that holds nothing at the version the request addressed, say) and the item
+/// otherwise.
+///
+/// The token still names the last entry this page REPORTED, and the walk stays a
+/// `BTreeMap` range, so resuming after it skips exactly what was already served.
+pub fn page_map_filter_map<V, T>(
+    map: &BTreeMap<String, V>,
+    resume_after: Option<&str>,
+    page_size: usize,
+    to_item: impl Fn(&V) -> Option<T>,
+) -> Page<T> {
     let lower = match resume_after {
         Some(key) => Bound::Excluded(key.to_string()),
         None => Bound::Unbounded,
@@ -2874,11 +2911,11 @@ pub fn page_map_where<V, T>(
 
     let mut entries = map
         .range((lower, Bound::Unbounded))
-        .filter(|(_, value)| keep(value));
+        .filter_map(|(key, value)| to_item(value).map(|item| (key, item)));
     let mut items = Vec::new();
     let mut last_key: Option<String> = None;
-    for (key, value) in entries.by_ref().take(page_size) {
-        items.push(to_item(value));
+    for (key, item) in entries.by_ref().take(page_size) {
+        items.push(item);
         last_key = Some(key.clone());
     }
 
