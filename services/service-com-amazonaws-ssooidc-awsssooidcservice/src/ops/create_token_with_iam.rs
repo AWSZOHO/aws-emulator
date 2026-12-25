@@ -162,6 +162,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state as st;
+/// The one lifetime computation every record of this service is read through, so the
+/// grant this operation spends is judged expired by the same rule as every other.
+use crate::state::TimeLimited;
 use std::time::SystemTime;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative

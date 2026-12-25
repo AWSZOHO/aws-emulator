@@ -36,6 +36,12 @@ pub use trusted_identity::*;
 mod client_credentials;
 pub use client_credentials::*;
 
+/// When a record this store keeps under an `expiresIn` stops being usable: the one
+/// lifetime computation every such record is read through, rather than one per record
+/// type.
+mod lifetime;
+pub use lifetime::*;
+
 /// The only `clientType` the service accepts: "The service supports only public
 /// as a client type. Anything other than public will be rejected by the
 /// service." (`RegisterClientRequest$clientType` documentation).
@@ -448,18 +454,6 @@ pub struct DeviceAuthorization {
     pub status: DeviceAuthStatus,
 }
 
-impl DeviceAuthorization {
-    /// The instant this authorization stops being usable.
-    pub fn expires_at(&self) -> SystemTime {
-        self.created_at + Duration::from_secs(u64::try_from(self.expires_in.max(0)).unwrap_or(0))
-    }
-
-    /// Whether the authorization's lifetime has run out at `now`.
-    pub fn is_expired(&self, now: SystemTime) -> bool {
-        now >= self.expires_at()
-    }
-}
-
 /// Prints the authorization without the device code, which is a bearer value.
 impl std::fmt::Debug for DeviceAuthorization {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -551,18 +545,6 @@ impl std::fmt::Debug for IssuedToken {
     }
 }
 
-impl IssuedToken {
-    /// The instant this token stops being usable.
-    pub fn expires_at(&self) -> SystemTime {
-        self.issued_at + Duration::from_secs(u64::try_from(self.expires_in.max(0)).unwrap_or(0))
-    }
-
-    /// Whether the token's lifetime has run out at `now`.
-    pub fn is_expired(&self, now: SystemTime) -> bool {
-        now >= self.expires_at()
-    }
-}
-
 /// A refresh token minted beside an access token, with its own lifetime: it
 /// outlives the access token it was issued with, which is what lets a client
 /// whose access token has expired exchange it for a new pair.
@@ -583,18 +565,6 @@ pub struct RefreshGrant {
     /// token it was issued with, and as every token a rotation of it goes on to
     /// mint; see [`SignInSession`].
     pub sign_in_session: String,
-}
-
-impl RefreshGrant {
-    /// The instant this refresh token stops being usable.
-    pub fn expires_at(&self) -> SystemTime {
-        self.issued_at + Duration::from_secs(u64::try_from(self.expires_in.max(0)).unwrap_or(0))
-    }
-
-    /// Whether the refresh token's own lifetime has run out at `now`.
-    pub fn is_expired(&self, now: SystemTime) -> bool {
-        now >= self.expires_at()
-    }
 }
 
 /// Prints the grant's metadata but none of its secret material.
