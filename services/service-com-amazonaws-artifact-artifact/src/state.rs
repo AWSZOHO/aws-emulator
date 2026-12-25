@@ -975,16 +975,16 @@ pub struct InquiryQuery {
 }
 
 impl InquiryQuery {
-    /// The answer this query REPORTS, which is the one it holds once its processing is no
-    /// longer in progress.
+    /// The answer this query REPORTS, which is the one the retrieval produced for it when
+    /// it was submitted.
     ///
-    /// A query still being processed reports no response and no citation: the answer is
-    /// released when the processing that produced it is over, so a client polling for it
-    /// sees it appear exactly when the status says it may.
+    /// A query is answered where it is submitted — the retrieval over the published
+    /// compliance material runs on the create call — so the answer a query holds is the
+    /// answer it reports from its first read onwards, and a reader never sees a query
+    /// reported as still being worked on after the work that answers it has been performed.
+    /// `None` only when the corpus holds nothing bearing on the query.
     pub fn reported_answer(&self) -> Option<&QueryAnswer> {
-        self.answer
-            .as_ref()
-            .filter(|_| self.status != QUERY_STATUS_PROCESSING)
+        self.answer.as_ref()
     }
 
     /// The `QuerySummary` projection `ListComplianceInquiryQueries` reports.
@@ -1119,16 +1119,13 @@ impl ComplianceInquiry {
     /// the work its content submitted is, and the inquiry-level message says what became
     /// of it.
     ///
-    /// * a query the service's own model reviews ([`REVIEW_TYPE_AI`], the review every
-    ///   query of every inquiry this service holds carries) is processed by the due
-    ///   instant, so it reaches `COMPLETED`, and an inquiry whose queries all did
-    ///   reaches the modelled clean-completion message. From that instant the query
-    ///   REPORTS the answer it holds ([`InquiryQuery::reported_answer`]) — the passages the
-    ///   retrieval over the published compliance material found for it and the citations
-    ///   naming where they are published — and a query the corpus holds nothing bearing on reports
-    ///   none, which is the honest signal rather than a query-level error that never
-    ///   happened. Every reader of an inquiry (`GetComplianceInquiryMetadata`,
-    ///   `ListComplianceInquiries`, `ListComplianceInquiryQueries`) and every writer
+    /// * the queries the submission carried were ANSWERED when they were submitted (the
+    ///   retrieval over the published compliance material runs on the create call, see
+    ///   [`InquiryQuery::reported_answer`]), so what the clock still owes is the INQUIRY's
+    ///   own status: an inquiry whose content was processed reaches the modelled
+    ///   clean-completion message. Every reader of an inquiry
+    ///   (`GetComplianceInquiryMetadata`, `ListComplianceInquiries`,
+    ///   `ListComplianceInquiryQueries`) and every writer
     ///   against one (`PutComplianceInquiryFeedback`) reports or records in whatever
     ///   status it is in; only `ExportComplianceInquiry` has a precondition on it, because
     ///   a document can be rendered only from an inquiry whose processing is over
@@ -1161,13 +1158,6 @@ impl ComplianceInquiry {
         // The transition was owed AT `due`, so that is when the resource changed —
         // not the instant some caller happened to look.
         self.updated_at = due;
-        for query in &mut self.queries {
-            if query.status != QUERY_STATUS_PROCESSING {
-                continue;
-            }
-            query.status = QUERY_STATUS_COMPLETED.to_string();
-            query.status_message = QUERY_MESSAGE_COMPLETE.to_string();
-        }
         if self.content.nothing_to_process() {
             self.status = INQUIRY_STATUS_FAILED.to_string();
             self.status_message = INQUIRY_MESSAGE_INTERNAL_ERROR.to_string();
