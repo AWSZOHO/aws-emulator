@@ -955,8 +955,29 @@ pub fn effective_sync_schedule(
 /// Whether a connection of this type re-syncs on a schedule at all: the two
 /// event-driven types "have no sync job".
 pub fn syncs_on_a_schedule(connection_type: &str) -> bool {
-    connection_type != CONNECTION_TYPE_GLUE_DATA_CATALOG
-        && connection_type != CONNECTION_TYPE_BEDROCK_KNOWLEDGE_BASE
+    !is_event_driven(connection_type)
+}
+
+/// Whether AWS Context holds connectivity resources of its own behind a connection of
+/// this type, which deleting the connection has to remove.
+///
+/// `deletionMode`'s doc names them and draws the line: it "specifies what happens to
+/// the connectivity resources behind the connection: the AWS Glue connection, whether
+/// AWS Context created it or you specified an existing one", and "has no effect on
+/// `GLUE_DATA_CATALOG` and `BEDROCK_KNOWLEDGE_BASE` connections" — the two event-driven
+/// types front an AWS resource directly, so AWS Context provisioned nothing behind
+/// them. `ResourceSubStatus` says the same from the other side: its milestones are the
+/// "Create milestones of a `DATABRICKS` or `SNOWFLAKE` connection", the connections AWS
+/// Context builds an AWS Glue connection and a sync job for.
+pub fn fronts_connectivity_resources(connection_type: &str) -> bool {
+    !is_event_driven(connection_type)
+}
+
+/// The two event-driven connection types, which bind to an AWS resource directly:
+/// `GLUE_DATA_CATALOG` and `BEDROCK_KNOWLEDGE_BASE`.
+fn is_event_driven(connection_type: &str) -> bool {
+    connection_type == CONNECTION_TYPE_GLUE_DATA_CATALOG
+        || connection_type == CONNECTION_TYPE_BEDROCK_KNOWLEDGE_BASE
 }
 
 /// Why catalog synchronization cannot publish `schedule`, or `None` when it can.
