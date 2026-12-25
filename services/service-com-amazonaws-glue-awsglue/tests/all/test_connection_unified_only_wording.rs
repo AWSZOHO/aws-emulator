@@ -11,9 +11,10 @@
 //! restriction on which connections this operation can test is one such class: the service
 //! states that it serves the UNIFIED connections alone, in the service's modelled
 //! `ValidationException`, and echoes nothing of the request back — neither the
-//! `ConnectionType` the call was asked to test nor the name a stored connection carries. One
-//! sentence for both request forms, because the restriction is the CONNECTION's kind and not
-//! the way the request named it.
+//! `ConnectionType` the call was asked to test nor the name a stored connection carries. The two
+//! request forms carry the service's own sentence for EACH: the inline definition names the
+//! operation the restriction is on, and a request that named a STORED connection states the
+//! restriction on "this operation" once that connection has been found.
 //!
 //! The rows below span what the rule generalises over: every legacy `ConnectionType` the
 //! model declares, the two forms a definition arrives in, the catalog named explicitly or left
@@ -32,6 +33,12 @@ use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
 /// on the wire, so the expectation may not be the very value under test. It has no variable
 /// part — the sentence names the kind of connection the operation DOES serve.
 const UNSUPPORTED_SENTENCE: &str = "TestConnection is only supported for the Unified Connections";
+
+/// AWS's own sentence for the same restriction met by a request that named a STORED connection,
+/// spelled out here for the same reason. It has no variable part either — the sentence states
+/// the restriction on "this operation" and carries nothing of the connection it found.
+const BY_NAME_UNSUPPORTED_SENTENCE: &str =
+    "This operation is only supported for the Unified Connections";
 
 /// The legacy connection kinds a `CreateConnection` admits with the JDBC-shaped properties
 /// below, so a stored definition of each can be addressed by name. The rest of
@@ -145,14 +152,15 @@ async fn an_inline_definition_is_refused_naming_its_connection_type() {
     }
 }
 
-/// A STORED connection of a kind outside the unified surface earns the SAME sentence —
-/// whatever name it is stored under and whatever catalog the request addressed.
+/// A STORED connection of a kind outside the unified surface earns the sentence AWS words for
+/// THAT request form — whatever name it is stored under and whatever catalog the request
+/// addressed.
 #[tokio::test]
 async fn a_stored_connection_is_refused_naming_its_connection_type() {
     let router = emulator();
 
     for connection_type in STORABLE_LEGACY_TYPES {
-        let expected = UNSUPPORTED_SENTENCE.to_string();
+        let expected = BY_NAME_UNSUPPORTED_SENTENCE.to_string();
         for name in [
             format!("stored-{connection_type}"),
             format!(
@@ -187,11 +195,11 @@ async fn a_stored_connection_is_refused_naming_its_connection_type() {
     }
 }
 
-/// The sentence states the restricted operation first and the kind it DOES serve last, and the
-/// two request forms word it the SAME way: the restriction is the connection's kind, so a
-/// client reads one sentence whichever form it sent.
+/// Each request form states the service's own sentence for it, and neither carries anything of
+/// the request: the inline form names the restricted operation first, and the by-name form
+/// states the restriction on "this operation" once the named connection has been found.
 #[tokio::test]
-async fn both_request_forms_state_one_sentence_naming_the_kind() {
+async fn each_request_form_states_the_sentence_aws_words_for_it() {
     let router = emulator();
     given_connection(&router, "stored-mongodb", "MONGODB").await;
     given_connection(&router, "stored-jdbc", "JDBC").await;
@@ -200,7 +208,7 @@ async fn both_request_forms_state_one_sentence_naming_the_kind() {
     // (`smithy_query(query="operation",operation="TestConnection")`).
     const OPERATION: &str = "TestConnection";
 
-    let rows: Vec<(&str, &str, Value)> = vec![
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
             "an inline SFTP definition",
             "SFTP",
@@ -210,6 +218,7 @@ async fn both_request_forms_state_one_sentence_naming_the_kind() {
                     "ConnectionProperties": jdbc_properties(),
                 },
             }),
+            UNSUPPORTED_SENTENCE,
         ),
         (
             "an inline KAFKA definition",
@@ -220,41 +229,54 @@ async fn both_request_forms_state_one_sentence_naming_the_kind() {
                     "ConnectionProperties": jdbc_properties(),
                 },
             }),
+            UNSUPPORTED_SENTENCE,
         ),
         (
             "a stored MONGODB connection",
             "MONGODB",
             json!({ "ConnectionName": "stored-mongodb" }),
+            BY_NAME_UNSUPPORTED_SENTENCE,
         ),
         (
             "a stored JDBC connection",
             "JDBC",
             json!({ "ConnectionName": "stored-jdbc" }),
+            BY_NAME_UNSUPPORTED_SENTENCE,
         ),
     ];
-    for (case, connection_type, body) in rows {
+    for (case, connection_type, body, expected) in rows {
         let actual = refusal_message(case, &router, &body).await;
-        assert!(
-            actual.starts_with(&format!("{OPERATION} ")),
-            "case {case}: the sentence names the restricted operation first, expected it to \
-             open with {OPERATION:?}, got {actual:?}"
-        );
         assert!(
             !actual.contains(connection_type),
             "case {case}: the sentence carries nothing of the request, got {actual:?}"
         );
         assert_eq!(
-            actual, UNSUPPORTED_SENTENCE,
-            "case {case}: expected {UNSUPPORTED_SENTENCE:?}, got {actual:?}"
+            actual, expected,
+            "case {case}: expected {expected:?}, got {actual:?}"
+        );
+        assert!(
+            actual.ends_with(" is only supported for the Unified Connections"),
+            "case {case}: the sentence names the kind of connection the operation DOES serve, \
+             got {actual:?}"
         );
     }
+    assert!(
+        UNSUPPORTED_SENTENCE.starts_with(&format!("{OPERATION} ")),
+        "the inline form's sentence names the restricted operation first, got \
+         {UNSUPPORTED_SENTENCE:?}"
+    );
 
-    // The service states the sentence in exactly one place, which is what both of the
-    // handler's branches read.
+    // The service states each sentence in exactly one place, which is what the handler's two
+    // branches read.
     assert_eq!(
         messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS, UNSUPPORTED_SENTENCE,
         "the crate's constant must carry AWS's sentence, got {:?}",
         messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS
+    );
+    assert_eq!(
+        messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS, BY_NAME_UNSUPPORTED_SENTENCE,
+        "and the by-name form's own, got {:?}",
+        messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS
     );
 }
 
@@ -279,9 +301,14 @@ async fn the_unsupported_type_sentence_differs_from_the_operations_other_refusal
     )
     .await;
     assert_eq!(
+        stored_restriction, BY_NAME_UNSUPPORTED_SENTENCE,
+        "a request that named a stored connection earns that form's own sentence, got \
+         {stored_restriction:?}"
+    );
+    assert_ne!(
         stored_restriction, inline_restriction,
-        "one connection kind earns one sentence whichever form named it, got {stored_restriction:?} \
-         and {inline_restriction:?}"
+        "the two request forms carry the service's own sentence for each, got \
+         {stored_restriction:?} and {inline_restriction:?}"
     );
 
     // A unified definition missing the credentials its authentication type needs, the report
@@ -346,7 +373,7 @@ async fn a_refused_test_leaves_the_stored_connection_as_it_was() {
     let router = emulator();
     given_connection(&router, "stored-jdbc", "JDBC").await;
 
-    let expected = UNSUPPORTED_SENTENCE.to_string();
+    let expected = BY_NAME_UNSUPPORTED_SENTENCE.to_string();
     let before = ok(&router, "GetConnection", &json!({ "Name": "stored-jdbc" })).await;
     for attempt in 0..3 {
         let case = format!("attempt {attempt}");

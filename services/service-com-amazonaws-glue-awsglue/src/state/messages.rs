@@ -2186,10 +2186,23 @@ pub const CONNECTION_ALREADY_EXISTS: &str = "Connection already exists.";
 /// and not one of the operation's modelled errors: the restriction is on the INPUT the request
 /// carried.
 ///
-/// ONE sentence for both request forms: the restriction is the CONNECTION's kind rather than
-/// the way the request named it, so a client reads the same refusal whichever form it sent.
+/// This is the sentence the INLINE form earns; a request that named a stored connection earns
+/// the recorded sentence of that form ([`TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS`]).
+/// The refusal CLASS is the same for both, because the restriction is the connection's kind
+/// rather than the way the request named it.
 pub const TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS: &str =
     "TestConnection is only supported for the Unified Connections";
+
+/// The same restriction, met by a request that named a STORED connection
+/// (`TestConnectionRequest$ConnectionName`) rather than carrying a definition inline.
+///
+/// RECORDED constant, and the whole message: the service states the restriction as one on "this
+/// operation" once the named connection has been found, where the inline form names the
+/// operation itself ([`TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS`]). Both are the same
+/// refusal class (`ValidationException`, HTTP 400) and neither echoes anything of the request
+/// back; no trailing period, as recorded.
+pub const TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS: &str =
+    "This operation is only supported for the Unified Connections";
 
 /// `TestConnection` whose inline `TestConnectionInput` states an `AuthenticationType`
 /// without the member its credentials live in

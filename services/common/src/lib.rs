@@ -1294,6 +1294,10 @@ pub mod member_path;
 /// is in flight, read by the service that has to authorize that call and cannot read the
 /// caller's store.
 pub mod service_principal_calls;
+/// The AWS API calls an emulated service is making FROM INSIDE A VPC — written by the service
+/// that placed the run in that VPC, read by the service that has to authorize those calls and
+/// cannot see the network path they travelled.
+pub mod vpc_attributed_calls;
 /// The secrets whose ROTATION another Amazon Web Services service manages — recorded by the
 /// service that created and owns the secret, read by Secrets Manager, which cannot see that
 /// service's resources and so can only ask it for the rotation of a credential it manages.

@@ -120,8 +120,9 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
         );
     }
 
-    // The rule is the CONNECTION's, not the request form's: a stored connection of a legacy
-    // kind earns the same refusal when it is addressed by name.
+    // The restriction is the CONNECTION's, not the request form's: a stored connection of a
+    // legacy kind is refused on the same kind, in the sentence the service words for a request
+    // that NAMED one.
     for connection_type in ["JDBC", "MONGODB", "NETWORK"] {
         let name = format!("legacy-{connection_type}");
         given_connection(&router, &name, connection_type).await;
@@ -137,7 +138,7 @@ async fn a_test_of_a_legacy_connection_kind_is_refused_as_unsupported() {
         );
         assert_eq!(
             error_message(&body),
-            messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
+            messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS,
             "case stored {connection_type}: expected the unsupported-type refusal, got {body}"
         );
     }
