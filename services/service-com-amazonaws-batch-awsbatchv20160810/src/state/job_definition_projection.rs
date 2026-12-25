@@ -30,7 +30,7 @@
 
 use super::*;
 
-use crate::ops::types::FargatePlatformConfiguration;
+use crate::ops::types::{FargatePlatformConfiguration, LinuxParameters, LogConfiguration};
 
 /// The Fargate platform version a container that names none runs on.
 ///
@@ -125,13 +125,31 @@ fn materialize_container_collections(container: &mut ContainerProperties) {
     materialize_list(&mut container.ulimits);
     materialize_list(&mut container.resource_requirements);
     materialize_list(&mut container.secrets);
-    if let Some(logging) = container.log_configuration.as_mut() {
+    materialize_nested_container_collections(
+        container.log_configuration.as_mut(),
+        container.linux_parameters.as_mut(),
+    );
+}
+
+/// Materialise the collections of the two structures a container NESTS, wherever that
+/// container arrived: a log configuration reports its `options` map and its `secretOptions`
+/// list, and Linux parameters report their `devices` and `tmpfs` lists (each device its
+/// `permissions`, each tmpfs its `mountOptions`).
+///
+/// Both shapes are shared between the container of a definition and the container of an
+/// Amazon ECS task ([`super::described_ecs_properties`]), so the rule is applied once here and
+/// read by each of their projections.
+pub(super) fn materialize_nested_container_collections(
+    log_configuration: Option<&mut LogConfiguration>,
+    linux_parameters: Option<&mut LinuxParameters>,
+) {
+    if let Some(logging) = log_configuration {
         if logging.options.is_none() {
             logging.options = Some(HashMap::new());
         }
         materialize_list(&mut logging.secret_options);
     }
-    if let Some(parameters) = container.linux_parameters.as_mut() {
+    if let Some(parameters) = linux_parameters {
         materialize_list(&mut parameters.devices);
         materialize_list(&mut parameters.tmpfs);
         for device in parameters.devices.iter_mut().flatten() {

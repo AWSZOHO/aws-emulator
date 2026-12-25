@@ -110,6 +110,7 @@ mod container_run;
 mod described_collections;
 mod ec2_capacity;
 mod ecs_cluster;
+mod ecs_job_properties;
 mod ecs_task;
 mod eks_cluster;
 mod kubernetes_versions;
@@ -146,6 +147,7 @@ pub use container_run::*;
 pub use described_collections::*;
 pub use ec2_capacity::*;
 pub use ecs_cluster::*;
+pub use ecs_job_properties::*;
 pub use ecs_task::*;
 pub use eks_cluster::*;
 pub use kubernetes_versions::*;
@@ -1581,6 +1583,10 @@ pub struct Job {
     /// `eksPropertiesOverride` applied over it ([`job_overrides`]), and `None` for a job whose
     /// definition declares none.
     pub eks_properties: Option<EksProperties>,
+    /// The Amazon ECS task this job runs as: the `ecsProperties` of the definition it was
+    /// submitted against, and `None` for a job whose definition describes its work some other
+    /// way ([`ecs_job_properties`]).
+    pub ecs_properties: Option<EcsProperties>,
     pub retry_strategy: Option<RetryStrategy>,
     pub timeout: Option<JobTimeout>,
     pub depends_on: Option<Vec<JobDependency>>,
