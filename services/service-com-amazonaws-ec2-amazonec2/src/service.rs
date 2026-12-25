@@ -107,6 +107,10 @@ pub mod request_conditions;
 /// rested on.
 pub mod authorization_diagnostics;
 
+/// The RECORD of the decision [`authorization`] took about a refused request, filed through
+/// the identity service's own seam, and the clause that points the refused caller at it.
+pub mod authorization_details;
+
 /// The `DryRun` flag a request carries, and the verdict EC2 gives it for an operation this
 /// emulator has not written yet: the answer [`FinishedEnvelope::served`] puts in place of the
 /// scaffold's 501, because the flag is a question about the CALLER that EC2 answers ahead of
@@ -1469,11 +1473,13 @@ fn authorization_refusal<Eng: Send + Sync + 'static>(
         &request_conditions::request_conditions(req, operation, &region),
     )
     .err()?;
-    // The refusal's own sentence, closed by the encoded authorization failure message where
-    // the decision carries one — minted into the registry `sts:DecodeAuthorizationMessage`
-    // decodes one from, so a caller that captures the blob off this sentence decodes the very
-    // decision this gate took ([`authorization::refusal_message`]).
-    let message = authorization::refusal_message(engine, operation, &refusal);
+    // The refusal's own sentence, closed by the DETAIL of the decision the gate took: the
+    // encoded authorization failure message where the operation's refusals carry one — minted
+    // into the registry `sts:DecodeAuthorizationMessage` decodes one from, so a caller that
+    // captures the blob off this sentence decodes the very decision this gate took — and
+    // otherwise the pointer at the record of that decision, filed under the authorization id
+    // the pointer names ([`authorization::refusal_message`]).
+    let message = authorization::refusal_message(engine, operation, &region, &refusal);
     let response = smithy_server_runtime::protocol_error_response_with(
         smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },
         ProtocolError::Unauthenticated {

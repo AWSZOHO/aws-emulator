@@ -16386,6 +16386,7 @@ dependencies = [
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-firehose-firehose-20150804",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
+ "service-com-amazonaws-iamtoolbox-authrequestservice",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-organizations-awsorganizationsv20161128",
  "service-com-amazonaws-rbin-amazonrecyclebin",
