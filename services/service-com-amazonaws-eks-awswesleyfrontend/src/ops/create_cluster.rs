@@ -56,6 +56,13 @@
 //! itself refuses is worded before this handler runs (see
 //! [`crate::service::parameter_contract`]).
 //!
+//! The compute capability's own role is resolved too: `computeConfig.nodeRoleArn` names
+//! the role Amazon EKS assigns to the instances it runs the node pools on, so IAM is
+//! asked whether it holds that role ([`crate::state::iam_holds_no_such_role`]) and a
+//! value naming none is refused 400 `InvalidParameterException`
+//! ([`crate::state::AUTO_MODE_NODE_ROLE_ABSENT`]) with nothing written — a cluster whose
+//! Managed Instances could never launch is not one this service provisions.
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -491,6 +498,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         if let Some(why) = auto_mode.refusal() {
             return Err(invalid_parameter(&input.name, why));
+        }
+
+        // And whether IAM HOLDS the role those pools' instances would run as, which only
+        // IAM can answer: `computeConfig.nodeRoleArn` is "The ARN of the IAM Role EKS
+        // will assign to EC2 Managed Instances in your EKS Auto Mode cluster", so a value
+        // naming a role the account does not have names nothing any Managed Instance
+        // could be launched as, and the compute capability it configures could never run
+        // ([`state::AUTO_MODE_NODE_ROLE_ABSENT`]). The reading is the one every
+        // caller-supplied role of this service is resolved by
+        // ([`state::iam_holds_no_such_role`]): it runs with no lock held — it is a call
+        // out to another service — and refuses nothing where there is no IAM to ask,
+        // because a refusal is grounded in what IAM answered. Nothing is written for a
+        // request refused here.
+        if let Some(node_role_arn) = input
+            .compute_config
+            .as_ref()
+            .and_then(|compute| compute.node_role_arn.as_deref())
+        {
+            if state::iam_holds_no_such_role(ctx, &region, node_role_arn).await {
+                return Err(invalid_parameter(
+                    &input.name,
+                    state::AUTO_MODE_NODE_ROLE_ABSENT.to_string(),
+                ));
+            }
         }
 
         // The block Kubernetes services are assigned addresses from: private, within

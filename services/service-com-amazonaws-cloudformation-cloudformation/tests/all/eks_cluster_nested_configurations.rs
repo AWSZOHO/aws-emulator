@@ -35,7 +35,7 @@ use crate::harness::{
     assert_sdk_diagnostic_with_attempts, create_stack, failed_resource_reason, quoted_and_class,
     router, settled_stack, settled_stack_status, stack_event_reasons, REGION,
 };
-use crate::stack_lifecycle::output_value;
+use crate::stack_lifecycle::{iam, output_value};
 
 /// The SDK's own name for Amazon EKS, as the exception its SDK raises states it.
 const EKS_SERVICE: &str = "Eks";
@@ -69,6 +69,9 @@ const ZONES: [&str; 2] = ["us-east-1a", "us-east-1b"];
 /// assigned addresses from that does not overlap it.
 const VPC_CIDR: &str = "10.92.0.0/16";
 const SERVICE_CIDR: &str = "10.95.0.0/16";
+
+/// The name of the role an Auto Mode declaration names as its `NodeRoleArn`.
+const NODE_ROLE_NAME: &str = "eksNodeRole";
 
 /// One Amazon EKS call over the `restJson1` wire its model declares, on the method and URI
 /// that operation's own `@http` binding names, signed for `eks` — that model's own
@@ -175,7 +178,7 @@ struct Row {
 }
 
 fn rows() -> Vec<Row> {
-    let node_role = role_arn("eksNodeRole");
+    let node_role = role_arn(NODE_ROLE_NAME);
     vec![
         Row {
             case: "the three EKS Auto Mode capabilities on, naming no node pool",
@@ -301,11 +304,44 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// Create in IAM the role an Auto Mode declaration names as its `NodeRoleArn`, through IAM's
+/// own wire on the same engine.
+///
+/// Amazon EKS resolves that member against IAM — it is the role it assigns to the instances it
+/// runs the cluster's node pools on — so a declaration naming a role the account does not hold
+/// is refused by that service. A row asserting that a declared configuration DEPLOYS therefore
+/// has to name a role IAM really holds, exactly as a client deploying this template does.
+async fn node_role_in_iam(router: &MultiServiceRouter, name: &str) {
+    let document = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": "ec2.amazonaws.com" },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string();
+    let (status, created) = iam(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", name),
+            ("AssumeRolePolicyDocument", document.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateRole({name}) must answer 200, got {status} {created}"
+    );
+}
+
 #[tokio::test]
 async fn a_declared_nested_configuration_reaches_the_cluster_amazon_eks_creates() {
     for row in rows() {
         let case = row.case;
         let router = router();
+        node_role_in_iam(&router, NODE_ROLE_NAME).await;
         let template = cluster_template(row.subnet_count, &row.added);
         let (status, created) = create_stack(&router, row.stack, &template, &[]).await;
         assert_eq!(

@@ -243,6 +243,16 @@ pub const AUTO_MODE_NODE_ROLE_REQUIRED: &str =
 pub const AUTO_MODE_NODE_POOLS_REQUIRED: &str =
     "When Compute Config nodeRoleArn is not null or empty, nodePool value(s) must be provided.";
 
+/// The refusal a compute capability whose node role IAM does not hold earns.
+///
+/// Naming the member is not enough: the value has to name a role that EXISTS, because
+/// it is the role Amazon EKS assigns to the instances it runs the node pools on — "The
+/// ARN of the IAM Role EKS will assign to EC2 Managed Instances in your EKS Auto Mode
+/// cluster" (`ComputeConfigRequest$nodeRoleArn`) — and no instance can be launched as a
+/// role that is not there. The whole sentence is fixed text: it says which of the
+/// request's roles is missing by naming its purpose, and carries nothing of the request.
+pub const AUTO_MODE_NODE_ROLE_ABSENT: &str = "Provided NodeRole does not exist";
+
 /// The refusal a `kubernetesNetworkConfig.serviceIpv4Cidr` earns, or `None` when
 /// the block is one Amazon EKS assigns Kubernetes services from.
 ///
