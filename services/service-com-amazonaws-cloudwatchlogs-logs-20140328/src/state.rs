@@ -365,6 +365,11 @@ pub use vended_log_dispatch::*;
 mod delivery_destination_policy;
 pub use delivery_destination_policy::*;
 
+/// What ANOTHER service's clock owes the groups of this store, handed over where the consumer
+/// WATCHING a group reads it.
+mod owed_source_deliveries;
+pub use owed_source_deliveries::*;
+
 /// How a refusal about a PAIR of input parameters is worded, for every pair this service
 /// checks across two members.
 pub mod parameter_pairs;
