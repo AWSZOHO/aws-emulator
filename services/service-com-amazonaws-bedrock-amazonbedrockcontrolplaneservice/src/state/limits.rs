@@ -1036,46 +1036,15 @@ pub const MAX_CUSTOM_MODELS_PER_ACCOUNT: usize = 100;
 pub const CUSTOM_MODEL_NOT_FOUND_MESSAGE: &str = "Custom model not found.";
 
 /// The sentence Amazon Bedrock states for a model identifier it cannot resolve to a
-/// model at all, where the API that read it is not recorded NAMING that identifier
-/// ([`MODEL_IDENTIFIER_NAMING_OPERATIONS`]): RECORDED behaviour, and FIXED text — it quotes
-/// no part of the request, so there is nothing of the caller's value in it.
+/// model at all: RECORDED behaviour, and FIXED text — it quotes no part of the request,
+/// not the identifier, not the account and not the region, so the sentence has no variable
+/// part to fill in.
 ///
 /// Taken from the Bedrock Runtime emulator, which states the same refusal for the same
 /// class on the inference surface, rather than spelled a second time here: one wording for
-/// one sentence.
+/// one sentence, on every API of this service that reads such a member.
 pub const INVALID_MODEL_IDENTIFIER_MESSAGE: &str =
     ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::INVALID_MODEL_IDENTIFIER_MESSAGE;
-
-/// The OPERATIONS whose refusal of a model identifier this service cannot read NAMES that
-/// identifier, keyed by the operation's own name.
-///
-/// Amazon Bedrock states this refusal PER API, exactly as it states a rejected pagination
-/// token per API ([`super::pagination_tokens`]): the surface that reads the member decides
-/// whether the sentence carries the value the caller sent, so the wording cannot be
-/// normalised across them and an operation whose own API is not recorded naming the
-/// identifier states the fixed sentence. Keyed by `Operation::NAME`, so an entry reaches
-/// exactly the surface it was recorded from.
-const MODEL_IDENTIFIER_NAMING_OPERATIONS: &[&str] = &["CreateEvaluationJob"];
-
-/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`] with the identifier the request carried NAMED in it:
-/// the same sentence, with the value standing between the member the refusal is about and
-/// what it says about it.
-#[must_use]
-pub fn named_invalid_model_identifier_message(identifier: &str) -> String {
-    format!("The provided model identifier {identifier} is invalid.")
-}
-
-/// The sentence `operation` states for a value it could not read as a model: the one naming
-/// the identifier for an API recorded naming it
-/// ([`MODEL_IDENTIFIER_NAMING_OPERATIONS`]), and the fixed
-/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`] for every other.
-#[must_use]
-pub fn invalid_model_identifier_message(operation: &str, identifier: &str) -> String {
-    if MODEL_IDENTIFIER_NAMING_OPERATIONS.contains(&operation) {
-        return named_invalid_model_identifier_message(identifier);
-    }
-    INVALID_MODEL_IDENTIFIER_MESSAGE.to_string()
-}
 
 /// How a value submitted to a member that IDENTIFIES a model — a `ModelIdentifier`, an
 /// `ImportedModelIdentifier`, a `baseModelIdentifier`, a `modelId` — and which this
@@ -1093,8 +1062,7 @@ pub fn invalid_model_identifier_message(operation: &str, identifier: &str) -> St
 ///   that resource type's own not-found sentence;
 /// * every other spelling the member admits is a value this service cannot read as the
 ///   model the operation addresses, which is an INPUT fault: `ValidationException` (400)
-///   carrying [`INVALID_MODEL_IDENTIFIER_MESSAGE`], or the sentence NAMING the identifier on
-///   the surfaces recorded naming it ([`invalid_model_identifier_message`]).
+///   carrying [`INVALID_MODEL_IDENTIFIER_MESSAGE`].
 ///
 /// Keeping them apart is what lets a caller act on the answer: 400 says "fix the request",
 /// where 404 is routinely retried as eventual consistency. It is the same split the
@@ -1144,18 +1112,6 @@ impl UnresolvedModel {
             ) => prompt_router_not_found_message(identifier),
             Self::MissingResource(resource_type) => resource_type_not_found_message(resource_type),
             Self::UnreadableIdentifier => INVALID_MODEL_IDENTIFIER_MESSAGE.to_string(),
-        }
-    }
-
-    /// [`Self::message`], as the API `operation` answers states it: an unreadable identifier
-    /// is reported by a sentence NAMING that identifier on the surfaces recorded naming it
-    /// ([`invalid_model_identifier_message`]), and the resource a missing ARN reports absent
-    /// is the same resource whichever surface read it.
-    #[must_use]
-    pub fn message_stated_by(self, operation: &str, identifier: &str) -> String {
-        match self {
-            Self::UnreadableIdentifier => invalid_model_identifier_message(operation, identifier),
-            missing => missing.message(identifier),
         }
     }
 }

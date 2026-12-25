@@ -379,8 +379,7 @@ pub fn now_secs() -> f64 {
 }
 
 impl Enrollment {
-    /// Record the `Status` a client's `UpdateEnrollmentStatus` call asked for, as of `now`,
-    /// and report whether that call CHANGED the status this record holds
+    /// Record the `Status` a client's `UpdateEnrollmentStatus` call asked for, as of `now`
     /// ([`record_status_into`], the crate's one rule for recording a status).
     ///
     /// Every accepted write records `lastUpdatedTimestamp`, while only a status CHANGE restarts
@@ -438,8 +437,9 @@ impl Enrollment {
     }
 
     /// When the analysis this enrollment started was generated: one analysis span
-    /// ([`ANALYSIS_DELAY`]) after the account's enrollment status last CHANGED, and `None` for
-    /// an account that never enrolled, which has no analysis to report a refresh for.
+    /// ([`ANALYSIS_DELAY`]) after the account's enrollment status last CHANGED
+    /// ([`Self::status_changed_timestamp`]), and `None` for an account that never enrolled,
+    /// which has no analysis to report a refresh for.
     ///
     /// This is the instant every recommendation reader of this service reports as its
     /// `lastRefreshTimestamp` and every export file states in its `LastRefreshTimestamp`
@@ -454,8 +454,7 @@ impl Enrollment {
     }
 }
 
-/// Record `status` as the status an enrollment record holds at `now`, reporting whether that
-/// CHANGED the status it held.
+/// Record `status` as the status an enrollment record holds at `now`.
 ///
 /// `lastUpdatedTimestamp` is "of when the account enrollment status was last updated"
 /// (`GetEnrollmentStatusResponse$lastUpdatedTimestamp`, `AccountEnrollmentStatus$lastUpdatedTimestamp`

@@ -36,9 +36,7 @@ use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{
-    call, emulator_with_engine, make_analysis_due, opt_in, record_organization,
-};
+use crate::harness::{call, emulator_with_engine, make_analysis_due, opt_in, record_organization};
 
 /// The `Status` an enrollment record holds before anything is written for it
 /// (`state::Enrollment::default`), which is what makes an opt-out over an untouched record a
@@ -222,7 +220,7 @@ async fn every_accepted_enrollment_write_records_its_instant() {
             let read = get_enrollment(&router, &case).await;
             assert_eq!(
                 read["status"],
-                json!(held),
+                json!(asked),
                 "case {case:?}: the record holds the status the last accepted call asked for, \
                  got {read}"
             );
@@ -319,8 +317,8 @@ async fn a_repeat_of_the_enrollment_already_held_leaves_the_analysis_a_client_ca
             let after = read_analysis(&router, &case, operation, member).await;
             assert_eq!(
                 after, before[nth],
-                "case {case:?}/{operation}: a call that updated no status leaves this reader \
-                 answering what it answered before"
+                "case {case:?}/{operation}: a call that put the account into no other status \
+                 leaves this reader answering what it answered before"
             );
         }
     }
@@ -410,7 +408,8 @@ async fn an_organization_wide_enrollment_records_the_instant_on_every_member_acc
     let recorded_at = RECORDED_AT_SECONDS as f64;
     // The rows cross the status asked for with the statuses the organization's member accounts
     // are recorded at — including the two a client cannot ask for, which an accepted call
-    // therefore always changes (`crate::ops::types::STATUS_VALUES`).
+    // therefore always changes (`crate::ops::types::STATUS_VALUES`) — so each organization
+    // carries rows the call changes and rows it re-states.
     let organizations: [&[&str]; 3] = [
         &["Active"],
         &["Active", "Inactive"],
