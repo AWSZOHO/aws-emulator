@@ -85,3 +85,41 @@ Model evidence: Smithy com.amazonaws.cloudfront CreateInvalidation / CreateInval
 5. Cause 3: replay fixture cloudfront-distribution-tenant-create-and-invalidate, step task#5 — POST /2020-05-31/distribution-tenant/<tenantId>/invalidation and compare the Location header's invalidation segment with $.Invalidation.Id.
 6. Cause 4: replay fixture cloudfront-distribution-tenant-lifecycle through step task#4 — create/get a distribution tenant, note its ETag, then POST /2020-05-31/distribution-tenants and compare the summary's ETag with the tenant's current version (and try that listing ETag as If-Match).
 7. Cause 5: replay fixture cloudfront-icc-reference-invalidation-settles-completed through step task#3 — create an invalidation, wait for its Status to read Completed, then GET /2020-05-31/distribution/<distId> and observe InProgressInvalidationBatches is still 1 instead of 0.
+
+## Resolution
+
+All five causes DECLINED: each published value is already read from the record this service
+holds, and what is left on every one of the five replay keys is a value the service generates
+per run (an identifier, a version token) or the instant the recorded statistic was taken at.
+Every call under review is answered 2xx on both sides — none of the five is a call the
+recording serves and this emulator refuses.
+
+- Causes 1-3, the `Location` of `CreateInvalidation`, `CreateConnectionFunction` and
+  `CreateInvalidationForDistributionTenant`: each handler builds the header from the record it
+  stored — `state::invalidation_path` / `state::distribution_tenant_invalidation_path` over the
+  id it inserted, and the stored function's own ARN — under `state::announced_url::location_uri`,
+  so the announced identifier IS the one the same answer publishes and the one that resource's
+  read answers to. The residual difference is the minted token: an invalidation id is a
+  26-character `I`-prefixed uppercase alphanumeric value minted per invalidation, a connection
+  function's is the opaque `cf_` id inside its ARN, both unique, both stable across reads.
+  Replay's expected token for these keys has stayed byte-identical across sweeps while this
+  emulator's mint changed, so the key compares the recording's literal.
+- Cause 4, `DistributionTenantSummary$ETag`: the summary reads `StoredDistributionTenant::etag`
+  (`state.rs`'s `to_summary`, reached by `store::distribution_tenant_summary`), the one field
+  the tenant's create, read, update and web ACL association report in their `ETag` and the only
+  token its `If-Match` accepts; `tests/all/tenant_listing_version_token.rs` drives
+  list-then-modify over all three ways a tenant comes to carry a version. The token's text is
+  per-run.
+- Cause 5, `Distribution$InProgressInvalidationBatches`: the member is counted from the
+  distribution's OWN stored batches at the instant of the read and drains to 0 as they finish
+  (`StoredDistribution::in_progress_invalidation_batches`, pinned by
+  `tests/all/distribution_in_progress_invalidation_batches.rs`). The `GetDistribution` under
+  review is the step immediately after the `CreateInvalidation` of the same fixture (this
+  report's own cluster list names `...settles-completed#task#2` as that create), so the
+  recorded 0 was taken while the batch that recording had just accepted was still in progress;
+  answering 0 there would mean reporting no batch in progress while one is running.
+- Added `tests/all/replayed_invalidation_create_announces_one_invalidation.rs`: the one case
+  none of the existing suites drove — the create that is the SAME request again, on both
+  surfaces that create an invalidation — announcing the invalidation it already made, in the
+  payload and in the header, with the announced URI reaching that record and the collection
+  holding one invalidation rather than two.
