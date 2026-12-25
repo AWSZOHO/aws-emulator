@@ -223,7 +223,10 @@ pub const FINISHED_STEP_STATUSES: &[&str] =
 ///
 /// [`STEP_FAILED`] is deliberately NOT one of them: a step that reached a negative outcome
 /// of its own is the step an execution stops ON ([`PAUSED_BY_FAILED_STEP`]), and taking it
-/// out of the way is how an operator gets the switch past it.
+/// out of the way is how an operator gets the switch past it. That holds only while the
+/// execution really is stopped on it: one it has since been got past is behind the
+/// execution and there is nothing left to take out of its way, which is what
+/// [`StoredExecution::step_got_past`] decides.
 pub const SETTLED_STEP_STATUSES: &[&str] = &[STEP_COMPLETED, STEP_SKIPPED, STEP_CANCELED];
 
 /// The `ExecutionEventType` recorded when an execution is created.
@@ -1457,6 +1460,62 @@ impl StoredExecution {
             .position(|step| step.status.as_deref() == Some(STEP_RUNNING))
     }
 
+    /// The position of the step the execution is STOPPED on — the one step an operator call
+    /// can still move it off.
+    ///
+    /// An execution stands on the step whose outcome it is waiting for: a manual approval
+    /// waiting for a decision, or a block being performed. It also stands on the step whose
+    /// negative outcome stopped it ([`PAUSED_BY_FAILED_STEP`]) — the latest such step, since
+    /// the clock reaches the steps in order — including while an operator's pause holds that
+    /// same state ([`Self::resumes_to`]). Every other step is either in front of the
+    /// execution (the clock has not reached it) or behind it.
+    ///
+    /// `None` when the execution stands on no step at all: between steps, before the clock
+    /// has started it, or past the end of its workflow.
+    pub fn step_stopped_on(&self) -> Option<usize> {
+        if let Some(index) = self
+            .step_awaiting_approval()
+            .or_else(|| self.step_being_performed())
+        {
+            return Some(index);
+        }
+        let stopped_by_a_failure = self.execution_state == PAUSED_BY_FAILED_STEP
+            || (self.execution_state == PAUSED_BY_OPERATOR
+                && self.resumes_to.as_deref() == Some(PAUSED_BY_FAILED_STEP));
+        if !stopped_by_a_failure {
+            return None;
+        }
+        self.step_states
+            .iter()
+            .enumerate()
+            .rfind(|(_, step)| step.status.as_deref() == Some(STEP_FAILED))
+            .map(|(index, _)| index)
+    }
+
+    /// Whether the execution has GOT PAST the step at `index`, so an operator call has
+    /// nothing left to take out of its way there.
+    ///
+    /// A step is got past when it reached an outcome an operator can no longer move it out
+    /// of ([`SETTLED_STEP_STATUSES`]), and also when it reached a negative outcome of its
+    /// own ([`STEP_FAILED`]) while the execution is no longer stopped on it
+    /// ([`Self::step_stopped_on`]): a failure the execution has since been carried past — by
+    /// a `resume`, or by the workflow running on from another step — is behind it, and it
+    /// now stands somewhere else.
+    ///
+    /// A step the clock has NOT reached is not got past: it is still in front of the
+    /// execution.
+    pub fn step_got_past(&self, index: usize) -> bool {
+        let Some(status) = self
+            .step_states
+            .get(index)
+            .and_then(|step| step.status.as_deref())
+        else {
+            return false;
+        };
+        SETTLED_STEP_STATUSES.contains(&status)
+            || (status == STEP_FAILED && self.step_stopped_on() != Some(index))
+    }
+
     /// The position of the first step the clock has not reached yet.
     pub fn next_unreached_step(&self) -> Option<usize> {
         self.step_states
@@ -1496,9 +1555,10 @@ impl StoredExecution {
     ///
     /// * the step the execution is STANDING on — waiting for a decision on it, or
     ///   performing it — when that step carries the name;
-    /// * otherwise the earliest occurrence the execution is not done with: the step a
-    ///   negative outcome stopped it on, or one the clock has not reached;
-    /// * otherwise, every occurrence being settled ([`SETTLED_STEP_STATUSES`]), the last of
+    /// * otherwise the earliest occurrence the execution is not done with
+    ///   ([`Self::step_got_past`]): the step a negative outcome STOPPED it on, or one the
+    ///   clock has not reached;
+    /// * otherwise, every occurrence being one it is done with, the last of
     ///   them — the one the execution most recently stood on, which is the outcome a caller
     ///   asking about a name it can no longer act on is told about.
     ///
@@ -1518,12 +1578,8 @@ impl StoredExecution {
             .find(|index| standing == Some(*index))
             .or_else(|| {
                 occurrences()
-                    .find(|(_, step)| {
-                        step.status
-                            .as_deref()
-                            .is_none_or(|status| !SETTLED_STEP_STATUSES.contains(&status))
-                    })
                     .map(|(index, _)| index)
+                    .find(|index| !self.step_got_past(*index))
             })
             .or_else(|| occurrences().next_back().map(|(index, _)| index))
     }
@@ -2576,8 +2632,14 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     ///   [`STEP_SKIPPED`] without having been performed, the execution is between steps
     ///   again and the clock owes it the next one after [`EXECUTION_START_SPAN`] — which
     ///   is how an operator gets a switch past the step that [`PAUSED_BY_FAILED_STEP`]
-    ///   stopped it on. A step the clock has NOT reached has nothing to take out of the
-    ///   way yet ([`StepUpdateOutcome::StepNotStarted`]).
+    ///   stopped it on. Only the step the execution is STOPPED on
+    ///   ([`StoredExecution::step_stopped_on`]) is one it has in its way: a step the clock
+    ///   has NOT reached has nothing to take out of the way yet
+    ///   ([`StepUpdateOutcome::StepNotStarted`]), and one the execution has already been
+    ///   carried PAST ([`StoredExecution::step_got_past`]) is behind it and past updating
+    ///   ([`StepUpdateOutcome::StepEnded`]) — skipping that one would move an execution
+    ///   standing somewhere else and drop the deadline the clock is holding for wherever it
+    ///   does stand.
     /// * [`StepUpdate::SwitchToUngraceful`] re-points that one step at
     ///   [`MODE_UNGRACEFUL`], leaving the rest of the execution in the mode it is in. One
     ///   already running that way has nothing to switch.
@@ -2625,7 +2687,12 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 if status == STEP_NOT_STARTED {
                     return StepUpdateOutcome::StepNotStarted;
                 }
-                if SETTLED_STEP_STATUSES.contains(&status.as_str()) {
+                // Only a step the execution still has in its way is one to take out of it.
+                // A step it has got past is past updating — the step it is standing on is
+                // somewhere else, so writing a skip here would move an execution that is
+                // not on this step and replace the deadline the clock holds for the step
+                // it IS on (an approval window, say) with the span owed between steps.
+                if execution.step_got_past(index) {
                     return StepUpdateOutcome::StepEnded { status };
                 }
                 let name = self.mark_step(key, index, STEP_SKIPPED, at, true);
