@@ -2631,6 +2631,17 @@ pub struct Environment {
     /// instance answers, and so which release a request is served by while a
     /// batched deployment is in flight ([`version_deployment`]).
     pub served_instance_cursor: u64,
+    /// The Amazon SQS queues this environment's TERMINATION deleted, still to be
+    /// deleted in that service.
+    ///
+    /// "Terminates the specified environment": the resources Elastic Beanstalk
+    /// created for an environment go with it, and the queues it created for a
+    /// worker tier live in Amazon SQS rather than in this store — so the clock's
+    /// own completion of the termination records them here and the delete is made
+    /// where the queues are ([`worker_queues::release_environment_queues`]), with
+    /// no guard held. A queue the environment's configuration NAMED is the
+    /// caller's and is never recorded here.
+    pub released_queues: Vec<EnvironmentQueue>,
 }
 
 impl Environment {

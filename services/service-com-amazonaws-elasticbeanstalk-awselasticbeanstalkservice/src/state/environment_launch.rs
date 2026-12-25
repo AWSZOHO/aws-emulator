@@ -179,6 +179,10 @@ impl Environment {
             // round the load balancer spreads its traffic over starts at its
             // first instance ([`Environment::next_served_instance`]).
             served_instance_cursor: 0,
+            // A launch deletes nothing: the queues a termination releases are
+            // recorded when the clock completes that termination
+            // ([`Environment::materialize_due`]).
+            released_queues: Vec::new(),
             // "This number increases by one each time that you deploy source
             // code or change instance configuration settings": the launch is
             // this environment's first deployment, which is what its instances

@@ -237,6 +237,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
             // (`crate::state::application_identity`).
             crate::state::refresh_application_sessions(&*self.engine, ctx);
             crate::state::drive_worker_daemons(&self.engine, ctx.callback());
+            // And the queues of an environment whose TERMINATION the clock has
+            // completed are deleted in Amazon SQS, for the reason the creates
+            // above are made here: the termination belongs to no one operation.
+            crate::state::release_environment_queues(&*self.engine, ctx).await;
             answered
         })
     }
