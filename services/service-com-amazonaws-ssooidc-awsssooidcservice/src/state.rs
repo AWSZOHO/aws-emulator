@@ -517,6 +517,23 @@ pub enum SignInSession<'a> {
     Continued(&'a str),
 }
 
+/// What the GRANT being spent settles about the token it mints: the sign-in session the
+/// minted token belongs to and the Identity Center identity it is bound to.
+///
+/// The two travel together because one question answers both — what the grant being spent
+/// already carries. A grant the user's own authentication produced begins a session and
+/// binds the identity it authenticated; a grant that is itself a token of a session (an
+/// access token presented as the subject of an exchange, a refresh token being rotated)
+/// continues that session and carries over whatever identity it is bound to, because
+/// nothing in it authenticates anybody again.
+pub struct SpentGrant<'a> {
+    /// The session the minted token belongs to; see [`SignInSession`].
+    pub sign_in: SignInSession<'a>,
+    /// The identity the minted token is bound to, or `None` for a grant that carries no
+    /// identity at all; see [`IssuedToken::identity`].
+    pub identity: Option<BoundIdentity>,
+}
+
 /// An access token (and its refresh token) minted by `CreateToken`.
 #[derive(Clone)]
 pub struct IssuedToken {
@@ -525,9 +542,11 @@ pub struct IssuedToken {
     pub id_token: Option<String>,
     /// The Identity Center identity this token is BOUND to, for a token minted from a
     /// grant that authenticated a user of an identity store (the JWT-bearer grant's
-    /// assertion), and `None` for a token of a grant that authenticated only a client.
-    /// It is what [`Self::id_token`] states and what makes the token identity-bound, so
-    /// it is recorded on the token rather than re-derived from whoever presents it.
+    /// assertion) or from a grant that is ITSELF a token bound to one (an access token
+    /// presented as the subject of an exchange, a refresh token being rotated), and
+    /// `None` for a token of a grant that carries no identity at all. It is what
+    /// [`Self::id_token`] states and what makes the token identity-bound, so it is
+    /// recorded on the token rather than re-derived from whoever presents it.
     pub identity: Option<BoundIdentity>,
     /// The trusted context assertion this token was issued with, which the response
     /// carries as `awsAdditionalDetails.identityContext` and the identity token as its
@@ -582,6 +601,11 @@ pub struct RefreshGrant {
     /// token it was issued with, and as every token a rotation of it goes on to
     /// mint; see [`SignInSession`].
     pub sign_in_session: String,
+    /// The identity the access token this grant was issued with is bound to, which every
+    /// token a rotation of it mints is bound to as well: a rotation authenticates nobody,
+    /// so it can neither bind an identity nor drop the one the grant carries. `None` for
+    /// a grant of a token bound to no identity. See [`IssuedToken::identity`].
+    pub identity: Option<BoundIdentity>,
 }
 
 /// Prints the grant's metadata but none of its secret material.
@@ -910,6 +934,9 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
     /// in `region`, with a refresh token when the client may use the
     /// refresh-token grant, as a token of the sign-in session `sign_in` names
     /// (see [`SignInSession`]).
+    ///
+    /// The grant being spent binds no identity, so neither does the token: a grant that
+    /// does is minted through [`Self::issue_token_bound_to`].
     pub fn issue_token(
         &mut self,
         client_id: &str,
@@ -919,6 +946,41 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
         sign_in: SignInSession<'_>,
         now: SystemTime,
     ) -> IssuedToken {
+        self.issue_token_bound_to(
+            client_id,
+            region,
+            scopes,
+            with_refresh_token,
+            SpentGrant {
+                sign_in,
+                identity: None,
+            },
+            now,
+        )
+    }
+
+    /// Mints and persists an access token exactly as [`Self::issue_token`] does, BOUND to
+    /// the identity the grant being spent carries, when it carries one.
+    ///
+    /// A token bound to an identity records it, states it in the identity token minted
+    /// beside it ("a JSON Web Token (JWT) that identifies the user associated with the
+    /// issued access token", `CreateTokenWithIAMResponse$idToken`) and carries the
+    /// trusted context assertion that token's [`IDENTITY_CONTEXT_CLAIM`] states.
+    ///
+    /// The identity token is SIGNED, so an identity-bound token is either signed or
+    /// issued without one: if the signature cannot be computed the access token still
+    /// carries the identity in this store, and the response states no identity token and
+    /// no trusted context assertion rather than an unsigned value.
+    pub fn issue_token_bound_to(
+        &mut self,
+        client_id: &str,
+        region: &str,
+        scopes: Vec<String>,
+        with_refresh_token: bool,
+        grant: SpentGrant<'_>,
+        now: SystemTime,
+    ) -> IssuedToken {
+        let SpentGrant { sign_in, identity } = grant;
         let access_token = mint_opaque_value();
         let refresh_token = with_refresh_token.then(mint_opaque_value);
         // A continued session keeps the session already on record; a session the
@@ -929,12 +991,12 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
             SignInSession::Begun => random_uuid(),
             SignInSession::Continued(session) => session.to_string(),
         };
-        let token = IssuedToken {
+        let mut token = IssuedToken {
             access_token: access_token.clone(),
             refresh_token: refresh_token.clone(),
+            // Filled below exactly for a token bound to an identity: it is the identity
+            // that is stated, so a grant carrying none states nothing.
             id_token: None,
-            // A grant that authenticated only a client binds no identity; the one grant
-            // that does binds it through `issue_identity_bound_token` below.
             identity: None,
             identity_context: None,
             client_id: client_id.to_string(),
@@ -945,6 +1007,24 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
             issued_at: now,
             expires_in: ACCESS_TOKEN_EXPIRES_IN,
         };
+        if let Some(identity) = identity {
+            let identity_context = mint_opaque_value();
+            let claims = identity_token_claims(&token, &identity, &identity_context);
+            match self
+                .id_token_signing_key()
+                .and_then(|key| key.signed_compact_jws(&claims))
+            {
+                Some(id_token) => {
+                    token.id_token = Some(id_token);
+                    token.identity_context = Some(identity_context);
+                }
+                None => tracing::warn!(
+                    target: "sso.oidc",
+                    "an identity token could not be signed, so the token minted states none"
+                ),
+            }
+            token.identity = Some(identity);
+        }
         if let Some(refresh_token) = refresh_token {
             self.refresh_tokens.insert(
                 refresh_token.clone(),
@@ -959,6 +1039,9 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
                     // The grant can only ever re-issue against the session its
                     // own access token belongs to.
                     sign_in_session: token.sign_in_session.clone(),
+                    // ... and for the identity that token is bound to, which a rotation
+                    // of this grant neither re-authenticates nor drops.
+                    identity: token.identity.clone(),
                 },
             );
         }
@@ -979,11 +1062,6 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
     /// No refresh token is minted beside it: the refresh-token grant of this endpoint
     /// re-issues against a client registration, which an application ARN is not, so a
     /// refresh token handed out here would name a grant no later call could spend.
-    ///
-    /// The identity token is SIGNED, so an identity-bound token is either signed or
-    /// issued without one: if the signature cannot be computed the access token still
-    /// carries the identity in this store, and the response states no identity token and
-    /// no trusted context assertion rather than an unsigned value.
     pub fn issue_identity_bound_token(
         &mut self,
         application_arn: &str,
@@ -992,35 +1070,17 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
         identity: BoundIdentity,
         now: SystemTime,
     ) -> IssuedToken {
-        let mut token = self.issue_token(
+        self.issue_token_bound_to(
             application_arn,
             region,
             scopes,
             false,
-            SignInSession::Begun,
+            SpentGrant {
+                sign_in: SignInSession::Begun,
+                identity: Some(identity),
+            },
             now,
-        );
-        let identity_context = mint_opaque_value();
-        let claims = identity_token_claims(&token, &identity, &identity_context);
-        match self
-            .id_token_signing_key()
-            .and_then(|key| key.signed_compact_jws(&claims))
-        {
-            Some(id_token) => {
-                token.id_token = Some(id_token);
-                token.identity_context = Some(identity_context);
-            }
-            None => tracing::warn!(
-                target: "sso.oidc",
-                "an identity token could not be signed, so the exchange states none"
-            ),
-        }
-        token.identity = Some(identity);
-        // The record this store holds is what was answered, so a later read of the token
-        // resolves the same identity the caller was handed.
-        self.access_tokens
-            .insert(token.access_token.clone(), token.clone());
-        token
+        )
     }
 
     /// The key every identity token of this service is signed with, generated on first
@@ -1156,14 +1216,18 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
         self.refresh_tokens.remove(refresh_token);
         self.access_tokens.remove(&grant.bound_access_token);
         // A rotation re-issues against the grant being spent, so the pair it
-        // mints belongs to the SAME sign-in session: nothing in a refresh
-        // authenticates the user again.
-        Ok(self.issue_token(
+        // mints belongs to the SAME sign-in session and is bound to the SAME
+        // identity: nothing in a refresh authenticates the user again, so it
+        // can neither bind another identity nor drop the one on record.
+        Ok(self.issue_token_bound_to(
             client_id,
             region,
             scopes,
             true,
-            SignInSession::Continued(&grant.sign_in_session),
+            SpentGrant {
+                sign_in: SignInSession::Continued(&grant.sign_in_session),
+                identity: grant.identity.clone(),
+            },
             now,
         ))
     }

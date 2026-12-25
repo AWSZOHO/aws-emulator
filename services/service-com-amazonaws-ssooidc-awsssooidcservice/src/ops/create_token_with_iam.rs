@@ -8,7 +8,9 @@
 //! trusted token issuer signed presented as a JWT-bearer `assertion` — and mints and
 //! persists the token it returns. The JWT-bearer grant is the one that authenticates a
 //! USER, so the token it mints is bound to the Identity Store identity the assertion's
-//! claims resolve to (`crate::state::resolve_jwt_bearer_assertion`).
+//! claims resolve to (`crate::state::resolve_jwt_bearer_assertion`). A grant that spends a
+//! token of a sign-in session already on record authenticates nobody, so the token IT mints
+//! is bound to the identity the token being spent already carries.
 //!
 //! ## Shape of an operation
 //!
@@ -663,15 +665,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // requester asked to receive one ("Refresh Token -
                 // urn:ietf:params:oauth:token-type:refresh_token").
                 let with_refresh_token = requested_token_type == st::TOKEN_TYPE_URI_REFRESH_TOKEN;
-                let token = store.issue_token(
+                let token = store.issue_token_bound_to(
                     &input.client_id,
                     &region,
                     scopes,
                     with_refresh_token,
-                    // An exchange is built on an access token of a sign-in
-                    // session already on record and authenticates no user of its
-                    // own, so what it issues is another token of that session.
-                    st::SignInSession::Continued(&subject.sign_in_session),
+                    st::SpentGrant {
+                        // An exchange is built on an access token of a sign-in
+                        // session already on record and authenticates no user of
+                        // its own, so what it issues is another token of that
+                        // session…
+                        sign_in: st::SignInSession::Continued(&subject.sign_in_session),
+                        // …and of whoever that session is a session OF: the exchange
+                        // asserts nothing about the subject beyond what the subject
+                        // token already carries, so a token exchanged from an
+                        // identity-bound one is bound to the same identity, and one
+                        // exchanged from a token bound to none binds none.
+                        identity: subject.identity.clone(),
+                    },
                     now,
                 );
                 Issued {
@@ -688,18 +699,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             refresh_token: issued.token.refresh_token,
             // `idToken` "identifies the user associated with the issued access
             // token", and `awsAdditionalDetails.identityContext` is a context
-            // assertion about that same user. The two grants resolved here are
-            // issued to clients and neither authenticates an Identity Center user —
-            // the JWT-bearer grant is the one that does, and it answers from
-            // `exchange_assertion` below — so there is no identity to describe:
-            // both are left absent rather than filled with a value nothing
-            // computed.
+            // assertion about that same user — so both are stated exactly for a
+            // token bound to an identity. Neither grant resolved here
+            // authenticates a user of its own, but a token exchange carries over
+            // the identity its subject token is bound to, so what the minted
+            // record states is what is answered here.
             id_token: issued.token.id_token,
             issued_token_type: Some(issued.issued_token_type),
             // "The list of scopes for which authorization is granted" — absent
             // when the grant carried none.
             scope: (!issued.token.scopes.is_empty()).then_some(issued.token.scopes),
-            aws_additional_details: None,
+            // "The trusted context assertion ... provides access to
+            // `sts:identity_context` claim in the `idToken` without JWT parsing": the
+            // same value the identity token carries, so a caller reads it from either.
+            aws_additional_details: issued.token.identity_context.map(|identity_context| {
+                AwsAdditionalDetails {
+                    identity_context: Some(identity_context),
+                }
+            }),
         })
     }
 }
