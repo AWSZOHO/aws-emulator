@@ -479,7 +479,9 @@ pub fn alias_certificate_mismatch(config: &DistributionConfig) -> Option<&'stati
 /// cache behaviour of it (the default one and each ordered one), so no stored distribution
 /// ever carries an edge association that names nothing invocable: the condition is a
 /// property of the submitted configuration alone, which is why it lives here beside
-/// [`alias_certificate_mismatch`] rather than in one handler.
+/// [`alias_certificate_mismatch`] rather than in one handler. It is read through
+/// [`super::lambda_association_arn_refusal`], which puts it beside the other rule an
+/// association's ARN answers by itself — the Region the function lives in.
 ///
 /// The message names the FIRST association that breaks the rule, read in the order the
 /// configuration states them — the default cache behaviour, then the ordered ones — and
@@ -715,7 +717,7 @@ pub fn names_a_certificate(
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::create_distribution`]) and a handler
 /// that answers them BEFORE it resolves the configuration's Lambda@Edge associations against
 /// the services that hold the function and its execution role
-/// ([`super::edge_association_role_refusal`]) cannot order or word them differently. A
+/// ([`super::edge_association_refusal`]) cannot order or word them differently. A
 /// request refused here costs nothing but this walk of its own body.
 pub fn config_refusal_without_state(config: &DistributionConfig) -> Option<CreateRefusal> {
     if let Some(message) = config_quantity_mismatch(config) {
