@@ -3233,6 +3233,7 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             vec![quota("Fleets", 10.0)],
         ),
         service("appstudio", "AWS App Studio", appstudio_quotas()),
+        service("assurance", "AWS Assurance", assurance_quotas()),
         service(
             "appsync",
             "AWS AppSync",
@@ -3460,6 +3461,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon CloudWatch Anomaly Detection",
             cloudwatchpredictions_quotas(),
         ),
+        service(
+            "cloudwatchprofiles",
+            "Amazon CloudWatch Profiles",
+            cloudwatchprofiles_quotas(),
+        ),
         service("codeartifact", "AWS CodeArtifact", codeartifact_quotas()),
         service(
             "codebuild",
@@ -3666,6 +3672,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "emr-serverless",
             "Amazon EMR Serverless",
             emr_serverless_quotas(),
+        ),
+        service(
+            "end-user-messaging",
+            "AWS End User Messaging",
+            end_user_messaging_quotas(),
         ),
         service(
             "entityresolution",
@@ -3880,11 +3891,21 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             lakeformation_quotas(),
         ),
         service("lambda", "AWS Lambda", lambda_quotas()),
+        service(
+            "launchwizard",
+            "AWS Launch Wizard",
+            launchwizard_quotas(),
+        ),
         service("lex", "Amazon Lex", lex_quotas()),
         service(
             "license-manager",
             "AWS License Manager",
             license_manager_quotas(),
+        ),
+        service(
+            "license-manager-linux-subscriptions",
+            "AWS License Manager Linux Subscriptions",
+            license_manager_linux_subscriptions_quotas(),
         ),
         service(
             "lightsail",
@@ -3901,6 +3922,7 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             lookoutvision_quotas(),
         ),
         service("m2", "AWS Mainframe Modernization", m2_quotas()),
+        service("macie2", "Amazon Macie", macie2_quotas()),
         service(
             "mediaconnect",
             "AWS Elemental MediaConnect",
@@ -3915,6 +3937,26 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "medialive",
             "AWS Elemental MediaLive",
             medialive_quotas(),
+        ),
+        service(
+            "mediapackage",
+            "AWS Elemental MediaPackage",
+            mediapackage_quotas(),
+        ),
+        service(
+            "mediapackagev2",
+            "AWS Elemental MediaPackage v2",
+            mediapackagev2_quotas(),
+        ),
+        service(
+            "mediastore",
+            "AWS Elemental MediaStore",
+            mediastore_quotas(),
+        ),
+        service(
+            "mediatailor",
+            "AWS Elemental MediaTailor",
+            mediatailor_quotas(),
         ),
         service("monitoring", "Amazon CloudWatch", monitoring_quotas()),
         service(
