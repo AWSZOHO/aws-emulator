@@ -46,6 +46,7 @@ use crate::ops::types::{Condition, SourceRevision};
 /// `state/driver/artifact_keys.rs`.
 mod artifact_keys;
 use artifact_keys::artifact_key;
+pub(crate) use artifact_keys::artifact_key_prefix;
 /// The work a CodeBuild action's build is started and settled by, in
 /// `state/driver/build_action.rs`.
 mod build_action;
@@ -178,7 +179,7 @@ pub async fn advance<Eng: Send + Sync + 'static>(
             super::executions_awaiting_artifact_credentials(&store, pipeline_name)
         };
         for execution_id in awaiting {
-            super::vend_artifact_credentials(&state, ctx, &execution_id, now);
+            super::vend_artifact_credentials(engine, &state, ctx, &execution_id, now);
         }
     }
     advance_in_region(engine, ctx.callback(), &region, pipeline_name).await;
