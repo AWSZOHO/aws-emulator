@@ -35,7 +35,7 @@ const ROLE: &str = "arn:aws:iam::123456789012:role/CodeDeployRole";
 const NO_AUTO_SCALING_GROUP: &str =
     "autoScalingGroupProcessesToSuspend applies only to instances in an Auto Scaling group, and \
      the deployment group has no Auto Scaling groups. Add an Auto Scaling group to the deployment \
-     group, or remove the parameter.";
+     group or remove autoScalingGroupProcessesToSuspend, and then try again.";
 
 /// The revision every deployment below deploys: an AppSpec the request CARRIES.
 fn inline_revision() -> Value {
