@@ -52,3 +52,21 @@ The emulator is one entry AHEAD at member[49]-[50] (an AWS entry is missing) and
 2. At step task#4, GenerateServiceLastAccessedDetails has already produced a COMPLETED service-granularity job; call GetServiceLastAccessedDetails with that JobId and MaxItems large enough to return the whole report.
 3. Compare ServicesLastAccessed entry-by-entry against the recorded response: from member[49] onwards every (ServiceNamespace, ServiceName) pair is offset against AWS's catalog — 'cleanrooms-ml'/'AWS Clean Rooms ML' is absent, and positions 57-59 carry the entry AWS places one slot earlier.
 4. Equivalent direct check: look up the entry whose ServiceNamespace is 'cleanrooms-ml' in the emulator's ServicesLastAccessed; it is not present, though AWS reports it.
+
+## Resolution
+Fixed: every position this report's evidence pins. The catalog the report projects
+(`src/state/reported_services.rs`) now carries `cleanrooms-ml` / 'AWS Clean Rooms ML' at its place
+in the ascending order, enumerates nothing for the resource-API facade (`cloudcontrolapi`) or the
+key-value capability published beside `cloudfront` (`cloudfront-keyvaluestore`), carries the
+development service's own prefix (`codestar`), publishes the container deployment option's recorded
+display name (`emr-containers`) and enumerates nothing for `entityresolution`. Replay: members
+[49], [50], [57], [58], [59] now match, and so does every member from [0] through [121] — the first
+divergence moved from member[49] to member[122].
+
+Still open: `ServicesLastAccessed.member[*].ServiceName` and `.ServiceNamespace` diverge again at
+member[122], past that verified prefix. AWS reports a pair there that is none of the catalog's next
+rows — replaying with `evidently`, with `evs` and with `execute-api` at that position each leaves
+both members mismatched — and the replay withholds the recorded value, so it cannot be named from
+here. Closing it needs evidence of the same shape as the list above for the first position that
+still differs: the index, the ServiceNamespace AWS reports there, and the ServiceName it reports for
+it.
