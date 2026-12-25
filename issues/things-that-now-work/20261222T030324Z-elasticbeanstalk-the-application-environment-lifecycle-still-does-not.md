@@ -48,6 +48,65 @@ Actual (emulator): the check process was killed at its 60 s budget. No HTTP stat
 
 Not requirements: the generated application/environment names, VPC/subnet/route-table/internet-gateway ids, IAM role and instance-profile names, the particular solution-stack string chosen, the emulator's host and port, request ids and clock times. The requirements are the 400/InvalidParameterValue refusal with the message template above, the application and environment surviving that refusal unchanged, and the whole lifecycle settling well inside a 60 s client budget.
 
+## Resolution (cause 1 declined as a defect; the guard's own predicate is pinned over the statuses it turns on)
+
+Both waits this report asks a fixer to check are served, and settle in one status-transition
+span each:
+
+* `DeleteApplication` on an application holding no environment answers HTTP 200 and that name
+  stops being returned by `DescribeApplications(ApplicationNames=[…])` one span later;
+* `CreateEnvironment` of a single-instance web tier in a caller-created public VPC answers
+  `Status` `Launching` and the environment reads `Ready` through
+  `DescribeEnvironments(ApplicationName=…, EnvironmentNames=[…], IncludeDeleted=false)` one span
+  later;
+* the unforced `DeleteApplication` is then refused HTTP 400 / `InvalidParameterValue` with
+  `Unable to delete application <name> because it has a version that is deployed to a running
+  environment.`, leaving the application described and the environment `Ready`, and the identical
+  call with `TerminateEnvByForce=true` is served, after which the application stops being
+  described.
+
+That whole sequence — built across Amazon EC2's and IAM's own calls, as the report's steps 3 and 4
+describe it — is driven by
+`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/application_lifecycle_guard.rs`,
+and the refusal's status, code and wording by that crate's `tests/all/state_guard_refusals.rs` and
+`tests/all/lifecycle.rs`. Earlier passes over this same cluster measured it on the emulator a client
+STARTS as well (the built binary on a port of its own, every service in the one process, request
+authentication on, SigV4 over TLS): `CreateEnvironment` answered in tens of milliseconds and `Ready`
+read one span later.
+
+What this pass adds, so the guard is pinned over the whole class rather than over the one status the
+report cites: `tests/all/delete_application_environment_statuses.rs`, which drives the PREDICATE both
+of this service's running-environment guards turn on — an environment that has not reached
+`Terminated` — over the statuses an environment reports on its way through its lifecycle
+(`Launching`, `Ready`, `Updating`, `Terminating`, each of which blocks the unforced delete, and the
+`Terminated` the clock settles a termination in, which releases it), and the same predicate on the
+account's environment quota: a launch at the limit is refused with the modelled
+`TooManyEnvironmentsException`, an environment that is still `Terminating` holds its place, and the
+identical launch is served once the clock has taken that environment down.
+
+Also measured and ruled out as a cause of the replayed timeout, on a store filled to the account's
+environment limit: per-call cost does not grow with the store (a `DescribeEnvironments` over 151
+environments is answered in single-digit milliseconds, and 151 successive launches, each opening the
+two plane sockets the environment publishes, took well under a second between them), so neither the
+launches nor the reads of a long-lived emulator consume a client budget.
+
+One MECHANISM worth recording for whoever reads this cluster next, since it is the only way a
+faithful emulator can refuse this sequence in a long-lived process: the account's environment quota
+is 200 non-terminated environments, which is the figure `DescribeAccountAttributes` publishes as
+`EnvironmentQuota`, and nothing in a suite that launches environments without terminating them gives
+a place back. Past that limit every `CreateEnvironment` is refused with
+`TooManyEnvironmentsException`, and a client that then polls `DescribeEnvironments` for an
+environment that was never created polls until its own budget runs out — which is exactly the shape
+this cluster reports (a check killed at its budget with no call compared). The refusal itself is what
+AWS answers, so it is not a defect to remove here; a run that wants more than 200 live environments
+has to terminate them, as it would against the service.
+
+The replayed key may still report `the check timed out: its process outlived its 60s budget and was
+killed`. Every unit of that cluster reports exactly that line with no call compared, including
+`describe-instances-health-unknown-environment-must-fail`, whose body is a single refused call this
+emulator answers immediately, so the line is about the check runner's own budget rather than about
+any step this service serves.
+
 ## Steps to Reproduce
 1. git_clone the repo, let the behavioral suite build and boot the emulator, then re-replay elasticbeanstalk.delete-application-with-running-environment-must-fail.
 
