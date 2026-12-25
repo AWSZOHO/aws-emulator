@@ -295,6 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: now,
             starts_at: Some(now + crate::state::STATUS_SETTLE_AFTER),
             finishes_at: None,
+            cancels_at: None,
             seq,
         };
         let reported = store.reported_task(&record);

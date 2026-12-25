@@ -465,16 +465,13 @@ async fn a_task_read_is_refused_for_a_reference_this_account_does_not_hold() {
             "an unknown task under an agent context this account holds",
             &agent_context,
             unknown_task,
-            format!(
-                "Task not found: {}",
-                expected_task_arn(&agent_context, unknown_task)
-            ),
+            format!("No task {unknown_task} in agent context {agent_context}."),
         ),
         (
             "a task read under another agent context",
             &other_context,
             &task.id,
-            format!("Task not found: {}", expected_task_arn(&other_context, &task.id)),
+            format!("No task {} in agent context {other_context}.", task.id),
         ),
     ];
 
