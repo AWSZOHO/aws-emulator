@@ -21,9 +21,9 @@ use service_com_amazonaws_context_context as context;
 use context::ops::types::{
     ConnectionMapping, CreateConnectionInput, CreateConnectionOutput, DataSourceLocation,
     DataSourceReference, GetAgentContextInput, GetAgentContextOutput, IngestionConfig,
-    ListAgentContextsInput, ListAgentContextsOutput, OntologyMapping,
-    CREATE_CONNECTION_INPUT_SCHEMA, GET_AGENT_CONTEXT_INPUT_SCHEMA,
-    LIST_AGENT_CONTEXTS_INPUT_SCHEMA,
+    ListAgentContextsInput, ListAgentContextsOutput, ListConnectionsInput, ListConnectionsOutput,
+    OntologyMapping, CREATE_CONNECTION_INPUT_SCHEMA, GET_AGENT_CONTEXT_INPUT_SCHEMA,
+    LIST_AGENT_CONTEXTS_INPUT_SCHEMA, LIST_CONNECTIONS_INPUT_SCHEMA,
 };
 
 /// The region every call below is signed for, which the handlers record on the
@@ -291,6 +291,26 @@ impl Wire {
         )
         .await
     }
+
+    /// One `ListConnections` page, which must be served.
+    pub async fn list_connections(
+        &self,
+        case: &str,
+        max_results: Option<i32>,
+        next_token: Option<String>,
+    ) -> ListConnectionsOutput {
+        self.served(
+            case,
+            "ListConnections",
+            LIST_CONNECTIONS_INPUT_SCHEMA,
+            &ListConnectionsInput {
+                max_results,
+                next_token,
+            },
+            200,
+        )
+        .await
+    }
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `vendor`, which is the
@@ -323,6 +343,33 @@ pub fn glue_connection_input(name: &str) -> CreateConnectionInput {
             r#type: "GLUE_DATA_CATALOG".to_string(),
             location: DataSourceLocation {
                 arn: GLUE_CATALOG_ARN.to_string(),
+            },
+        },
+        ingestion_config: IngestionConfig {
+            role_arn: INGESTION_ROLE_ARN.to_string(),
+        },
+        ..Default::default()
+    }
+}
+
+/// A `CreateConnection` request for `connection_type`, carrying only the members the
+/// model requires. `GLUE_DATA_CATALOG` reuses the harness's own request.
+///
+/// Source: `smithy_query(query="shape", shape="DataSourceReference")` lists every
+/// `ConnectionType` — GLUE_DATA_CATALOG, BEDROCK_KNOWLEDGE_BASE, DATABRICKS, SNOWFLAKE.
+pub fn connection_input(connection_type: &str) -> CreateConnectionInput {
+    if connection_type == "GLUE_DATA_CATALOG" {
+        return glue_connection_input("catalog-source");
+    }
+    CreateConnectionInput {
+        name: format!("src-{}", connection_type.to_lowercase().replace('_', "-")),
+        data_source: DataSourceReference {
+            r#type: connection_type.to_string(),
+            location: DataSourceLocation {
+                arn: format!(
+                    "arn:aws:glue:us-west-2:000000000000:connection/{}",
+                    connection_type.to_lowercase()
+                ),
             },
         },
         ingestion_config: IngestionConfig {

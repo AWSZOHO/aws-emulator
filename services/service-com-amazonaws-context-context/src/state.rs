@@ -17,7 +17,8 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     AccessConfig, AgentContextSummary, ConflictException, ConnectionFailure, ConnectionMapping,
-    DataSourceReference, DataSourceScope, EncryptionConfig, EntityResolutionConfig,
+    ConnectionSummary, DataSourceReference, DataSourceScope, EncryptionConfig,
+    EntityResolutionConfig,
     GlueConnectionMapping, IngestionConfig, ResourceNotFoundException,
     ServiceQuotaExceededException, SyncSchedule, TraceAnalysisConfig, TrustedIdentitySource,
     ValidationException, ValidationExceptionField, WorkforceSignInConfig,
@@ -250,6 +251,26 @@ impl StoredConnection {
         self.status = STATUS_DELETING.to_string();
         self.deletion_due = Some(now + STATUS_SETTLE_AFTER);
         self.updated_at = now;
+    }
+
+    /// The condensed projection `ListConnections` reports.
+    ///
+    /// Every member is read from the one stored record every full read of the
+    /// connection projects: `type` is "The kind of external data source", which the
+    /// stored `dataSource.type` is the authoritative copy of, and `dataSource` and
+    /// `scope` are reported "in the same form as the … that GetConnection returns".
+    pub fn summary(&self) -> ConnectionSummary {
+        ConnectionSummary {
+            id: self.id.clone(),
+            arn: Some(self.arn.clone()),
+            name: Some(self.name.clone()),
+            r#type: Some(self.data_source.r#type.clone()),
+            status: Some(self.status.clone()),
+            created_at: Some(timestamp(self.created_at)),
+            updated_at: Some(timestamp(self.updated_at)),
+            data_source: Some(self.data_source.clone()),
+            scope: self.scope.clone(),
+        }
     }
 }
 
@@ -618,7 +639,11 @@ impl ComAmazonawsContextContextState {
     ) -> Option<(Vec<AgentContextSummary>, Option<String>)> {
         let resume_after = match next_token {
             None => None,
-            Some(token) => Some(decode_agent_context_cursor(&self.page_token_key, token)?),
+            Some(token) => Some(decode_page_cursor(
+                &self.page_token_key,
+                AGENT_CONTEXT_PAGE_TOKEN_PREFIX,
+                token,
+            )?),
         };
         // `PageTokenKey` is `Copy`, so the key is taken off the store before the walk
         // borrows the records it is about to report.
@@ -626,31 +651,58 @@ impl ComAmazonawsContextContextState {
         for context in self.agent_contexts.values_mut() {
             context.settle(now);
         }
-        // "Resume where the previous page stopped" is "take the records that sort
-        // strictly after the cursor", which keeps resuming correctly even when the
-        // record the token named has since been deleted.
-        let mut remaining: Vec<&StoredAgentContext> = self
-            .agent_contexts
-            .values()
-            .filter(|record| {
-                resume_after.is_none_or(|cursor| agent_context_cursor(record) < cursor)
-            })
-            .collect();
-        remaining.sort_by(|left, right| {
-            agent_context_cursor(right).cmp(&agent_context_cursor(left))
-        });
-        let items = remaining
-            .iter()
-            .take(page_size)
-            .map(|record| record.summary())
-            .collect();
-        let next_token = (remaining.len() > page_size).then(|| {
-            encode_agent_context_cursor(
-                &key,
-                agent_context_cursor(remaining[page_size - 1]),
-            )
-        });
-        Some((items, next_token))
+        let (page, resume_at) = page_of(
+            self.agent_contexts
+                .values()
+                .map(|record| (record_cursor(record.updated_at, record.seq), record)),
+            resume_after,
+            page_size,
+        );
+        Some((
+            page.iter().map(|record| record.summary()).collect(),
+            resume_at.map(|cursor| {
+                encode_page_cursor(&key, AGENT_CONTEXT_PAGE_TOKEN_PREFIX, cursor)
+            }),
+        ))
+    }
+
+    /// One page of the connection listing, by the same rule as
+    /// [`Self::agent_context_page`]: `ListConnections` reports "the connections in
+    /// your account, most recently updated first".
+    ///
+    /// The only state this walk materialises is the cleanup the clock already made
+    /// due, which is the same removal every read of a single connection reports — so
+    /// a listing and a `GetConnection` can never disagree about what the account
+    /// holds. A connection whose cleanup is still outstanding is reported, carrying
+    /// the DELETING status it reads in.
+    pub fn connection_page(
+        &mut self,
+        now: SystemTime,
+        next_token: Option<&str>,
+        page_size: usize,
+    ) -> Option<(Vec<ConnectionSummary>, Option<String>)> {
+        let resume_after = match next_token {
+            None => None,
+            Some(token) => Some(decode_page_cursor(
+                &self.page_token_key,
+                CONNECTION_PAGE_TOKEN_PREFIX,
+                token,
+            )?),
+        };
+        let key = self.page_token_key;
+        self.purge_deleted_connections(now);
+        let (page, resume_at) = page_of(
+            self.connections
+                .values()
+                .map(|record| (record_cursor(record.updated_at, record.seq), record)),
+            resume_after,
+            page_size,
+        );
+        Some((
+            page.iter().map(|record| record.summary()).collect(),
+            resume_at
+                .map(|cursor| encode_page_cursor(&key, CONNECTION_PAGE_TOKEN_PREFIX, cursor)),
+        ))
     }
 
     /// The stored agent context an `AgentContextIdentifier` addresses, settled
@@ -808,52 +860,83 @@ pub fn mint_tenant_id() -> String {
 /// collection cannot be replayed against another.
 const AGENT_CONTEXT_PAGE_TOKEN_PREFIX: &str = "agent-contexts:";
 
-/// Where one agent context sits in the order a listing reports: when it last
-/// changed, and its insertion sequence to break a tie.
-pub type AgentContextCursor = (u128, u64);
+/// The sequence a connection page cursor names, for the same reason.
+const CONNECTION_PAGE_TOKEN_PREFIX: &str = "connections:";
 
-/// The cursor of one stored agent context.
-pub fn agent_context_cursor(record: &StoredAgentContext) -> AgentContextCursor {
+/// Where one record sits in the order a listing reports: when it last changed, and
+/// its insertion sequence to break a tie.
+pub type PageCursor = (u128, u64);
+
+/// The cursor of one stored record.
+///
+/// Every listing of this service orders "most recently updated first", and the
+/// insertion sequence breaks a tie between two records that last changed in the same
+/// instant — which is what makes the order total and so a cursor over it sound.
+pub fn record_cursor(updated_at: SystemTime, seq: u64) -> PageCursor {
     (
-        record
-            .updated_at
+        updated_at
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos(),
-        record.seq,
+        seq,
     )
 }
 
-/// Mint the `nextToken` that resumes an agent-context listing after `cursor`.
+/// One page of a listing over `entries`, each paired with its cursor: the records
+/// that resume after `resume_after`, newest first, at most `page_size` of them, and
+/// the cursor the NEXT page resumes after — `None` when nothing is left over.
+///
+/// Every listing of this service pages the same way, so the walk is written once
+/// here and each collection only says which records and which cursor it offers.
+/// "Resume where the previous page stopped" is "take the records that sort strictly
+/// after the cursor", which keeps resuming correctly even when the record the token
+/// named has since been deleted.
+fn page_of<R>(
+    entries: impl Iterator<Item = (PageCursor, R)>,
+    resume_after: Option<PageCursor>,
+    page_size: usize,
+) -> (Vec<R>, Option<PageCursor>) {
+    let mut remaining: Vec<(PageCursor, R)> = entries
+        .filter(|(cursor, _)| resume_after.is_none_or(|resume| *cursor < resume))
+        .collect();
+    remaining.sort_by_key(|entry| ::std::cmp::Reverse(entry.0));
+    let resume_at = (remaining.len() > page_size).then(|| remaining[page_size - 1].0);
+    let page = remaining
+        .into_iter()
+        .take(page_size)
+        .map(|(_, record)| record)
+        .collect();
+    (page, resume_at)
+}
+
+/// Mint the `nextToken` that resumes the listing of `prefix`'s collection after
+/// `cursor`.
 ///
 /// The token is the workspace's ONE authenticated continuation token
 /// (`service_common::page_tokens`): the cursor travels inside it under an
 /// HMAC-SHA256 authenticator computed with this store's own secret, so a caller
 /// cannot assemble a cursor the listing never issued, and a token minted by another
 /// store is refused for the same reason.
-fn encode_agent_context_cursor(
+fn encode_page_cursor(
     key: &::service_common::page_tokens::PageTokenKey,
-    cursor: AgentContextCursor,
+    prefix: &str,
+    cursor: PageCursor,
 ) -> String {
     ::service_common::page_tokens::page_token(
         key,
-        &format!(
-            "{AGENT_CONTEXT_PAGE_TOKEN_PREFIX}{}:{}",
-            cursor.0, cursor.1
-        ),
+        &format!("{prefix}{}:{}", cursor.0, cursor.1),
     )
 }
 
-/// Read an agent-context `nextToken` back, or `None` when it is not one this store
-/// minted for an agent-context listing.
-fn decode_agent_context_cursor(
+/// Read a `nextToken` back, or `None` when it is not one this store minted for
+/// `prefix`'s collection.
+fn decode_page_cursor(
     key: &::service_common::page_tokens::PageTokenKey,
+    prefix: &str,
     token: &str,
-) -> Option<AgentContextCursor> {
+) -> Option<PageCursor> {
     let cursor = ::service_common::page_tokens::page_cursor(key, token)?;
-    let (updated_at, seq) = cursor
-        .strip_prefix(AGENT_CONTEXT_PAGE_TOKEN_PREFIX)?
-        .split_once(':')?;
+    let (updated_at, seq) = cursor.strip_prefix(prefix)?.split_once(':')?;
     Some((updated_at.parse().ok()?, seq.parse().ok()?))
 }
 

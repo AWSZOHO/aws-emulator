@@ -29,16 +29,13 @@
 
 use std::time::{Duration, Instant};
 
-use crate::context_wire::{
-    expected_connection_arn, glue_connection_input, mapping, Wire, INGESTION_ROLE_ARN,
-};
+use crate::context_wire::{connection_input, expected_connection_arn, mapping, Wire};
 
 use service_com_amazonaws_context_context as context;
 
 use context::ops::types::{
-    CreateAgentContextInput, CreateAgentContextOutput, CreateConnectionInput,
-    CreateConnectionOutput, DataSourceLocation, DataSourceReference, DeleteAgentContextInput,
-    DeleteConnectionInput, GetConnectionInput, GetConnectionOutput, IngestionConfig,
+    CreateAgentContextInput, CreateAgentContextOutput, CreateConnectionOutput,
+    DeleteAgentContextInput, DeleteConnectionInput, GetConnectionInput, GetConnectionOutput,
     UpdateAgentContextInput, CREATE_AGENT_CONTEXT_INPUT_SCHEMA, CREATE_CONNECTION_INPUT_SCHEMA,
     DELETE_AGENT_CONTEXT_INPUT_SCHEMA, DELETE_CONNECTION_INPUT_SCHEMA, GET_CONNECTION_INPUT_SCHEMA,
     UPDATE_AGENT_CONTEXT_INPUT_SCHEMA,
@@ -462,28 +459,4 @@ async fn create_agent_context(
         201,
     )
     .await
-}
-
-/// A `CreateConnection` request for `connection_type`, carrying only the members the
-/// model requires. `GLUE_DATA_CATALOG` reuses the harness's own request.
-fn connection_input(connection_type: &str) -> CreateConnectionInput {
-    if connection_type == "GLUE_DATA_CATALOG" {
-        return glue_connection_input("catalog-source");
-    }
-    CreateConnectionInput {
-        name: format!("src-{}", connection_type.to_lowercase().replace('_', "-")),
-        data_source: DataSourceReference {
-            r#type: connection_type.to_string(),
-            location: DataSourceLocation {
-                arn: format!(
-                    "arn:aws:glue:us-west-2:000000000000:connection/{}",
-                    connection_type.to_lowercase()
-                ),
-            },
-        },
-        ingestion_config: IngestionConfig {
-            role_arn: INGESTION_ROLE_ARN.to_string(),
-        },
-        ..Default::default()
-    }
 }
