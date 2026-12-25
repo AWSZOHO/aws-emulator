@@ -66,11 +66,15 @@
 //!   [`Service::definition`] hands back, which covers a response NO operation produced: a
 //!   routing failure, a transport failure detected up front, and a pre-dispatch
 //!   authentication refusal — none of which carries a sentence of this service's own, so
-//!   each is named by an id minted as it is rendered.
+//!   each is named by an id minted as it is rendered. That wrapper is itself wrapped in
+//!   [`presigned_download_refusal::PresignedDownloadRefusalDefinition`], which answers a
+//!   refused PRESIGNED LOG DOWNLOAD in the object store's own error document — the one class
+//!   of request of this service that is no API call at all (see that module).
 //!
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! the body stay as the renderer wrote them.
 
+use presigned_download_refusal::PresignedDownloadRefusalDefinition;
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use served_request_id::{ServedOperation, ServedTableOperation};
 use service_common::validation::SubmittedEcho;
@@ -155,6 +159,11 @@ pub mod unreadable_values;
 /// the routes below, which are claimed in [`Service::override_operation`].
 pub mod presigned_downloads;
 
+/// How a request on one of the presigned LOG DOWNLOAD addresses above is REFUSED: such an
+/// address stands for an object of the object store, so a refusal of one is answered in that
+/// store's own REST error document rather than in this service's API envelope.
+pub mod presigned_download_refusal;
+
 /// Serves the presigned address `GetSystemLogsForSession` hands out for a session's SYSTEM
 /// LOG: the model binds no operation to that path, so the route is claimed in
 /// [`Service::override_operation`] below rather than through the generated routing table.
@@ -223,7 +232,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its three framework-level error renderers wrapped so a
     /// response no operation produced still names the request it answers. Identity, the
     /// protocol and the operations are the generated entry's untouched.
-    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    entry: PresignedDownloadRefusalDefinition<
+        RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    >,
     /// One [`GlueInputValidation`] per operation whose own input validation this service
     /// words itself, keyed by the routing key the model names that operation by
     /// ([`Operation::NAME`], the key the generated routing table uses). Built once here,
@@ -282,9 +293,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
-                Arc::clone(&engine),
-            )),
+            entry: PresignedDownloadRefusalDefinition::wrapping(
+                RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(Arc::clone(
+                    &engine,
+                ))),
+            ),
             input_refusals: glue_input_validation_table::<Eng>(),
             declared_patterns: ServedOperation::header(declared_patterns::DeclaredPatterns::new()),
             quoted_values: ServedOperation::header(quoted_values::QuotedValues::new()),
@@ -419,6 +432,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if metadata_front_door::serves(key) {
             return self
                 .entry
+                .inner()
                 .routes(req)
                 .then_some(&self.metadata_front_door as &dyn ErasedOperation);
         }
@@ -430,6 +444,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if REST_JSON_MEDIA_TYPE_OPERATIONS.contains(&key) {
             return self
                 .entry
+                .inner()
                 .routes(req)
                 .then_some(&self.rest_json_media_type as &dyn ErasedOperation);
         }
@@ -442,6 +457,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // routing-error path (which names the request itself, through the definition
         // wrapper) unchanged.
         self.entry
+            .inner()
             .routes(req)
             .then_some(&self.request_id as &dyn ErasedOperation)
     }

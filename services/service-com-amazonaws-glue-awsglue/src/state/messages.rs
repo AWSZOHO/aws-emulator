@@ -1339,32 +1339,74 @@ pub const ICEBERG_TABLE_REQUIRES_LOCATION: &str =
 /// snapshots out of the object the catalog points at — so a write that cannot put that
 /// object registers no table and commits no update.
 ///
-/// RECORDED wording for the sentence, which is the object store's own for a bucket it holds
-/// none of: this service states that sentence and the bucket it asked the store about, and
-/// nothing else — no status and no request id, because the store ANSWERED the question this
-/// service asked it (which buckets it holds) rather than refusing the write. `detail` is the
-/// bucket the location named.
-pub fn iceberg_metadata_not_written(metadata_location: &str, detail: &str) -> String {
+/// RECORDED template: the fixed sentence [`ICEBERG_METADATA_NOT_WRITTEN_LEAD`] — the whole
+/// leading text, naming the write that could not be made and nothing of the table, the
+/// location or the key — followed by the object store's OWN answer, quoted as that store
+/// worded it ([`no_such_bucket`]). The variable half is therefore the quoted answer alone, and
+/// inside it only the per-request ids and the status its clause states; nothing of the
+/// addressed object is restated, because the refusal is the store's answer rather than a
+/// sentence this service composes about the location.
+pub fn iceberg_metadata_not_written(detail: &str) -> String {
     if detail.is_empty() {
-        format!("The Iceberg table metadata could not be written to {metadata_location}.")
+        ICEBERG_METADATA_NOT_WRITTEN_LEAD.to_string()
     } else {
-        format!(
-            "The Iceberg table metadata could not be written to {metadata_location}: \
-             {detail}"
-        )
+        format!("{ICEBERG_METADATA_NOT_WRITTEN_LEAD}: {detail}")
     }
 }
 
-/// The object store's own sentence for a bucket it holds none of, naming the bucket this
-/// service asked it about — what [`iceberg_metadata_not_written`] states as the reason a write
-/// could not be made.
-pub fn no_such_bucket(bucket: &str) -> String {
-    format!("{NO_SUCH_BUCKET} ({bucket})")
+/// The fixed text an Iceberg metadata-file write refusal leads with
+/// ([`iceberg_metadata_not_written`]): the whole sentence, before the quoted answer of the
+/// store that could not take the file.
+const ICEBERG_METADATA_NOT_WRITTEN_LEAD: &str =
+    "Exception occurred while writing metadata file to S3";
+
+/// The object store's own answer for a bucket it holds none of — what
+/// [`iceberg_metadata_not_written`] quotes as the reason a write could not be made.
+///
+/// RECORDED template: the store's fixed sentence for its `NoSuchBucket`, followed by the
+/// diagnostic clause an SDK answer of that store carries ([`with_diagnostic`]) naming the
+/// store as the component, the status it raised the miss with and that code. It names neither
+/// the bucket nor the key: the store's own refusal of a missing bucket names neither, so
+/// nothing of the address this service asked about is restated.
+pub fn no_such_bucket() -> String {
+    with_diagnostic(
+        NO_SUCH_BUCKET,
+        DIAGNOSTIC_SERVICE_OBJECT_STORE,
+        DIAGNOSTIC_STATUS_NOT_FOUND,
+        DIAGNOSTIC_CODE_NO_SUCH_BUCKET,
+    )
 }
 
 /// The object store's own sentence for a bucket it holds none of
 /// ([`no_such_bucket`]), as that store's `NoSuchBucket` states it.
 const NO_SUCH_BUCKET: &str = "The specified bucket does not exist";
+
+/// The component a diagnostic clause names for an answer the OBJECT STORE gave — the service
+/// this one asked to take an Iceberg metadata file, as that store's own SDK answers name it.
+const DIAGNOSTIC_SERVICE_OBJECT_STORE: &str = "Amazon S3";
+
+/// The `Error Code` the object store's clause states for a bucket it holds none of.
+const DIAGNOSTIC_CODE_NO_SUCH_BUCKET: &str = "NoSuchBucket";
+
+/// An open-table-format write addressing a table that is NOT an open-table-format (Iceberg)
+/// table: the update states an Iceberg change, and the table it addresses is in another format
+/// or in none ([`super::TableEntry::is_iceberg_table`]).
+///
+/// RECORDED template: the fixed text `Input table is not an iceberg table: ` and the
+/// ` (type=` / `)` wrapper around the type, with two variable parts — the table the request
+/// addressed, and the format the STORED table declares, read off the parameter a table's format
+/// is declared in ([`super::ICEBERG_TABLE_TYPE_PARAMETER`]). A table that declares none carries
+/// no such parameter, which the sentence states as [`ABSENT_TABLE_TYPE`]. The refusal states no
+/// diagnostic clause at all: it is this service's own reading of the addressed table rather
+/// than a validation its framework raised.
+pub fn not_an_iceberg_table(table_name: &str, table_type: Option<&str>) -> String {
+    let declared = table_type.unwrap_or(ABSENT_TABLE_TYPE);
+    format!("Input table is not an iceberg table: {table_name} (type={declared})")
+}
+
+/// How [`not_an_iceberg_table`] states the format of a table that declares none: the absent
+/// value as the service that read it words one.
+const ABSENT_TABLE_TYPE: &str = "null";
 
 /// An open-table-format update of a table whose CURRENT Iceberg metadata file could not be
 /// read: an update commits the document the table really stands in, so a table whose metadata

@@ -380,6 +380,13 @@ pub const PYTHON_JOB_LANGUAGE: &str = "python";
 /// one of the run's own `Arguments`, which are what the caller and the job definition stated.
 pub const JOB_NAME_ARGUMENT: &str = "JOB_NAME";
 
+/// The job argument naming the RUN itself, which the SERVICE supplies on the script's command
+/// line beside [`JOB_NAME_ARGUMENT`] and for the same reason: it is internal to Glue, so a
+/// script resolves it rather than setting it. A script that resolves it reads the id of the run
+/// it is executing, which is what lets work the script performs for this service — a data
+/// quality result it publishes ([`crate::state::glue_etl`]) — name the run it came out of.
+pub const JOB_RUN_ID_ARGUMENT: &str = "JOB_RUN_ID";
+
 /// `JobRun$ErrorMessage` of a run whose job names no script to run.
 ///
 /// Whole fixed text: `JobCommand$ScriptLocation` is the Amazon S3 path of the script a run
@@ -725,20 +732,25 @@ impl JobScriptPlan {
     /// one run's line does not depend on a map's iteration order. A stored name that does
     /// not already carry the marker is given it, because that is the form a script resolves.
     ///
-    /// The line also carries [`JOB_NAME_ARGUMENT`], which the SERVICE supplies rather than
-    /// the caller — so a script that resolves it reads the name of the job being run — and
-    /// never twice: an argument the run itself carries under that name is the one on the
-    /// line.
+    /// The line also carries [`JOB_NAME_ARGUMENT`] and [`JOB_RUN_ID_ARGUMENT`], which the
+    /// SERVICE supplies rather than the caller — so a script that resolves them reads the name
+    /// of the job being run and the id of this run — and never twice: an argument the run
+    /// itself carries under either name is the one on the line.
     #[must_use]
     pub fn command_line_arguments(&self) -> Vec<String> {
-        let mut line = Vec::with_capacity(self.arguments.len() * 2 + 2);
-        if !self
-            .arguments
-            .keys()
-            .any(|name| name.trim_start_matches('-') == JOB_NAME_ARGUMENT)
-        {
-            line.push(format!("--{JOB_NAME_ARGUMENT}"));
-            line.push(self.job_name.clone());
+        let mut line = Vec::with_capacity(self.arguments.len() * 2 + 4);
+        for (supplied, value) in [
+            (JOB_NAME_ARGUMENT, &self.job_name),
+            (JOB_RUN_ID_ARGUMENT, &self.run_id),
+        ] {
+            if !self
+                .arguments
+                .keys()
+                .any(|name| name.trim_start_matches('-') == supplied)
+            {
+                line.push(format!("--{supplied}"));
+                line.push(value.clone());
+            }
         }
         for (name, value) in &self.arguments {
             let flagged = if name.starts_with("--") {

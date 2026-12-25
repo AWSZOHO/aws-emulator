@@ -2132,6 +2132,20 @@ impl TableEntry {
         })
     }
 
+    /// The open table FORMAT this table declares, read off the parameter a table's format is
+    /// declared in ([`ICEBERG_TABLE_TYPE_PARAMETER`]) — `None` for a table that declares none,
+    /// which is every plain Hive table.
+    ///
+    /// The value is reported as it is STORED, whichever write put it there, because it is what
+    /// a client reading the table's parameters sees: a refusal that states the format a table
+    /// declares ([`super::messages::not_an_iceberg_table`]) states exactly that value.
+    pub fn declared_table_format(&self) -> Option<&str> {
+        self.parameters
+            .as_ref()?
+            .get(ICEBERG_TABLE_TYPE_PARAMETER)
+            .map(String::as_str)
+    }
+
     /// The location of this table's current Iceberg metadata file, from the parameter an
     /// Iceberg table carries it in ([`ICEBERG_METADATA_LOCATION_PARAMETER`]), or `None` for
     /// a table whose parameters name none.

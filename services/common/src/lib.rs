@@ -1133,6 +1133,9 @@ pub mod node_guest_modules;
 /// The framing of a response that carries no content: a success whose modelled output has
 /// no member answers 204 with no body, not the empty JSON object a serializer renders.
 pub mod no_content_responses;
+/// The REST error document an OBJECT STORE answers a refused download with, for every service
+/// that hands a caller a presigned address to fetch an object from later.
+pub mod object_store_refusal;
 /// The ONE way a service tells a continuation token it ISSUED from one a caller built,
 /// for every paginated read whose `NextToken` carries the position inside it.
 pub mod page_tokens;
