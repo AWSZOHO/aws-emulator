@@ -233,11 +233,18 @@ impl ComAmazonawsSqsAmazonsqsState {
                 // It is available from the move, so a hold the source queue's own
                 // delivery took is no part of when it became available here.
                 visible_again_at: None,
+                // The task RE-SENDS the message to the destination queue, so the instant
+                // that queue was sent it is the move: `SentTimestamp` "returns the time
+                // the message was sent to the queue" a receive reports it from, and the
+                // queue reporting it took this copy in at the move. A consumer reading a
+                // recovered message's age therefore reads how long ago it was recovered,
+                // not how long it lay in the queue it was recovered from, and the copy's
+                // fresh identity and its send instant agree.
+                sent_at: now,
                 // Retention in the destination runs from the move, which is when that
                 // queue enqueued it, and so does the per-queue delivery count its own
                 // `RedrivePolicy` bounds: the deliveries the source queue made were
-                // not deliveries of this one. Neither re-SENDS it — `SentTimestamp` is
-                // the instant its sender was answered, whichever queue holds it now.
+                // not deliveries of this one.
                 retention_from: now,
                 // The destination queue took the message in at the move, so the age of
                 // the oldest message it holds is counted from there.

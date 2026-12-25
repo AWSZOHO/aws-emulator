@@ -1055,9 +1055,16 @@ pub struct StoredMessage {
     /// The sequence number a FIFO queue assigned this message; `None` on a standard
     /// queue, which assigns none.
     pub sequence_number: Option<String>,
-    /// When `SendMessage` accepted it. What a receive reports under `SentTimestamp`, and
-    /// the instant the message was SENT whatever queue it is in now: moving a message
-    /// between queues — to a dead-letter queue, or back out of one — does not re-send it.
+    /// When the queue holding this message was SENT it. What a receive reports under
+    /// `SentTimestamp`: "the time the message was sent to the queue" a receive reads it
+    /// from (`ReceiveMessage`'s `MessageSystemAttributeNames`).
+    ///
+    /// A `RedrivePolicy` moving a message to a dead-letter queue does not re-send it — the
+    /// enqueue instant a dead-lettered message carries is unchanged by the move, so the
+    /// copy keeps both this instant and its id — while a message movement task DELIVERS
+    /// each message it takes to its destination queue, which is a send of that queue: the
+    /// copy that arrives there carries a fresh id and this instant stamped at the move
+    /// (see [`ComAmazonawsSqsAmazonsqsState::advance_message_move_tasks`]).
     pub sent_at: SystemTime,
     /// When the queue holding this message ENQUEUED it, which is where its
     /// `MessageRetentionPeriod` is counted from.
@@ -2951,8 +2958,10 @@ impl ComAmazonawsSqsAmazonsqsState {
     /// original enqueue timestamp" — being dead-lettered does not buy a message a fresh
     /// retention period there. A FIFO queue enqueues what it is handed, so a message
     /// arriving in one is enqueued AT the move and the retention period runs from there.
-    /// Neither re-sends it: `SentTimestamp` is the instant the message was sent, whichever
-    /// queue holds it. The receipt handles the source queue minted
+    /// Neither re-sends it: being dead-lettered leaves the enqueue instant unchanged, so
+    /// the copy reports the `SentTimestamp` it was sent to the source queue under — unlike
+    /// a message movement task, which DELIVERS the message to its destination queue and so
+    /// re-stamps it ([`Self::advance_message_move_tasks`]). The receipt handles the source queue minted
     /// for it go with the message leaving that queue, exactly as they do when a message
     /// movement task takes it: a handle is only ever valid for the queue that minted it.
     ///
@@ -3070,9 +3079,9 @@ impl ComAmazonawsSqsAmazonsqsState {
             // keeps the message for runs from the move. A standard queue takes the
             // message as the one it already was, where "the expiration of a message is
             // always based on its original enqueue timestamp", so being dead-lettered
-            // buys it no fresh retention there. Neither re-SENDS it: the message was sent
-            // once, and `SentTimestamp` is the instant its sender was answered under
-            // whichever queue holds it now.
+            // buys it no fresh retention there. Neither re-SENDS it: a dead-letter move
+            // leaves the enqueue instant unchanged, so the copy keeps the `SentTimestamp`
+            // of the send that put the message on the queue it is leaving.
             let enqueued_at = target.is_fifo().then_some(now);
             let groups: Vec<String> = moved
                 .iter()
