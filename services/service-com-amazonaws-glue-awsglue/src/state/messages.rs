@@ -2363,6 +2363,21 @@ pub fn synchronization_names_no_job() -> String {
 }
 
 /// A synchronization between a job and the remote repository holding its artifacts
+/// (`UpdateJobFromSourceControl`, `UpdateSourceControlFromJob`) whose named job the
+/// synchronization could not read: no job of that name is stored for the Region the call was
+/// addressed to.
+///
+/// RECORDED template: the synchronization surface reports its OWN failure to obtain the job —
+/// the fixed text below followed by its ONE variable part, the `JobName` the request named,
+/// taken exactly as sent. It is not the job surface's own miss ([`JOB_NOT_FOUND`]), which is
+/// the sentence a plain job read answers with: this one is the synchronization component
+/// stating which job it was unable to get, and it travels as that operation's modelled
+/// `ValidationException`.
+pub fn source_control_cannot_read_job(job_name: &str) -> String {
+    format!("SourceControlException: Unable to get job with name {job_name}")
+}
+
+/// A synchronization between a job and the remote repository holding its artifacts
 /// (`UpdateJobFromSourceControl`, `UpdateSourceControlFromJob`) that names no authorization
 /// token to reach that repository with.
 ///

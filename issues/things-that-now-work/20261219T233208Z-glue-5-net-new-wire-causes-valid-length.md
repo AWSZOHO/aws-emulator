@@ -126,3 +126,39 @@ Cause 5 — glue-workflow-trigger-lifecycle#task#7, GetWorkflow, expected 200 / 
 5. Cause 4: call glue StartDataQualityRulesetEvaluationRun and inspect RunId. Expected 'dqrun-' + 64 lowercase hex digits; actual 'dqrun-' + 32.
 6. Cause 5: create a workflow with a trigger and a job, then call glue GetWorkflow with IncludeGraph=true and inspect Workflow.Graph.Nodes[*].UniqueId and Workflow.Graph.Edges[*].SourceId/DestinationId. Actual: 32-hex-digit digests that do not match the recorded identifier shape.
 7. Equivalent replay: replay_wire_corpus and inspect glue-custom-entity-type-regex-string-length-bound#task#3, glue-batch-delete-connection-list-and-catalog-id-edges#task#2, glue-table-optimizer-column-statistics-source-control-not-found-errors#task#3, glue-data-quality-ruleset-evaluation-run-cancel-and-recancel#task#9 and glue-workflow-trigger-lifecycle#task#7.
+
+## Resolution
+
+Causes 1 and 2 were already served by the checkout this fix branched from, and replaying their
+units confirms it: `CreateCustomEntityType` admits every `RegexString` inside the member's
+modelled length (its compile ceiling is wide enough for a 255-character class run, pinned by
+`tests/all/custom_entity_type_regex_length_bound.rs`), and `BatchDeleteConnection` words a
+per-entry miss as the delete's own fixed text plus the requested name, naming no account
+(`state::messages::connection_not_found_in_batch`). Both units now replay clean with no change
+of this fix.
+
+Cause 3 is FIXED. A synchronization between a job and the remote repository holding its
+artifacts has to read that job out of this service's stores before it can run, and when it
+cannot, the refusal is the synchronization component's own — the operation's modelled
+`ValidationException` whose message states that it was unable to get the job, with the
+requested `JobName` as its one variable part — not the job surface's generic entity miss. Both
+directions are held to it (`UpdateSourceControlFromJob` and `UpdateJobFromSourceControl`), since
+both read the job before they do anything; the wording lives in one place
+(`state::messages::source_control_cannot_read_job`) and `tests/all/source_control_job_miss.rs`
+pins it over a table of job names and of reasons a name resolves to nothing.
+
+Causes 4 and 5 are DECLINED: both are values the SERVICE generates per creation — the data
+quality `RunId` and the workflow graph `Node$UniqueId` with the `Edge$SourceId`/`DestinationId`
+that reference it. Neither member's shape fixes a form (`HashString`/`NameString`, a length and
+a printable-character class, no pattern), and the emulator's values keep every invariant such a
+value has: minted once where the record is created or the node enters the graph, stored with it,
+reported unchanged by every later read, unique in their scope, opaque, and the handle every later
+call addresses the record by — the run id additionally carrying the grammar the service's own
+refusal states for it. The recorded expectations are shape assertions over one environment's
+generated digits: as the resolved report
+20261216T053331Z-glue-identifier-allocators-startdataqualityrulesetevaluationrun-runid-and-getworkflow-graph.md
+records for these same two replay keys, `dqrun-` over 32 and over 64 hexadecimal characters and
+a v4 UUID were each replayed for the run id, and ten forms for the graph node ids, and every one
+diverged identically; the 64-character width this report asks for was replayed again here and
+diverges as before. `tests/all/generated_identifier_form.rs` pins the rule both identifiers do
+follow.
