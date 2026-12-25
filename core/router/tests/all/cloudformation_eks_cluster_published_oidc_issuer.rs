@@ -4,11 +4,13 @@
 //! happens to it when the stack CHANGES that cluster in place.
 //!
 //! RULE under test: **a URL this emulator publishes for a caller to FETCH leads back to this
-//! emulator** — so a cluster's `Cluster$identity.oidc.issuer`, which a relying party dials
-//! for `<issuer>/.well-known/openid-configuration` and the key set that document points at,
-//! carries the HOST this process answers on, under the `oidc.` label Amazon EKS publishes a
-//! cluster's issuer host under and with no port (the published form carries none), and never
-//! a host only AWS answers on — **and it keeps that value for the resource's whole life**,
+//! emulator** — so a cluster's `Cluster$identity.oidc.issuer`, which a relying party RESOLVES
+//! and then dials for `<issuer>/.well-known/openid-configuration` and the key set that
+//! document points at, carries the HOST this process answers on AS REACHED, with no port (the
+//! published form carries none) and with no label composed in front of it (a resolver answers
+//! the names a zone reserves and an address literal, never a label prepended to one), and
+//! never a host only AWS answers on — **and it keeps that value for the resource's whole
+//! life**,
 //! because the issuer is minted once, when the cluster is created, and a change applied to the
 //! cluster IN PLACE neither re-mints nor invalidates it. The documents under it are served by
 //! PATH, so each resolves wherever the issuer's host points.
@@ -362,12 +364,14 @@ async fn published_issuer(router: &MultiServiceRouter, case: &str, body: &str) -
 }
 
 /// Hold the published issuer to the rule: its HOST is the host this emulator is SERVED
-/// at under the `oidc.` label Amazon EKS publishes a cluster's issuer host under — with
-/// no port, as the published form carries none — followed by the `/id/<32 hex
-/// characters>` path, and it is not a host only AWS answers on.
+/// at, as reached — with no port, as the published form carries none, and with no label
+/// composed in front of it, since a relying party RESOLVES that host before it dials it —
+/// followed by the `/id/<32 hex characters>` path, and it is not a host only AWS answers
+/// on.
 ///
-/// A bracketed IPv6 literal is no name a label can be put in front of, so such an address
-/// is published as itself, which keeps the issuer a URL a relying party can parse.
+/// A bracketed IPv6 literal is no name a client can dial a NAME at, so such an address is
+/// published as the zone RFC 6761 reserves for the loopback interface, which every
+/// resolver answers with the interface this process is reached on.
 fn assert_issuer_is_served_here(case: &str, issuer: &str, served_base: &str) {
     let authority = served_base.trim_start_matches("https://");
     let host = match authority.rsplit_once(':') {
@@ -377,9 +381,9 @@ fn assert_issuer_is_served_here(case: &str, issuer: &str, served_base: &str) {
         _ => authority,
     };
     let published_host = if host.starts_with('[') {
-        host.to_string()
+        "localhost".to_string()
     } else {
-        format!("oidc.{host}")
+        host.to_string()
     };
     let prefix = format!("https://{published_host}/id/");
     assert!(

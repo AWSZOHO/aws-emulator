@@ -12,11 +12,12 @@
 //!   Kubernetes assigns service addresses from — the one the member names first —
 //!   whatever network the cluster is placed in; the VPC's own ranges bound only a block
 //!   a CALLER names, which `cluster_admission_rules` is what drives.
-//! * `identity.oidc.issuer` is a URL a relying party FETCHES, so it names the
-//!   endpoint of THIS emulator the create was made through, under the `/id/<resource
-//!   id>` path Amazon EKS publishes a cluster's issuer at — only a client that
-//!   resolves AWS's own hostnames, on an emulator served on no port of its own, is
-//!   told the documented regional form.
+//! * `identity.oidc.issuer` is a URL a relying party RESOLVES and then FETCHES, so it
+//!   names the endpoint of THIS emulator the create was made through — as reached,
+//!   with no label composed in front of it — under the `/id/<resource id>` path Amazon
+//!   EKS publishes a cluster's issuer at; only a client that resolves AWS's own
+//!   hostnames, on an emulator served on no port of its own, is told the documented
+//!   regional form.
 //! * a list member a STORED resource reports is reported as the list it is, EMPTY
 //!   rather than absent: `computeConfig.nodePools` on a cluster that runs no node
 //!   pools, and `update.errors` on an update nothing has failed. The call that
@@ -146,9 +147,10 @@ async fn a_cluster_reports_the_service_cidr_it_was_assigned() {
 
 // ---------------------------------------------------------------------------
 // RULE: the OIDC issuer a cluster publishes is the HOST of an address of THIS
-// emulator — the endpoint the create was made through, under the `oidc.` label AWS
-// publishes a cluster's issuer host under and carrying no port — followed by the
-// `/id/<32 hex characters>` path EKS publishes a cluster's issuer at.
+// emulator — the endpoint the create was made through, carrying no port and with no
+// label composed in front of it, since a relying party RESOLVES that host before it
+// dials it — followed by the `/id/<32 hex characters>` path EKS publishes a cluster's
+// issuer at.
 // ---------------------------------------------------------------------------
 
 /// One `CreateCluster` addressed at `host`, which is the endpoint the creating client
@@ -195,16 +197,16 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
     // The rows span how a client addresses this emulator: a loopback literal with a
     // port, a loopback NAME on another port, a bracketed IPv6 literal — each an
     // address that names no service, which is the endpoint host the cluster then
-    // announces under the `oidc.` label, with the port dropped — and, as the boundary,
-    // a client that resolves AWS's own hostnames and reached this service's regional
-    // endpoint, where an emulator served on no port of its own has no address to
-    // publish and the documented regional form stands. The IPv6 literal is the one
-    // host no label can be put in front of, so it is published as itself.
+    // announces as reached, with the port dropped — and, as the boundary, a client
+    // that resolves AWS's own hostnames and reached this service's regional endpoint,
+    // where an emulator served on no port of its own has no address to publish and the
+    // documented regional form stands. The IPv6 literal is no name a client can dial a
+    // NAME at, so the zone reserved for the loopback interface is published for it.
     // (case, the host addressed, the issuer host it publishes)
     let rows: [(&str, &str); 4] = [
-        ("127.0.0.1:45923", "oidc.127.0.0.1"),
-        ("localhost:9297", "oidc.localhost"),
-        ("[::1]:9297", "[::1]"),
+        ("127.0.0.1:45923", "127.0.0.1"),
+        ("localhost:9297", "localhost"),
+        ("[::1]:9297", "localhost"),
         (
             "eks.us-west-2.amazonaws.com",
             "oidc.eks.us-west-2.amazonaws.com",
