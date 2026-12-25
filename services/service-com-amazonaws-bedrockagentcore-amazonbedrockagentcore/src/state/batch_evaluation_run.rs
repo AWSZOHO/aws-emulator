@@ -325,36 +325,22 @@ fn has_activity_in_range(at: i64, filter: Option<&CloudWatchFilterConfig>) -> bo
 /// the groups the request NAMED, or the groups CloudWatch Logs holds under the prefixes it
 /// named ("Specify this instead of `logGroupNames` to match log groups by prefix", source:
 /// smithy_query query="shape" shape="CloudWatchLogsSource").
+///
+/// The resolution itself is the SHARED one of this service
+/// ([`super::source_log_groups_over`]); what this states is the run's own ceiling on it.
 async fn source_log_groups(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     source: &CloudWatchLogsSource,
 ) -> Vec<String> {
-    let mut groups: Vec<String> = source
-        .log_group_names
-        .clone()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|named| !named.is_empty())
-        .collect();
-    for prefix in source.log_group_name_prefixes.clone().unwrap_or_default() {
-        if prefix.is_empty() || groups.len() >= MAX_SOURCE_LOG_GROUPS {
-            continue;
-        }
-        let room = MAX_SOURCE_LOG_GROUPS - groups.len();
-        for matched in
-            ::service_common::cloudwatch_logs::log_group_names_under_over(
-                callback, region, &prefix, room,
-            )
-            .await
-        {
-            if !groups.contains(&matched) {
-                groups.push(matched);
-            }
-        }
-    }
-    groups.truncate(MAX_SOURCE_LOG_GROUPS);
-    groups
+    super::source_log_groups_over(
+        callback,
+        region,
+        &source.log_group_names.clone().unwrap_or_default(),
+        &source.log_group_name_prefixes.clone().unwrap_or_default(),
+        MAX_SOURCE_LOG_GROUPS,
+    )
+    .await
 }
 
 /// One session a run EVALUATED: the session itself, the trace its spans belong to, the log
@@ -394,38 +380,33 @@ async fn discovered_sessions(
     source: &CloudWatchLogsSource,
 ) -> Vec<EvaluatedSession> {
     let mut found: Vec<EvaluatedSession> = Vec::new();
-    'groups: for group in source_log_groups(callback, region, source).await {
-        let held = ::service_common::cloudwatch_logs::held_events_over(
-            callback,
-            region,
-            &group,
-            MAX_EVENTS_READ_PER_LOG_GROUP,
-        )
-        .await;
-        for event in held {
+    let groups = source_log_groups(callback, region, source).await;
+    // The walk over the records of those groups is the SHARED one of this service
+    // ([`super::for_each_span`]); what this states is the FOLD a run makes of each span.
+    super::for_each_span(
+        callback,
+        region,
+        &groups,
+        MAX_EVENTS_READ_PER_LOG_GROUP,
+        |group, event, document, span| {
             if found.len() >= MAX_SESSIONS_PER_BATCH_EVALUATION {
-                break 'groups;
+                return ::std::ops::ControlFlow::Break(());
             }
-            let Ok(document) = ::serde_json::from_str::<Value>(&event.message) else {
-                // Not a JSON document at all, so no span and no session; see [`span_reading`].
-                continue;
-            };
-            let span = span_reading_of(&document);
             if span.is_evaluation_result {
                 // A result this service WROTE is not an agent span, and the session it names
                 // was evaluated rather than recorded by the agent: a job whose results land
                 // beside the traces they were computed from would otherwise read its own and
                 // another job's results back as sessions of their own.
-                continue;
+                return ::std::ops::ControlFlow::Continue(());
             }
             let Some(session_id) = span.session_id.clone() else {
-                continue;
+                return ::std::ops::ControlFlow::Continue(());
             };
-            if !names_the_service(&span, &source.service_names) {
-                continue;
+            if !names_the_service(span, &source.service_names) {
+                return ::std::ops::ControlFlow::Continue(());
             }
-            if !admitted_by_filter(&span, &session_id, source.filter_config.as_ref()) {
-                continue;
+            if !admitted_by_filter(span, &session_id, source.filter_config.as_ref()) {
+                return ::std::ops::ControlFlow::Continue(());
             }
             let in_range = has_activity_in_range(event.timestamp, source.filter_config.as_ref());
             // One session is evaluated once, however many of its spans the group holds, and it
@@ -437,20 +418,22 @@ async fn discovered_sessions(
                 .find(|held| held.session_id == session_id)
             {
                 if held.spans.len() < MAX_SPANS_READ_PER_SESSION {
-                    held.spans.push(document);
+                    held.spans.push(document.clone());
                 }
                 held.has_activity_in_range |= in_range;
-                continue;
+                return ::std::ops::ControlFlow::Continue(());
             }
             found.push(EvaluatedSession {
                 session_id,
                 trace_id: span.trace_id.clone(),
-                source_log_group: group.clone(),
-                spans: vec![document],
+                source_log_group: group.to_string(),
+                spans: vec![document.clone()],
                 has_activity_in_range: in_range,
             });
-        }
-    }
+            ::std::ops::ControlFlow::Continue(())
+        },
+    )
+    .await;
     // The sessions the time range selected, in the order they were found: one it did not select
     // is no session of this job at all, so it is neither rated, counted nor written up.
     found.retain(|session| session.has_activity_in_range);

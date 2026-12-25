@@ -62,11 +62,11 @@ pub const SCORE_LABEL_FAIL: &str = "fail";
 /// The attributes carrying the name of the tool a span invoked: `gen_ai.tool.name` from the
 /// OpenTelemetry GenAI conventions and `tool.name` from the OpenInference ones — the same two
 /// `crate::ops::evaluate` reads a tool call by. A span carrying one records a tool call.
-const TOOL_NAME_ATTRIBUTES: [&str; 2] = ["gen_ai.tool.name", "tool.name"];
+pub const TOOL_NAME_ATTRIBUTES: [&str; 2] = ["gen_ai.tool.name", "tool.name"];
 
 /// The attributes carrying the text a span ANSWERED with, in the spellings of the same two
 /// conventions.
-const RESPONSE_ATTRIBUTES: [&str; 6] = [
+pub const RESPONSE_ATTRIBUTES: [&str; 6] = [
     "gen_ai.completion",
     "gen_ai.output.messages",
     "gen_ai.content.completion",
@@ -76,7 +76,7 @@ const RESPONSE_ATTRIBUTES: [&str; 6] = [
 ];
 
 /// The attributes carrying what a span was GIVEN, in the spellings of the same two conventions.
-const REQUEST_ATTRIBUTES: [&str; 6] = [
+pub const REQUEST_ATTRIBUTES: [&str; 6] = [
     "gen_ai.prompt",
     "gen_ai.input.messages",
     "gen_ai.content.prompt",

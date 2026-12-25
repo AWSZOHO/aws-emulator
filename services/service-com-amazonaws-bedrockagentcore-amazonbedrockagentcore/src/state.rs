@@ -205,6 +205,12 @@ pub use resource_payment_tokens::*;
 mod batch_evaluations;
 pub use batch_evaluations::*;
 
+/// The log groups of AGENT TRACES this service reads, shared by the planes that read them:
+/// [`source_log_groups_over`], the groups a source names, and [`for_each_span`], the walk over
+/// the records in them.
+mod agent_trace_groups;
+pub use agent_trace_groups::*;
+
 /// What a started batch evaluation job DOES: [`run_batch_evaluation`], the run that reads the
 /// agent sessions out of the log groups the job was pointed at and writes one result per
 /// session where its output configuration says the results go.
@@ -250,6 +256,11 @@ pub use dataset_executions::*;
 /// [`generation_window`], the window each one reads sessions from.
 mod dataset_generations;
 pub use dataset_generations::*;
+
+/// What one of those generations DOES: [`generation_results_of`], the sessions it read out of
+/// the trace source it was started with and the count each stage of it came to.
+mod dataset_generation_run;
+pub use dataset_generation_run::*;
 
 /// The agent-runtime plane: [`resolve_runtime_endpoint`], which says which endpoint of
 /// which runtime a data-plane call addresses, and [`RuntimeSessionRecord`], the sessions
@@ -2742,9 +2753,6 @@ pub enum NotFoundResource {
     /// that member, `recommendationId=<id>`, rather than by the identifier alone
     /// ([`NotFoundResource::message`]).
     Recommendation,
-    /// One dataset generation of a dataset, addressed by the `generationId` the start minted
-    /// for it.
-    DatasetGeneration,
     /// A payment session a payment manager owns, addressed by `paymentSessionId`.
     PaymentSession,
     /// A payment intent a payment manager owns, addressed by `paymentIntentId`.
@@ -2769,7 +2777,6 @@ impl NotFoundResource {
             Self::BrowserProfile => "Browser profile",
             Self::BatchEvaluation => "Batch Evaluation",
             Self::Recommendation => "Recommendation",
-            Self::DatasetGeneration => "Dataset generation",
             Self::PaymentSession => "Payment session",
             Self::PaymentIntent => "Payment intent",
             Self::ExtractionJob => "Extraction job",
