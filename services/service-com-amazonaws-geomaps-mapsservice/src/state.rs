@@ -839,6 +839,14 @@ const MONOCHROME_LIGHT_LAND_COVER: &[(&str, ColorStops)] = &[
         ],
     ),
     (
+        GREENSPACE_LAYER,
+        &[(0.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 84))],
+    ),
+    (
+        BEACH_LAYER,
+        &[(0.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 84))],
+    ),
+    (
         URBAN_LAYER,
         &[
             (3.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 88)),
@@ -855,6 +863,14 @@ const MONOCHROME_DARK_LAND_COVER: &[(&str, ColorStops)] = &[
             (8.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 14)),
             (12.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 14)),
         ],
+    ),
+    (
+        GREENSPACE_LAYER,
+        &[(0.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 14))],
+    ),
+    (
+        BEACH_LAYER,
+        &[(0.0, Hsla::new(MONOCHROME_COVER_HUE, 1, 14))],
     ),
     (
         URBAN_LAYER,
@@ -892,10 +908,15 @@ const IMAGERY_DARK_LAND_COVER: &[(&str, ColorStops)] = &[
 ];
 
 /// The published layers whose surface colour each (style, colour scheme) pair
-/// states for itself: permanent ice, the arid cover and the built-up cover.
+/// states for itself: permanent ice, the arid cover and the built-up cover —
+/// and, in the Monochrome releases, the vegetated cover and the shore, which
+/// those releases paint from their own COVER ramp rather than from the detail
+/// colour the rest of the scheme is written at.
 const GLACIER_LAYER: &str = "landuse_glacier";
 const DESERT_LAYER: &str = "landuse_desert";
 const URBAN_LAYER: &str = "landuse_urban";
+const GREENSPACE_LAYER: &str = "landuse_greenspace";
+const BEACH_LAYER: &str = "landuse_beach";
 
 /// The hue the Monochrome styles' LAND COVER ramp is written at.
 const MONOCHROME_COVER_HUE: u16 = 120;

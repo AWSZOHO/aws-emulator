@@ -372,36 +372,36 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
 
 /// One row of [`style_references_are_rooted_at_an_address_of_this_emulator`]:
 /// the request's URI, its `Host`, the `x-forwarded-*` fields a front end put on
-/// it, and the credential-scope region it was signed for.
+/// it, the credential-scope region it was signed for, and the root every
+/// reference of the answer must carry.
 type AddressingCase = (
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
     Option<&'static str>,
+    &'static str,
 );
 
 /// Every reference a style document hands back is an absolute URL rooted at the
-/// address THIS PROCESS IS SERVED AT — never at an authority read off the
-/// request that asked for the document.
+/// address THIS REQUEST REACHED this emulator at.
 ///
-/// A reference in a published document is an address the client DIALS, and the
-/// document is cached, forwarded and re-read, so it has to lead back to the
-/// listener that served it: an authority a request carries (its `Host`, its
-/// absolute-form URI, a forwarded field) is the caller's own statement about
-/// where it dialled, so taking it would make one run announce as many
-/// authorities as its callers sent and would point a renderer at an address
-/// nothing here answers on. Where this emulator answers is a property of the
-/// PROCESS, which is why every row below is answered with the same root. The
-/// rows vary every authority signal a request can carry (an absolute URI with
-/// either scheme, origin-form, this service's AWS endpoint host, a host naming
-/// another service, a loopback address with a port, a forwarded host, port and
-/// protocol) and the signed region, none of which moves an address of this
-/// emulator.
+/// A reference in a published document is an address the client that fetched
+/// the document DIALS next — a renderer loads this style's sprites, glyphs and
+/// tiles from it — so it has to lead back to the endpoint that served the
+/// document: an address of another socket of this machine is one that caller
+/// cannot reach. The rows vary every authority signal a request can carry (an
+/// absolute URI with either scheme, origin-form, this service's AWS endpoint
+/// host, a host naming another service, a loopback address with the port
+/// dialled, a forwarded host, port and protocol) and the signed region, which
+/// decides nothing about where a request arrived: a host that names a SERVICE
+/// is an endpoint of AWS's own rather than of this deployment, so such a caller
+/// is answered the address this process is served at.
 #[tokio::test]
 async fn style_references_are_rooted_at_an_address_of_this_emulator() {
     let emulator = Emulator::new();
     // Row = (how the request addressed the emulator, its `Host`, its
-    // `x-forwarded-*` fields, the credential-scope region it was signed for).
+    // `x-forwarded-*` fields, the credential-scope region it was signed for,
+    // the root the answer must be written under).
     let cases: [AddressingCase; 10] = [
         // A caller that addressed an AWS endpoint host resolves those, so it is
         // handed the address this process is served at — not the host it
@@ -411,15 +411,17 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
             HOST,
             &[],
             None,
+            SERVED_AT,
         ),
         (
             "http://geo-maps.us-east-1.amazonaws.com/v2/styles/Standard/descriptor",
             HOST,
             &[],
             None,
+            SERVED_AT,
         ),
         // Origin-form, the shape a server really receives.
-        ("/v2/styles/Standard/descriptor", HOST, &[], None),
+        ("/v2/styles/Standard/descriptor", HOST, &[], None, SERVED_AT),
         // A host that names some OTHER service is an address of that service,
         // not of this emulator, so nothing of it reaches the document. (The
         // request is this service's by its credential scope, which is what
@@ -429,6 +431,7 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
             "places.geo.us-east-1.amazonaws.com",
             &[],
             Some(SIGNING_REGION),
+            SERVED_AT,
         ),
         // Which region the caller signed for moves no address of this
         // emulator, in any partition.
@@ -437,52 +440,59 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
             HOST,
             &[],
             Some("eu-west-1"),
+            SERVED_AT,
         ),
         (
             "/v2/styles/Standard/descriptor",
             HOST,
             &[],
             Some("cn-north-1"),
+            SERVED_AT,
         ),
-        // A caller that states a loopback address and a port of its own — the
-        // shape a replayed or proxied request carries — states an authority
-        // this process need not answer on, so none of it reaches the document.
+        // A caller that dialled a loopback address and a port — the shape a
+        // client on this machine carries — is handed the endpoint it reached,
+        // stated in the `Host` field or in an absolute-form target.
         (
             "/v2/styles/Standard/descriptor",
-            "127.0.0.1:35699",
+            DIALLED_ENDPOINT,
             &[],
             Some("us-west-2"),
+            DIALLED_ROOT,
         ),
         (
             "https://127.0.0.1:35699/v2/styles/Standard/descriptor",
-            "127.0.0.1:35699",
+            DIALLED_ENDPOINT,
             &[],
             Some(SIGNING_REGION),
+            DIALLED_ROOT,
         ),
-        // A front end's statement about the scheme the client dialled over is
-        // the client's statement once more: this emulator's own listener serves
-        // TLS, which is the scheme the address it publishes is dialled over.
+        // A front end states nothing about the address dialled unless it states
+        // the host: a scheme alone leaves the address this process is served at
+        // standing, over the scheme its own listeners present.
         (
             "/v2/styles/Standard/descriptor",
             HOST,
             &[("x-forwarded-proto", "http")],
             None,
+            SERVED_AT,
         ),
-        // ...and so is its statement about the address dialled.
+        // ...and where it states the host, the port and the scheme, that is the
+        // address the client dialled and the scheme it dialled it over.
         (
             "/v2/styles/Standard/descriptor",
-            "127.0.0.1:35699",
+            DIALLED_ENDPOINT,
             &[
                 ("x-forwarded-host", "192.168.1.9"),
                 ("x-forwarded-port", "8443"),
                 ("x-forwarded-proto", "http"),
             ],
             Some(SIGNING_REGION),
+            "http://192.168.1.9:8443",
         ),
     ];
 
     let mut served_bodies: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for (uri, host, forwarded, signed_region) in cases {
+    for (uri, host, forwarded, signed_region, root) in cases {
         let case = format!("{uri} host={host} forwarded={forwarded:?} signed={signed_region:?}");
         let mut builder = http::Request::builder()
             .method(http::Method::GET)
@@ -509,22 +519,25 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
         );
         for reference in &references {
             assert!(
-                reference.starts_with(&format!("{SERVED_AT}/v2/")),
-                "case {case:?}: expected a reference under {SERVED_AT}/v2/, got {reference}"
+                reference.starts_with(&format!("{root}/v2/")),
+                "case {case:?}: expected a reference under {root}/v2/, got {reference}"
             );
             assert!(
                 !reference.contains(".amazonaws.com"),
                 "case {case:?}: no reference may name a zone AWS serves, got {reference}"
             );
         }
-        served_bodies.insert(response.body().to_vec());
+        if root == SERVED_AT {
+            served_bodies.insert(response.body().to_vec());
+        }
     }
-    // Every row answered the SAME document, so the authority the caller sent,
-    // the scheme it stated and the region it signed for change nothing in it.
+    // Every row answered at the served address answered the SAME document, so
+    // the region the caller signed for and which AWS host it resolved change
+    // nothing in it.
     assert_eq!(
         served_bodies.len(),
         1,
-        "the document must not vary with the request's authority or signed region, got {} distinct bodies",
+        "the document must not vary with the signed region or the AWS host resolved, got {} distinct bodies",
         served_bodies.len()
     );
 }
@@ -536,25 +549,31 @@ async fn style_references_are_rooted_at_an_address_of_this_emulator() {
 /// The rows span what that rule generalises over, because one document proves
 /// nothing about the others: EVERY published (style, colour scheme) pair the
 /// catalog serves a descriptor for, and both ways a caller can address this
-/// emulator — one of AWS's own endpoint hosts, which resolves nothing here, and
-/// a loopback address and port a caller states for itself. Neither moves the
-/// root, because the address announced is the one this process is served at.
-/// Each reference is then followed where the document points, at the zoom and
-/// the font stack the document itself declares, so a route it names but does
-/// not serve fails here rather than in a renderer.
+/// emulator — one of AWS's own endpoint hosts, which resolves nothing here and
+/// is answered the address this process is served at, and the loopback address
+/// and port a client on this machine dialled, which is answered the endpoint it
+/// reached. Each reference is then followed where the document points, at the
+/// zoom and the font stack the document itself declares, so a route it names
+/// but does not serve fails here rather than in a renderer.
 #[tokio::test]
 async fn an_announced_reference_is_served_at_the_authority_it_names() {
     let emulator = Emulator::new();
-    // Row = (how the caller addressed this emulator, the `Host` it sent).
-    let addressings: [(&str, &str); 2] = [
-        ("a caller that resolves AWS's own endpoint hosts", HOST),
+    // Row = (how the caller addressed this emulator, the `Host` it sent, the
+    // root every reference of the answer must carry).
+    let addressings: [(&str, &str, &str); 2] = [
         (
-            "a caller that states a loopback endpoint of its own",
+            "a caller that resolves AWS's own endpoint hosts",
+            HOST,
+            SERVED_AT,
+        ),
+        (
+            "a caller that dialled a loopback endpoint of this machine",
             DIALLED_ENDPOINT,
+            DIALLED_ROOT,
         ),
     ];
 
-    for (addressing, host) in addressings {
+    for (addressing, host, root) in addressings {
         for style in MapStyleKind::ALL {
             for scheme in ColorSchemeKind::ALL {
                 let case = format!(
@@ -581,8 +600,8 @@ async fn an_announced_reference_is_served_at_the_authority_it_names() {
                 );
                 for reference in &references {
                     assert!(
-                        reference.starts_with(&format!("{SERVED_AT}/v2/")),
-                        "case {case:?}: expected a reference under {SERVED_AT}/v2/, got {reference}"
+                        reference.starts_with(&format!("{root}/v2/")),
+                        "case {case:?}: expected a reference under {root}/v2/, got {reference}"
                     );
                 }
                 // Every reference is followed at the authority it names: a
@@ -611,10 +630,11 @@ async fn an_announced_reference_is_served_at_the_authority_it_names() {
     }
 }
 
-/// A loopback endpoint a caller STATES for itself — an address and a port that
-/// need not be one this process answers on, which is the shape a replayed or
-/// proxied request carries.
+/// A loopback endpoint a client on this machine DIALS this emulator at, and the
+/// root a document served to such a client is written under: the endpoint that
+/// client reached, which is where it fetches this style's assets from next.
 const DIALLED_ENDPOINT: &str = "127.0.0.1:35699";
+const DIALLED_ROOT: &str = "https://127.0.0.1:35699";
 
 /// One `GET` addressed at `host`, signed for this service so it routes by its
 /// credential scope whichever host it names.
