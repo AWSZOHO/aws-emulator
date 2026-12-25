@@ -190,6 +190,12 @@ service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice = { workspace 
 # taken on trust (src/state/presented_user_tokens.rs). Only its `state` accessor is used, and
 # only PUBLIC key parameters are read.
 service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice = { workspace = true }
+# Amazon EFS, which owns the access points a tools session mounts a filesystem through:
+# `StartCodeInterpreterSession` and `StartBrowserSession` carry `filesystemConfigurations`
+# naming access points this plane creates none of, so each one is resolved against the
+# component that owns it rather than taken on trust (src/state/session_filesystem_mounts.rs).
+# Only its `state` accessor is used.
+service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
 # `rust_iso3166`: the published ISO 3166-1 table, which `InvokeWebSearch`'s `userLocation` is
 # read against — the model says the value "is checked against assigned ISO 3166-1 alpha-2
 # codes" — so the register comes from the maintained table rather than from a country list

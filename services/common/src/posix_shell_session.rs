@@ -1098,10 +1098,21 @@ impl ShellSession {
         }
     }
 
+    /// The DIRECTORIES the tree this session works over holds, in path order — the other half
+    /// of [`Self::tree_files`]: a caller that keeps a machine's filesystem between runs keeps
+    /// these too, so the directories one run MADE are there for the next one to resolve a path
+    /// under. Empty for a session that works over a bare set of paths rather than a volume.
+    #[must_use]
+    pub fn tree_directories(&self) -> Vec<&str> {
+        match &self.volume {
+            Some(volume) => volume.stored_directories().collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// How many bytes the files above come to, as one of them accounts for its path and its
     /// contents — what a program of the tree's owner reports as the storage IN USE
-    /// ([`ProgramFiles::stored_byte_count`]).
-    #[must_use]
+    /// ([`ProgramFiles::stored_byte_count`]).    #[must_use]
     pub fn tree_stored_bytes(&self) -> usize {
         self.tree_files()
             .iter()

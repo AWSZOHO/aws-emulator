@@ -492,6 +492,13 @@ pub use session_metrics::*;
 mod web_search;
 pub use web_search::*;
 
+/// The FILESYSTEMS a tools session mounts: what `filesystemConfigurations` names
+/// ([`configured_mounts`]), and whether the component that owns each one holds it
+/// ([`filesystem_mounts_resolved`]) — the pre-condition every start of a tools session
+/// keeps.
+mod session_filesystem_mounts;
+pub use session_filesystem_mounts::*;
+
 /// Whether the customer managed key a job is started under may be USED for that job, and the
 /// data key its data is sealed under: [`data_key_for`], the one judgement every start that
 /// names a key takes, and [`decrypt_denial`], the one a read of an encrypted job takes.
@@ -2306,9 +2313,32 @@ impl CodeInterpreterSessionRecord {
             seq,
         }
     }
-    /// The instant this session's time-to-live runs out, or `None` when that instant
-    /// is not representable (so nothing can be past it).
+
+    /// Whether this session is the one a start asking for `asked` would have begun: the
+    /// configuration the request carries, compared with the configuration this session was
+    /// started with.
     ///
+    /// `StartCodeInterpreterSession` is `@idempotent` with an `@idempotencyToken`, and a
+    /// token identifies ONE request: a replay of it answers with the session it already
+    /// started, while the same token carrying a DIFFERENT request is not a replay at all —
+    /// which is the `IdempotentParameterMismatchException` this service's
+    /// `ValidationExceptionReason` names. What a start asks for is the session it would
+    /// create, so every member of the request that the session is created FROM is compared:
+    /// the interpreter it runs on, the name it carries, the time-to-live it was asked for,
+    /// the certificates it installs (by the secret each references,
+    /// [`certificate_secret_arns`]) and the filesystems it mounts ([`configured_mounts`]).
+    #[must_use]
+    pub fn started_as_asked(&self, asked: &StartedCodeInterpreterSession) -> bool {
+        self.code_interpreter_identifier == asked.code_interpreter_identifier
+            && self.name == asked.name
+            && self.session_timeout_seconds == asked.session_timeout_seconds
+            && certificate_secret_arns(self.certificates.as_ref())
+                == certificate_secret_arns(asked.certificates.as_ref())
+            && configured_mounts(self.filesystem_configurations.as_ref())
+                == configured_mounts(asked.filesystem_configurations.as_ref())
+    }
+    /// The instant this session's time-to-live runs out, or `None` when that instant
+    /// is not representable (so nothing can be past it).    ///
     /// `sessionTimeoutSeconds` is modelled as "the duration in seconds
     /// (time-to-live) after which the session automatically terminates, regardless of
     /// ongoing activity", so the session's own requested value is the span — nothing
@@ -2590,15 +2620,17 @@ impl CodeInterpreterSessionRecord {
     /// stores has a ceiling ([`MAX_SESSION_TASKS`]): the tasks nothing can move out of their
     /// status any more give way first, oldest first, and a session whose tasks are ALL still
     /// live has no room — which the submitting tool reports rather than dropping a task a
-    /// caller is still waiting for.
-    pub fn room_for_a_task(&mut self, now: SystemTime) -> bool {
+    /// caller is still waiting for. Which tasks those are is read off their own records: a
+    /// task is terminal once its command has run or a stop has ended it, so no clock reading
+    /// is needed to tell them apart.
+    pub fn room_for_a_task(&mut self) -> bool {
         if self.tasks.len() < MAX_SESSION_TASKS {
             return true;
         }
         let mut terminal: Vec<(u64, String)> = self
             .tasks
             .values()
-            .filter(|task| task.is_terminal() || task.status_as_of(now) == TASK_STATUS_CANCELED)
+            .filter(|task| task.is_terminal())
             .map(|task| (task.seq, task.task_id.clone()))
             .collect();
         terminal.sort_unstable();
@@ -2760,8 +2792,11 @@ impl NotFoundResource {
     /// was never written. A BATCH EVALUATION is worded by a sentence with NO variable part
     /// at all ([`BATCH_EVALUATION_NOT_FOUND_MESSAGE`]): the batch-evaluation API names the
     /// resource it could not reach and the retry that would succeed, and spells neither the
-    /// identifier nor the resource type. Every other resource is stated as its label,
-    /// `": "`, then its identifier.
+    /// identifier nor the resource type. A PAYMENT INTENT is worded by its label and the
+    /// words that say it is missing, with NO variable part either: the payments surface
+    /// states that an intent of that id was not found and does not echo the id a caller
+    /// asked about back at it. Every other resource is stated as its label, `": "`, then its
+    /// identifier.
     #[must_use]
     pub fn message(self, identifier: &str) -> String {
         match self {
@@ -2772,6 +2807,7 @@ impl NotFoundResource {
             Self::EventRead => format!("Unable to find event with id {identifier}"),
             Self::EventDelete => format!("{} not found with id: {identifier}", self.label()),
             Self::BatchEvaluation => BATCH_EVALUATION_NOT_FOUND_MESSAGE.to_string(),
+            Self::PaymentIntent => format!("{} not found", self.label()),
             _ => format!("{} not found: {identifier}", self.label()),
         }
     }
@@ -2785,6 +2821,31 @@ impl NotFoundResource {
 #[must_use]
 pub fn resource_not_found_message(resource: NotFoundResource, identifier: &str) -> String {
     resource.message(identifier)
+}
+
+/// `ValidationExceptionReason`'s value for a request that replayed an idempotency token
+/// already used for a request with OTHER parameters (source: smithy_query query="shape"
+/// shape="ValidationExceptionReason", values CannotParse | FieldValidationFailed |
+/// IdempotentParameterMismatchException | EventInOtherSession | ResourceConflict).
+///
+/// The model naming this reason is what says such a replay is reported as this service's
+/// `ValidationException` rather than as a conflict: a token identifies one request, so a
+/// token carrying a different one is input the operation's rules do not admit.
+pub const IDEMPOTENT_PARAMETER_MISMATCH: &str = "IdempotentParameterMismatchException";
+
+/// The wire name of the member an idempotency token arrives in, as a `fieldList` entry names
+/// one.
+pub const CLIENT_TOKEN_MEMBER: &str = "clientToken";
+
+/// How this service words the refusal of a request whose idempotency token was already used
+/// for a request with other parameters: the member that carried the token and the rule it
+/// broke.
+///
+/// Fixed text around the member's own name — the token itself is not echoed, and nothing of
+/// the request the token first carried is disclosed.
+#[must_use]
+pub fn idempotent_parameter_mismatch_message(member: &str) -> String {
+    format!("{member} has already been used for a request with different parameters")
 }
 
 /// The key a `memoryId` is stored under.

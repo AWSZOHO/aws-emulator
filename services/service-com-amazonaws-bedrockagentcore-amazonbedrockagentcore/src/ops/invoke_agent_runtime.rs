@@ -434,12 +434,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reads what the session's earlier calls left there. A session a `StopRuntimeSession`
         // ENDED runs nothing more, so its filesystem is not handed to this invocation, which
         // establishes a fresh session under the same id.
-        let files: ::std::collections::BTreeMap<String, String> = {
+        //
+        // Beside it, what the session already DELIVERED to its agent: at most
+        // `MAX_SESSION_INVOCATION_REPLAYS` payloads and
+        // `MAX_SESSION_INVOCATION_REPLAY_BYTES` in all, because that is all the record keeps,
+        // so what this invocation stands on does not grow with the number of calls the session
+        // has served.
+        let (files, earlier): (
+            ::std::collections::BTreeMap<String, String>,
+            Vec<String>,
+        ) = {
             let store = state.lock();
             store
                 .runtime_session(&addressed.agent_runtime_id, &session_id)
                 .filter(|session| session.is_running())
-                .map(|session| session.session_files.clone())
+                .map(|session| {
+                    (
+                        session.session_files.clone(),
+                        session.delivered_payloads.clone(),
+                    )
+                })
                 .unwrap_or_default()
         };
 
@@ -498,6 +512,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invoked_arn: &input.agent_runtime_arn,
             environment: &environment,
             files: &files,
+            // The invocations this session already delivered: the agent's process keeps what
+            // they left in it until a stop ends the session, so they are delivered again
+            // ahead of this one rather than this one meeting a fresh process.
+            earlier: &earlier,
         })
         .await;
         drop(permit);
@@ -511,6 +529,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // empty the container it ran in.
         {
             let now = SystemTime::now();
+            // What this invocation delivered, as the session records a delivery: the next
+            // invocation of the session is delivered after it, so what it left in the
+            // process's memory is what that one finds. Held to the per-session budget BEFORE
+            // anything is copied ([`crate::state::recordable_delivery`]): a session keeps at
+            // most `MAX_SESSION_INVOCATION_REPLAYS` deliveries and
+            // `MAX_SESSION_INVOCATION_REPLAY_BYTES` in all, oldest given up first, and a
+            // payload past that budget is neither encoded nor kept — so neither the memory one
+            // session holds nor the work one later invocation does grows with the number of
+            // calls a caller makes, and the sessions themselves are bounded
+            // (`MAX_RUNTIME_SESSIONS`).
+            let delivered_payload = crate::state::recordable_delivery(&input.payload);
             let left = match invoked.files.take() {
                 Some(reported) => crate::state::session_files_after(
                     &files,
@@ -526,6 +555,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             match running {
                 Some(session) => {
                     session.session_files = left;
+                    if let Some(payload) = delivered_payload {
+                        session.record_delivery(payload);
+                    }
                     session.written_at = now;
                 }
                 None => {
@@ -536,6 +568,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         now,
                     );
                     session.session_files = left;
+                    if let Some(payload) = delivered_payload {
+                        session.record_delivery(payload);
+                    }
                     store.insert_runtime_session(session);
                 }
             }
