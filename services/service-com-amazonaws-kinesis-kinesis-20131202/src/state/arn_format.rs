@@ -291,8 +291,8 @@ pub fn queue_arn_form_refusal(request_region: &str, arn: &str) -> Option<String>
     )
 }
 
-/// How the request BOUNDARY refuses a `QueueARN` the member's own `@pattern` excludes, where the
-/// operation it arrived at names the whole grammar: the parameter the value arrived in and the
+/// How the request BOUNDARY refuses a `QueueARN` the member's own `@pattern` excludes, on an
+/// operation whose own layer names this grammar: the parameter the value arrived in and the
 /// FIRST part of the queue ARN grammar it breaks ([`queue_arn_reason`]), with the value WITHHELD.
 ///
 /// `None` only for a value that breaks no part of the grammar at all, which is one a queue can be
