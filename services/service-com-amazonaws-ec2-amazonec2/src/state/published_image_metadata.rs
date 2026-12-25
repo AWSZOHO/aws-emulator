@@ -171,7 +171,16 @@ pub(super) const OS_LEAF: &str = "os";
 /// or runtime publishes the version shipped by the build it describes, so the Windows
 /// container-host documents read these very constants rather than a second copy that could
 /// come to name another agent.
-pub(super) const ECS_AGENT_VERSION: &str = "1.97.0";
+///
+/// ONE BUILD per hierarchy, for the same reason: the container-agent release published here is
+/// the release the builds these rows describe SHIP, so it belongs to the same publication as
+/// the runtime version, the build release and the `CreationDate` beside it
+/// ([`ECS_RUNTIME_VERSION`], [`ECS_AL2_IMAGE_VERSION`], [`ECS_OPTIMIZED_CREATION_DATE`]) — a
+/// release of a LATER build would name an agent no image of this catalog carries. A host booted
+/// from one of these images reports it as the agent it is RUNNING (the Amazon ECS service reads
+/// this publication for `ContainerInstance$versionInfo`), which is why the two cannot be chosen
+/// apart.
+pub(super) const ECS_AGENT_VERSION: &str = "1.95.0";
 
 /// See [`ECS_AGENT_VERSION`].
 pub(super) const ECS_RUNTIME_VERSION: &str = "Docker version 25.0.8";
