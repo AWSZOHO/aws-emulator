@@ -129,6 +129,17 @@ pub mod served_request_id;
 /// envelope rather than of any one operation.
 pub mod quoted_values;
 
+/// The refusal DOCUMENT the front end serving this service's business-metadata surface
+/// carries beside the body it answered with: a refusal of a business glossary, a glossary
+/// term, a metadata form type or an attachment states its sentence in the modelled `Message`
+/// and the whole answered document under the lowercase `message` that front end adds.
+///
+/// It sits in front of the operations that surface serves
+/// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`], read in [`Service::override_operation`]
+/// and again where a WRAPPED operation of it is served), because which front end answers for
+/// an operation is a property of the surface rather than of the error set its model declares.
+pub mod metadata_front_door;
+
 /// This service's request-DESERIALIZATION layer: how a value whose JSON class the modelled
 /// member it is bound to cannot be read from is refused — the protocol's own
 /// `SerializationException` rather than the constraint validator's `ValidationException`,
@@ -236,6 +247,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// with the response's media type additionally stated as that front end states it
     /// ([`with_stated_rest_json_media_type`]). Held for the same reason.
     rest_json_media_type: ServedTableOperation,
+    /// Serves the operations of the BUSINESS-METADATA surface
+    /// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`]) exactly as the generated routing table
+    /// would, and reports the request id on the answer the same way [`Self::request_id`] does —
+    /// with the refusal DOCUMENT that surface's front end carries additionally put on the
+    /// answer ([`with_stated_front_door_document`]), which no handler can state because it is
+    /// handed no response. Held for the same reason.
+    metadata_front_door: ServedTableOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -252,6 +270,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             quoted_values: ServedOperation::header(quoted_values::QuotedValues::new()),
             request_id: ServedTableOperation::header(),
             rest_json_media_type: ServedTableOperation::new(with_stated_rest_json_media_type),
+            metadata_front_door: ServedTableOperation::new(with_stated_front_door_document),
             session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
                 &engine,
             )),
@@ -371,6 +390,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if quoted_values::refuses::<Eng>(key, self.entry.protocol(), req) {
             return Some(&self.quoted_values as &dyn ErasedOperation);
         }
+        // The operations served by the front end that carries the answered refusal DOCUMENT
+        // ([`metadata_front_door`]): the same service, through the same generated routing
+        // table, with the one member of the body that front end adds stated here rather than
+        // in the handler, which is handed no response to state it on. Read AFTER the layers
+        // above, so a refusal one of THEM answers — the front end's own, rendered before the
+        // request was passed on — keeps its own words.
+        if metadata_front_door::serves(key) {
+            return self
+                .entry
+                .routes(req)
+                .then_some(&self.metadata_front_door as &dyn ErasedOperation);
+        }
         // The operations served by the front end that answers in the REST/JSON media type
         // ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]): the same service, through the same
         // generated routing table, with the one element of the envelope that front end
@@ -487,6 +518,23 @@ fn with_stated_rest_json_media_type(
     request_id: &str,
 ) -> aws_smithy_runtime_api::http::Response {
     in_rest_json_media_type(
+        ::service_common::query_error_envelope::with_stated_request_id_header(resp, request_id),
+    )
+}
+
+/// A response of one of [`metadata_front_door::FRONT_DOOR_OPERATIONS`] as this service sends
+/// it: the request id reported exactly as on every other response of this service
+/// (`service_common::query_error_envelope::with_stated_request_id_header`), and the refusal
+/// document the front end serving that surface carries
+/// ([`metadata_front_door::as_the_front_door_carries_it`]).
+///
+/// Nothing else about the response changes: the status, the headers and every other byte of
+/// the body stay as the renderer wrote them, and a success is answered untouched.
+fn with_stated_front_door_document(
+    resp: aws_smithy_runtime_api::http::Response,
+    request_id: &str,
+) -> aws_smithy_runtime_api::http::Response {
+    metadata_front_door::as_the_front_door_carries_it(
         ::service_common::query_error_envelope::with_stated_request_id_header(resp, request_id),
     )
 }
@@ -1846,6 +1894,13 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::put_catalog_discovery::PutCatalogDiscovery<Eng>>(
         &mut refusals,
     );
+    // The business-metadata READS addressing a record by an IDENTIFIER, which answer a value
+    // outside that member's modelled length in their own modelled error
+    // ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) with the clause quoting no value at all
+    // ([`CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS`]): neither is reachable from the refusal
+    // seam, which hands back a code and a lowercase message and nothing else.
+    register_input_validation::<crate::ops::get_asset_type::GetAssetType<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::get_form_type::GetFormType<Eng>>(&mut refusals);
     // The schema version DIFF, which words a value outside the set of the enumerated type its
     // own member targets ([`enum_value_message`]).
     register_input_validation::<crate::ops::get_schema_versions_diff::GetSchemaVersionsDiff<Eng>>(
@@ -2141,9 +2196,18 @@ fn stated_then_served<'r>(
         // runs the whole framework sequence (deserialize, validate, handle, serialize)
         // plus its telemetry over the same bytes. Reached through the routing table
         // rather than through `override_operation`, which would route straight back
-        // here.
+        // here. What that operation answered is then carried as the front end serving its
+        // surface carries it ([`metadata_front_door`]) — the refusal THIS wrapper rendered
+        // above is the front end's own answer and is left in its own words, which is why the
+        // document is put on here rather than around the whole wrapper.
         match svc.definition().routing_table().get(operation) {
-            Some(served) => served.run(svc, req, ctx).await,
+            Some(served) => {
+                let answered = served.run(svc, req, ctx).await;
+                if metadata_front_door::serves(operation) {
+                    return metadata_front_door::as_the_front_door_carries_it(answered);
+                }
+                answered
+            }
             // Unreachable in practice: this wrapper is only reachable under the key
             // the generated table registered. Answer the framework's own
             // no-such-operation response rather than inventing one.
@@ -2322,11 +2386,13 @@ const JSON_ENVELOPE_OPERATIONS: [&str; 1] = ["PutDataCatalogExportConfiguration"
 /// value stay the shared renderer's ([`glue_constraint_refusal_of`]), so one constraint reads
 /// alike whichever of the two errors carries it, and an operation added to this set is added
 /// by one line here plus its line in [`glue_input_validation_table`].
-const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 8] = [
+const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 10] = [
     "CreateDevEndpoint",
     "CreateSecurityConfiguration",
     "DeleteSecurityConfiguration",
+    "GetAssetType",
     "GetDataQualityResultV2",
+    "GetFormType",
     "GetSecurityConfiguration",
     "PutCatalogDiscovery",
     "TagResource",
@@ -2342,7 +2408,8 @@ const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 8] = [
 /// value is quoted by one surface's clause and withheld by another's — so it cannot be read off
 /// the model. Everything else about the clause is untouched
 /// ([`glue_constraint_refusal_of_withholding`]).
-const CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS: [&str; 1] = ["PutCatalogDiscovery"];
+const CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS: [&str; 3] =
+    ["GetAssetType", "GetFormType", "PutCatalogDiscovery"];
 
 /// The members whose refusal of a MODELLED CONSTRAINT the reading operation answers with the
 /// error CLASS alone: HTTP 400 `InvalidInputException` and no message at all, so the class is
