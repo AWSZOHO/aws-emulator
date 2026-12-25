@@ -24,6 +24,48 @@ Traces: cloudwatch__ec2__ecs.managed-scaling-target-capacity-above-100-rejected-
 Expected: after CreateCapacityProvider(managedScaling={status: ENABLED, targetCapacity: 100}) and association with the cluster, autoscaling DescribePolicies on the ASG returns exactly one TargetTrackingScaling policy with TargetValue 100.0 whose named alarms include one GreaterThanThreshold alarm at Threshold 100.0 on ('AWS/ECS/ManagedScaling', 'CapacityProviderReservation') with dimensions {CapacityProviderName: <cp>, ClusterName: <cluster>}; UpdateCapacityProvider(targetCapacity=101) then fails ClientException 'The managed scaling target capacity value is invalid. Specify an integer greater than 0 and less than or equal to 100 and try again.' with the provider still reporting targetCapacity 80 and updateStatus UPDATE_COMPLETE.
 Actual: 'Check timed out after 60.0s' — the wiring poll (DescribePolicies + DescribeAlarms) never satisfies, so no policy, no alarm, no refusal code and no refusal message were ever observed.
 
+## Resolution note
+
+The wiring this report names as absent is SERVED by the current code base, and was already
+served at the commit this report was written against. Amazon ECS gives a provider over an Auto
+Scaling group with managed scaling `ENABLED`, once it reserves capacity for a cluster, exactly
+one `TargetTrackingScaling` policy on that group over `AWS/ECS/ManagedScaling`
+`CapacityProviderReservation` (dimensions `{CapacityProviderName, ClusterName}`) at the
+provider's `targetCapacity`, with the `GreaterThanThreshold` alarm grading that same series
+against that same value (`src/state/managed_scaling_policy.rs`,
+`src/state/capacity_provider_reservation_series.rs`); an in-range `UpdateCapacityProvider` moves
+the provider, the policy and the alarm together and settles `UPDATE_COMPLETE`; and a
+`targetCapacity` outside the published 1..100 range is refused with HTTP 400 `ClientException`
+and AWS's own sentence, leaving all three where they stood.
+
+Checked over the ASSEMBLED emulator binary, started as a customer starts it and driven with
+SigV4-signed HTTPS requests over the same wire protocols an SDK uses (ec2Query, awsQuery,
+awsJson), for the whole estate of the recorded scenario — network, instance role and instance
+profile, ECS-optimized AMI parameter, launch template, Auto Scaling group (tagged, with metrics
+collection on), cluster, provider, association, the hosts the group launched and their
+container-instance registrations: every call is answered, the policy and both alarms appear at
+once, the scale-out alarm reads `Threshold` 100 over the two documented dimensions, the
+reservation series keeps publishing a datapoint a minute for as long as the wiring stands, the
+alarm leaves `INSUFFICIENT_DATA` within seconds of the first closed periods, `targetCapacity`
+101 is refused with the fixed sentence, and the provider still reports 80 with
+`UPDATE_COMPLETE`. No call of the scenario is refused or withheld.
+
+What this change adds is the crate-level suite that pins all of it from the Amazon ECS crate —
+`tests/all/managed_scaling_wiring_tracks_its_target.rs`, over one engine carrying Amazon ECS,
+Amazon EC2 Auto Scaling, CloudWatch and Amazon EC2 — including the part no suite pinned before:
+the AFTERMATH of an out-of-range update. A refused `targetCapacity` leaves the provider's target
+capacity, its `updateStatus`, the policy's target value and the alarm's threshold unmoved over a
+WINDOW of repeated reads rather than only at the next read, and the wiring it left standing is
+still the wiring a later in-range update re-targets (the same alarms, re-targeted rather than
+replaced).
+
+The recorded check remains cut off by its own 60 s budget inside its `_wiring()` helper, whose
+body the recording does not expose, so the step it waits on beyond the policy, the alarm, the
+metric series, the alarm's state, the re-target, the refusal, the held target capacity and the
+cluster's attachment is still unknown — the same conclusion the earlier reports of this one
+check reached (`20261115T034057Z-cloudwatch-ec2-ecs-the-ecs-managed-scaling-target.md`,
+`20261204T205410Z-cloudwatch-ec2-ecs-ecs-managed-scaling-never-wires.md`).
+
 ## Steps to Reproduce
 1. Replay the behavioral suite and re-run the check in trace_ids.
 2. Create an ECS cluster, a launch template and an Auto Scaling group, then ecs CreateCapacityProvider(name=<cp>, autoScalingGroupProvider={autoScalingGroupArn: <asg arn>, managedScaling: {status: ENABLED, targetCapacity: 100}, managedTerminationProtection: DISABLED}) and associate it with the cluster.
