@@ -209,6 +209,12 @@ pub use privacy_budgets::*;
 mod tagging_plane_arn;
 pub use tagging_plane_arn::*;
 
+/// How a refusal taken because the MEMBERSHIP holds no member ability is worded — the denial
+/// the collaboration's creator fixes by granting that ability, as against the IAM denial
+/// [`authorization_denied_message`] states.
+mod member_ability_denials;
+pub use member_ability_denials::*;
+
 /// The in-process emulator this crate's unit tests drive their requests through: one
 /// harness, so no two of them build a router differently.
 #[cfg(test)]
@@ -352,6 +358,8 @@ pub const MEMBERSHIP_STATUS_REMOVED: &str = "REMOVED";
 pub const ABILITY_CAN_QUERY: &str = "CAN_QUERY";
 /// See [`ABILITY_CAN_QUERY`].
 pub const ABILITY_CAN_RUN_JOB: &str = "CAN_RUN_JOB";
+/// See [`ABILITY_CAN_QUERY`].
+pub const ABILITY_CAN_RECEIVE_RESULTS: &str = "CAN_RECEIVE_RESULTS";
 /// See [`ABILITY_CAN_QUERY`]. The ability a member needs to export the Apache Spark logs of
 /// a protected query: "To use this operation, you must have the
 /// CAN_EXPORT_QUERY_ANALYSIS_LOG ability for your membership"

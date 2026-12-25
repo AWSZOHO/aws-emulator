@@ -275,10 +275,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !holds(st::ABILITY_CAN_QUERY) {
             return Err(PopulateIntermediateTableErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    // Worded as every authorization failure of this service is
-                    // (`st::authorization_denied_message`): the principal, the action and the
-                    // resource. The table is the resource the decision was taken on.
-                    message: Some(st::authorization_denied_message(Self::NAME, &table.arn)),
+                    // Worded as every member-ability refusal of this service is
+                    // (`st::member_ability_denied_message`): the decision was taken on the
+                    // membership's GRANT, not on the caller's IAM policy, so it names the
+                    // membership, the collaboration that grants in it and the ability to add.
+                    message: Some(st::member_ability_denied_message(
+                        &membership.id,
+                        &membership.collaboration_id,
+                        st::ABILITY_CAN_QUERY,
+                    )),
                     reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },
             )
@@ -299,7 +304,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if job_analysis && !holds(st::ABILITY_CAN_RUN_JOB) {
             return Err(PopulateIntermediateTableErrorModeled::AccessDeniedException(
                 AccessDeniedException {
-                    message: Some(st::authorization_denied_message(Self::NAME, &table.arn)),
+                    message: Some(st::member_ability_denied_message(
+                        &membership.id,
+                        &membership.collaboration_id,
+                        st::ABILITY_CAN_RUN_JOB,
+                    )),
                     reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
                 },
             )
