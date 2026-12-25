@@ -27,13 +27,17 @@
 //! minted, the Region or the account is another one, the path carries no id at all), whether the
 //! resource was created under a caller-chosen id or one this service minted, and whether the kind
 //! belongs to this service at all.
+//!
+//! The publication is also the DURABLE half of that answer: the per-ARN record a delete writes is
+//! bounded, so the last case here drives that record past its ceiling and pins that the kind's
+//! publication goes on refusing a deleted ARN while an ARN this service still holds stays served.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::EmulatedService;
-use service_common::chime_tags::{Withdrawal, WithdrawnClass};
+use service_common::chime_tags::{Withdrawal, WithdrawnClass, MAX_WITHDRAWN_RESOURCES};
 use smithy_server_runtime::MultiServiceRouter;
 
 // The restJson1 label/query encoder this binary's other suites already state: one copy for the
@@ -403,6 +407,90 @@ async fn an_arn_of_a_kind_this_service_does_not_mint_is_left_to_its_owner() {
             None,
             "case {case:?}: expected this service to publish nothing about {arn}, a kind it does \
              not mint"
+        );
+    }
+}
+
+/// RULE (the durable half): the per-ARN record a delete writes is BOUNDED, so once it has been
+/// forgotten the publication of the ARN's KIND is what goes on answering that the ARN names no
+/// resource — a deleted channel or channel flow never reads as a live, untagged one again, and an
+/// ARN this service still holds stays served through the same pressure.
+#[tokio::test]
+async fn a_deleted_arn_stays_refused_once_its_per_arn_record_is_forgotten() {
+    let emulator = Emulator::new();
+    // The rows span the two kinds this service mints and both ways one of them gets its id: a
+    // channel under a caller-chosen `ChannelId`, a channel under an id this service minted, and a
+    // channel flow, whose id this service always mints.
+    const CHOSEN: &str = "a channel under a caller-chosen id";
+    const MINTED: &str = "a channel under an id this service minted";
+    const FLOW: &str = "a channel flow";
+    const HELD: &str = "a channel that is never deleted";
+
+    let channel = emulator
+        .create_channel(CHOSEN, "c-e1", "tok-e1", Some("chosen-e1"))
+        .await;
+    let minted = emulator.create_channel(MINTED, "c-e2", "tok-e2", None).await;
+    let flow = emulator.create_channel_flow(FLOW, "f-e3", "tok-e3").await;
+    // The control: a channel this service goes on HOLDING, which the same pressure must leave
+    // served.
+    let live = emulator
+        .create_channel(HELD, "c-e4", "tok-e4", Some("live-e4"))
+        .await;
+
+    let gone = [
+        (CHOSEN, &channel, format!("/channels/{}", encode(&channel))),
+        (MINTED, &minted, format!("/channels/{}", encode(&minted))),
+        (FLOW, &flow, format!("/channel-flows/{}", encode(&flow))),
+    ];
+    for (case, arn, path) in &gone {
+        let (status, body) = emulator.call("DELETE", path, None).await;
+        assert_eq!(
+            status, 204,
+            "case {case:?}: expected the delete of {arn} to answer 204, got {status} {body:?}"
+        );
+    }
+
+    // Push the family's bounded per-ARN record past its ceiling, with ARNs of a kind this service
+    // does not mint so nothing it published is touched: every record the three deletes above wrote
+    // is then forgotten, which is the state the publication of the kind has to answer from.
+    {
+        let shared = directory(&emulator.engine);
+        let mut shared = shared.lock();
+        for index in 0..=MAX_WITHDRAWN_RESOURCES {
+            shared.withdraw(
+                &format!("arn:aws:chime:us-east-1:111122223333:app-instance/evicted-{index}"),
+                Withdrawal::new(WithdrawnClass::NotFound, "NotFound", "gone"),
+            );
+        }
+    }
+
+    for (case, arn, _) in &gone {
+        assert!(
+            directory(&emulator.engine)
+                .lock()
+                .withdrawn_at_or_under(arn)
+                .is_empty(),
+            "case {case:?}: expected the per-ARN record of {arn} to have been forgotten, so the \
+             refusal below can only come from the publication of its kind"
+        );
+        published_matches_what_this_service_serves(&emulator, case, arn).await;
+    }
+
+    assert_eq!(
+        emulator.published_refusal(&live),
+        None,
+        "case {HELD:?}: expected {live} to stay published as a live resource of its kind"
+    );
+    for (operation, status, body) in emulator.tagging_answers(&live).await {
+        let expected = if operation == "ListTagsForResource" {
+            200
+        } else {
+            204
+        };
+        assert_eq!(
+            status, expected,
+            "case {HELD:?} ({operation} on the channel this service still holds): expected it \
+             served with {expected}, got {status} {body:?}"
         );
     }
 }
