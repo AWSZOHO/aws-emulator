@@ -42,3 +42,38 @@ Observed (emulator): the poll in step (4) never satisfied — no GetServiceGraph
 4. xray.put_telemetry_records(EC2InstanceId='i-<17 hex>', Hostname='telonly-probe', ResourceARN='*', TelemetryRecords=[{'Timestamp': now, 'SegmentsReceivedCount': 5, 'SegmentsSentCount': 5, 'SegmentsSpilloverCount': 0, 'SegmentsRejectedCount': 0}]) — observe HTTP 200.
 5. Page xray.get_service_graph(StartTime=now-600s, EndTime=now+300s[, NextToken=...]) and collect every Services[*].Name and every Services[*].Names[*] — observe 'svc-probe' is never present (expected: a node whose Name is, or whose Names contains, 'svc-probe'), and therefore the follow-on assertion that 'telonly-probe' is absent cannot be evaluated against a populated graph.
 6. Re-replay xray.telemetry-only-host-absent-from-service-graph to confirm the fix.
+
+## Resolution (cause 1 declined: the probe is served; what is left is the check's own poll budget)
+
+Step 5's probe does NOT reproduce on this build, and neither does the sentence this report derives
+from it ("GetServiceGraph answers 200 with a Services list that omits the node"). A service whose
+segment `PutTraceSegments` accepted is a node of the window `[instant-600, instant+300)` from the
+FIRST read onwards — `Name` set, `Root` true, `State` `active` — the paged walk ends by itself, and
+no value `PutTelemetryRecords` stored (`Hostname`, `EC2InstanceId`, `ResourceARN`) is ever a node
+`Name` or one of a node's `Names`. The suites that pin it, all passing here:
+
+* `tests/all/service_map_reachability.rs` — the presence, the window selection and the
+  telemetry-only absence over a crowded account and every shape of window;
+* `tests/all/service_map_read_is_repeatable.rs` — the first read after the ingest, the identity of
+  the map across repeated reads of one window, and (added for this report) a watch whose window's
+  `EndTime` ADVANCES between reads while its `StartTime` stays put, which is the shape this check
+  polls with (`time.time()+300` recomputed per probe) and the one shape no suite covered;
+* `tests/all/service_map_sdk_client_walk.rs` — the same rule over an AWS SDK client's own paginator;
+* `tests/all/service_map_across_the_destination_pin.rs` — the same rule across the account
+  trace-segment destination state this check's pinning helper leaves behind; and
+* `tests/all/telemetry_source_is_no_part_of_a_derived_read.rs` — no read derived from the stored
+  segment documents reports a value that only ever identified a telemetry reporting source.
+
+What the recorded unit still reports is `Check timed out after 60.0s`, and that is arithmetic in the
+harness rather than a response difference, as the four earlier cycles of this same check id and key
+measured against the BOOTED emulator (`issues/things-that-now-work/20261120T135946Z-…`,
+`20261125T193309Z-…`, `20261204T114033Z-…`, `20261207T173140Z-…`): the presence poll is satisfied by
+its first read, +0.015 s after the ingest answered, and the absence watch the check then enters owes
+2 s of sleeping per re-check — the key's own fingerprint is `time.sleep(2)`, the frame the harness
+cut the check off in — for 60.0 s of wall clock against a 60.0 s replay ceiling. No status, error
+code, error message or body this service can answer buys the check its verdict; against AWS the same
+check spent 25-65 s on the presence poll alone, before that watch began.
+
+No status, error code or error message diverges, so there is no refusal to refine: the cause is
+declined as the per-run value it is, and what landed is the test row set for the one part of the
+check's sequence no suite pinned.

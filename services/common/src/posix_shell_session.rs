@@ -371,6 +371,18 @@ pub struct ShellSession {
     /// How many `sh -c` programs are running inside one another right now, counted beside
     /// the captures above as the DEPTH this module's own recursion is bounded by.
     nested_programs: usize,
+    /// How many commands naming a utility by its full PATH are being dispatched inside one
+    /// another right now ([`Self::performed_standard_path_program`]).
+    ///
+    /// Counted on its OWN rather than with the nested programs above, because a path is not a
+    /// program running inside another: it is this module dispatching one command a second
+    /// time, under the name the path carries. It is still a level of this module's own
+    /// recursion, and so is held to the same depth those are
+    /// ([`Bounds::substitution_depth`]), because a utility reached that way may dispatch a
+    /// command again — `command` names one it was given, and the operand it is given may name
+    /// this same utility by a path — and nothing a single command line carries is otherwise
+    /// charged for that.
+    path_dispatches: usize,
     /// The files this session's own tree holds, keyed by the path a redirection named — the
     /// tree of a session that was given no machine's.
     files: BTreeMap<String, String>,
@@ -792,6 +804,7 @@ impl ShellSession {
             last_substitution_status: None,
             substitutions_left: config.bounds.substitutions,
             nested_programs: 0,
+            path_dispatches: 0,
             files: BTreeMap::new(),
             made_directories: ::std::collections::BTreeSet::new(),
             working_tree: false,
@@ -2938,10 +2951,23 @@ impl ShellSession {
         // Only a name this session really provides a program for: a path whose name nothing
         // provides is a command of its own, reported as the path it was written with.
         self.resolved_command(program)?;
+        // Dispatching the name a path carries is a level of this module's own recursion, so it
+        // is CHARGED here and held to the depth every other level of it is
+        // ([`Bounds::substitution_depth`]): the utility of that name may dispatch a command of
+        // its own whose operand is a path again, and a command line carries as many words as
+        // its bytes allow. Past the depth the command is answered as one that could not run,
+        // the same answer a program nested past that depth is given — not as a command nothing
+        // resolved, because the utility the path names IS provided here.
+        if self.path_dispatches >= self.config.bounds.substitution_depth {
+            return Some(self.config.statuses.could_not_run);
+        }
+        self.path_dispatches = self.path_dispatches.saturating_add(1);
         // The FUNCTIONS the program defined are not installed in a directory, so a path names
         // the utility of that name rather than a function spelled the same
         // ([`Self::run_named_command`]).
-        Some(self.run_named_command(program, arguments, redirections))
+        let status = self.run_named_command(program, arguments, redirections);
+        self.path_dispatches = self.path_dispatches.saturating_sub(1);
+        Some(status)
     }
 
     /// Perform the PROGRAM the tree this session works over holds for the command `name`, as
@@ -3534,7 +3560,11 @@ impl ShellSession {
     /// The name it RUNS may be this utility again (`command command …`), so the invocation is
     /// resolved ITERATIVELY: every leading occurrence of this utility's own name is stripped
     /// here, with its options, before the command is dispatched once. One invocation therefore
-    /// costs one dispatch whatever the program wrote, and no depth of this utility recurses.
+    /// costs one dispatch whatever the program wrote, and no depth of this utility's own name
+    /// recurses. The same utility named by a PATH (`/bin/command`) is a command of that path,
+    /// dispatched through the path the shell's command search resolves it by, and the depth
+    /// such a dispatch may reach is bounded where it is charged
+    /// ([`Self::performed_standard_path_program`]).
     fn run_command_builtin(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
         let mut arguments: Vec<String> = arguments.to_vec();
         let mut describe = false;
