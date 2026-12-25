@@ -86,10 +86,14 @@ pub const DRIVER_STDERR_LOG_TYPE: &str = "stderr";
 pub const DEFAULT_DRIVER_LOG_TYPES: &[&str] = &[DRIVER_STDOUT_LOG_TYPE, DRIVER_STDERR_LOG_TYPE];
 
 /// The segment of a driver stream's name that names the WORKGROUP the session runs in.
-const WORK_GROUPS_SEGMENT: &str = "workgroups";
+///
+/// Shared with the keying the same output's objects carry where a session publishes them to
+/// Amazon S3 ([`super::session_s3_logs`]), so one session's driver output is keyed by the same
+/// segments wherever it is delivered.
+pub(crate) const WORK_GROUPS_SEGMENT: &str = "workgroups";
 
 /// The segment that names the SESSION, see [`WORK_GROUPS_SEGMENT`].
-const SESSIONS_SEGMENT: &str = "sessions";
+pub(crate) const SESSIONS_SEGMENT: &str = "sessions";
 
 /// The member one delivered log event carries the container's line under: the line is the
 /// `log` of the record, which is how the container's output is delivered.

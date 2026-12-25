@@ -271,6 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             working_directory,
             execution_role,
             log_delivery,
+            s3_log_delivery,
         ) = {
             let mut store = state.lock();
 
@@ -371,6 +372,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // of it writes into the group its session is bound to whatever the workgroup
             // configures now.
             let log_delivery = crate::state::session_log_delivery(session);
+            // And WHERE it is published as objects: the Amazon S3 location that same
+            // configuration names, read off the session's own record too
+            // (`crate::state::session_s3_logs`).
+            let s3_log_delivery = crate::state::session_s3_log_delivery(session);
 
             // Athena hands back a calculation that has been created, and the states it walks
             // from there are owed by the clock
@@ -410,6 +415,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 working_directory,
                 execution_role,
                 log_delivery,
+                s3_log_delivery,
             )
         };
 
@@ -465,6 +471,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 access,
                 publication: crate::state::query_results::Publication::of_request(ctx),
                 log_delivery,
+                s3_log_delivery,
                 logs_callback: ctx.callback().clone(),
                 logs_region: region,
             },

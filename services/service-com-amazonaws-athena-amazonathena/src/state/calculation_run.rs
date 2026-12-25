@@ -58,6 +58,9 @@ pub struct SubmittedCalculation {
     /// Where the cell's console output is delivered, or `None` for a session nothing asked
     /// CloudWatch delivery of.
     pub log_delivery: Option<super::SessionLogDelivery>,
+    /// Where the cell's console output is PUBLISHED as objects, or `None` for a session nothing
+    /// asked Amazon S3 delivery of.
+    pub s3_log_delivery: Option<super::SessionS3LogDelivery>,
     /// The in-process transport that delivery travels over.
     pub logs_callback: ::smithy_server_runtime::EmbeddedEmulator,
     /// The Region that delivery is made in, which is the Region the submission was signed for.
@@ -102,6 +105,7 @@ pub async fn run_submitted_calculation<Eng: Send + Sync + 'static>(
         access,
         publication,
         log_delivery,
+        s3_log_delivery,
         logs_callback,
         logs_region,
     } = submitted;
@@ -149,5 +153,20 @@ pub async fn run_submitted_calculation<Eng: Send + Sync + 'static>(
             &super::log_lines(&run.stderr),
         )
         .await;
+    }
+    // And it is PUBLISHED as objects under the Amazon S3 location the session was started with,
+    // keyed under the calculation that wrote it and encrypted under the key that configuration
+    // names (`crate::state::session_s3_logs`) — the same driver output, delivered to the other
+    // destination a monitoring configuration can name.
+    if let Some(delivery) = s3_log_delivery {
+        let published = super::publish_driver_output(
+            &*engine,
+            &logs_region,
+            &delivery,
+            Some(&run_id),
+            &super::log_lines(&run.stdout),
+            &super::log_lines(&run.stderr),
+        );
+        publication.publish(&*engine, &published);
     }
 }

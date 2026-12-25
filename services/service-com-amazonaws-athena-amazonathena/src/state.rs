@@ -201,6 +201,11 @@ pub use sessions::*;
 mod session_logs;
 pub use session_logs::*;
 
+/// Where that same driver output is published as objects, for a session whose monitoring
+/// configuration asks for Amazon S3 log delivery.
+mod session_s3_logs;
+pub use session_s3_logs::*;
+
 /// The Apache Spark framework's own logging, as a session's driver writes it.
 mod spark_driver_log;
 pub use spark_driver_log::*;
