@@ -672,6 +672,7 @@ const ROWS: &[Row] = &[
 async fn how_long_a_job_waits_in_its_queue_is_decided_by_the_capacity_behind_it() {
     let router = build_router();
 
+
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let environment = format!("ce-capacity-{index}");
@@ -776,7 +777,7 @@ async fn how_long_a_job_waits_in_its_queue_is_decided_by_the_capacity_behind_it(
             );
         } else {
             assert!(
-                watched.reads_listing_the_job <= reads_inside_the_placement_span(),
+        watched.reads_listing_the_job <= reads_inside_the_placement_span(),
                 "case {case:?}: capacity that is already running holds no job in its queue for \
                  longer than the one placement span the job plane owes it, so at most {} read(s) \
                  one second apart can find it there, yet {} did; the job settled as {}",
