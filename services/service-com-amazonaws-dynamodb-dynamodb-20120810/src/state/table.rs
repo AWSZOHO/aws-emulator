@@ -2224,7 +2224,7 @@ impl Table {
             .filter(|units| *units > 0)
     }
 
-    /// Take `units` out of the credit the global secondary index `name` has accrued at its own
+    /// Take `units` out of the credit the global secondary index `name` holds at its own
     /// rate, by the same rule the table's budget is spent from.
     fn admit_index_read(
         &mut self,
@@ -2344,9 +2344,10 @@ impl Table {
     /// ([`CapacityBudget::spend`]) and throttle what comes after it until the refill has put
     /// a unit back. The SIZE of one draw exempts it from nothing, but neither is a write
     /// refused FOR its size: a draw larger than one second of the rate
-    /// ([`draw_past_the_rate`]) is one the credit a table has accrued was never going to
-    /// cover, so it is served while the table has not already lent that much ahead of
-    /// its own refill ([`table_lending_allowance`]) and charged the units it consumed, which
+    /// ([`draw_past_the_rate`]) is one the credit of a table provisioned for a few units a
+    /// second was never going to cover, so it is served while the table has not already been
+    /// lent one such draw ahead of its own refill ([`table_lending_allowance`]) and charged the
+    /// units it consumed, which
     /// leaves the credit in deficit until the rate repays it. That is what lets a client write
     /// a large item to a table it has just created and then write it again — transactionally,
     /// at twice the units — while a stream of such writes runs the lending out and is refused
@@ -2456,15 +2457,15 @@ impl Table {
             .filter(|units| *units > 0)
     }
 
-    /// Whether the credit the global secondary index `name` has accrued at its own rate
+    /// Whether the credit the global secondary index `name` holds at its own rate
     /// admits a write of `units`, WITHOUT taking any of it.
     ///
     /// The index's credit answers exactly the question the table's does
     /// ([`Self::admit_one_item_write`]): a write arriving while the index still holds capacity
     /// is served and charged what it consumed, and one whose own draw is larger than a second
-    /// of the index's rate is served while the index has not already lent that much ahead of
-    /// its refill ([`table_lending_allowance`]) — so no legal write is refused for its size on
-    /// an index either.
+    /// of the index's rate is served while the index has not already been lent one such draw
+    /// ahead of its refill ([`table_lending_allowance`]) — so no legal write is refused for its
+    /// size on an index either.
     fn index_write_admits(
         &self,
         name: &str,
@@ -2483,7 +2484,7 @@ impl Table {
                         BURST_CAPACITY_WINDOW,
                         0.0,
                         now,
-                        table_lending_allowance(rate, units),
+                        table_lending_allowance(units),
                     )
                 } else {
                     index
@@ -2555,20 +2556,20 @@ impl Table {
             // nothing left is refused whatever its own draw comes to — which is how the READ
             // side holds a read past that credit too ([`CapacityBudget::take_if_any`]).
             //
-            // A draw larger than one second of the rate is the case the accrued credit cannot
+            // A draw larger than one second of the rate is the case the banked credit cannot
             // decide, because refusing it would mean an item of that size could not be written
-            // to a freshly created table at all: it is served while the table has not already
-            // LENT that much ahead of its own refill ([`table_lending_allowance`]) and
-            // charged the units it consumed, which leaves the credit in deficit — so what such
-            // a draw costs the writes after it is the capacity it took, and a stream of them
-            // runs the lending out and is refused from then on.
+            // to a table provisioned for a few units a second at all: it is served while the
+            // table has not already been LENT one such draw ahead of its own refill
+            // ([`table_lending_allowance`]) and charged the units it consumed, which leaves the
+            // credit in deficit — so what such a draw costs the writes after it is the capacity
+            // it took, and a stream of them runs the lending out and is refused from then on.
             let admitted = if past_the_rate {
                 self.write_budget.covers_borrowing(
                     rate,
                     BURST_CAPACITY_WINDOW,
                     0.0,
                     now,
-                    table_lending_allowance(rate, total),
+                    table_lending_allowance(total),
                 )
             } else {
                 table_has_capacity
@@ -2577,7 +2578,7 @@ impl Table {
                 return Err(throttle);
             }
         }
-        // ...and the credit each GLOBAL secondary index the write fans out to has accrued at
+        // ...and the credit each GLOBAL secondary index the write fans out to holds at
         // ITS own rate, because that index is provisioned separately from the table: an
         // under-provisioned index turns the write down while the table still has capacity,
         // and an index provisioned like its table serves what it was provisioned for instead
@@ -2857,7 +2858,7 @@ impl Table {
     /// covers the whole draw, exactly as a single item write's admission asks
     /// ([`Self::admit_item_write`]) — and a draw larger than one second of the rate
     /// ([`draw_past_the_rate`]) is answered there the same way too: served while the table has
-    /// not already lent that much ahead of its own refill
+    /// not already been lent one such draw ahead of its own refill
     /// ([`table_lending_allowance`]), which is all `units` is asked, so a bound the caller can
     /// settle before the writes land is enough.
     pub fn write_admits(&mut self, units: f64, now: SystemTime) -> Result<(), WriteThrottle> {
@@ -2870,7 +2871,7 @@ impl Table {
                 BURST_CAPACITY_WINDOW,
                 0.0,
                 now,
-                table_lending_allowance(rate, units),
+                table_lending_allowance(units),
             )
         } else {
             self.write_budget

@@ -2280,10 +2280,11 @@ fn resolve_indexes(
                 // read, which is the backfill its description reports until those items
                 // have been processed ([`crate::state::IndexBackfill`]).
                 backfill,
-                // An index added now has only just come into being, so its credit is what
-                // has accrued since ([`crate::state::CapacityBudget::accrued_since`]).
-                read_budget: crate::state::CapacityBudget::accrued_since(now),
-                write_budget: crate::state::CapacityBudget::accrued_since(now),
+                // An index added now has consumed none of its own capacity, so the whole
+                // burst window of it stands behind its first request
+                // ([`crate::state::CapacityBudget::new`]).
+                read_budget: crate::state::CapacityBudget::new(now),
+                write_budget: crate::state::CapacityBudget::new(now),
             });
         }
         if let Some(delete) = &update.delete {

@@ -726,10 +726,9 @@ pub const DEFAULT_TABLE_MAX_WRITE_CAPACITY_UNITS: i64 = 40_000;
 /// How much unused capacity a provisioned table keeps for a burst: "DynamoDB currently
 /// retains up to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB
 /// Developer Guide, "Using burst capacity effectively"). It is the CEILING on what the
-/// budget in [`CapacityBudget`] can hold, so a table accumulates credit for the capacity
-/// it has left unused since it came into being and holds at most this many seconds' worth
-/// of it ([`CapacityBudget::accrued_since`]), while one that has spent part of its credit
-/// admits what has refilled since.
+/// budget in [`CapacityBudget`] can hold, so a table that has consumed nothing holds this
+/// many seconds' worth of its rate ([`CapacityBudget::new`]), while one that has spent
+/// part of its credit admits that remainder plus what has refilled since.
 pub const BURST_CAPACITY_WINDOW: Duration = Duration::from_secs(300);
 
 /// The write capacity ONE partition key value can consume per second: "a single
@@ -2306,9 +2305,10 @@ pub enum Borrowing {
 ///   once that credit is spent. It is charged in full and what it costs the writes after it is
 ///   the credit it spent ([`CapacityBudget::spend`]), which bottoms out at nothing rather than
 ///   carrying a debt forward — unless its own draw is larger than one second of the rate
-///   ([`draw_past_the_rate`]), which no credit a freshly created table has accrued was going to
-///   cover: such a write is served against the lending the table may take ahead of its own
-///   refill ([`table_lending_allowance`]) and charged into the deficit the rate repays;
+///   ([`draw_past_the_rate`]), which the credit of a table provisioned for a few units a second
+///   was never going to cover: such a write is served against the lending the table may take
+///   ahead of its own refill ([`table_lending_allowance`]) and charged into the deficit the
+///   rate repays;
 /// * a BATCHED write hands back what it did not do, "which you can provide directly to a
 ///   subsequent BatchWriteItem operation", so there is always another attempt: a draw past
 ///   what the ceilings can ever hold is turned down rather than served ahead of the
