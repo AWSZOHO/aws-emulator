@@ -3057,6 +3057,12 @@ fn web_acl_decision<Eng: Send + Sync + 'static>(
 /// forwarded-for header is never that address; the stage states the connection's own,
 /// and WAF reads the claim only where a statement's forwarded-IP configuration asks it
 /// to.
+///
+/// The headers are the viewer's own plus the forwarded chain the stage's front end states
+/// about the request ([`stage_forwarded_chain::stated`]): a hop that carries a request
+/// onward states where it took it from in the forwarded-for header, and it does so before
+/// the web ACL inspects the request, so that chain is part of what a statement reads and of
+/// what a record and a sample of the request report.
 fn inspected_request(req: &RtRequest, invoke_path: &str) -> waf_edge::InspectedRequest {
     let headers: Vec<(String, String)> = req
         .headers()
@@ -3067,7 +3073,7 @@ fn inspected_request(req: &RtRequest, invoke_path: &str) -> waf_edge::InspectedR
         req.method(),
         invoke_path,
         query_of(req.uri()),
-        headers,
+        stage_forwarded_chain::stated(headers, waf_edge::IN_PROCESS_CLIENT_IP),
         request_payload(req),
         waf_edge::IN_PROCESS_CLIENT_IP,
     )
@@ -4909,6 +4915,10 @@ pub(crate) use wire_response::*;
 /// it is reported by, in a file of its own: the one concern that is about the CONNECTION a
 /// call was made over rather than about which request is served.
 pub mod client_certificate;
+/// The forwarded chain a stage's front end STATES about a request before the web ACL in
+/// front of the stage inspects it, in a file of its own: the one concern that is about where
+/// the front end took the request from rather than about what the request itself says.
+mod stage_forwarded_chain;
 /// What a METHOD's own `authorizationType` makes of one invoke — which authorizer decides the
 /// call, what an admitted one publishes and which gateway response a refused one is answered
 /// through — in a file of its own; its names are reached unqualified by the resolution above.
