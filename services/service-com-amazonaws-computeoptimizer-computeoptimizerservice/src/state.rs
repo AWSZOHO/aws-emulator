@@ -123,6 +123,11 @@ pub use utilization_preferences::*;
 // asks of its request.
 mod projected_metrics;
 pub use projected_metrics::*;
+// How the ARN list a reader's request carries resolves into the selection its walk is taken
+// over — the one question every reader that selects by the identifiers its ARNs resolve to
+// asks of its list.
+mod requested_identifiers;
+pub use requested_identifiers::*;
 pub use auto_scaling_groups::*;
 pub use auto_scaling_inventory::*;
 pub use rds_inventory::*;
