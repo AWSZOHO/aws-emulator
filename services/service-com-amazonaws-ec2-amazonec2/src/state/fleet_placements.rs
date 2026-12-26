@@ -299,6 +299,12 @@ pub struct FleetPoolPlacement {
     /// (`$MaxPrice`), or `None` for a pool that names none — which pays the current Spot
     /// price.
     pub max_price: Option<String>,
+    /// The tags the launch-template version this pool was resolved from applies to the
+    /// resources each of its launches creates ([`LaunchTags`]) — "the tags to apply to the
+    /// resources that are created during instance launch"
+    /// (`RequestLaunchTemplateData$TagSpecifications`), carried from that version so the
+    /// instances this pool places carry them exactly as a launch naming the version does.
+    pub launch_tags: LaunchTags,
     /// What the fleet reports about this pool, stored with it.
     pub view: FleetPoolView,
     /// How many instances this pool places ([`fleet_placement_counts`]).
@@ -499,8 +505,10 @@ pub struct SpecifiedLaunch<'a> {
     /// The Spot Instance request the instance was placed through, or `None` for an
     /// On-Demand launch.
     pub spot_instance_request_id: Option<&'a str>,
-    /// The tags the launch assigns to the instance.
-    pub tags: BTreeMap<String, String>,
+    /// The tags the launch assigns to the resources it creates, per resource type
+    /// ([`LaunchTags`]): the instance's own, and those of the volume and the interfaces the
+    /// launch creates beside it.
+    pub tags: LaunchTags,
 }
 
 /// One instance a specified launch placed.
@@ -744,13 +752,15 @@ impl ComAmazonawsEc2Amazonec2State {
                 spec.region,
             ),
             disable_api_termination: false,
-            tags: spec.tags,
+            tags: spec.tags.instance,
             // A launch SPECIFICATION carries no `TagSpecifications` member of its own: the
-            // tags a fleet or a Spot Instance request names are read by those operations and
-            // handed here as the INSTANCE's, so the resources this launch creates beside the
-            // instance carry none.
-            launched_volume_tags: Vec::new(),
-            launched_interface_tags: Vec::new(),
+            // tags the launch applies are read from the SOURCE the placement came from — the
+            // launch-template version a fleet's pool was resolved from, or the fleet's or
+            // request's own specifications — and handed here per resource type, so the volume
+            // and the interfaces this launch creates carry the entries naming THEM exactly as
+            // they do for a `RunInstances` made from the same source.
+            launched_volume_tags: crate::state::tag_list(&spec.tags.volume),
+            launched_interface_tags: crate::state::tag_list(&spec.tags.network_interface),
             client_token: None,
             spot_instance_request_id: spec.spot_instance_request_id.map(str::to_string),
             // A launch SPECIFICATION carries no `CreditSpecification` member, so a placed
@@ -794,7 +804,13 @@ impl ComAmazonawsEc2Amazonec2State {
                         region: spec.region,
                         at: SystemTime::now(),
                         spot_instance_request_id: None,
-                        tags: spec.instance_tags.clone(),
+                        // The version's own tags, with the fleet's `instance` specifications
+                        // written over them: both sources tag the instances this fleet
+                        // launches, and the request is the nearer of the two.
+                        tags: pool
+                            .launch_tags
+                            .clone()
+                            .with_instance_tags(spec.instance_tags),
                     })
                     .map(|launched| FleetInstanceRecord {
                         instance_id: launched.instance_id,
@@ -906,20 +922,27 @@ impl ComAmazonawsEc2Amazonec2State {
             actual_block_hourly_price: None,
             fault: None,
         };
-        let request_id = self.insert_spot_instance_request(
+        let request_id = self.insert_spot_instance_request(SpotRequestPlacement {
             view,
-            Some(SpotTransition::due_in(Duration::ZERO)),
+            fulfillment: Some(SpotTransition::due_in(Duration::ZERO)),
             valid_until_at,
-            spec.region,
-            None,
+            region: spec.region,
+            client_token: None,
             // A fleet's pool is placed from a launch template version, which this path reads
             // no instance profile out of, so the instance it places runs as none.
-            None,
-        );
+            iam_instance_profile: None,
+            // The tags the launch applies to the instance and the resources it creates with
+            // it: the version's own, with the fleet's `instance` specifications written over
+            // them, exactly as the On-Demand arm of this placement applies them.
+            launch_tags: pool
+                .launch_tags
+                .clone()
+                .with_instance_tags(spec.instance_tags),
+        });
         // The fleet's capacity is placed BY THIS CALL, so the request it placed is fulfilled
         // here rather than left for the clock: the instance the fleet reports has to exist
         // the instant the fleet does.
-        self.fulfill_spot_instance_request(&request_id, spec.instance_tags.clone());
+        self.fulfill_spot_instance_request(&request_id);
         let instance_id = self
             .spot_instance_requests
             .get(&request_id)?
