@@ -285,6 +285,13 @@ pub use domain_versions::*;
 /// inherent methods of the store, reached on the store like the rest of it.
 mod domain_scope;
 
+/// The DESIGNATION POLICY layer of a decision: the refusal a call that layer does not allow
+/// is answered with. A concern of its own, so it lives in its own module beside this one;
+/// everything it declares is re-exported here, so a handler reaches it as `crate::state::…`
+/// like the rest of the store.
+mod designation_policy;
+pub use designation_policy::*;
+
 /// The span the emulator takes to finish a lifecycle step it reports as in progress (a
 /// listing being published becoming `ACTIVE`), and the span a domain a delete has reported
 /// `DELETED` is still readable for before its record is reaped.
