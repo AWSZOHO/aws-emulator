@@ -83,6 +83,8 @@ mod redacted_fields;
 /// What a resource REFERENCE a request carries says about the resource it names, and
 /// whether the request can use it at all.
 mod references;
+/// How the refusal of a service WAF called on the caller's behalf reaches the caller.
+mod relayed_refusals;
 /// What a saved rule list has to satisfy across the whole list.
 mod rule_set;
 /// The `Scope` every resource is namespaced by.
@@ -112,6 +114,7 @@ pub use patterns::*;
 pub use protected_resource_lifecycle::*;
 pub use redacted_fields::*;
 pub use references::*;
+pub use relayed_refusals::*;
 pub use rule_set::*;
 pub use scope::*;
 pub use statements::*;
@@ -3388,6 +3391,20 @@ pub struct ProtectedResourceForm {
     /// web ACL whether the call puts one in front of it or clears it — while another
     /// publishes one action per direction, so a caller may hold the one and not the other.
     pub disassociate_action: Option<&'static str>,
+    /// How the service that owns this kind of resource reports its OWN refusal of the change
+    /// WAF asked it to make, when this catalogue carries that service's answer
+    /// ([`RelayedRefusal`]).
+    ///
+    /// WAF makes the change by calling the owning service, so a refusal for want of that
+    /// service's permission is that service's, and the caller is answered it as WAF received
+    /// it ([`crate::state::relayed_refusals`]). Which service answered, under which code and
+    /// which status, is a property of that service, so it is carried HERE per kind.
+    ///
+    /// `None` for a kind whose owner's answer this catalogue does not carry: like
+    /// [`Self::associate_action`], it is recorded only where that service's refusal is
+    /// known, never guessed at, and a kind carrying none is answered the refusal as it was
+    /// worded.
+    pub relayed_refusal: Option<RelayedRefusal>,
 }
 
 /// Which direction of an association a call takes, which is what decides WHICH of the
@@ -3469,6 +3486,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Nonexistent,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "elasticloadbalancing",
@@ -3481,6 +3499,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "apigateway",
@@ -3503,6 +3522,10 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // the stage's web ACL, which is what either call does to it.
         associate_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),
         disassociate_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),
+        // No relayed answer of API Gateway's own is carried: what that service reports
+        // itself as, and the class and status it refuses under, are its to publish, so a
+        // caller refused on a stage is answered the refusal as it was worded.
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "appsync",
@@ -3513,6 +3536,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "cognito-idp",
@@ -3524,6 +3548,9 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // One action per direction, which is how Amazon Cognito publishes them.
         associate_action: Some(COGNITO_ASSOCIATE_WEB_ACL_ACTION),
         disassociate_action: Some(COGNITO_DISASSOCIATE_WEB_ACL_ACTION),
+        // And its own refusal of either call reaches the caller as Amazon Cognito answered
+        // it ([`COGNITO_USER_POOL_RELAY`]).
+        relayed_refusal: Some(COGNITO_USER_POOL_RELAY),
     },
     ProtectedResourceForm {
         service: "apprunner",
@@ -3538,6 +3565,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "ec2",
@@ -3551,6 +3579,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "amplify",
@@ -3564,6 +3593,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "amplifygen3",
@@ -3578,6 +3608,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
     ProtectedResourceForm {
         service: "bedrock-agentcore",
@@ -3588,6 +3619,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         absent_resource: AbsentResource::Unretrievable,
         associate_action: None,
         disassociate_action: None,
+        relayed_refusal: None,
     },
 ];
 

@@ -18,6 +18,10 @@
 //! ([`crate::service::association_authorization`]) — "this call requires permissions that
 //! are specific to the protected resource type" (below). A caller whose identity-based
 //! policies do not allow it is refused with `AccessDeniedException` and nothing is bound.
+//! That refusal is the OWNING service's, so it reaches the caller as that service answered
+//! it where this service carries what it answers
+//! ([`crate::state::ProtectedResourceForm::relayed_refusal`]): WAF's permissions sentence,
+//! that service's sentence, and the clause naming the relayed call.
 //!
 //! * `ResourceArn` must name a resource kind a web ACL can be put in front of —
 //!   [`crate::state::PROTECTED_RESOURCE_FORMS`], the catalogue of the ARN formats
