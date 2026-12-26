@@ -20,8 +20,10 @@
 //! The rows differ along what the rule generalises over: which action carries the
 //! member (`S3Action`, `ConnectAction`), how long the role's name is (one
 //! character, each published bound, one past it, and a name filling most of the
-//! member's own 2048-character ceiling) and whether the role sits under a path (none,
-//! one segment, a path at the published bound and one past it).
+//! member's own 2048-character ceiling), whether the role sits under a path (none,
+//! one segment, a path at the published bound and one past it), and — since the
+//! reading belongs to the MEMBER rather than to one request shape — where in a rule's
+//! action list the action carrying it sits and what other actions stand beside it.
 
 use crate::harness::{call, element, emulator, error_envelope, field, Field};
 use service_com_amazonaws_ses_simpleemailservice::state::MAX_IAM_ROLE_NAME;
@@ -65,11 +67,18 @@ enum Action {
 }
 
 impl Action {
-    /// The form fields one action of `role_arn` contributes to a request.
+    /// The form fields one action of `role_arn` contributes to a request, written at
+    /// the FIRST position of the rule's action list.
     fn fields(self, role_arn: &str) -> Vec<Field> {
+        self.fields_at(1, role_arn)
+    }
+
+    /// The same fields, written at `position` of that list — the 1-based position an
+    /// awsQuery request numbers a list member by.
+    fn fields_at(self, position: usize, role_arn: &str) -> Vec<Field> {
         let at = |member: &str| match self {
-            Self::S3 => format!("Rule.Actions.member.1.S3Action.{member}"),
-            Self::Connect => format!("Rule.Actions.member.1.ConnectAction.{member}"),
+            Self::S3 => format!("Rule.Actions.member.{position}.S3Action.{member}"),
+            Self::Connect => format!("Rule.Actions.member.{position}.ConnectAction.{member}"),
         };
         match self {
             Self::S3 => vec![
@@ -350,6 +359,14 @@ async fn a_connect_actions_role_is_refused_by_what_it_names_not_by_the_members_b
             "inside the bounds and no ARN at all",
             "a-role-named-in-plain-text".to_string(),
         ),
+        (
+            // The value is reported back inside an XML document, so a value carrying the
+            // characters that document gives meaning to is read back as the value the
+            // request sent rather than as markup.
+            "inside the bounds, no ARN at all, and carrying the characters XML gives \
+             meaning to",
+            "a role named <\"it & that\"> in plain text".to_string(),
+        ),
     ];
 
     for (index, (case, role)) in rows.iter().enumerate() {
@@ -463,6 +480,193 @@ async fn an_update_reads_a_connect_actions_role_the_same_way_a_create_does() {
         (200, Some(stored.as_str())),
         "case a refused update leaves the stored role: got {read_status} with {read_body}"
     );
+}
+
+/// What ONE action of a rule under test is, so a row states the rule's WHOLE action
+/// list instead of one position of it.
+///
+/// The two actions that are not the one under test are the two that address nothing
+/// outside this service — a `StopAction`, whose `Scope` is `@required` and whose only
+/// documented value is `RuleSet`, and an `AddHeaderAction`, whose two `@required`
+/// members take a header name and value
+/// (`smithy_query(query="shape",shape="StopAction,AddHeaderAction")`) — so what decides
+/// a row is the role beside them rather than anything a destination holds.
+#[derive(Debug, Clone)]
+enum Carried {
+    /// A `StopAction` standing beside the action under test.
+    Stop,
+    /// An `AddHeaderAction` standing beside it.
+    AddHeader,
+    /// The action under test, acting under this role.
+    Connect(String),
+}
+
+impl Carried {
+    /// The form fields this action contributes at `position` of the rule's action
+    /// list.
+    fn fields(&self, position: usize) -> Vec<Field> {
+        let at = |member: &str| format!("Rule.Actions.member.{position}.{member}");
+        match self {
+            Self::Connect(role_arn) => Action::Connect.fields_at(position, role_arn),
+            Self::Stop => vec![field(at("StopAction.Scope"), "RuleSet")],
+            Self::AddHeader => vec![
+                field(at("AddHeaderAction.HeaderName"), "X-Scanned"),
+                field(at("AddHeaderAction.HeaderValue"), "yes"),
+            ],
+        }
+    }
+}
+
+/// `CreateReceiptRule` placing a rule named `rule_name` whose action list is `actions`,
+/// each action written at its own 1-based position.
+async fn create_rule_with_actions(
+    router: &MultiServiceRouter,
+    rule_name: &str,
+    actions: &[Carried],
+) -> (u16, String) {
+    let mut params = vec![
+        field("RuleSetName", RULE_SET),
+        field("Rule.Name", rule_name),
+    ];
+    for (index, action) in actions.iter().enumerate() {
+        params.extend(action.fields(index + 1));
+    }
+    call(router, "CreateReceiptRule", &params).await
+}
+
+#[tokio::test]
+async fn a_connect_actions_role_is_read_wherever_the_action_sits_in_the_rule() {
+    // RULE: the reading of a `ConnectAction`'s role belongs to the MEMBER, so it holds
+    // at every position of a rule's action list and beside whatever other actions the
+    // rule carries: a value naming no role IAM could hold is the request's own parameter
+    // fault (`InvalidParameterValue`, SES's sentence naming that value) and nothing is
+    // stored, while a value naming one is stored whole wherever it sits. The rows differ
+    // along how long the action list is, which position carries the role, which other
+    // actions stand beside it, and how the value breaks.
+    let router = emulator_with_rule_set().await;
+    let holds = role_arn("/", "Contacts");
+    let also_holds = role_arn("/service-role/", "Contacts");
+    let short = role_value_of(MIN_ROLE_ARN - 1);
+    let at_the_minimum = role_value_of(MIN_ROLE_ARN);
+    let past_the_maximum = role_value_of(MAX_ROLE_ARN + 1);
+    let plain_text = "a-role-named-in-plain-text".to_string();
+    // (case, the rule's action list, the value the refusal names — `None` when the rule
+    // is stored)
+    let rows: Vec<(&str, Vec<Carried>, Option<&String>)> = vec![
+        (
+            "the only action, one character short of the member's minimum",
+            vec![Carried::Connect(short.clone())],
+            Some(&short),
+        ),
+        (
+            "the second of two actions, one character short of the member's minimum",
+            vec![Carried::Stop, Carried::Connect(short.clone())],
+            Some(&short),
+        ),
+        (
+            "the second of two actions, at the member's minimum and naming no role",
+            vec![Carried::AddHeader, Carried::Connect(at_the_minimum.clone())],
+            Some(&at_the_minimum),
+        ),
+        (
+            "the third of three actions, one character past the member's maximum",
+            vec![
+                Carried::Stop,
+                Carried::AddHeader,
+                Carried::Connect(past_the_maximum.clone()),
+            ],
+            Some(&past_the_maximum),
+        ),
+        (
+            "the first of three actions, outside the member's expression",
+            vec![
+                Carried::Connect(plain_text.clone()),
+                Carried::AddHeader,
+                Carried::Stop,
+            ],
+            Some(&plain_text),
+        ),
+        (
+            "two actions under roles, the later naming no role",
+            vec![
+                Carried::Connect(holds.clone()),
+                Carried::Connect(plain_text.clone()),
+            ],
+            Some(&plain_text),
+        ),
+        (
+            "two actions under roles, the earlier naming no role",
+            vec![
+                Carried::Connect(short.clone()),
+                Carried::Connect(holds.clone()),
+            ],
+            Some(&short),
+        ),
+        (
+            "the second of two actions, inside IAM's form",
+            vec![Carried::AddHeader, Carried::Connect(holds.clone())],
+            None,
+        ),
+        (
+            "the last of three actions, inside IAM's form",
+            vec![
+                Carried::Stop,
+                Carried::AddHeader,
+                Carried::Connect(also_holds.clone()),
+            ],
+            None,
+        ),
+    ];
+
+    for (index, (case, actions, refused)) in rows.iter().enumerate() {
+        let rule_name = format!("carried-connect-{index}");
+        let (status, body) = create_rule_with_actions(&router, &rule_name, actions).await;
+        let (read_status, read_body) = call(
+            &router,
+            "DescribeReceiptRule",
+            &[
+                field("RuleSetName", RULE_SET),
+                field("RuleName", &rule_name),
+            ],
+        )
+        .await;
+        let Some(refused) = refused else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} with {body}"
+            );
+            // The stored rule is what proves the value was taken, at the position the
+            // request wrote it: the reader reports it back unchanged.
+            let stored = actions.iter().find_map(|action| match action {
+                Carried::Connect(role_arn) => Some(role_arn.clone()),
+                Carried::Stop | Carried::AddHeader => None,
+            });
+            assert_eq!(
+                (
+                    read_status,
+                    element(&read_body, Action::Connect.reported_member())
+                ),
+                (200, stored.clone()),
+                "case {case:?}: expected the stored role {stored:?}, got {read_status} with \
+                 {read_body}"
+            );
+            continue;
+        };
+        let (code, message) = error_envelope(&body);
+        let expected = Action::Connect.refusal(refused);
+        assert_eq!(
+            (status, code.as_deref(), message.as_deref()),
+            (400, Some(INVALID_PARAMETER_VALUE), Some(expected.as_str())),
+            "case {case:?}: expected {INVALID_PARAMETER_VALUE} and {expected:?}, got {status} \
+             with {body}"
+        );
+        // A refused rule is a rule that was never stored.
+        assert_eq!(
+            read_status, 400,
+            "case {case:?}: expected the refused rule to be absent, got {read_status} with \
+             {read_body}"
+        );
+    }
 }
 
 #[tokio::test]
