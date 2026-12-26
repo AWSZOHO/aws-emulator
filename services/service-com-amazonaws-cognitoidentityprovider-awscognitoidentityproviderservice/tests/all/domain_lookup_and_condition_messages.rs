@@ -376,7 +376,9 @@ async fn an_unresolved_pool_and_domain_pair_is_refused_the_same_way_however_it_f
         (
             "a pool that does not exist, naming a name another pool does hold",
             json!({ "UserPoolId": absent, "Domain": "pair-held" }),
-            ("InvalidParameterException", NO_SUCH_DOMAIN.to_string()),
+            // The NAME resolves — to a live domain of another pool — so the removal reports
+            // the mispairing whatever the pool half names.
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
             ("ResourceNotFoundException", absent_pool(absent)),
         ),
         (
@@ -400,7 +402,7 @@ async fn an_unresolved_pool_and_domain_pair_is_refused_the_same_way_however_it_f
         (
             "a stored pool and a name ANOTHER pool holds",
             json!({ "UserPoolId": other_pool_id, "Domain": "pair-held" }),
-            ("InvalidParameterException", NO_SUCH_DOMAIN.to_string()),
+            ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
             ("InvalidParameterException", DOMAIN_NOT_CONFIGURED.to_string()),
         ),
         (

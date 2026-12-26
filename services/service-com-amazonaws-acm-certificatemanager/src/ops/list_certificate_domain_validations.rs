@@ -10,14 +10,15 @@
 //! this operation reads them.
 //!
 //! The summary reports that configuration under TWO members, which differ in WHICH
-//! configuration they are. The `RequestedValidationConfiguration` is the one ACM was ASKED
-//! for, reported for every name from the instant the request was served. The
+//! configuration they are AND in what their challenge carries. The
+//! `RequestedValidationConfiguration` is the one ACM was ASKED for, reported for every name
+//! from the instant the request was served, and its challenge names the METHOD the request
+//! stated and nothing else — none of the evidence ACM then minted for it. The
 //! `ActiveValidationConfiguration` is "the validation configuration currently in effect
 //! for this domain", so it appears only once the requested configuration has come into effect
-//! — a span after the request. Both read the one stored validation and both carry its
-//! challenge in full: the CNAME ACM created for a DNS-validated name, the mailboxes it has
-//! written to for an email-validated one, since a challenge states what the caller must do to
-//! prove the name and ACM minted it with the request.
+//! — a span after the request — and its challenge carries that evidence in full: the CNAME ACM
+//! created for a DNS-validated name, the mailboxes it has written to for an email-validated
+//! one. Both read the one stored validation.
 //!
 //! The CNAME itself is the record the store minted for the name, the same one the
 //! certificate's own detail publishes at `DomainValidationOptions[*].ResourceRecord` and
@@ -329,25 +330,27 @@ const MAX_PAGE_SIZE: usize = 1000;
 /// One stored validation as the modelled `DomainValidationSummary`, at `now`.
 ///
 /// The summary carries the domain's validation configuration TWICE over, and the two
-/// members say different things about WHICH configuration they are, never about what a
-/// configuration holds:
+/// members say different things about which configuration they are:
 ///
 /// * `RequestedValidationConfiguration` is the configuration ACM was ASKED for — the method
 ///   the certificate was requested with, the status that method's validation stands at, and
-///   the challenge that method asks the caller for, carrying the evidence ACM minted for it
-///   when the certificate was requested ([`validation_challenge`]). It is reported for every
-///   name, whatever the method and whatever status the validation has reached, because the
-///   challenge is what a caller has to act on to get the certificate issued;
+///   the challenge arm that names the method. It carries nothing ACM itself MINTED for the
+///   challenge ([`requested_challenge`]): what the caller asked for is the method, and the
+///   evidence the service then published for it is not part of the request. It is reported for
+///   every name, whatever the method and whatever status the validation has reached;
 /// * `ActiveValidationConfiguration` is "the validation configuration currently in effect for
 ///   this domain" (`DomainValidationSummary$ActiveValidationConfiguration` doc), so it is
 ///   reported only once the configuration the request asked for has COME INTO EFFECT
 ///   ([`crate::state::DomainValidationRecord::configuration_in_effect`]) — a span after the
-///   request, like every other transition this service owes a requested certificate.
+///   request, like every other transition this service owes a requested certificate — and its
+///   challenge carries the evidence ACM minted for the name ([`validation_challenge`]), which
+///   is what a caller acts on to get the certificate issued.
 ///
-/// So the two members differ in WHETHER they are reported at all, and both read the one
-/// stored validation: the certificate's own detail reports the same record ACM created for
-/// the name (`CertificateDetail$DomainValidationOptions[*].ResourceRecord`) off that same
-/// record, so no evidence this service publishes is minted twice.
+/// So the two members differ in whether they are reported at all AND in what their challenge
+/// carries, and both read the one stored validation: the certificate's own detail reports the
+/// same record ACM created for the name
+/// (`CertificateDetail$DomainValidationOptions[*].ResourceRecord`) off that same record, so no
+/// evidence this service publishes is minted twice.
 fn domain_validation_summary(
     record: &crate::state::DomainValidationRecord,
     now: ::std::time::SystemTime,
@@ -356,18 +359,60 @@ fn domain_validation_summary(
         domain_name: record.domain_name.clone(),
         active_validation_configuration: record
             .configuration_in_effect(now)
-            .then(|| configuration(record)),
-        requested_validation_configuration: Some(configuration(record)),
+            .then(|| configuration(record, validation_challenge(record))),
+        requested_validation_configuration: Some(configuration(
+            record,
+            requested_challenge(record),
+        )),
     }
 }
 
 /// One domain's `ValidationConfiguration`: the method its validation stands under, the
-/// `DomainStatus` that validation currently has, and the challenge the method asks for.
-fn configuration(record: &crate::state::DomainValidationRecord) -> ValidationConfiguration {
+/// `DomainStatus` that validation currently has, and `challenge` — the challenge that
+/// configuration carries.
+fn configuration(
+    record: &crate::state::DomainValidationRecord,
+    challenge: Option<ValidationChallenge>,
+) -> ValidationConfiguration {
     ValidationConfiguration {
         validation_method: Some(record.validation_method.clone()),
         validation_status: Some(record.validation_status.clone()),
-        validation_challenge: validation_challenge(record),
+        validation_challenge: challenge,
+    }
+}
+
+/// The challenge the configuration ACM was ASKED for carries: the arm that names the method
+/// the certificate was requested with, and nothing inside it.
+///
+/// What a REQUEST states is the method ([`crate::state::VALIDATION_METHOD_DNS`] and its
+/// siblings); the CNAME to publish and the mailboxes ACM writes to are values the SERVICE
+/// minted for that request afterwards, so they belong to the configuration that is in effect
+/// ([`validation_challenge`]) rather than to the one that was asked for. Every member inside
+/// the two arms is optional
+/// (`smithy_query(query="shape",shape="com.amazonaws.acm#DnsValidationChallenge,com.amazonaws.acm#EmailValidationChallenge")`),
+/// so an arm that states the method alone is a modelled value.
+///
+/// `ValidationDomain` is the one exception the rule makes, and it is not an exception to it:
+/// it is the name the REQUEST covered, which this summary is about, so the email arm names it
+/// exactly as the request wrote it.
+fn requested_challenge(
+    record: &crate::state::DomainValidationRecord,
+) -> Option<ValidationChallenge> {
+    match record.validation_method.as_str() {
+        crate::state::VALIDATION_METHOD_EMAIL => Some(
+            ValidationChallenge::EmailValidationChallenge(EmailValidationChallenge {
+                validation_emails: None,
+                validation_domain: Some(record.domain_name.clone()),
+            }),
+        ),
+        crate::state::VALIDATION_METHOD_DNS => Some(ValidationChallenge::DnsValidationChallenge(
+            DnsValidationChallenge {
+                resource_record: None,
+            },
+        )),
+        // `HTTP`: the union models no member for it, so there is no challenge to
+        // report rather than one describing evidence the method does not use.
+        _ => None,
     }
 }
 
@@ -406,10 +451,10 @@ fn configuration(record: &crate::state::DomainValidationRecord) -> ValidationCon
 ///   publish) reports the arm with no record, which is what says the name stands under DNS
 ///   validation with no CNAME outstanding.
 ///
-/// Which of those the arm carries does not depend on which of the two members it is
-/// reported under: a challenge states what the caller has to do to prove the name, and ACM
-/// minted that the moment the certificate was requested, so the requested configuration
-/// carries it as much as the one in effect. Both arms carry whatever the one stored
+/// Which of those the arm carries is what the configuration IN EFFECT reports: a challenge
+/// states what the caller has to do to prove the name, and ACM minted that for the request
+/// rather than taking it off the request, so the configuration that was ASKED for carries the
+/// arm without it ([`requested_challenge`]). Both arms carry whatever the one stored
 /// validation holds, and the model makes each value inside them optional
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#DnsValidationChallenge")`), so an
 /// arm reports nothing only where the store holds nothing.
@@ -529,13 +574,12 @@ mod tests {
         }
     }
 
-    /// RULE: the CNAME ACM minted for a DNS-validated name is carried by the challenge of
-    /// EVERY configuration the summary reports it under — the requested one from the instant
-    /// the request was served, and the active one from the instant the configuration comes
-    /// into effect — because a challenge states what the caller must publish to prove the
-    /// name, and that is minted with the certificate request.
+    /// RULE: the CNAME ACM minted for a DNS-validated name is carried by the challenge of the
+    /// configuration IN EFFECT, from the instant that configuration takes effect, while the
+    /// configuration that was REQUESTED reports the DNS arm with no record in it — the method
+    /// is what the request stated, and the record is evidence the service minted for it.
     #[test]
-    fn every_configuration_carries_the_cname_the_name_is_proved_by() {
+    fn the_configuration_in_effect_carries_the_cname_the_requested_one_states_the_method() {
         let span = crate::state::VALIDATION_CONFIGURATION_EFFECTIVE_DELAY;
         // The rows span where the read falls relative to the instant the configuration comes
         // into effect: before it, exactly at it, and well past it.
@@ -580,22 +624,10 @@ mod tests {
                     "case {case:?}: expected the status the validation stands at, got {:?}",
                     requested.validation_status
                 );
-                let carried_by_requested = carried(requested.validation_challenge)
-                    .unwrap_or_else(|| {
-                        panic!("case {case:?}: the requested DNS arm carries no ResourceRecord")
-                    });
-                assert_eq!(
-                    (
-                        carried_by_requested.name.as_str(),
-                        carried_by_requested.r#type.as_str(),
-                        carried_by_requested.value.as_str()
-                    ),
-                    (
-                        published.name.as_str(),
-                        published.r#type.as_str(),
-                        published.value.as_str()
-                    ),
-                    "case {case:?}: expected the stored CNAME {published:?}, got \
+                let carried_by_requested = carried(requested.validation_challenge);
+                assert!(
+                    carried_by_requested.is_none(),
+                    "case {case:?}: the requested configuration states the method alone, got \
                      {carried_by_requested:?}"
                 );
 
@@ -631,10 +663,10 @@ mod tests {
         }
     }
 
-    /// RULE, the other methods: the arm names the evidence THAT method asks for and carries
-    /// what the store holds for it — the mailboxes ACM has written to, whichever of the two
-    /// configurations the arm is reported under — while a method the union models no arm for
-    /// carries no challenge at all.
+    /// RULE, the other methods: the arm of the configuration in effect names the evidence THAT
+    /// method asks for and carries what the store holds for it — the mailboxes ACM has written
+    /// to — while the requested configuration's arm names the covered name alone and a method
+    /// the union models no arm for carries no challenge at all.
     #[test]
     fn every_other_method_reports_its_own_evidence() {
         let span = crate::state::VALIDATION_CONFIGURATION_EFFECTIVE_DELAY;
@@ -644,8 +676,8 @@ mod tests {
         {
             let domain_name = COVERED_NAMES[0];
             let mut record = stored(domain_name, method);
-            // The mailboxes a dispatch has already written to, which every configuration
-            // reporting this method's challenge names.
+            // The mailboxes a dispatch has already written to, which the configuration in
+            // effect reports this method's challenge with.
             let mailed = vec![format!("admin@{domain_name}")];
             record.validation_emails = mailed.clone();
 
@@ -661,10 +693,11 @@ mod tests {
                     "case {method} {case}: the active configuration is reported only once it is \
                      in effect, got {summary:?}"
                 );
-                match (*method, challenge) {
+                match (*method, challenge, requested_challenge(&record)) {
                     (
                         crate::state::VALIDATION_METHOD_EMAIL,
                         Some(ValidationChallenge::EmailValidationChallenge(arm)),
+                        Some(ValidationChallenge::EmailValidationChallenge(asked)),
                     ) => {
                         assert_eq!(
                             arm.validation_domain.as_deref(),
@@ -678,11 +711,17 @@ mod tests {
                             "case {method} {case}: expected the mailboxes {expected:?}, got \
                              {arm:?}"
                         );
+                        assert_eq!(
+                            (asked.validation_domain.as_deref(), asked.validation_emails),
+                            (Some(domain_name), None),
+                            "case {method} {case}: the requested arm names the covered name and \
+                             no mailbox"
+                        );
                     }
-                    ("HTTP", None) => {}
-                    (method, other) => panic!(
+                    ("HTTP", None, None) => {}
+                    (method, other, asked) => panic!(
                         "case {method} {case}: expected the arm that method's evidence stands \
-                         under, got {other:?}"
+                         under, got {other:?} and {asked:?}"
                     ),
                 }
             }

@@ -65,18 +65,19 @@ fn configuration(case: &str, list: &[Value], domain: &str, member: &str) -> Valu
 }
 
 /// The `DnsValidationChallenge` the configuration IN EFFECT publishes for `domain`, from a
-/// whole list — asserting on the way that the configuration merely REQUESTED carries the
-/// same arm with the same record, since a challenge is what the caller must publish and ACM
-/// minted it with the request.
+/// whole list — asserting on the way that the configuration merely REQUESTED names the same
+/// arm and carries none of the record, since the method is what the request stated and the
+/// record is evidence ACM minted for it.
 fn dns_challenge(case: &str, list: &[Value], domain: &str) -> Value {
     let requested = configuration(case, list, domain, CONFIGURATION_MEMBER);
     let active = configuration(case, list, domain, ACTIVE_CONFIGURATION_MEMBER)
         ["ValidationChallenge"]["DnsValidationChallenge"]
         .clone();
     assert_eq!(
-        requested["ValidationChallenge"]["DnsValidationChallenge"], active,
-        "case {case}: the requested configuration carries the same DNS challenge as the one in \
-         effect, got {requested}"
+        requested["ValidationChallenge"]["DnsValidationChallenge"],
+        json!({}),
+        "case {case}: the requested configuration names the DNS arm and carries no record in \
+         it, got {requested}"
     );
     active
 }

@@ -513,7 +513,7 @@ async fn a_domain_of_another_pool_is_a_parameter_mismatch_not_a_missing_resource
                 "DeleteUserPoolDomain",
                 json!({ "UserPoolId": claimant, "Domain": domain }),
                 "InvalidParameterException",
-                NO_SUCH_DOMAIN,
+                DOMAIN_NOT_CONFIGURED,
             ),
             (
                 "reconfiguring a name another pool holds",

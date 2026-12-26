@@ -229,11 +229,11 @@ async fn the_dns_challenge_and_the_detail_report_one_cname() {
             let record = &entry["ResourceRecord"];
             let requested =
                 configuration(&router, &row, &arn, name, CONFIGURATION_MEMBER).await;
-            assert_eq!(
-                &requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
-                record,
-                "case {row}: the requested configuration carries the record the detail \
-                 publishes, got {requested}"
+            assert!(
+                requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"]
+                    .is_null(),
+                "case {row}: the requested configuration names the method the request stated \
+                 and carries none of the record ACM minted, got {requested}"
             );
             let configuration =
                 configuration(&router, &row, &arn, name, ACTIVE_CONFIGURATION_MEMBER).await;
@@ -262,11 +262,12 @@ async fn the_dns_challenge_and_the_detail_report_one_cname() {
     }
 }
 
-/// RULE 2: both projections report the addresses ACM has USED — the empty list for an
-/// email-validated name until a dispatch has used one, the five role-account addresses
-/// at that name's own mail suffix afterwards, and no member at all for a name ACM mails
-/// nothing for. The challenge names the domain the summary is ABOUT, while the mail
-/// suffix ACM writes to is the certificate's detail to report.
+/// RULE 2: the detail and the configuration IN EFFECT report the addresses ACM has USED — the
+/// empty list for an email-validated name until a dispatch has used one, the five role-account
+/// addresses at that name's own mail suffix afterwards, and no member at all for a name ACM
+/// mails nothing for — while the configuration that was merely REQUESTED names no address at
+/// all. The challenge names the domain the summary is ABOUT, while the mail suffix ACM writes
+/// to is the certificate's detail to report.
 #[tokio::test]
 async fn a_mailbox_list_is_reported_only_for_a_dispatch_that_happened() {
     // Rows differ along the validation method (named and defaulted), the number of
@@ -335,8 +336,9 @@ async fn a_mailbox_list_is_reported_only_for_a_dispatch_that_happened() {
             let challenge = &configuration["ValidationChallenge"]["EmailValidationChallenge"];
             assert_eq!(
                 reported_mailboxes(challenge),
-                mails.then(Vec::new),
-                "case {row}: the challenge reports the same used addresses, got {configuration}"
+                None,
+                "case {row}: the requested configuration names no address ACM used, got \
+                 {configuration}"
             );
             if mails {
                 // The challenge is about THIS name; the suffix ACM mails is the
@@ -374,8 +376,8 @@ async fn a_mailbox_list_is_reported_only_for_a_dispatch_that_happened() {
                 configuration(&router, &row, &arn, name, CONFIGURATION_MEMBER).await;
             assert_eq!(
                 reported_mailboxes(&requested["ValidationChallenge"]["EmailValidationChallenge"]),
-                expected,
-                "case {row}: the requested configuration names the addresses ACM used, got \
+                None,
+                "case {row}: the requested configuration names no address ACM used, got \
                  {requested}"
             );
             let configuration =

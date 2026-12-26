@@ -24,9 +24,10 @@
 //! * `supportCode` — "The support code. Include this code in your email to
 //!   support when you have questions about an instance or another resource in
 //!   Lightsail" (`Disk$supportCode`, and the same sentence on every resource
-//!   that carries one) — names the AWS resource that BACKS the record, under an
-//!   account of the service's own, so it carries neither the caller's account id
-//!   nor the Lightsail record's own identifier;
+//!   that carries one) — names the AWS resource that BACKS the record: the
+//!   account the service holds that resource in, a `/`, and that resource's own
+//!   identifier, so it carries neither the caller's account id nor the Lightsail
+//!   record's own identifier;
 //! * `KeyPair$fingerprint` — "The RSA fingerprint of the key pair" — is the
 //!   digest of the public half the create reported, so a client that holds that
 //!   key recomputes the value the listing publishes.
@@ -234,9 +235,9 @@ fn record_id(case: &str, entry: &Value, arn_resource_type: &str, region: &str) -
     id.to_string()
 }
 
-/// Assert the `supportCode` of `entry` is the opaque code keyed to the AWS
-/// resource that backs it — `backing` — and so publishes neither the account the
-/// call was signed for nor this record's own id.
+/// Assert the `supportCode` of `entry` NAMES the AWS resource that backs it —
+/// `backing`, in the account the service holds that resource in — and so
+/// publishes neither the account the call was signed for nor this record's own id.
 fn assert_support_code(case: &str, entry: &Value, backing: &str, id: &str) -> String {
     let support_code = entry["supportCode"]
         .as_str()
@@ -250,8 +251,8 @@ fn assert_support_code(case: &str, entry: &Value, backing: &str, id: &str) -> St
     );
     assert!(
         !support_code.contains(ACCOUNT),
-        "case {case}: a support code publishes no account, and least of all the one the call was \
-         signed for, got {support_code:?}"
+        "case {case}: a support code names the account the service holds the backing resource \
+         in, and never the one the call was signed for, got {support_code:?}"
     );
     assert!(
         !support_code.is_empty() && !support_code.contains(id),

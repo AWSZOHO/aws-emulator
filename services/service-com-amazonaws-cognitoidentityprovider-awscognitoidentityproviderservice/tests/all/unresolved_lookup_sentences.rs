@@ -55,8 +55,12 @@ const EMULATOR_HOST: &str = "127.0.0.1:9297";
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
 
 /// The sentence the removal of a user pool domain answers for every pair that resolves to no
-/// domain of the pool it names.
+/// domain at all.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
+
+/// The sentence the removal answers when the `Domain` it states RESOLVES, to a domain another
+/// stored pool holds: the pair is mispaired rather than unresolvable.
+const DOMAIN_NOT_CONFIGURED_FOR_POOL: &str = "The domain is not configured for this user pool.";
 
 /// The sentence `UpdateUserPoolDomain` answers when the pool it names holds no domain under
 /// the name it states.
@@ -244,7 +248,9 @@ async fn a_domain_removal_reports_the_pair_it_cannot_resolve() {
             "a name ANOTHER pool holds",
             holder.clone(),
             "neighbour-prefix".to_string(),
-            NO_SUCH_DOMAIN,
+            // The one row whose name RESOLVES: nothing is missing, so what is refused is the
+            // PAIR rather than a lookup that found nothing.
+            DOMAIN_NOT_CONFIGURED_FOR_POOL,
         ),
         (
             "a custom domain a delete took away",
@@ -256,7 +262,9 @@ async fn a_domain_removal_reports_the_pair_it_cannot_resolve() {
             "a well-formed name on a pool nothing created",
             absent_pools()[0].clone(),
             "held-prefix".to_string(),
-            NO_SUCH_DOMAIN,
+            // The name RESOLVES — to the domain the holder pool keeps — so the pairing is
+            // what is refused, whatever the pool half names.
+            DOMAIN_NOT_CONFIGURED_FOR_POOL,
         ),
         (
             "a well-formed name on a pool id at the published maximum",

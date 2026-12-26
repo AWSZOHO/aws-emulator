@@ -710,8 +710,9 @@ async fn a_delete_of_a_user_pool_domain_resolves_the_name_it_is_given() {
     .await;
 
     // The rows differ along the FORM of the name and along what it resolves to: a name of
-    // neither form, a well-formed prefix and a fully-qualified name the pool holds no
-    // domain under, and a name another pool holds — one sentence for all of them.
+    // neither form, and a well-formed prefix and a fully-qualified name the pool holds no
+    // domain under — one sentence for all of them, with the name ANOTHER pool holds beside
+    // them as the control: that one RESOLVES, so it is the mispaired-parameters refusal.
     let rows: &[(&str, &str, &str)] = &[
         ("an underscore, which no form admits", "auth_prefix", "No such domain or user pool exists."),
         ("upper-case letters", "AuthPrefix", "No such domain or user pool exists."),
@@ -729,7 +730,7 @@ async fn a_delete_of_a_user_pool_domain_resolves_the_name_it_is_given() {
         (
             "a prefix ANOTHER pool holds",
             "neighbour-prefix",
-            "No such domain or user pool exists.",
+            "The domain is not configured for this user pool.",
         ),
     ];
 

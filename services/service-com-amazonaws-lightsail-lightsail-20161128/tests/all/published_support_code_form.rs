@@ -53,7 +53,8 @@ use crate::disk_attachment::create_running_instance;
 use crate::instance_lifecycle::Emulator;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
-/// carries — and which an opaque code never does.
+/// carries — and which a support code carries ahead of the resource it names,
+/// while an opaque store handle carries none.
 const ACCOUNT: &str = "000000000000";
 
 /// The Region every row is created in, and a zone of it for the rows that need

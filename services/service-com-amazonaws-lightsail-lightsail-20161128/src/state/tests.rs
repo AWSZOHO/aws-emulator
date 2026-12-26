@@ -1332,7 +1332,7 @@ fn a_stored_snapshot_is_held_by_its_region_whatever_location_it_was_built_with()
 
 /// Whether `value` is this service's opaque code form: 32 lowercase hexadecimal
 /// characters in fields of 8, 4, 4, 4 and 12 joined by `-`
-/// ([`crate::state::support_code`]).
+/// ([`crate::state::backing_bucket_store_id`]).
 fn is_opaque_code(value: &str) -> bool {
     let fields: Vec<&str> = value.split('-').collect();
     fields.len() == 5

@@ -51,8 +51,8 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state;
 use crate::instance_lifecycle::Emulator;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
-/// carries — and which a support code, naming an account of the service's own,
-/// must not carry.
+/// carries — and which a support code, naming the account the backing resources
+/// are held in, carries ahead of that resource's identifier.
 const ACCOUNT: &str = "000000000000";
 
 /// The Region every row is created in, and the zone its source resource lives

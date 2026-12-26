@@ -43,13 +43,16 @@
 //!    out of the request BODY. Neither decision is the violation's CLASS, so one
 //!    rule covers a `@length`, a `@range`, a `@pattern` and an enum alike;
 //! 2a. a clause about a member the request did not carry AT ALL fills the value slot with the
-//!    serialized form of what the member held, which for an absent member is the literal
-//!    `null` (`Value null at '<path>' failed to satisfy constraint: Member must not be
-//!    null`) — so the slot is never collapsed to a bare `Value` by the member's binding, its
-//!    nesting or the quoting rules above, which are about a value the request DID carry. The
-//!    one thing that does collapse it is the OPERATION: one recorded stating its clauses by
-//!    position alone ([`VALUE_FREE_OPERATIONS`]) states an absence that way as well, which is
-//!    the same recorded per-operation metadata rule 2 rests on ([`Clause::render`]);
+//!    serialized form of what the request held AT THE MEMBER THE SERVICE READ: a member of the
+//!    request's own top level that is absent serializes as the literal `null` (`Value null at
+//!    '<path>' failed to satisfy constraint: Member must not be null`), so the slot is not
+//!    collapsed to a bare `Value` by the member's binding or by the quoting rules above, which
+//!    are about a value the request DID carry. Two things do collapse it: a member omitted from
+//!    INSIDE a structure the request carried ([`Clause::inside_a_structure`]), where what the
+//!    service read is that structure and no `null` of the member's own reached it, and the
+//!    OPERATION — one recorded stating its clauses by position alone
+//!    ([`VALUE_FREE_OPERATIONS`]) states an absence that way as well, which is the same
+//!    recorded per-operation metadata rule 2 rests on ([`Clause::render`]);
 //!
 //!    What the SHAPE half rests on is the shape being KNOWN, which a violation's path alone
 //!    is not enough for: it is known from the expression a `@pattern` violation carries and
@@ -1302,6 +1305,20 @@ struct Clause {
 }
 
 impl Clause {
+    /// Whether the member this clause is reported at sits INSIDE a structure the request
+    /// carried rather than at the request's own top level: its path carries a step into
+    /// another member (`storageConfiguration.s3BucketOwner`), a collection step walked out of
+    /// included.
+    ///
+    /// What that decides is the subject of a clause about an ABSENCE (rule 2a): a top-level
+    /// member the request omitted serializes as the `null` the slot states, while a member
+    /// omitted from inside a structure the request DID carry is stated by its position alone —
+    /// what the service read at that member is the structure, which carries no `null` of the
+    /// omitted member's own.
+    fn inside_a_structure(&self) -> bool {
+        self.path.contains('.') || self.depth > 0
+    }
+
     /// The value a clause reported on the MEMBER ITSELF quotes: the value the request
     /// carried there, and otherwise the one the violation came with.
     ///
@@ -1341,14 +1358,20 @@ impl Clause {
         if let Some(verbatim) = &self.verbatim {
             return verbatim.clone();
         }
-        // A member the request did not carry serializes as `null`, and the slot states that
-        // serialization whatever the member's binding and whatever the operation's other
-        // clauses do with a value the request DID carry (rule 2a) — unless the OPERATION is one
-        // this service is recorded stating its clauses by position alone, which states an
-        // absence that way too. A clause that DID collect a value is never stated as an
-        // absence, so a violation set that carried both would keep the value rules below rather
-        // than drop what the request sent.
-        let subject = if self.absent && self.values.is_empty() && !self.value_free_operation {
+        // A member of the request's own TOP LEVEL that the request did not carry serializes as
+        // `null`, and the slot states that serialization whatever the member's binding and
+        // whatever the operation's other clauses do with a value the request DID carry (rule
+        // 2a) — unless the OPERATION is one this service is recorded stating its clauses by
+        // position alone, which states an absence that way too, or the member was omitted from
+        // inside a structure the request carried, which the position-alone branch below states.
+        // A clause that DID collect a value is never stated as an absence, so a violation set
+        // that carried both would keep the value rules below rather than drop what the request
+        // sent.
+        let subject = if self.absent
+            && self.values.is_empty()
+            && !self.value_free_operation
+            && !self.inside_a_structure()
+        {
             NULL_VALUE.to_string()
         } else if self.withheld || self.values.is_empty() || !self.quotes_value {
             // What was submitted is not stated: a `@sensitive` member's value the walk

@@ -2373,8 +2373,7 @@ impl QueryExecutionRecord {
     /// Which of the two the results are held in is what decides how the execution is REPORTED:
     /// the result configuration it ran under is reported for the one and not for the other
     /// ([`Self::to_query_execution`]), and so are the members below
-    /// ([`Self::reports_result_reuse`], [`Self::reported_engine_version`],
-    /// [`Self::reported_priority`]).
+    /// ([`Self::reported_engine_version`], [`Self::reported_priority`]).
     fn holds_managed_results(&self) -> bool {
         self.managed_query_results.is_some()
     }
@@ -2382,15 +2381,19 @@ impl QueryExecutionRecord {
     /// Whether a read of this execution reports result reuse at all — the policy it ran under
     /// and the verdict its statistics carry.
     ///
-    /// Result reuse is a property of results written to the location a caller named: an
-    /// execution whose results Athena keeps in its own storage ([`Self::holds_managed_results`])
-    /// is reported with neither member unless its submission actually asked for reuse, since
-    /// `QueryExecution$ResultReuseConfiguration` ("the query result reuse behavior that was
-    /// used for the query") and `QueryExecutionStatistics$ResultReuseInformation` are optional
-    /// members with no default, and reporting them would tell a client that reuse was
-    /// configured for a query that never asked for it.
+    /// Result reuse is a property of the SQL engine the statement ran on: Athena's own engine
+    /// line reports the policy every query ran under and the verdict of every run, whether or
+    /// not the submission asked for reuse and whether the results were written at an output
+    /// location or kept in Athena's own storage, while a query on the DuckDB engine
+    /// ([`selects_duckdb_engine`]) reports neither member unless its submission actually asked
+    /// for reuse — `QueryExecution$ResultReuseConfiguration` ("the query result reuse behavior
+    /// that was used for the query") and `QueryExecutionStatistics$ResultReuseInformation` are
+    /// optional members with no default, and that engine answers no query out of an earlier
+    /// query's results, so reporting them would tell a client that reuse was configured for a
+    /// query that never asked for it.
     fn reports_result_reuse(&self) -> bool {
-        !self.holds_managed_results() || self.result_reuse_configuration.is_some()
+        !selects_duckdb_engine(self.engine_version.selected_engine_version.as_deref())
+            || self.result_reuse_configuration.is_some()
     }
 
     /// The engine version a READ of this execution reports.

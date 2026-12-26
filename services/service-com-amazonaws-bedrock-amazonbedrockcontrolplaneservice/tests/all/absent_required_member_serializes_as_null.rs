@@ -6,12 +6,14 @@
 //!
 //! The constraint envelope's clause has one slot for the serialized value the member held
 //! (`<N> validation error(s) detected: Value <serialized value> at '<member path>' failed to
-//! satisfy constraint: <requirement>`), and a member the request omitted serializes as the
-//! literal `null`: every clause about a missing `@required` member reads
+//! satisfy constraint: <requirement>`), and a member of the request's own TOP LEVEL that the
+//! request omitted serializes as the literal `null`: every clause about one reads
 //! `Value null at '<member path>' failed to satisfy constraint: Member must not be null`.
-//! The slot is never collapsed, whatever the operation, the member's shape, its binding and
-//! its nesting — those decide what is done with a value the request DID carry, and an
-//! absence has a serialization rather than a value to quote.
+//! The slot is not collapsed by the member's shape or its binding — those decide what is done
+//! with a value the request DID carry, and an absence has a serialization rather than a value
+//! to quote. Two things do collapse it: a member omitted from INSIDE a structure the request
+//! did carry, where what the service read is that structure (`Value at '<member path>' …`),
+//! and an OPERATION this service is recorded stating its clauses by position alone.
 //!
 //! # What the table generalises over
 //!
@@ -20,9 +22,10 @@
 //! is recorded stating by position alone) and the MEMBER's shape and binding (a name, a
 //! structure, a pattern-constrained identifier of a shape this service states by position
 //! alone, a list, a `@sensitive` name whose submitted value would be withheld, a body member
-//! of a request addressed through two URI labels).
-//! `tests/all/guardrail_request_refusal_sentences.rs` carries the nesting half of the same
-//! rule — an absent member of a structure inside a list — over other operations again.
+//! of a request addressed through two URI labels, and a member omitted from INSIDE a structure
+//! the request did carry). `tests/all/guardrail_request_refusal_sentences.rs` carries the
+//! nesting half over other operations again, and
+//! `tests/all/refusal_subject_follows_the_operation.rs` the per-operation half.
 //!
 //! One absence per row, because the request can carry no further fault: a `@required` member
 //! the body omits is reported while the request is being READ, so the walk that collects the
@@ -72,18 +75,26 @@ fn refusal_message(case: &str, reply: &Reply) -> String {
         .to_string()
 }
 
-/// One row: a request with one `@required` member taken out of it, and the member path the
-/// clause names.
+/// One row: a request with one `@required` member taken out of it, the member path the
+/// clause names, and the subject the clause states it under.
 struct Row {
     case: &'static str,
     method: &'static str,
     path: &'static str,
     body: Value,
     member: &'static str,
+    /// The value slot the clause fills: the absence's serialization, or the position alone
+    /// for an operation this service is recorded stating its clauses that way.
+    subject: &'static str,
 }
 
+/// The absence's serialization, which every operation but a value-free one states.
+const NULL_SUBJECT: &str = "Value null";
+/// The position alone, which an operation recorded stating its clauses that way states.
+const POSITION_SUBJECT: &str = "Value";
+
 #[tokio::test]
-async fn an_absent_required_member_fills_the_value_slot_with_null() {
+async fn an_absent_required_member_states_what_the_request_held() {
     let emulator = emulator();
     let rows = vec![
         // The two `@required` members of one create, each absent on its own: a structure and
@@ -94,6 +105,7 @@ async fn an_absent_required_member_fills_the_value_slot_with_null() {
             path: "/inference-profiles",
             body: json!({ "inferenceProfileName": "profile without a source", "tags": [] }),
             member: "modelSource",
+            subject: NULL_SUBJECT,
         },
         Row {
             case: "CreateInferenceProfile carrying no inferenceProfileName",
@@ -101,6 +113,7 @@ async fn an_absent_required_member_fills_the_value_slot_with_null() {
             path: "/inference-profiles",
             body: json!({ "modelSource": { "copyFrom": system_profile_arn() }, "tags": [] }),
             member: "inferenceProfileName",
+            subject: NULL_SUBJECT,
         },
         // `name` is `@sensitive`: a value the request CARRIES there is withheld from the
         // clause, while an absence is still serialized.
@@ -110,6 +123,7 @@ async fn an_absent_required_member_fills_the_value_slot_with_null() {
             path: "/automated-reasoning-policies",
             body: json!({ "description": "a policy with no name" }),
             member: "name",
+            subject: NULL_SUBJECT,
         },
         // `modelSourceIdentifier` is of a shape this service states by position alone when a
         // value IS submitted for it; the request below carries one and omits the structure
@@ -125,6 +139,7 @@ async fn an_absent_required_member_fills_the_value_slot_with_null() {
                 "endpointName": "marketplace-endpoint",
             }),
             member: "endpointConfig",
+            subject: NULL_SUBJECT,
         },
         // An operation whose other clauses this service is recorded QUOTING the value of, over
         // a LIST member: `BatchDeleteEvaluationJob$jobIdentifiers`.
@@ -134,6 +149,7 @@ async fn an_absent_required_member_fills_the_value_slot_with_null() {
             path: "/evaluation-jobs/batch-delete",
             body: json!({}),
             member: "jobIdentifiers",
+            subject: NULL_SUBJECT,
         },
         // An operation whose other clauses this service is recorded stating by POSITION
         // ALONE, over a body member of a request addressed through two URI labels
@@ -145,6 +161,28 @@ async fn an_absent_required_member_fills_the_value_slot_with_null() {
             path: "/v1/projects/retention-project/data_retention/storage/anthropic",
             body: json!({}),
             member: "storageDestination",
+            subject: NULL_SUBJECT,
+        },
+        // The same operation again, with the absence INSIDE the structure the request carried:
+        // `DataRetentionStorageConfiguration` requires `s3BucketOwner` beside the two ARNs
+        // (`smithy_query(query="operation",operation="PutProjectDataRetentionStorage")`). What
+        // the request held at the member the service READ is the structure, so the slot states
+        // the member's position alone rather than a `null` of its own.
+        Row {
+            case: "PutProjectDataRetentionStorage carrying a storageConfiguration with no \
+                   s3BucketOwner",
+            method: "PUT",
+            path: "/v1/projects/retention-project/data_retention/storage/anthropic",
+            body: json!({
+                "storageDestination": "customer_managed",
+                "storageConfiguration": {
+                    "kmsKeyArn": "arn:aws:kms:us-west-2:000000000000:key/\
+                                  00000000-0000-4000-8000-000000000000",
+                    "s3BucketArn": "arn:aws:s3:::retention-bucket",
+                },
+            }),
+            member: "storageConfiguration.s3BucketOwner",
+            subject: POSITION_SUBJECT,
         },
     ];
 
@@ -155,8 +193,9 @@ async fn an_absent_required_member_fills_the_value_slot_with_null() {
             .await;
         let stated = refusal_message(case, &reply);
         let member = row.member;
+        let subject = row.subject;
         let expected = format!(
-            "{ONE_VIOLATION}Value null at '{member}' failed to satisfy constraint: \
+            "{ONE_VIOLATION}{subject} at '{member}' failed to satisfy constraint: \
              {MUST_NOT_BE_NULL}"
         );
         assert_eq!(

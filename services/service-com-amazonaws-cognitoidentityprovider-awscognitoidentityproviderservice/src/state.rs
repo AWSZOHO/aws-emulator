@@ -1415,19 +1415,21 @@ pub fn user_pool_with_id_not_found_message(user_pool_id: &str) -> String {
     format!("UserPool with ID: {user_pool_id}does not exist.")
 }
 
-/// The message `DeleteUserPoolDomain` carries for a pair it resolves to no domain of the
-/// pool the request names — a name nothing created, one a delete took away, one another pool
-/// holds, a pool that is not stored at all, and a value no domain could be named by.
+/// The message `DeleteUserPoolDomain` carries for a pair it resolves to no domain at all — a
+/// name nothing created, one a delete took away, a pool that is not stored at all, and a value
+/// no domain could be named by.
 ///
 /// The sentence names neither half of the pair: it reports that the pair resolves to no
-/// domain and no pool, which is one class however the resolution failed. A not-found sentence
-/// belongs to the operation that answers it, which is why the operations that word the same
-/// lookup differently keep their own.
+/// domain and no pool, which is one class however the resolution failed. A `Domain` that does
+/// resolve, to a domain ANOTHER pool holds, is the mispairing
+/// [`DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE`] reports instead. A not-found sentence belongs to
+/// the operation that answers it, which is why the operations that word the same lookup
+/// differently keep their own.
 pub const NO_SUCH_DOMAIN_MESSAGE: &str = "No such domain or user pool exists.";
 
-/// The message `UpdateUserPoolDomain` carries when the `Domain` it is addressed
-/// by is one ANOTHER stored pool holds, so the pool the request names is not
-/// configured with it.
+/// The message `UpdateUserPoolDomain` and `DeleteUserPoolDomain` carry when the
+/// `Domain` they are addressed by is one ANOTHER stored pool holds, so the pool the
+/// request names is not configured with it.
 ///
 /// The domain is resolved through the pool, so what the refusal reports is the
 /// pool's configuration rather than a value that names nothing. The sentence is

@@ -9,11 +9,10 @@
 //! slots (`UserPoolType.Domain`, `UserPoolType.CustomDomain`) holds it, and
 //! whatever status the clock has that domain in — so afterwards neither the pool
 //! nor a read of that domain string reports it, the name is free again, and the
-//! pool's other domain is untouched; a request that resolves to no domain of the
-//! NAMED pool — a pool that does not exist, a name nothing created, a name a
-//! delete took away, a name ANOTHER pool holds and a value no domain name could
-//! ever be — deletes nothing and is refused as the one pair that names no domain
-//! and no pool.
+//! pool's other domain is untouched; a request naming a pool that does not
+//! exist, or a name that pool does not hold, deletes nothing and is refused as a
+//! bad parameter whose pair resolves to no domain, while a name that resolves to
+//! a domain ANOTHER pool holds is refused as the mispairing it is.
 //!
 //! Note on the domain strings below: `DomainType`'s modelled pattern
 //! `^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?$` admits no dots, and the framework
@@ -538,7 +537,9 @@ async fn a_delete_that_names_no_stored_domain_is_refused() {
         (
             "a domain on a user pool that does not exist",
             json!({ "UserPoolId": "us-east-1_absent", "Domain": "held-domain" }),
-            "No such domain or user pool exists.",
+            // The NAME resolves — to a live domain of another pool — so what is refused is
+            // the pairing, whatever the pool half names.
+            "The domain is not configured for this user pool.",
         ),
         (
             "a name the named pool does not hold",
@@ -548,7 +549,9 @@ async fn a_delete_that_names_no_stored_domain_is_refused() {
         (
             "a name another pool holds",
             json!({ "UserPoolId": other_pool_id, "Domain": "held-domain" }),
-            "No such domain or user pool exists.",
+            // The name RESOLVES, so nothing is missing: what is refused is the PAIR, the
+            // named pool not being the one configured with that domain.
+            "The domain is not configured for this user pool.",
         ),
         (
             "a name no domain could have, which resolves to no live domain either",
@@ -601,13 +604,25 @@ async fn a_delete_that_names_no_stored_domain_is_refused() {
         (400, "InvalidParameterException"),
         "deleting a domain twice is refused the second time, got {status} with {payload}"
     );
+    // And it is refused as the pair that now resolves to NO live domain, which is what a
+    // teardown reads as "already gone" — not as the mispairing a name another pool still
+    // holds earns.
+    assert_eq!(
+        payload["message"],
+        json!("No such domain or user pool exists."),
+        "a name a delete took away resolves to no live domain, got {payload}"
+    );
 }
 
-/// RULE: a pair this operation cannot resolve to a domain of the pool it names is ONE
-/// refusal class, whatever the half that failed to resolve and whatever shape either value
-/// has — a name nothing created, a name a delete took away, a value no domain could be named
-/// by, a pool nothing created, and a name ANOTHER pool holds a live domain under all report
-/// the one sentence for a pair that names no domain and no pool.
+/// RULE: the refusal reports WHICH way the pair failed, and what decides it is whether the
+/// `Domain` resolves AT ALL — the name is Amazon Cognito's own namespace, resolved across the
+/// account rather than inside one pool. A name that resolves to no live domain — one nothing
+/// created, one a delete took away, a value no domain could be named by, and any name under a
+/// pool nothing created — is the one sentence for a pair that names no domain and no pool,
+/// whatever shape either value has; a name that resolves to a live domain of ANOTHER pool is
+/// the mispairing of the two parameters, which is the sentence `UpdateUserPoolDomain` answers
+/// that case with too (recorded: `cognito-idp-delete-domain-length-edges`, step 6, a delete
+/// naming a pool this account does not hold and a domain another pool holds).
 #[tokio::test]
 async fn the_refusal_sentence_follows_what_the_pair_resolves_to() {
     let router = router();
@@ -669,13 +684,15 @@ async fn the_refusal_sentence_follows_what_the_pair_resolves_to() {
             "a live name of another pool, on a pool nothing created",
             "us-east-1_absentpool".to_string(),
             "neighbour-prefix".to_string(),
-            NO_SUCH_DOMAIN,
+            // The NAME resolves, so the pair is a mispairing rather than a lookup that found
+            // nothing — whatever the pool half names.
+            DOMAIN_NOT_CONFIGURED,
         ),
         (
             "a name ANOTHER stored pool holds a live domain under",
             holder.clone(),
             "neighbour-prefix".to_string(),
-            NO_SUCH_DOMAIN,
+            DOMAIN_NOT_CONFIGURED,
         ),
     ];
 
@@ -736,9 +753,13 @@ async fn the_refusal_sentence_follows_what_the_pair_resolves_to() {
     );
 }
 
-/// The sentence a pair that resolves to no domain of the pool it names is refused with.
+/// The sentence a pair that resolves to no live domain at all is refused with.
 /// Entirely fixed text: it names neither half of the pair.
 const NO_SUCH_DOMAIN: &str = "No such domain or user pool exists.";
+
+/// The sentence a pair whose `Domain` resolves to a live domain of ANOTHER pool is
+/// refused with — the mispairing of the two parameters, fixed text in full.
+const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
 
 #[tokio::test]
 async fn a_delete_outside_a_modelled_constraint_is_refused() {

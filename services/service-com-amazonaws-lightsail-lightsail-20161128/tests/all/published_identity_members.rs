@@ -336,9 +336,8 @@ const ROWS: &[Row] = &[
 
 /// RULE: a resource's `supportCode` names the AWS resource that backs it — the
 /// account the service holds that resource in and the identifier it has there —
-/// so it carries neither the caller's account id nor the Lightsail record's own
-/// identifier, it is the same on every read of that resource, and no two
-/// resources share one.
+/// so it carries none of the Lightsail record's own identifier, it is the same on
+/// every read of that resource, and no two resources share one.
 #[tokio::test]
 async fn every_resource_publishes_the_support_code_of_its_backing_resource() {
     // ONE account holding every row, so the uniqueness half of the rule is
@@ -384,8 +383,8 @@ async fn every_resource_publishes_the_support_code_of_its_backing_resource() {
         );
         assert!(
             !support_code.contains(ACCOUNT),
-            "case {case}: a support code publishes no account, and least of all the one the call \
-             was signed for, got {support_code:?}"
+            "case {case}: a support code names the account the service holds the backing \
+             resource in, and never the one the call was signed for, got {support_code:?}"
         );
         assert!(
             !support_code.is_empty() && !support_code.contains(id),

@@ -363,9 +363,18 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
         }
 
         // The control: removing the very same pair is a different refusal, so the
-        // two operations do not share one. Every pair here resolves to no domain of the
-        // pool it names, which the removal reports in its own one sentence.
+        // two operations do not share one. What the removal reports turns on whether the
+        // `Domain` resolves AT ALL: a name that resolves to a live domain of another pool is
+        // the mispairing both operations report alike, and a pair that resolves to no live
+        // domain is the removal's own one sentence — including one whose pool half names no
+        // stored pool, since the name is resolved across the account rather than inside the
+        // pool.
         let removal = json!({ "UserPoolId": case.user_pool_id, "Domain": case.domain });
+        let domain_lives_elsewhere = case.domain == "held-prefix" && case.user_pool_id != holder;
+        let removal_message = match domain_lives_elsewhere {
+            true => DOMAIN_NOT_CONFIGURED,
+            false => NO_SUCH_DOMAIN,
+        };
         let (status, payload) = call(&router, "DeleteUserPoolDomain", &removal).await;
         assert_eq!(
             (status, error_code(&payload)),
@@ -375,8 +384,8 @@ async fn an_unresolvable_pool_and_domain_pair_is_the_resource_the_service_cannot
         );
         assert_eq!(
             error_message(&payload),
-            NO_SUCH_DOMAIN,
-            "case {label:?}: removing the same pair owes {NO_SUCH_DOMAIN:?}, got {payload}"
+            removal_message,
+            "case {label:?}: removing the same pair owes {removal_message:?}, got {payload}"
         );
 
         // A refused update creates nothing: the name is still one the reader

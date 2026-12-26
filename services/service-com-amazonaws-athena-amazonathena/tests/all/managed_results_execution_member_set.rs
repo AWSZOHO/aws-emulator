@@ -6,21 +6,23 @@
 //! (`ManagedQueryResultsConfiguration$Enabled`: "allows you to store query results in Athena
 //! owned storage", which a workgroup on the DuckDB engine line also serves its results through)
 //! is reported through the managed-results view: it names the priority the query was scheduled
-//! at, its engine version carries the two modelled members alone — the engine FAMILY is reported
-//! of a workgroup's engine-version configuration and of the offers `ListEngineVersions`
-//! publishes, not of a run — and neither the result-reuse policy
+//! at, and its engine version carries the two modelled members alone — the engine FAMILY is
+//! reported of a workgroup's engine-version configuration and of the offers
+//! `ListEngineVersions` publishes, not of a run. Result reuse follows the ENGINE instead:
+//! Athena's own SQL line reports the reuse policy every query ran under
 //! (`QueryExecution$ResultReuseConfiguration`, "the query result reuse behavior that was used
-//! for the query") nor the reuse verdict (`QueryExecutionStatistics$ResultReuseInformation`) is
-//! reported unless the submission actually asked for reuse, both members being optional with no
-//! default. An execution that wrote its results to the location a caller named reports the reuse
-//! policy it ran under, the reuse verdict and the engine family of the version it ran on, and
+//! for the query") and the reuse verdict beside it
+//! (`QueryExecutionStatistics$ResultReuseInformation`), wherever those results are held, while
+//! a query on the DuckDB engine line reports neither unless the submission actually asked for
+//! reuse, both members being optional with no default. An execution that wrote its results to
+//! the location a caller named also reports the engine family of the version it ran on, and
 //! names no priority.
 //!
 //! The rows differ along what the rule generalises over: how the results are held (the DuckDB
 //! engine line, a workgroup that enabled Athena-owned storage on Athena's SQL line, and a
 //! workgroup that named an output location), and whether the submission asked for result reuse
-//! — so what decides the member set is seen to be the storage and the submission rather than the
-//! workgroup's name, the statement or the engine version's spelling.
+//! — so what decides the member set is seen to be the storage, the engine and the submission
+//! rather than the workgroup's name, the statement or the engine version's spelling.
 //!
 //! Every call goes over this service's own wire through the same router the emulator boots.
 
@@ -94,7 +96,9 @@ fn rows() -> Vec<Row> {
             reuse: None,
             priority: Some(QUERY_PRIORITY_RUN_NOW),
             category: None,
-            reuse_reported: false,
+            // Athena's own SQL line reports the policy and the verdict wherever it keeps the
+            // results, so Athena-owned storage does not take them off this read.
+            reuse_reported: true,
         },
         Row {
             case: "the DuckDB engine line, asking for reuse",
