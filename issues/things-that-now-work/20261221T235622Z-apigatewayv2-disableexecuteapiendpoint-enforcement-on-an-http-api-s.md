@@ -35,5 +35,32 @@ Expected (AWS): after UpdateApi(ApiId=target, DisableExecuteApiEndpoint=True), G
 
 Actual (emulator): no response is produced on any of these legs within the 60 s cap — the check times out before any status/body can be compared, so neither the 404 refusal envelope, the twin's 200, nor the restored 200 exists.
 
+## Resolution
+
+Cause 1: NOT REPRODUCIBLE as a defect of this tree, and NOT GRADED by its check. The check still
+ends as `Check timed out after 60.0s` with no verdict, so it is evidence either way for nothing;
+every leg it describes was driven instead against the BOOTED emulator binary, over a real TLS
+socket, at BOTH addresses of the api's default endpoint — the api's own documented
+`execute-api` host and the address the control plane PUBLISHES as that api's `ApiEndpoint`, which
+is the value a client of the recording holds. All of them hold: two HTTP apis over one `AWS_PROXY`
+Lambda integration on an `AutoDeploy` `$default` stage each answer the function's own 200;
+`UpdateApi(DisableExecuteApiEndpoint=true)` persists the member and `GetApi` reports it true for
+the target and false for the twin; every request to the target's default endpoint is then refused
+`404` `{"message":"Not Found"}` with nothing of the integration in it and without the route's
+function being invoked for it — read from the function's own CloudWatch Logs group, which holds no
+line for a refused request's nonce — while the twin api over the same function answers that
+function's 200 in the same instant; and clearing the member puts the same addresses back to being
+served, with nothing redeployed and the restored request delivered to the backend.
+
+That cycle is now pinned end to end on the started binary by
+`core/router/tests/all/apigatewayv2_execute_api_host_disabled_endpoint.rs`, which drives it at
+every spelling of the api's own endpoint host AND at the published `ApiEndpoint`, and in process
+by `core/router/tests/all/apigatewayv2_refused_invoke_never_reaches_its_function.rs`. The earlier
+report of this same check, `20261114T024946Z-apigatewayv2-3-net-new-causes-a-disabled-execute.md`,
+reached the same conclusion for the same legs. A later reader should treat this check as ungraded
+rather than as passing; the remaining `_wait_status` timeout it shares with
+`20261202T105452Z-apigatewayv2-2-net-new-causes-the-disableexecuteapiendpoint-404.md` is not a
+divergence of this contract.
+
 ## Steps to Reproduce
 Replay apigatewayv2.deep-apigatewayv2-2-enforce-disable-execute-api-endpoint-404-and-restore: create a Lambda returning a marker body; create two HTTP APIs ('target' and 'twin'), each with an AWS_PROXY integration (PayloadFormatVersion 2.0) to that function, a route 'GET /hit', and a $default stage with AutoDeploy=True; confirm both invoke URLs serve 200 with the marker; call UpdateApi(ApiId=target, DisableExecuteApiEndpoint=True); GET the target invoke URL (expect a continuous run of 404 {"message":"Not Found"}) and the twin's (expect 200 marker); check the backend log carries the twin nonces and none of the refused nonces; call UpdateApi(ApiId=target, DisableExecuteApiEndpoint=False) and GET the target URL again (expect 200 marker and the nonce in the log).
