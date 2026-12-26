@@ -1912,8 +1912,13 @@ impl ChannelRecord {
     ///
     /// * a member BANNED from the channel stays out until `DeleteChannelBan` removes the
     ///   ban, which `CreateChannelBan` documents;
-    /// * the membership is a SET, so a member the channel already holds keeps the one
-    ///   membership it has rather than gaining a second;
+    /// * the membership is a SET, so a member the channel already holds keeps the ONE
+    ///   membership it has rather than gaining a second — and that membership is what this
+    ///   add states it to be, so the `Type` and the inviter the accepted call named are the
+    ///   ones every later read reports and its `LastUpdatedTimestamp` moves to this
+    ///   instant, while what belongs to the MEMBER rather than to the add — the instant the
+    ///   membership was created, where it sits, its push-notification preferences and its
+    ///   read marker — is left as it stands;
     /// * a NEW membership is placed in one of an elastic channel's sub-channels
     ///   ([`Self::assign_sub_channel`]), which is also where the two capacity refusals come
     ///   from.
@@ -1933,29 +1938,40 @@ impl ChannelRecord {
         if self.is_banned(member_arn) {
             return Err(MembershipRefusal::Banned);
         }
-        if self.membership(member_arn).is_none() {
-            if self.memberships.len() >= MAX_MEMBERSHIPS_PER_CHANNEL {
-                return Err(MembershipRefusal::ChannelAtCapacity);
+        match self.membership_mut(member_arn) {
+            // The member is already in the set, so the add re-states the ONE membership it
+            // has rather than recording a second one: the type and the inviter are what this
+            // call asked for, which is what the answer reports and what the next read of the
+            // membership has to agree with.
+            Some(membership) => {
+                membership.r#type = membership_type.to_string();
+                membership.invited_by_arn = invited_by_arn.to_string();
+                membership.last_updated_millis = now;
             }
-            let sub_channel_id = self
-                .assign_sub_channel(member_arn, minted_sub_channel_id)
-                .map_err(MembershipRefusal::ElasticChannelAtCapacity)?;
-            self.memberships.push(ChannelMembershipRecord {
-                member_arn: member_arn.to_string(),
-                r#type: membership_type.to_string(),
-                invited_by_arn: invited_by_arn.to_string(),
-                created_millis: now,
-                last_updated_millis: now,
-                // A new membership carries no push-notification preferences until its own
-                // member sets them (`PutChannelMembershipPreferences`).
-                preferences: None,
-                // The sub-channel the channel's own configuration placed this member in,
-                // and `None` on a channel that has no sub-channels.
-                sub_channel_id,
-                // A new membership has marked the channel read no time at all until its own
-                // member does (`UpdateChannelReadMarker`).
-                read_marker_millis: None,
-            });
+            None => {
+                if self.memberships.len() >= MAX_MEMBERSHIPS_PER_CHANNEL {
+                    return Err(MembershipRefusal::ChannelAtCapacity);
+                }
+                let sub_channel_id = self
+                    .assign_sub_channel(member_arn, minted_sub_channel_id)
+                    .map_err(MembershipRefusal::ElasticChannelAtCapacity)?;
+                self.memberships.push(ChannelMembershipRecord {
+                    member_arn: member_arn.to_string(),
+                    r#type: membership_type.to_string(),
+                    invited_by_arn: invited_by_arn.to_string(),
+                    created_millis: now,
+                    last_updated_millis: now,
+                    // A new membership carries no push-notification preferences until its own
+                    // member sets them (`PutChannelMembershipPreferences`).
+                    preferences: None,
+                    // The sub-channel the channel's own configuration placed this member in,
+                    // and `None` on a channel that has no sub-channels.
+                    sub_channel_id,
+                    // A new membership has marked the channel read no time at all until its own
+                    // member does (`UpdateChannelReadMarker`).
+                    read_marker_millis: None,
+                });
+            }
         }
         Ok(self
             .membership(member_arn)

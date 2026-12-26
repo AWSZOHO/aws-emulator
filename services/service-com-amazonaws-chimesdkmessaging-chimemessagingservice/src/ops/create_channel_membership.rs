@@ -299,8 +299,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(membership_refused(refusal));
         }
-        // Membership is a SET: adding a member the channel already holds answers with
-        // the membership it already has rather than recording a second one. That rule, the
+        // Membership is a SET: adding a member the channel already holds re-states the ONE
+        // membership it has — the `Type` and the inviter this call names — rather than
+        // recording a second one. That rule, the
         // ban that keeps a member out and the sub-channel a new membership is placed in are
         // the ONE membership write this service has
         // ([`crate::state::ChannelRecord::add_membership`]), which a batch add reaches too
