@@ -4041,6 +4041,9 @@ pub fn metadata_table_encryption_requirement_refusal(
 /// a published sentence of its own, so it is not answered with the TERSE sentence
 /// ([`TERSE_INVALID_REQUEST_MESSAGE`]) a payload value outside its own enum earns.
 ///
+/// An ENABLE carrying one is served: the container states the encryption the table it provisions
+/// is written with, which is recorded behaviour on both updates.
+///
 /// ONE place for the rule, so the two updates that carry the pair — the annotation table's and
 /// the inventory table's, the only `*TableConfigurationUpdates` shapes with both members
 /// (`smithy_query(query="shape",shape="AnnotationTableConfigurationUpdates,InventoryTableConfigurationUpdates,JournalTableConfigurationUpdates")`)
@@ -4918,3 +4921,7 @@ pub use write_document_schemas::*;
 /// The schema a re-encryption's `ObjectEncryption` payload is judged against.
 mod object_encryption_document;
 pub use object_encryption_document::*;
+
+/// The schemas the four documents of the S3 Metadata configuration family are judged against.
+mod metadata_configuration_document;
+pub use metadata_configuration_document::*;

@@ -76,6 +76,9 @@ pub mod cors_preflight;
 // The refusal a request earns for naming MORE THAN ONE sub-resource of the resource it
 // addressed, which names no single operation — see `service/conflicting_subresources.rs`.
 pub mod conflicting_subresources;
+// The refusal a call that REMOVES a bucket configuration addressed by an id answers an id that
+// is not one with — see `service/configuration_id.rs`.
+pub mod configuration_id;
 // What the SUB-RESOURCE a request selects says about its own address: the METHOD it was used
 // with, and whether that resource is addressed by a version id at all — see
 // `service/subresource_addressing.rs`.

@@ -3,14 +3,15 @@
 //! WHEN the ARGUMENTS an S3 Metadata table call states are judged, relative to the
 //! configuration the call addresses and to the state that configuration is in.
 //!
-//! The rule: a value that is wrong IN ITSELF — an ARN outside the form its member publishes, or
-//! a pair of members one of which rules the other out — can be carried out on no configuration
-//! at all, so S3 answers it before it resolves the bucket's metadata configuration; a rule about
-//! the STATE the call asks for — a member the requested state requires, the status the journal
-//! table has to be in — is judged afterwards, against the configuration the call acts on. A
-//! caller told "there is no configuration here" where the real fault is the ARN in the request it
-//! just sent goes on to create state it did not need, and one told to wait for a table where its
-//! KMS key ARN is malformed waits forever.
+//! The rule: what the request DOCUMENT alone decides — an ARN outside the form its member
+//! publishes, a pair of members one of which rules the other out, a member the state it asks for
+//! requires — can be judged with nothing but the request, so S3 answers it before it resolves the
+//! bucket's metadata configuration; only a rule that needs the CONFIGURATION itself — the status
+//! its journal table is in, the role it already carries — is judged afterwards, against the
+//! configuration the call acts on, and a document that breaks no rule of its own is what a bucket
+//! carrying no configuration is answered about. A caller told "there is no configuration here"
+//! where the real fault is the ARN in the request it just sent goes on to create state it did not
+//! need, and one told to wait for a table where its KMS key ARN is malformed waits forever.
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the wire
 //! behaviour — status, `<Code>`, `<Message>`, `<BucketName>` — and what a later read of the
@@ -21,9 +22,9 @@
 //! member carries it (the IAM role, the encryption container's algorithm and its KMS key ARN),
 //! the FORM a value outside the published one takes (a bare name, an ARN of another service, an
 //! ARN of another IAM resource, one carrying a Region, one written blank, one of whitespace, a
-//! bare KMS key id, a KMS alias ARN), and WHICH SIDE of the resource the rule falls on (the
-//! arguments above it, the member an algorithm requires and the encryption beside a disable
-//! below it).
+//! bare KMS key id, a KMS alias ARN), and WHICH RULE the document breaks (a value wrong in
+//! itself, the member an algorithm requires, an encryption configuration beside a disable, and
+//! none at all).
 
 use super::bucket_lifecycle::{create_bucket, router, send, Answer};
 use super::bucket_metadata_configuration::{
@@ -58,9 +59,8 @@ const KMS_KEY_MALFORMED_MESSAGE: &str =
     "The specified KMS key ARN isn't valid. Double-check the format of your KMS key ARN, and \
      then try again.";
 
-/// The sentence S3 refuses an encryption container naming the KMS algorithm with no key beside
-/// it with — the rule on the FAR side of the resource, since it is about the state the container
-/// asks for rather than about a value being wrong in itself.
+/// The sentence it carries for an encryption container naming the KMS algorithm with no key beside
+/// it — a rule the document alone decides, so it too is answered ahead of the configuration.
 const KMS_KEY_REQUIRED_MESSAGE: &str =
     "When sseAlgorithm is set to \"aws:kms\", you must specify a value for KmsKeyArn. Either set \
      sseAlgorithm to \"AES256\", or specify the KmsKeyArn value, and then try again.";
@@ -244,10 +244,10 @@ fn argument_rows() -> Vec<Argument> {
     rows
 }
 
-/// The rows on the FAR side of the resource: a document whose fault is about the STATE it asks
-/// for — the member the KMS algorithm requires, an encryption container beside a state that
-/// leaves no table to encrypt — and one that breaks no rule at all. Each is answered about the
-/// configuration that is not there, and each earns the sentence beside it once there IS one.
+/// The rows whose document breaks a rule of its own that is not about a value being wrong in
+/// itself: the member the KMS algorithm requires, and an encryption container beside a state that
+/// leaves no table to encrypt. Each needs nothing but the request to judge, so each is answered
+/// about the DOCUMENT wherever the configuration stands.
 fn state_rows() -> Vec<Argument> {
     vec![
         Argument {
@@ -380,11 +380,11 @@ async fn an_argument_wrong_in_itself_is_answered_before_the_configuration() {
     }
 }
 
-/// RULE (the other side of it): a document whose fault is about the STATE it asks for is judged
-/// against the configuration the call acts on, so on a bucket carrying none it is answered about
-/// the configuration that is not there, naming that bucket.
+/// RULE (the other side of it): every rule the DOCUMENT alone decides is answered about the
+/// document, on a bucket that carries no metadata configuration at all — and the refusal records
+/// nothing.
 #[tokio::test]
-async fn a_rule_about_the_state_asked_for_is_answered_after_the_configuration() {
+async fn a_rule_the_document_alone_decides_is_answered_before_the_configuration() {
     let router = router();
     for (index, row) in state_rows().iter().enumerate() {
         let bucket = format!("metadata-state-rule-{index}");
@@ -398,7 +398,59 @@ async fn a_rule_about_the_state_asked_for_is_answered_after_the_configuration() 
             &row.payload,
         )
         .await;
-        assert_not_found(&answered, row.case, &bucket);
+        assert_refused(&answered, row.case, row.message);
+
+        // Nothing was written: the bucket still carries no configuration.
+        let read = get_metadata_configuration(&router, &bucket, &[]).await;
+        assert_eq!(
+            read.error_code(),
+            NOT_FOUND_CODE,
+            "case {:?}: the refused update must have recorded no configuration, got {} with \
+             body {:?}",
+            row.case,
+            read.status,
+            text(&read)
+        );
+    }
+}
+
+/// RULE: a document that breaks no rule of its own is the one answered about the CONFIGURATION:
+/// on a bucket carrying none, such an update is refused about that, naming the bucket it
+/// addressed. The rows span the two tables whose updates carry an encryption container and both
+/// states a document may ask for.
+#[tokio::test]
+async fn a_document_breaking_no_rule_is_answered_about_the_configuration() {
+    let router = router();
+    let clean: [(&str, &str, String); 3] = [
+        (
+            "the annotation table, a disable that breaks no rule",
+            "metadataAnnotationTable",
+            annotation_updates("DISABLED", None, None),
+        ),
+        (
+            "the inventory table, a disable that breaks no rule",
+            "metadataInventoryTable",
+            inventory_updates("DISABLED", None),
+        ),
+        (
+            "the annotation table, an enable whose role is an IAM role ARN",
+            "metadataAnnotationTable",
+            annotation_updates("ENABLED", Some(ANNOTATION_ROLE), None),
+        ),
+    ];
+    for (index, (case, subresource, payload)) in clean.iter().enumerate() {
+        let bucket = format!("metadata-no-rule-broken-{index}");
+        given_a_bucket(&router, case, &bucket).await;
+
+        let answered = send(
+            &router,
+            "PUT",
+            &format!("/{bucket}?{subresource}"),
+            &[],
+            payload,
+        )
+        .await;
+        assert_not_found(&answered, case, &bucket);
     }
 }
 
