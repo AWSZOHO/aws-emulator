@@ -16,11 +16,13 @@
 //! capacity provider strategy":
 //!
 //! > **An Auto Scaling group a capacity provider binds onto is the cluster's capacity, whoever
-//! > created the resources**: every instance the group holds registers as an `ACTIVE`,
-//! > agent-connected container instance of the cluster its user data names, reporting the
-//! > provider as its `capacityProviderName`, and a placement whose `capacityProviderStrategy`
-//! > names that provider lands on one of those instances — `launchType` `EC2` and the
-//! > registered instance's own `containerInstanceArn` — reaching `RUNNING`. The estate is then
+//! > created the resources and however the launch names that cluster**: every instance the group
+//! > holds registers as an `ACTIVE`, agent-connected container instance of the cluster its own
+//! > launch configures the agent with — or, where the launch configures none, of the cluster the
+//! > provider binding its group is associated with — reporting the provider as its
+//! > `capacityProviderName`, and a placement whose `capacityProviderStrategy` names that provider
+//! > lands on one of those instances — `launchType` `EC2` and the registered instance's own
+//! > `containerInstanceArn` — reaching `RUNNING`. The estate is then
 //! > TORN DOWN: once the caller releases its task, the association, the provider, the group and
 //! > the cluster are removed and the stack reaches `DELETE_COMPLETE`.
 //!
@@ -33,7 +35,14 @@
 //! those services persisted, through its own API.
 //!
 //! The rows differ along what the rule generalises over: the NETWORK the group launches into —
-//! the account's own default VPC, and a VPC the client created itself.
+//! the account's own default VPC, and a VPC the client created itself — WHO resolves the image the
+//! launch template boots (the stack, through the Systems Manager parameter type the
+//! ECS-optimized AMI is published under, or the client, with its own `GetParameter` call), HOW the
+//! launch configures the container agent (a shell script that appends the assignment, a bare
+//! configuration line, and a launch template that configures NO cluster at all, which leaves the
+//! provider's own association to say which cluster the machine is capacity of), and the SHAPE of
+//! the revision the strategy places (one that names `requiresCompatibilities` and a command of its
+//! own, and one that names neither).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -164,9 +173,7 @@ const TEMPLATE: &str = r##"Parameters:
     Type: String
   ProviderName:
     Type: String
-  AmiId:
-    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id
+__AMI_PARAMETER__
 Resources:
   InstanceRole:
     Type: AWS::IAM::Role
@@ -200,8 +207,7 @@ Resources:
           - !Ref SecurityGroupId
         IamInstanceProfile:
           Arn: !GetAtt InstanceProfile.Arn
-        UserData:
-          Fn::Base64: !Sub "#!/bin/bash\necho ECS_CLUSTER=${Cluster} >> /etc/ecs/ecs.config\n"
+__USER_DATA__
   Group:
     Type: AWS::AutoScaling::AutoScalingGroup
     Properties:
@@ -258,6 +264,17 @@ async fn settled_stack(router: &MultiServiceRouter, stack: &str) -> String {
     }
 }
 
+/// How the stack NAMES the image its launch template boots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ami {
+    /// The stack resolves it itself, through the Systems Manager parameter type the
+    /// ECS-optimized AMI is published under.
+    StackResolved,
+    /// The CLIENT resolves it with its own `GetParameter` call and passes the image id in as a
+    /// plain `String` parameter.
+    ClientResolved,
+}
+
 /// One row of the table: the NETWORK the capacity is placed in — the rule holds whoever made
 /// the subnet the Auto Scaling group launches into — and the names this row's own resources
 /// take so no two rows collide.
@@ -266,6 +283,19 @@ struct Row {
     /// `Some(cidr)` for a VPC the client creates itself and places the group in; `None` for the
     /// account's own default VPC, which a deployment that creates no network uses.
     own_vpc: Option<&'static str>,
+    /// Who resolves the image the launch template boots.
+    ami: Ami,
+    /// The user-data document the launch template carries, as the template spells it, or `None`
+    /// for a launch template that carries NONE: the rule is about which cluster the machine is
+    /// capacity of, and a launch that configures the agent with no cluster at all is capacity of
+    /// the cluster the provider binding its group is associated with.
+    user_data: Option<&'static str>,
+    /// Whether the revision the row places names `requiresCompatibilities` at all: a `bridge`
+    /// revision that names none is an EC2 revision, so the placement is the same placement.
+    names_compatibilities: bool,
+    /// Whether the one container of that revision carries a `command` of its own, or runs the
+    /// image's own entry point.
+    names_command: bool,
     stack: &'static str,
     cluster: &'static str,
     provider: &'static str,
@@ -276,6 +306,10 @@ const ROWS: &[Row] = &[
     Row {
         case: "the account's own default network",
         own_vpc: None,
+        ami: Ami::StackResolved,
+        user_data: Some(r"#!/bin/bash\necho ECS_CLUSTER=${Cluster} >> /etc/ecs/ecs.config\n"),
+        names_compatibilities: true,
+        names_command: true,
         stack: "cfncpdefaultstack",
         cluster: "cfncpdefaultcluster",
         provider: "cfncpdefaultprovider",
@@ -284,12 +318,96 @@ const ROWS: &[Row] = &[
     Row {
         case: "a VPC the client created itself",
         own_vpc: Some("10.91.0.0/16"),
+        ami: Ami::StackResolved,
+        user_data: Some(r"#!/bin/bash\necho ECS_CLUSTER=${Cluster} >> /etc/ecs/ecs.config\n"),
+        names_compatibilities: true,
+        names_command: true,
         stack: "cfncpownstack",
         cluster: "cfncpowncluster",
         provider: "cfncpownprovider",
         family: "cfncpowntask",
     },
+    Row {
+        case: "a client-resolved image and a bare agent configuration line",
+        own_vpc: None,
+        ami: Ami::ClientResolved,
+        user_data: Some(r"echo ECS_CLUSTER=${ClusterName} >> /etc/ecs/ecs.config\n"),
+        names_compatibilities: false,
+        names_command: true,
+        stack: "cfncpbarestack",
+        cluster: "cfncpbarecluster",
+        provider: "cfncpbareprovider",
+        family: "cfncpbaretask",
+    },
+    Row {
+        case: "a revision that names neither its compatibilities nor a command",
+        own_vpc: None,
+        ami: Ami::ClientResolved,
+        user_data: Some(r"echo ECS_CLUSTER=${ClusterName} >> /etc/ecs/ecs.config\n"),
+        names_compatibilities: false,
+        names_command: false,
+        stack: "cfncpplainstack",
+        cluster: "cfncpplaincluster",
+        provider: "cfncpplainprovider",
+        family: "cfncpplaintask",
+    },
+    Row {
+        case: "a launch template that configures the agent with no cluster at all",
+        own_vpc: None,
+        ami: Ami::ClientResolved,
+        user_data: None,
+        names_compatibilities: true,
+        names_command: true,
+        stack: "cfncpnouserdatastack",
+        cluster: "cfncpnouserdatacluster",
+        provider: "cfncpnouserdataprovider",
+        family: "cfncpnouserdatatask",
+    },
 ];
+
+/// The template this row deploys: [`TEMPLATE`] with the image parameter the row names the
+/// image through and the user-data document it carries put in.
+fn template_for(row: &Row) -> String {
+    let ami = match row.ami {
+        Ami::StackResolved => {
+            "  AmiId:\n    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>\n    \
+             Default: /aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id"
+        }
+        Ami::ClientResolved => "  AmiId:\n    Type: String",
+    };
+    let user_data = match row.user_data {
+        Some(document) => {
+            format!("        UserData:\n          Fn::Base64: !Sub \"{document}\"")
+        }
+        None => String::new(),
+    };
+    TEMPLATE
+        .replace("__AMI_PARAMETER__", ami)
+        .replace("__USER_DATA__", &user_data)
+}
+
+/// The image id AWS Systems Manager publishes the ECS-optimized AMI under, read the way a
+/// client resolves it before it configures a launch.
+async fn published_image(router: &MultiServiceRouter, case: &str) -> String {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("ssm.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", "AmazonSSM.GetParameter")
+        .header("authorization", authorization("ssm"))
+        .body(Bytes::from(
+            json!({ "Name": "/aws/service/ecs/optimized-ami/amazon-linux-2/recommended/image_id" })
+                .to_string(),
+        ))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    parsed["Parameter"]["Value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a published image id, got {parsed}"))
+        .to_string()
+}
 
 /// The subnet the group launches into and the security group its instances carry, read out of
 /// Amazon EC2 itself: either the account's own default network, or one this row creates.
@@ -398,26 +516,48 @@ async fn deploy_and_place(row: &Row) {
     let stack = row.stack;
     let family = row.family;
     let (subnet, security_group) = network(&router, row).await;
+    let body = template_for(row);
+    let mut members = vec![
+        ("StackName", stack.to_string()),
+        ("TemplateBody", body),
+        ("Capabilities.member.1", "CAPABILITY_IAM".to_string()),
+        ("OnFailure", "DELETE".to_string()),
+        ("Parameters.member.1.ParameterKey", "ClusterName".to_string()),
+        ("Parameters.member.1.ParameterValue", cluster.to_string()),
+        (
+            "Parameters.member.2.ParameterKey",
+            "ProviderName".to_string(),
+        ),
+        ("Parameters.member.2.ParameterValue", provider.to_string()),
+        ("Parameters.member.3.ParameterKey", "SubnetId".to_string()),
+        ("Parameters.member.3.ParameterValue", subnet.clone()),
+        (
+            "Parameters.member.4.ParameterKey",
+            "SecurityGroupId".to_string(),
+        ),
+        (
+            "Parameters.member.4.ParameterValue",
+            security_group.clone(),
+        ),
+    ];
+    if row.ami == Ami::ClientResolved {
+        members.push(("Parameters.member.5.ParameterKey", "AmiId".to_string()));
+        members.push((
+            "Parameters.member.5.ParameterValue",
+            published_image(&router, case).await,
+        ));
+    }
+    let members: Vec<(&str, &str)> = members
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
 
     let (status, created) = query(
         &router,
         "cloudformation",
         "2010-05-15",
         "CreateStack",
-        &[
-            ("StackName", stack),
-            ("TemplateBody", TEMPLATE),
-            ("Capabilities.member.1", "CAPABILITY_IAM"),
-            ("OnFailure", "DELETE"),
-            ("Parameters.member.1.ParameterKey", "ClusterName"),
-            ("Parameters.member.1.ParameterValue", cluster),
-            ("Parameters.member.2.ParameterKey", "ProviderName"),
-            ("Parameters.member.2.ParameterValue", provider),
-            ("Parameters.member.3.ParameterKey", "SubnetId"),
-            ("Parameters.member.3.ParameterValue", &subnet),
-            ("Parameters.member.4.ParameterKey", "SecurityGroupId"),
-            ("Parameters.member.4.ParameterValue", &security_group),
-        ],
+        &members,
     )
     .await;
     assert_eq!(
@@ -560,23 +700,24 @@ async fn deploy_and_place(row: &Row) {
         "case {case:?}: expected the machine's status checks to pass, got {checks}"
     );
 
-    let (status, registered) = ecs(
-        &router,
-        "RegisterTaskDefinition",
-        json!({
-            "family": family,
-            "networkMode": "bridge",
-            "requiresCompatibilities": ["EC2"],
-            "containerDefinitions": [{
-                "name": "app",
-                "image": "public.ecr.aws/docker/library/busybox:1.36",
-                "command": ["sh", "-c", "sleep 300"],
-                "memory": 128,
-                "essential": true
-            }]
-        }),
-    )
-    .await;
+    let mut container = json!({
+        "name": "app",
+        "image": "public.ecr.aws/docker/library/busybox:1.36",
+        "memory": 128,
+        "essential": true
+    });
+    if row.names_command {
+        container["command"] = json!(["sh", "-c", "sleep 300"]);
+    }
+    let mut revision = json!({
+        "family": family,
+        "networkMode": "bridge",
+        "containerDefinitions": [container]
+    });
+    if row.names_compatibilities {
+        revision["requiresCompatibilities"] = json!(["EC2"]);
+    }
+    let (status, registered) = ecs(&router, "RegisterTaskDefinition", revision).await;
     assert_eq!(
         status, 200,
         "case {case:?}: RegisterTaskDefinition answered {status}: {registered}"
