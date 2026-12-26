@@ -550,6 +550,23 @@ pub struct FontRecord {
     pub cache_control: String,
 }
 
+/// The media type of a glyph range: `GetGlyphs` hands back the glyph protobuf
+/// ([`glyph_pbf`]), and `GetGlyphsResponse$ContentType` is the "header that
+/// represents the format of the response", so the format the body is encoded in
+/// is the type it is announced under.
+pub const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
+
+/// The media type of a sprite SHEET: `GetSpritesResponse$Blob` documents the
+/// body of a sheet file as `image/png`
+/// (`smithy_query(query="doc",shape="com.amazonaws.geomaps#GetSpritesResponse",member="Blob")`),
+/// and `ContentType` is the "header that represents the format of the
+/// response".
+pub const SPRITE_SHEET_MEDIA_TYPE: &str = "image/png";
+
+/// The media type of a sprite INDEX: the same `Blob` documentation names
+/// `application/json` for the JSON offset file of the pair.
+pub const SPRITE_INDEX_MEDIA_TYPE: &str = "application/json";
+
 /// How the asset-delivery plane hands back a STORED map asset — a glyph range
 /// or a sprite file.
 ///
@@ -560,21 +577,37 @@ pub struct FontRecord {
 /// the responses this service computes from the request — a style descriptor, a
 /// tile, a static map — carry none of that.
 ///
-/// The MEDIA TYPE belongs to this record too ([`Self::content_type`]): a stored
-/// object is delivered with the type the bucket holds it under, and these
-/// objects — a glyph range, a sprite sheet and its index — are stored with none
-/// of their own, so the object store's own generic type is what every one of
-/// them comes back as. The bodies this service BUILDS from the request — a
-/// style descriptor, a tile, a static map — carry their own record's media type
-/// instead, which is the same rule read from the other side.
+/// The MEDIA TYPE belongs to this record too, one per KIND of document: a
+/// response announces the media type of the document it carries, so a glyph
+/// range — a protobuf document — is delivered under the protobuf media type
+/// ([`Self::glyph_content_type`]), a sprite sheet under the PNG media type and
+/// a sprite index under the JSON one ([`Self::sprite_content_type`]). The
+/// bodies this service builds from the request keep their own record's media
+/// type, which is the same rule read from the other side.
 #[derive(Debug, Clone)]
 pub struct AssetDeliveryRecord {
     /// The server-side-encryption algorithm the asset bucket reports.
     pub server_side_encryption: String,
-    /// The media type a stored object of the asset bucket is delivered with:
-    /// the object store's own type for content stored without one, which is
-    /// what a glyph range, a sprite sheet and its index are served as.
-    pub content_type: String,
+    /// The media type the PNG sheet of a sprite pair is delivered with.
+    pub sprite_sheet_content_type: String,
+    /// The media type the JSON index of a sprite pair is delivered with.
+    pub sprite_index_content_type: String,
+    /// The media type a glyph range is delivered with: the protobuf document
+    /// `GetGlyphs` hands back is announced as the protobuf it is, whatever font
+    /// stack and range it was asked for.
+    pub glyph_content_type: String,
+}
+
+impl AssetDeliveryRecord {
+    /// The media type one of a sheet's two paired files is delivered under: the
+    /// format of the document that file IS, which is what the requested
+    /// `FileName` selects.
+    pub fn sprite_content_type(&self, kind: assets::SpriteFileKind) -> &str {
+        match kind {
+            assets::SpriteFileKind::Sheet => &self.sprite_sheet_content_type,
+            assets::SpriteFileKind::Index => &self.sprite_index_content_type,
+        }
+    }
 }
 
 /// What `GetStaticMap` reports around the image it renders.
@@ -689,7 +722,9 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
         fallback_font: font_record("Standard Regular", 24, 18, 20),
         asset_delivery: AssetDeliveryRecord {
             server_side_encryption: "AES256".to_string(),
-            content_type: "binary/octet-stream".to_string(),
+            sprite_sheet_content_type: SPRITE_SHEET_MEDIA_TYPE.to_string(),
+            sprite_index_content_type: SPRITE_INDEX_MEDIA_TYPE.to_string(),
+            glyph_content_type: GLYPH_MEDIA_TYPE.to_string(),
         },
         static_maps: StaticMapRecord {
             // `GetStaticMapResponse$Blob` documents the body as a jpeg.
@@ -1562,13 +1597,17 @@ pub const RESTRICTION_SHIELD_BOX: u32 = 24;
 /// because an entry's `x` is the running sum of the widths listed before it on
 /// its row — so a published offset states the width of the entry it follows just
 /// as directly as the entry's own `width` member does. The sign rows below carry,
-/// in order: two whose rectangle the index reports, then the signs of the run
-/// whose WIDTH the published offsets of that run state, each at the square the
+/// in order: two whose rectangle the index reports, then the signs of the runs
+/// whose WIDTH the published offsets of those runs state, each at the square the
 /// index reports for the signs it draws at that width (30 and 34, read from the
-/// three signs of this family whose rectangle the index reports directly). Where
+/// signs of this family whose rectangle the index reports directly). Where
 /// the index reports neither, the sign is left to the fallback rather than given
 /// an invented figure: a footprint is the published artwork's own size, and a
-/// wrong rectangle is served to every client that crops by it.
+/// wrong rectangle is served to every client that crops by it. Three signs are
+/// left to the fallback for exactly that reason — `length_restriction`,
+/// `length_restriction_kpra_usa` and `trailer_restriction_usa`, whose published
+/// figures the index states neither as a rectangle nor through an offset of a
+/// neighbour.
 const RESTRICTION_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     // The rectangle the published index reports for these two.
     ("shield-hgv-axle_number_restriction", 30, 38),
@@ -1582,6 +1621,40 @@ const RESTRICTION_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     ("shield-hgv-hazmat_corrosive_usa", 34, 34),
     ("shield-hgv-hazmat_explosives_usa", 34, 34),
     ("shield-hgv-hazmat_explosivesandflammable_usa", 34, 34),
+    ("shield-hgv-hazmat_flammable_usa", 34, 34),
+    ("shield-hgv-hazmat_flammablesolid_combustible_usa", 34, 34),
+    ("shield-hgv-hazmat_gas_usa", 34, 34),
+    ("shield-hgv-hazmat_general", 30, 30),
+    // The run whose three widths the offsets either side of it state together
+    // (98 across the three): the two United States placards at the 34 square
+    // this family publishes for a placard of one hazard class, and the European
+    // sign of the same regulation at the 30 square it publishes for a sign drawn
+    // to that placard — the one split of the three that gives every sign of the
+    // run a figure the published index reports for this family.
+    ("shield-hgv-hazmat_harmful_for_water", 30, 30),
+    ("shield-hgv-hazmat_harmfulforwater_usa", 34, 34),
+    ("shield-hgv-hazmat_organic_usa", 34, 34),
+    ("shield-hgv-hazmat_other_usa", 34, 34),
+    ("shield-hgv-hazmat_permit_required", 30, 30),
+    ("shield-hgv-hazmat_poison_inhalation_hazard_usa", 34, 34),
+    ("shield-hgv-hazmat_poison_usa", 34, 34),
+    ("shield-hgv-hazmat_radioactive_usa", 34, 34),
+    ("shield-hgv-hazmat_tunnelcategory_usa", 34, 34),
+    ("shield-hgv-hazmat_water", 30, 30),
+    // The regulatory plates of the same run, at the same two squares: the index
+    // draws each regulation's European sign at 30 and its United States sign at
+    // 34, which is what the offsets across this run state.
+    ("shield-hgv-height_restriction", 30, 30),
+    ("shield-hgv-height_restriction_usa", 34, 34),
+    ("shield-hgv-length_restriction_usa", 34, 34),
+    ("shield-hgv-speed_limit", 30, 30),
+    ("shield-hgv-trailer_restriction", 30, 30),
+    ("shield-hgv-weight_per_axle_restriction", 30, 30),
+    ("shield-hgv-weight_per_axle_restriction_usa", 34, 34),
+    ("shield-hgv-weight_restriction", 30, 30),
+    ("shield-hgv-weight_restriction_usa", 34, 34),
+    ("shield-hgv-width_restriction", 30, 30),
+    ("shield-hgv-width_restriction_usa", 34, 34),
 ];
 
 /// The box the restriction sign `name` occupies at `pixelRatio` 1: its own

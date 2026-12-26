@@ -1840,10 +1840,10 @@ pub struct SpriteFile {
 /// Matched against the exact set the modeled
 /// `GetSpritesRequest$FileName` pattern (`^sprites(@2x)?\.(png|json)$`) admits,
 /// rather than by looking at the extension alone, so a name the model refuses
-/// is refused here too. The name does NOT decide the media type: both files are
-/// served as objects of the asset bucket, under the stored media type that
-/// bucket reports for every object of it
-/// ([`crate::state::AssetDeliveryRecord::content_type`]).
+/// is refused here too. The kind it resolves to decides the media type as well
+/// as the body: the two paired files are two different documents, and each is
+/// announced as the document it is
+/// ([`crate::state::AssetDeliveryRecord::sprite_content_type`]).
 pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
     let (kind, pixel_ratio) = match file_name {
         "sprites.png" => (SpriteFileKind::Sheet, 1),
@@ -1862,8 +1862,9 @@ pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
 /// The `.pbf` bytes of one glyph range of one font stack.
 ///
 /// A range is handed back as an object of the asset bucket, and the media type
-/// it is delivered with is the one that bucket holds its stored objects under
-/// ([`crate::state::AssetDeliveryRecord::content_type`]).
+/// it is delivered with is the one the catalog states for this document
+/// ([`crate::state::AssetDeliveryRecord::glyph_content_type`]): the protobuf
+/// these bytes encode.
 pub fn glyph_range_bytes(font: &FontRecord, stack: &str, start: u32, end: u32) -> Vec<u8> {
     super::glyph_pbf::glyph_range(font, stack, start, end).encode_to_vec()
 }
