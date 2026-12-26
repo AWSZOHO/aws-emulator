@@ -716,6 +716,20 @@ pub fn prompt_not_found(prompt_id: &str) -> ResourceNotFoundException {
     }
 }
 
+/// Connect's refusal for a `FileId` the addressed resource holds no attached file under:
+/// `Attached file not found: <FileId>`.
+///
+/// Fixed text (`Attached file not found: `) plus one variable part — the `FileId` the REQUEST
+/// carried, verbatim as it spelled it. The attached-file plane names the resource it could not
+/// resolve, as the prompt and flow planes do ([`prompt_not_found`],
+/// [`contact_flow_not_found`]), and the batch metadata read states this same sentence per
+/// identifier it could not resolve, so the service has exactly one spelling of it.
+pub fn attached_file_not_found(file_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("Attached file not found: {file_id}")),
+    }
+}
+
 /// Connect's refusal for a prompt `Name` the instance already holds: the modelled
 /// `DuplicateResourceException` (HTTP 409) carrying `A prompt with name: <Name> already
 /// exists in Amazon Connect`.
