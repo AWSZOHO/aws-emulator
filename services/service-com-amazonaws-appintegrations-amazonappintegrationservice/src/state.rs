@@ -1432,6 +1432,14 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
         before - self.application_associations.len()
     }
 
+    /// Whether the event integration `name` is associated with any client, which is what
+    /// `DeleteEventIntegration` refuses a delete on, for the same reason as
+    /// [`Self::has_data_integration_associations`]: a resource something still depends on
+    /// is not deletable.
+    pub fn has_event_integration_associations(&self, name: &str) -> bool {
+        self.event_integration_associations_of(name).next().is_some()
+    }
+
     /// Whether the data integration `integration_id` has ever been associated, which is
     /// what `CreateDataIntegrationAssociation` refuses a second association on and
     /// `DeleteDataIntegration` refuses a delete on.
