@@ -4093,6 +4093,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             }
         }
         self.record_job_state_change(id, at);
+        // A child that moved has moved what its array's parent reports with it, and nothing
+        // else ever puts that parent on the due index (`array_jobs`).
+        self.owe_array_parent_a_look(id);
     }
 
     /// Whether the queue `arn` dispatches its `RUNNABLE` jobs by job priority before
@@ -4235,6 +4238,11 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             end_open_attempt(job, reason, ended_at);
         }
         self.record_job_state_change(id, ended_at);
+        // The END of a child moves what its array's parent reports too, and the parent is never
+        // placed, so nothing else puts it on the due index (`array_jobs`): without it the
+        // terminal status an array reaches when its last child ends would wait for whoever
+        // called next.
+        self.owe_array_parent_a_look(id);
         // The job can consume nothing more, so what it HELD of each consumable resource goes
         // back ([`consumable_claims`]).
         self.release_consumable_claims(id);
