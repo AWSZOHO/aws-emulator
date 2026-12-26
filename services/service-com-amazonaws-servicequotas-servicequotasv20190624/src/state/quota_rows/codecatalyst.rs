@@ -59,8 +59,18 @@ fn maximum_size_phrase(unit: &str, measured: &str) -> String {
 /// `L-3A718BEC`, `L-401675F7`, `L-45B15694`, `L-54710612`, `L-66F8F842` and `L-D7D81B65`),
 /// which is what each row below now publishes; and two planes this catalog published no row
 /// for at all, each published below under the code it names, at the limit and with the
-/// adjustability it states: the REFERENCES one push may carry (`L-079FC7E0`, as fixed) and the
-/// source REPOSITORIES of a space (`L-16D06E6F`, as adjustable, with the sentence it states).
+/// adjustability it states: the REFERENCES one push may carry (`L-079FC7E0`, as fixed, with
+/// the sentence it states under that code) and the source REPOSITORIES of a space
+/// (`L-16D06E6F`, as adjustable, with the sentence it states).
+///
+/// It states four further planes this catalog published no row for at all, each published
+/// below under the code it names and at the limit and adjustability it states there: the
+/// SPACES one user may create (`L-ED5AD0F3`, as adjustable, with the sentence it states), the
+/// size of one GIT BLOB (`L-2C23F8E7`, in the gigabits it reports that size in, with the
+/// sentence it states), the total size of one workflow action's OUTPUT VARIABLES
+/// (`L-8DC0AB7E`, in the kilobits it reports that size in, with the sentence it states) and
+/// the OUTPUT ARTIFACTS of one workflow action (`L-F1F2445C`, which it states no sentence
+/// for, so that row publishes none).
 ///
 /// The rest of that listing's codes are left to the default-quota-set gap rather than
 /// published under a guessed name or value, the way [`super::access_analyzer_quotas`]
@@ -76,11 +86,11 @@ fn maximum_size_phrase(unit: &str, measured: &str) -> String {
 /// sentence rather than one worded here: the same form around another row's own phrase is
 /// not what this service publishes for it, and the replay rejected it for the rest.
 ///
-/// Every COUNTED row this service publishes is published as NOT adjustable EXCEPT the five
-/// planes the recorded listing states adjustability for the other way round (`L-109E3AB2`,
-/// `L-3BD88BCE`, `L-13707A17`, `L-401675F7` and `L-54710612`): the quotas are otherwise fixed
-/// by the product's own structure, so each row states that rather than taking the adjustable
-/// shape most published quotas have.
+/// Every COUNTED row this service publishes is published as NOT adjustable EXCEPT the planes
+/// the recorded listing states adjustability for the other way round (`L-109E3AB2`,
+/// `L-13707A17`, `L-16D06E6F`, `L-3BD88BCE`, `L-401675F7`, `L-54710612` and `L-ED5AD0F3`): the
+/// quotas are otherwise fixed by the product's own structure, so each row states that rather
+/// than taking the adjustable shape most published quotas have.
 pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
     vec![
         // The PROJECT plane of a space, under the code the recorded listing binds that plane
@@ -96,14 +106,19 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
                 maximum_number_phrase("projects per space")
             )),
         // The REFERENCES one push may carry, under the code the recorded listing binds that
-        // plane to, at the limit and with the adjustability it states for it. The sentence
-        // published under the code is not among the data available here, so the row publishes
-        // none rather than one worded here, the way the other rows of this service whose own
-        // sentence no source states do: the form the service's sourced space planes are worded
-        // in was tried against the replay for this row and is not the text published under it.
+        // plane to, at the limit, with the adjustability and with the sentence it states for
+        // it — the counted phrase in this service's [`super::maximum_number_phrase`] form,
+        // closed with a stop, whose counted plane names the three kinds of reference change
+        // a push's references cover.
         quota("References per push", 4000.0)
             .code("L-079FC7E0")
-            .fixed(),
+            .fixed()
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase(
+                    "references per push, including create, delete, and update"
+                )
+            )),
         // The source REPOSITORIES of a space, under the code the recorded listing binds that
         // plane to, at the limit, with the adjustability and with the sentence it states for
         // it — one of the planes this service publishes as ADJUSTABLE, whose sentence counts
@@ -134,6 +149,16 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_phrase(
                 "SSO groups that can be added to a team",
             )),
+        // The size one GIT BLOB may reach, under the code the recorded listing binds that
+        // plane to, in the GIGABITS it states the size in, at the limit and with the
+        // adjustability it states for the code, and with the sentence it states for the row —
+        // this service's measured-plane form ([`maximum_size_phrase`]), which names the
+        // gibibytes the sentence reports the size in and the COMMIT the blob is measured per.
+        quota("Git blob size", 2.0)
+            .code("L-2C23F8E7")
+            .unit("Gigabits")
+            .fixed()
+            .describe(&maximum_size_phrase("GiB", "a single git blob per commit")),
         // The COMMENT plane of one pull request, under the code the recorded listing binds
         // that plane to, at the limit, with the adjustability and with the sentence it
         // states for it — the counted phrase in this service's
@@ -239,6 +264,18 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
             .code("L-861435F6")
             .fixed()
             .describe(&maximum_number_phrase("assets in a package version")),
+        // The total size ONE workflow action's OUTPUT VARIABLES may reach together, under the
+        // code the recorded listing binds that plane to, in the KILOBITS it states the size
+        // in, at the limit and with the adjustability it states for the code. The sentence it
+        // states under the code is a measured phrase of its own, naming the TOTAL size the
+        // plane bounds rather than taking this service's plain measured form
+        // ([`maximum_size_phrase`]), so the row publishes it as stated rather than as that
+        // form would word it.
+        quota("Workflows output variables size", 120.0)
+            .code("L-8DC0AB7E")
+            .unit("Kilobits")
+            .fixed()
+            .describe("The maximum total size (in KiB) of a single action's output variables."),
         // The INPUT ARTIFACTS one workflow action may take, under the code the recorded
         // listing binds that plane to, at the limit and with the sentence it states for it,
         // which words the plane by the WORKFLOW the action belongs to and closes with a
@@ -297,6 +334,27 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
                 "{}.",
                 maximum_number_phrase("workflows per space")
             )),
+        // The SPACES one user may create, under the code the recorded listing binds that
+        // plane to, at the limit and with the adjustability it states for it — one of the
+        // planes this service publishes as ADJUSTABLE where the rest of its counted rows are
+        // fixed — and with the sentence it states under the code: the counted phrase in this
+        // service's [`super::maximum_number_phrase`] form, closed with a stop, whose counted
+        // plane names the calendar month the creations are counted over.
+        quota("Spaces per user", 5.0)
+            .code("L-ED5AD0F3")
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("spaces a user can create in a calendar month")
+            )),
+        // The OUTPUT ARTIFACTS one workflow action may produce, under the code the recorded
+        // listing binds that plane to, at the limit and with the adjustability it states for
+        // it. That listing states NO sentence under this code — unlike the input-artifact
+        // plane above, whose own sentence it does state — so this row publishes none rather
+        // than the sibling plane's wording with the direction swapped, the way the other rows
+        // of this service whose own sentence no source states do.
+        quota("Workflows output artifacts per action", 10.0)
+            .code("L-F1F2445C")
+            .fixed(),
         // The package-repository plane of the product, whose sentence the recorded listing
         // words by the SPACE the repositories are counted for.
         quota("Number of package repositories", 1000.0)

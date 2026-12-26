@@ -25,7 +25,10 @@
 //!   `AWS/Usage` `Resource` dimension;
 //! * two rows of one class published at different limits, so a sibling's figure cannot stand
 //!   in for a row's own;
-//! * a row whose own sentence no source available here states, which publishes none at all.
+//! * two rows of one class whose sentences are worded differently, one a plain measured
+//!   phrase and one a TOTAL, in different units;
+//! * a row whose own sentence no source available here states, which publishes none at all,
+//!   beside the sibling plane of the same class whose sentence IS stated.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of each
 //! `ServiceCode`, which states the sentence, the limit and the usage series published under
@@ -158,10 +161,38 @@ const ROWS: &[Row] = &[
             Some("The maximum size (in MiB) of the combined metadata per commit."),
         )
     },
+    // A third MEASURED plane of the same service, in a third unit, whose sentence words the
+    // size as a TOTAL rather than taking the form the two above share: the sentence is the
+    // row's own, not the class's.
+    Row {
+        unit: "Gigabits",
+        ..plane(
+            "codecatalyst",
+            "L-2C23F8E7",
+            "Git blob size",
+            2.0,
+            false,
+            Some("The maximum size (in GiB) of a single git blob per commit."),
+        )
+    },
+    Row {
+        unit: "Kilobits",
+        ..plane(
+            "codecatalyst",
+            "L-8DC0AB7E",
+            "Workflows output variables size",
+            120.0,
+            false,
+            Some("The maximum total size (in KiB) of a single action's output variables."),
+        )
+    },
     // The source-REPOSITORY plane of a space, whose counted phrase names the SOURCE
     // repositories it bounds rather than the package repositories this service's other
-    // repository rows count; and the REFERENCES of one push, the row of this table whose own
-    // published sentence no source available here states, which publishes none.
+    // repository rows count; the REFERENCES of one push, whose counted phrase names the three
+    // kinds of reference change a push covers; and the OUTPUT ARTIFACTS of one workflow
+    // action, the row of this table whose own published sentence no source available here
+    // states, which publishes none — beside the INPUT artifacts of an action, whose own
+    // sentence is stated, so a class constructor cannot answer one with the other's text.
     plane(
         "codecatalyst",
         "L-16D06E6F",
@@ -175,6 +206,24 @@ const ROWS: &[Row] = &[
         "L-079FC7E0",
         "References per push",
         4000.0,
+        false,
+        Some(
+            "The maximum number of references per push, including create, delete, and update.",
+        ),
+    ),
+    plane(
+        "codecatalyst",
+        "L-9C14627A",
+        "Workflows input artifacts per action",
+        10.0,
+        false,
+        Some("The maximum number of input artifacts per action in a workflow."),
+    ),
+    plane(
+        "codecatalyst",
+        "L-F1F2445C",
+        "Workflows output artifacts per action",
+        10.0,
         false,
         None,
     ),
@@ -453,7 +502,7 @@ fn the_pinned_table_spans_the_shapes_the_rule_covers() {
 
     assert!(
         services.len() == 4
-            && units.len() == 3
+            && units.len() == 4
             && rates >= 5
             && rates < ROWS.len()
             && undescribed == 1
