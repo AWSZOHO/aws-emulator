@@ -46,3 +46,48 @@ Actual: the check produced no assertion at all before the 60s budget expired —
 4. scheduler:CreateSchedule(Name=<sibling>, same body/key) -> expect 400 ValidationException 'Unable to access the KMS key <key-arn>. Check that the key exists, and that the IAM principal you use to call EventBridge Scheduler has permission to access the key, then try again.', and GetSchedule(Name=<sibling>) -> ResourceNotFoundException 'Schedule <sibling> does not exist.'.
 5. Poll the queue with ReceiveMessage -> expect exactly one message whose body is {"from": "<chosen schedule ARN>"}.
 6. Against the emulator none of these results is produced within the replay budget; re-replay kms__scheduler__sqs.key-policy-bound-to-one-schedule-arn-context-rejects-a-sibling-schedule after fixing the KMS encryption-context gate on CreateSchedule and the SQS delivery of an accepted one-time at() schedule.
+
+## Resolution
+
+Cause 1 of 1 was DECLINED as a per-run value: the fire instant the check's own request asks
+for.
+
+Every leg the check asserts is implemented against this code base and runs end to end, over
+the real router with Amazon SQS, IAM and KMS mounted beside EventBridge Scheduler on one
+engine, in
+`services/service-com-amazonaws-scheduler-awschronosservice/tests/all/context_fenced_key_admits_only_its_own_schedule.rs`
+(the fence as an explicit `Deny` over the negated comparison, the sibling's refusal, the 404
+the refused name reads as, and the admitted schedule's delivery carrying its own ARN) and in
+`tests/all/kms_key_use_authorization.rs` (the same fence written as an allow, on `CreateSchedule`
+and on `UpdateSchedule`):
+
+* the key is exercised FOR the schedule, under the encryption context naming it —
+  `src/state/kms_key_authorization.rs` draws the schedule's data key through the key service's
+  own `GenerateDataKey`, in a forward access session for the caller, carrying the single
+  context entry `aws:scheduler:schedule:arn` = that schedule's ARN, and refuses the write,
+  persisting nothing, where the key service answers that no authority in force reaches the
+  operation;
+* the occurrence is dispatched — `src/state/invocation.rs` resolves `Target.RoleArn` against
+  IAM at the instant the expression names and sends `Target.Input` with the schedule's context
+  attributes substituted, `<aws.scheduler.schedule-arn>` becoming the firing schedule's own
+  group-qualified ARN.
+
+What the recorded check reaches no verdict on is the lead instant it states: it arms its one
+occurrence at `at(now+75s)` and then polls the target queue inside a 60 s check budget, so the
+window in which anything is observable closes some twenty seconds before the instant the
+request asked for. An `at(<instant>)` occurrence is due when the caller said and never earlier
+— a delivery before the named instant is itself a defect
+(`issues/things-that-now-work/20261111T110051Z-cloudformation-scheduler-sqs-a-one-time-eventbridge-scheduler.md`)
+— so no faithful change makes that check reach its delivery assertion. The same lead-time
+decline was taken for this very replay key in
+`issues/things-that-now-work/20261221T105553Z-kms-scheduler-sqs-a-key-policy-scoped-to.md` and
+for the sibling scheduler/SQS delivery checks in
+`issues/things-that-now-work/20261213T035511Z-scheduler-sqs-a-one-time-schedule-with-a.md`.
+
+This re-filing adds the one axis of the rule the suites did not yet span: WHICH key the fence
+is read from when the write names its key by the other form the modelled `KmsKeyArn` admits.
+`tests/all/context_fenced_key_named_by_an_alias.rs` tables the fence over an alias ARN
+resolving to the fenced key as well as over the key's own ARN, over which of two sibling
+schedules the fence names, and over a fence widened to every schedule of the account — each
+row asserting the admitted write, the sibling's refusal with this service's key sentence
+around the identifier the request stated, and that the refused sibling exists nowhere.
