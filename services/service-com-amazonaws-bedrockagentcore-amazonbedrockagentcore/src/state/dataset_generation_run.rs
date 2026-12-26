@@ -737,16 +737,17 @@ fn counted(of: usize) -> i32 {
 
 /// What one span of a session RECORDED, or `None` for a span that recorded none of it.
 ///
-/// Read with the SHARED attribute reading of this crate ([`super::span_attribute`]) over the
-/// attribute names the two trace conventions carry a prompt, an answer and a tool call under
-/// ([`super::REQUEST_ATTRIBUTES`], [`super::RESPONSE_ATTRIBUTES`],
-/// [`super::TOOL_NAME_ATTRIBUTES`]) — the same names this crate's scoring reads a session by, so
-/// a generation and an evaluation cannot read one span two different ways.
+/// Read with the SHARED span-content reading of this crate
+/// ([`super::recorded_span_content`]) — the same reading this crate's scoring measures a session
+/// by and its on-demand evaluation decides a submitted span by — so a generation and an
+/// evaluation cannot read one span two different ways, and a span that recorded its prompt as a
+/// log record of the GenAI conventions is not read as a span inside which nothing happened.
 fn recorded_turn(document: &Value) -> Option<RecordedTurn> {
+    let content = super::recorded_span_content(document);
     let turn = RecordedTurn {
-        input: super::span_attribute(document, &super::REQUEST_ATTRIBUTES).map(bounded_text),
-        response: super::span_attribute(document, &super::RESPONSE_ATTRIBUTES).map(bounded_text),
-        tool: super::span_attribute(document, &super::TOOL_NAME_ATTRIBUTES).map(bounded_text),
+        input: content.request.map(bounded_text),
+        response: content.response.map(bounded_text),
+        tool: content.tool.map(bounded_text),
     };
     match turn.input.is_none() && turn.response.is_none() && turn.tool.is_none() {
         true => None,

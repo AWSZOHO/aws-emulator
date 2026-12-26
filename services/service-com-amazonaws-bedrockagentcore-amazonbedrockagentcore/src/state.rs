@@ -211,6 +211,11 @@ pub use batch_evaluations::*;
 mod agent_trace_groups;
 pub use agent_trace_groups::*;
 
+/// WHAT one span of those traces recorded: [`recorded_span_content`], the prompt, the answer and
+/// the tool call a trace record carries, read whichever form its instrumentation wrote them in.
+mod trace_span_content;
+pub use trace_span_content::*;
+
 /// What a started batch evaluation job DOES: [`run_batch_evaluation`], the run that reads the
 /// agent sessions out of the log groups the job was pointed at and writes one result per
 /// session where its output configuration says the results go.

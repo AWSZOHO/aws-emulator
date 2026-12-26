@@ -106,7 +106,13 @@ pub const BATCH_EVALUATION_RUN_CEILING: ::std::time::Duration =
 /// How deep into one trace record the attribute reading looks. A span nests its attributes
 /// under a resource, a scope and the span itself, and a bounded walk is what keeps a record
 /// a caller wrote from costing the run unbounded work.
-const MAX_SPAN_DEPTH: usize = 8;
+///
+/// Deep enough for the OTLP/JSON envelope an exporter writes a span in, which nests a span's own
+/// attribute entries nine levels down (`resourceSpans` → the resource span → `scopeSpans` → the
+/// scope span → `spans` → the span → `attributes` → the entry → its value): a record in that
+/// envelope names its session and its content on the span, so a shallower walk would read a span
+/// as belonging to no session at all.
+pub const MAX_SPAN_DEPTH: usize = 12;
 
 /// The attribute naming the SESSION a span belongs to, in the spellings a trace record carries
 /// it in: the OpenTelemetry `session.id` attribute, and the same name as a plain member.
@@ -183,11 +189,27 @@ fn same_attribute(spelled: &str, wanted: &str) -> bool {
 /// {"stringValue": "s"}}`).
 #[must_use]
 pub fn span_attribute(document: &Value, names: &[&str]) -> Option<String> {
-    attribute_at(document, names, MAX_SPAN_DEPTH)
+    attribute_at(document, names, MAX_SPAN_DEPTH, attribute_string)
 }
 
-/// [`span_attribute`] with the depth left to walk; see [`MAX_SPAN_DEPTH`].
-fn attribute_at(document: &Value, names: &[&str], depth: usize) -> Option<String> {
+/// The same reading for an attribute carrying the span's CONTENT rather than its identity: the
+/// value is read for the text it holds whatever shape it has
+/// ([`super::attribute_leaf_text`]), because an instrumentation carries a prompt or an answer as
+/// text, as an OTLP typed value or as the structure of a chat-message list.
+#[must_use]
+pub fn span_attribute_text(document: &Value, names: &[&str]) -> Option<String> {
+    attribute_at(document, names, MAX_SPAN_DEPTH, super::attribute_leaf_text)
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// [`span_attribute`] with the depth left to walk ([`MAX_SPAN_DEPTH`]) and the reading of one
+/// attribute's value, which is what the identity reading and the content reading differ in.
+fn attribute_at(
+    document: &Value,
+    names: &[&str],
+    depth: usize,
+    read: fn(&Value) -> Option<String>,
+) -> Option<String> {
     if depth == 0 {
         return None;
     }
@@ -197,25 +219,25 @@ fn attribute_at(document: &Value, names: &[&str], depth: usize) -> Option<String
             // and holds it in `value`, so the member names of the entry itself say nothing.
             if let Some(key) = members.get("key").and_then(Value::as_str) {
                 if names.iter().any(|wanted| same_attribute(key, wanted)) {
-                    if let Some(held) = members.get("value").and_then(attribute_string) {
+                    if let Some(held) = members.get("value").and_then(read) {
                         return Some(held);
                     }
                 }
             }
             for (name, held) in members {
                 if names.iter().any(|wanted| same_attribute(name, wanted)) {
-                    if let Some(value) = attribute_string(held) {
+                    if let Some(value) = read(held) {
                         return Some(value);
                     }
                 }
             }
             members
                 .values()
-                .find_map(|held| attribute_at(held, names, depth - 1))
+                .find_map(|held| attribute_at(held, names, depth - 1, read))
         }
         Value::Array(items) => items
             .iter()
-            .find_map(|held| attribute_at(held, names, depth - 1)),
+            .find_map(|held| attribute_at(held, names, depth - 1, read)),
         _ => None,
     }
 }
