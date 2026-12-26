@@ -589,9 +589,9 @@ async fn the_package_name_input_is_named_as_the_service_publishes_it() {
 }
 
 /// RULE 4: one envelope states every requirement the request broke — the ones this service
-/// enforces on a `packageGroup` beside the bounds the model declares — with the modelled
-/// clauses opening that member's clauses and the requirement the service judges the value
-/// against itself closing them.
+/// enforces on a `packageGroup` beside the bounds the model declares — with a requirement about
+/// the identifier's SHAPE opening that member's clauses and one about its SIZE closing them,
+/// behind the modelled bound it restates.
 ///
 /// Rows differ along the operation and its method (PUT, POST, GET), where the member travels
 /// (a body member and a query parameter) and which requirement the value breaks: the leading
@@ -605,13 +605,13 @@ async fn a_service_requirement_is_stated_beside_the_modelled_ones() {
     // short of `PackageGroupPattern`'s modelled floor of 2 — so it breaks one requirement of
     // each kind.
     let root_only = envelope(&[
-        clause("/", "packageGroup", &at_least(2)),
         clause("/", "packageGroup", NAMES_NO_FORMAT),
+        clause("/", "packageGroup", &at_least(2)),
     ]);
     // `x` is no path at all, and is also one character short.
     let not_a_path = envelope(&[
-        clause("x", "packageGroup", &at_least(2)),
         clause("x", "packageGroup", NOT_A_PATH),
+        clause("x", "packageGroup", &at_least(2)),
     ]);
     // A path that names a format and says how it matches, one character past the longest
     // identifier a group can have: it breaks the modelled ceiling AND the requirement this
