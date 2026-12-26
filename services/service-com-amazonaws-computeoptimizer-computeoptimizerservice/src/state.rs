@@ -96,6 +96,10 @@ mod rds_inventory;
 // The Amazon EBS volumes the account OWNS, analysed from the Amazon EC2 inventory that holds
 // them and the utilization published for them.
 mod ebs_inventory;
+// The lock discipline every sweep above follows where it spans two other services' stores: one
+// store's lock at a time, never both at once.
+#[cfg(test)]
+mod inventory_lock_order;
 // The Amazon EC2 instances the account RUNS, analysed from the Amazon EC2 inventory that holds
 // them and the utilization published for them.
 mod ec2_inventory;
