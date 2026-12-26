@@ -37,3 +37,26 @@ Actual (emulator): "AssertionError: build still 'QUEUED'" — currentPhase never
 1. KMS CreateKey, then CreateAlias pointing an alias at it.
 2. CodeBuild CreateProject with encryptionKey set to the ALIAS form (arn:aws:kms:<region>:<account>:alias/<name>), artifacts type S3 into a bucket, and a buildspec whose build phase writes the artifact file.
 3. StartBuild, then poll BatchGetBuilds. Observed: currentPhase stays 'QUEUED' and buildStatus never becomes terminal; expected a terminal status and an S3 artifact encrypted under the alias's target key.
+
+## Resolution
+
+The SUBSTANCE of this issue — that a build on a project whose `encryptionKey` is an
+alias-form KMS key runs to a terminal `StatusType` and puts its artifact in the object store
+sealed under the key the alias resolves to — already holds, and is now pinned end to end by
+`services/service-com-amazonaws-codebuild-codebuild-20161006/tests/all/artifact_sealed_under_an_aliased_key.rs`,
+which mounts CodeBuild, Amazon S3, KMS, IAM and CloudWatch Logs on one engine and asserts,
+over every form the member documents (the key's own ARN, the bare `alias/<alias-name>` form
+and the alias's own ARN), that the build ends `SUCCEEDED` and the object `HeadObject` reports
+carries `aws:kms` with the TARGET key's ARN — plus the row where the reference resolves to no
+key, whose build ends `FAILED` at `UPLOAD_ARTIFACTS` with nothing at the destination.
+
+The one cause is DECLINED as a per-run wall-clock value. Replaying the check against this
+checkout with the provisioning span (`BUILD_SETTLE_MILLIS`) set to 0 ms PASSES; with it set to
+250 ms it FAILS on the same assertion, and with the shipped 750 ms it FAILS: the check's own
+`deadline` is already spent at the single `BatchGetBuilds` it makes, about 20 ms after
+`StartBuild`, so it can only be satisfied by a build that is already terminal inside that
+first read. That contradicts both AWS (a build takes tens of seconds) and this emulator's
+transient-status rule, and it would regress the resolved issue
+`20261125T142812Z-codebuild-a-build-advances-only-while-an-api.md`, which required exactly the
+opposite: that a build be observable IN_PROGRESS rather than already complete at the first
+read.
