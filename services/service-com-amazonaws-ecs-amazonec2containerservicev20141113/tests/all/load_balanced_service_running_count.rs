@@ -596,8 +596,15 @@ async fn one_row(row: &Row) {
     // this service reports RUNNING is one the group already holds a target for.
     let deadline = Instant::now() + POLL_BUDGET;
     let (tasks, reported) = loop {
-        // The TASKS are read before the registrations, so the pairing below is sound in the
-        // direction it is asserted: a registration Amazon ECS made for a running task stays in
+        // The COUNT is read first, and the tasks after it, so the pairing below is sound in
+        // the direction it is asserted: a task's status only advances, so one that was
+        // ALREADY counted as running when the count was read reads RUNNING a moment later —
+        // where reading the tasks first would snapshot a task the count went on to include
+        // while this pass still held it as placed but not yet running.
+        let service = described_service(&router, row, case).await;
+        let running = count(&service, "runningCount", case);
+        // The TASKS are read before the registrations, so the pairing below is sound in that
+        // direction too: a registration Amazon ECS made for a running task stays in
         // the group while that task runs, so one missing NOW was missing when the task was
         // read a moment ago.
         let tasks = service_tasks(&router, row, case).await;
@@ -615,8 +622,6 @@ async fn one_row(row: &Row) {
             );
         }
 
-        let service = described_service(&router, row, case).await;
-        let running = count(&service, "runningCount", case);
         if running == row.desired {
             break (tasks, reported);
         }
