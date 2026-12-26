@@ -4,12 +4,15 @@
 //! entries carries, the bounds the request document is held to, the page the listing serves,
 //! and the interlock a protection puts on deleting the hosted zone that holds it.
 //!
-//! Four rules are pinned here, each over a TABLE spanning what it generalises over rather
+//! Five rules are pinned here, each over a TABLE spanning what it generalises over rather
 //! than the one request that exposed it:
 //!
 //! * a batch with failing entries is refused WHOLE, with a sentence whose only variable part
 //!   is how many of the requested changes failed, and one `Errors` entry per failing entry
 //!   naming the record it was about and the fixed reason it failed;
+//! * an entry whose name lies outside the hosted zone the request addresses fails with the
+//!   PROTECTION sentence, whose only variable part is that zone's apex, the entry's own name
+//!   being left to the sibling `RecordName` member;
 //! * a request outside the published batch bounds is refused from the DOCUMENT — an empty
 //!   `Protections` element is the incomplete document, naming the element the schema expects
 //!   inside it and the place that element opens at in the body as sent, and a batch past the
@@ -310,6 +313,156 @@ async fn a_batch_refusal_states_how_many_changes_failed_and_why_each_one_did() {
         held.len(),
         "every refused batch must leave the zone's protections as they were; body {}",
         listed.body
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The sentence an entry outside the addressed zone fails with
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_entry_outside_the_addressed_zone_names_the_zone_and_not_the_entry() {
+    // "The name must be the name of the hosted zone or a subdomain of it"
+    // (`ResourceRecordSetProtectionConfig$RecordName`), and `ProtectionError$Code` documents
+    // `InvalidInput` as covering "the name isn't in the hosted zone". The per-entry sentence
+    // states the SCOPE the protection could not be taken in — the addressed zone's apex, fully
+    // qualified — and nothing of the entry, whose own name is the sibling
+    // `ProtectionError$RecordName` member ("The name in the failing entry").
+    let router = router();
+    let zone = create_zone_ok(&router, APEX, "batch-contract-out-of-zone").await;
+    let apex = canonical_name(APEX);
+
+    // The rows span the FORMS an out-of-zone name takes, not one name: a sibling name under
+    // the apex's parent, a name of another zone, the apex's own parent, a name in another TLD,
+    // a name whose text merely ends with the apex's labels without a label boundary, a name
+    // carrying the apex's labels in the middle, and a name given fully qualified. Each row
+    // also names a different record type, so the sentence cannot be keyed to one.
+    let out_of_zone: Vec<(&str, String, &str)> = vec![
+        (
+            "a sibling name under the apex's parent",
+            "sibling.example.com".to_string(),
+            "A",
+        ),
+        ("a name in another zone", "elsewhere.example.test".to_string(), "TXT"),
+        ("the apex's parent", "example.com".to_string(), "MX"),
+        ("a name in another TLD", "www.example.net".to_string(), "AAAA"),
+        (
+            "a name whose text only ends with the apex's labels",
+            format!("nope{APEX}"),
+            "CNAME",
+        ),
+        (
+            "a name carrying the apex's labels in the middle",
+            format!("under.{APEX}.other"),
+            "SRV",
+        ),
+        (
+            "a fully qualified name of another zone",
+            "deep.sub.example.test.".to_string(),
+            "PTR",
+        ),
+    ];
+
+    let expected_message = format!("RRSet protection is not permitted in zone {apex}");
+    for (case, name, rr_type) in &out_of_zone {
+        for delete in [false, true] {
+            let case = format!("{case} on a {}", if delete { "delete" } else { "create" });
+            let pairs = vec![(name.clone(), *rr_type)];
+            let reply = if delete {
+                delete_batch(&router, &zone, &key_batch(&pairs)).await
+            } else {
+                create_batch(&router, &zone, &config_batch(&pairs)).await
+            };
+            assert_refused(
+                &reply,
+                &case,
+                400,
+                "InvalidResourceRecordSetProtectionBatch",
+            );
+
+            let got = reply.all("Errors/ProtectionError/Message");
+            assert_eq!(
+                got,
+                vec![expected_message.as_str()],
+                "case {case:?}: expected the per-entry message {expected_message:?}, got \
+                 {got:?}; body {}",
+                reply.body
+            );
+            // The entry is still named — by the member the model gives that job.
+            assert_eq!(
+                (
+                    reply.all("Errors/ProtectionError/RecordName"),
+                    reply.all("Errors/ProtectionError/RecordType"),
+                    reply.all("Errors/ProtectionError/Code"),
+                ),
+                (
+                    vec![canonical_name(name).as_str()],
+                    vec![*rr_type],
+                    vec![INVALID_INPUT]
+                ),
+                "case {case:?}: the failing entry must be named by RecordName/RecordType and \
+                 coded {INVALID_INPUT}; body {}",
+                reply.body
+            );
+        }
+    }
+
+    // A batch mixing an out-of-zone entry with an in-zone one fails on the out-of-zone entry
+    // alone, with the same sentence: "Route 53 checks for invalid entries before it checks for
+    // existing protections".
+    let mixed = create_batch(
+        &router,
+        &zone,
+        &config_batch(&[
+            (subdomain(5), "A"),
+            ("elsewhere.example.test".to_string(), "A"),
+        ]),
+    )
+    .await;
+    assert_refused(
+        &mixed,
+        "an out-of-zone entry beside an in-zone one",
+        400,
+        "InvalidResourceRecordSetProtectionBatch",
+    );
+    assert_eq!(
+        mixed.all("Errors/ProtectionError/Message"),
+        vec![expected_message.as_str()],
+        "case \"an out-of-zone entry beside an in-zone one\": only the out-of-zone entry fails, \
+         with the protection sentence; body {}",
+        mixed.body
+    );
+
+    // The controls: the apex itself and a subdomain of it are IN the zone, so each is served
+    // and leaves the protection behind.
+    for (case, name) in [
+        ("the zone apex", APEX.to_string()),
+        ("a subdomain of the zone", subdomain(6)),
+        ("a deep subdomain given fully qualified", format!("a.b.{APEX}.")),
+    ] {
+        let created = create_batch(&router, &zone, &config_batch(&[(name.clone(), "A")])).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: a name inside the zone is served, got {} with body {}",
+            created.status, created.body
+        );
+    }
+    let listed = call(
+        &router,
+        "GET",
+        &format!("/2013-04-01/hostedzone/{zone}/rrsetprotection"),
+        "",
+    )
+    .await;
+    let held = listed.all("ResourceRecordSetProtection/RecordName");
+    assert_eq!(
+        held.len(),
+        3,
+        "only the three in-zone protections are held, got {held:?}"
+    );
+    assert!(
+        !held.iter().any(|name| name.contains("example.test")),
+        "no out-of-zone entry was ever created, got {held:?}"
     );
 }
 
