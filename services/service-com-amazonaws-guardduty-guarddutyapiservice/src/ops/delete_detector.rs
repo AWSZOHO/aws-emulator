@@ -153,9 +153,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         // Only this Region's endpoint can delete the detector it serves. Dropping it
         // drops everything it owns and the idempotency mappings that named it, and
-        // leaves the Region's enablement settled on the deleted id, so a later read
-        // reports no detector rather than the account's ambient one
-        // ([`crate::state::remove_detector_in`]).
+        // leaves the Region holding no detector until a create enables GuardDuty there
+        // again ([`crate::state::remove_detector_in`]).
         if !state.remove_detector_in(&region, &input.detector_id) {
             return Err(crate::scaffolded::Scaffolded::invalid_input(
                 crate::state::not_owned_message(crate::state::DETECTOR_ID_MEMBER),

@@ -34,11 +34,11 @@
 //! determined yet, and one whose checks are failing is never reported healthy on the way to its
 //! verdict. The first check is owed one of this group's check spacings after checking begins
 //! ([`first_check_due_at`]) and every later one comes one spacing after the last
-//! ([`health_check_interval`]), and that spacing is the span this emulator owes a transition of
-//! its own in, held down to the cadence the group carries — so the run of consecutive checks a
-//! verdict takes takes that many of those spans: a client that configured two consecutive
-//! failures is told its target is unhealthy once two checks of it have failed, and no sooner.
-//! WHICH cadence a read of the group reports is untouched by that
+//! ([`health_check_interval`]), and that spacing is the cadence the caller asked for — the
+//! group's own `HealthCheckIntervalSeconds` — so the run of consecutive checks a verdict takes
+//! takes that many of those spans: a client that configured two consecutive failures five
+//! seconds apart is told its target is unhealthy ten seconds into the checking, and no sooner.
+//! A group no caller wrote a cadence on settles at the emulator's own transient span instead
 //! ([`health_check_interval`] says why the two are not the same span). WHY those checks failed
 //! is reported with the verdict ([`CheckFailure`]): a check the target answered with a status
 //! its group's `Matcher` does not accept is the model's own `Target.ResponseCodeMismatch`, one
@@ -135,28 +135,24 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
         })
 }
 
-/// The span between two health checks of one registration of `group`: the span this emulator
-/// owes a transition of its own in ([`SETTLE_AFTER`]), never longer than the cadence the group
-/// carries — its own `HealthCheckIntervalSeconds`, "the approximate amount of time, in seconds,
-/// between health checks of an individual target".
+/// The span between two health checks of one registration of `group`: the cadence a CALLER
+/// asked for — the group's own `HealthCheckIntervalSeconds`, "the approximate amount of time,
+/// in seconds, between health checks of an individual target" — and, for a group no caller
+/// wrote that member on, the span this emulator owes a transition of its own in
+/// ([`SETTLE_AFTER`]).
 ///
-/// WHY the configured cadence is the value a read of the group REPORTS and not the span the
-/// checks are MADE at: that member states the spacing of a real service's own checking, which
-/// goes on for as long as the registration does, and the run of checks a verdict takes at the
-/// schedules it admits is minutes long (up to 300 seconds between two checks, up to ten
-/// consecutive ones to a verdict). What a client of this emulator does with a registration is
-/// POLL the state those checks reach — gating a deployment on it, watching a cutover, diagnosing
-/// a port mismatch — so the verdict is a transition this emulator owes that client, and every
-/// transition of its own comes one of its own transient spans on. The same reading this crate
-/// already performs for a group that asked for no cadence at all, and the one Amazon ECS
-/// performs on the `interval` of a container's own probe: the member gives the spacing between
-/// executions of a check that keeps running, not the span in which a client is owed the finding.
+/// A cadence the caller CONFIGURED is a duration it is waiting on: it asked to be checked that
+/// often and it reads the verdict those checks reach, so the checks are made at exactly the
+/// spacing it asked for and a verdict is never reported in less time than the run of checks it
+/// is counted from could have been made in. Shortening it would answer `unhealthy` to a client
+/// polling for it before the load balancer could have found the target failing as many times as
+/// the client's own threshold asks for. The value the create MATERIALISED for a request that
+/// named no cadence is no such wait — it is a default a read answers — so a group that asked
+/// for none settles at the emulator's own transient span.
 ///
-/// Held DOWN to the configured cadence (`min`) so a group that asked to be checked more often
-/// than this span is never checked more slowly than it asked, and read through the member's own
-/// documented range ("the range is 5-300 seconds") for the reason the spans beside it are: the
-/// span is arithmetic on the clock, so it is held to what a target group could legitimately
-/// carry rather than to whatever a stored number says.
+/// Read through the member's own documented range ("the range is 5-300 seconds") for the reason
+/// the spans beside it are: the span is arithmetic on the clock, so it is held to what a target
+/// group could legitimately carry rather than to whatever a stored number says.
 ///
 /// What a READ reports is untouched: `HealthCheckIntervalSeconds` answers the value the write
 /// stored, and the documented default for a group no caller configured one on. So is the RUN a
@@ -172,7 +168,7 @@ pub fn health_check_interval(group: &TargetGroupRecord) -> Duration {
         MIN_HEALTH_CHECK_INTERVAL_SECONDS,
         MAX_HEALTH_CHECK_INTERVAL_SECONDS,
     );
-    Duration::from_secs(configured.unsigned_abs().into()).min(SETTLE_AFTER)
+    Duration::from_secs(configured.unsigned_abs().into())
 }
 
 /// The shortest cadence `HealthCheckIntervalSeconds` may be written at ("the range is 5-300
@@ -1349,10 +1345,6 @@ mod tests {
             group.health_check.healthy_threshold = healthy;
             group.health_check.unhealthy_threshold = unhealthy;
             let interval = health_check_interval(&group);
-            // The cadence the group carries is the CEILING of the spacing; the spacing itself is
-            // the span this emulator owes a transition of its own in
-            // ([`health_check_interval`] states why the two are not one span).
-            let expected = expected.min(SETTLE_AFTER);
             assert_eq!(
                 interval, expected,
                 "case {case:?}: expected the checks {expected:?} apart, got {interval:?}"

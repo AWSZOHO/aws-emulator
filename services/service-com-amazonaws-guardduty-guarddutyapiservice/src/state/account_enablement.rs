@@ -1,23 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The detector the account's GuardDuty enablement gives a Region, and the record
-//! that keeps one Region's enablement settled.
+//! The record that keeps one Region's GuardDuty enablement, and what a detector IS
+//! the instant it comes into existence.
 //!
-//! GuardDuty is enabled for the account this emulator serves, and a detector "is a
-//! resource that represents the GuardDuty service" of which "you can have only one
-//! per account per Region" (`smithy_query(query="doc",shape="CreateDetector")`). So a
-//! Region's endpoint serves that one detector before any caller creates anything: a
-//! client discovers it the documented way — list the account's detectors, then use
-//! the id it reports — and every resource that hangs off a detector is addressed
-//! through that id.
+//! A detector "is a resource that represents the GuardDuty service" of which "you can
+//! have only one per account per Region", and "you must create a detector in each
+//! Region where you enable the service"
+//! (`smithy_query(query="doc",shape="CreateDetector")`). So a Region's endpoint serves
+//! NO detector until a caller's own `CreateDetector` enables GuardDuty there: an
+//! account that has not enabled the service in a Region enumerates no detectors there,
+//! and every resource that hangs off a detector is addressed through the id that
+//! create answered.
 //!
-//! The detector is materialised the first time this service enumerates the account's
-//! detectors for a Region ([`ComAmazonawsGuarddutyGuarddutyapiserviceState::ensure_account_detector`]),
-//! which is idempotent per Region: the Region's entry is recorded, so a second
-//! enumeration answers with the detector already there rather than a second one. The
-//! entry is never removed, so a detector the account DELETED — which disables
-//! GuardDuty in that Region — is not materialised again, and the Region holds none
-//! until a `CreateDetector` enables it there anew.
+//! The Region a create enabled is recorded
+//! ([`ComAmazonawsGuarddutyGuarddutyapiserviceState::record_account_detector`]) and the
+//! entry is never removed, so the partition a Region already occupies is not counted
+//! twice when the account deletes its detector and creates another.
 
 use super::*;
 
@@ -46,13 +44,10 @@ impl Detector {
     /// ([`default_features`]) and nothing else — no findings, no filters, no lists,
     /// no members and no administrator.
     ///
-    /// The ONE place a detector record is built, whether it is the one the account's
-    /// enablement gives a Region
-    /// ([`ComAmazonawsGuarddutyGuarddutyapiserviceState::ensure_account_detector`])
-    /// or the one a caller's own `CreateDetector` enables it with, so the two cannot
-    /// disagree about what a detector IS. Only what the REQUEST states — the status,
-    /// the frequency, the features and the tags — is written over it afterwards, by
-    /// the create.
+    /// The ONE place a detector record is built — a caller's own `CreateDetector` is
+    /// the only thing that gives a Region its detector — so every detector comes into
+    /// existence alike. Only what the REQUEST states — the status, the frequency, the
+    /// features and the tags — is written over it afterwards, by the create.
     pub fn enabled(id: String, region: String, now: i64) -> Self {
         Self {
             id,
@@ -100,63 +95,17 @@ impl Detector {
 }
 
 impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
-    /// Make sure `region`'s endpoint holds the detector the account's GuardDuty
-    /// enablement gives it, and answer that detector's `DetectorId`.
+    /// Record `id` as the detector a `CreateDetector` enabled `region`'s GuardDuty
+    /// with.
     ///
-    /// GuardDuty is enabled for the account this emulator serves and a detector is
-    /// the resource that represents the service, one per account per Region
-    /// (`smithy_query(query="doc",shape="CreateDetector")`), so the detector exists
-    /// in whichever Region the account is calling in and this is the one place it is
-    /// materialised: an [`ENABLED`] detector with the feature set a detector comes up
-    /// with ([`Detector::enabled`]).
+    /// Written where a Region is GIVEN its one detector, which is only ever that
+    /// create. The entry outlives the detector it names: a Region whose detector was
+    /// deleted keeps the store partition it already occupied, so a create-then-delete
+    /// cycle over invented Region strings cannot add a partition per cycle.
     ///
-    /// IDEMPOTENT per Region: the Region's entry is recorded
-    /// ([`Self::account_detector_ids`]), so a second call answers the id already
-    /// there rather than materialising a second detector — which is what lets the
-    /// operation that ENUMERATES the account's detectors call it. The detector has
-    /// been the account's since GuardDuty was enabled for it, not since the call, and
-    /// the entry is never removed, so a detector the account DELETED is not
-    /// materialised again: deleting it is how an account disables GuardDuty in a
-    /// Region, and only `CreateDetector` enables it there again. Such a Region
-    /// therefore answers `None`.
-    ///
-    /// `None` also when nothing was materialised: `region` is not a Region Amazon Web
-    /// Services runs ([`is_served_region`] — the Region of a credential scope is
-    /// caller-controlled text, and an account has GuardDuty in the Regions that
-    /// EXIST), or the detector store will not partition into another Region
-    /// ([`Self::detector_regions_exhausted`], the bound a create is held to as well,
-    /// and the one that bounds the settled-Region index this writes).
-    pub fn ensure_account_detector(&mut self, region: &str) -> Option<String> {
-        if let Some(settled) = self.account_detector_ids.get(region) {
-            // The Region's enablement is already settled: it holds that detector, or
-            // it holds none because the account deleted it.
-            return self.detectors.contains_key(settled).then(|| settled.clone());
-        }
-        if !is_served_region(region) {
-            return None;
-        }
-        if self.detector_regions_exhausted(region) {
-            return None;
-        }
-        let now = self.tick_millis();
-        let id = self.mint_id();
-        self.detectors
-            .insert(id.clone(), Detector::enabled(id.clone(), region.to_string(), now));
-        self.record_account_detector(region, &id);
-        Some(id)
-    }
-
-    /// Record `id` as the detector `region`'s endpoint serves for the account.
-    ///
-    /// Written by both paths that give a Region its one detector — the account's own
-    /// enablement ([`Self::ensure_account_detector`]) and a caller's `CreateDetector`
-    /// — so a Region whose detector a caller created is as settled as one whose
-    /// detector was materialised: neither is given a second detector by a later
-    /// enumeration, and either one's DELETE leaves the Region holding none.
-    ///
-    /// Both of those callers refuse past [`Self::detector_regions_exhausted`] before
-    /// they reach this, which is the bound on the index this writes: a Region already
-    /// settled re-uses its own entry, and a new one is taken only while the store will
+    /// The create refuses past [`Self::detector_regions_exhausted`] before it reaches
+    /// this, which is the bound on the index this writes: a Region already holding an
+    /// entry re-uses its own, and a new one is taken only while the store will
     /// partition again.
     pub fn record_account_detector(&mut self, region: &str, id: &str) {
         self.account_detector_ids
@@ -172,11 +121,9 @@ impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
     /// `CreateDetector` must not answer with a detector id that no longer exists.
     ///
     /// The Region's entry ([`Self::account_detector_ids`]) is LEFT naming the deleted
-    /// id, which is what keeps the delete observable: the Region's enablement stays
-    /// settled, so a later enumeration materialises nothing and the Region holds no
-    /// detector until a `CreateDetector` enables it again. The entry occupies the
-    /// Region partition it already held — [`Self::detector_regions_exhausted`] counts
-    /// it either way — so a delete frees no partition and the two maps are bounded by
+    /// id: it records that GuardDuty was enabled there, and the Region keeps the store
+    /// partition it already occupied — [`Self::detector_regions_exhausted`] counts it
+    /// either way — so a delete frees no partition and the two maps are bounded by
     /// the same ceiling.
     pub fn remove_detector_in(&mut self, region: &str, id: &str) -> bool {
         if self.detector_in(region, id).is_none() {
@@ -188,52 +135,3 @@ impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
     }
 }
 
-/// Whether `region` names a Region Amazon Web Services runs, read off the shared
-/// catalogue rather than a copy of it here.
-///
-/// The Region a request is attributed to comes from its credential scope, which is
-/// caller-controlled text: an account has GuardDuty enabled in the Regions that
-/// exist, not in every string shaped like a Region code, so only a Region of the
-/// catalogue is given the account's detector. A Region outside it is still served —
-/// nothing refuses a request for being signed outside the catalogue — it simply
-/// starts with no detector of the account's, exactly as it does today.
-pub fn is_served_region(region: &str) -> bool {
-    ::emulator_telemetry::policy::KNOWN_REGIONS
-        .binary_search(&region)
-        .is_ok()
-}
-
-#[cfg(test)]
-mod tests {
-    //! The Region catalogue reading, over a SET of values. The enablement rule
-    //! itself is driven through real requests in
-    //! `tests/all/account_detector_enablement.rs`.
-
-    use super::is_served_region;
-
-    /// A value names a served Region exactly when the shared catalogue holds it:
-    /// Regions from several partitions, and values shaped like a Region code that
-    /// name none.
-    #[test]
-    fn the_region_catalogue_admits_exactly_the_regions_aws_runs() {
-        let cases: [(&str, bool); 10] = [
-            ("us-east-1", true),
-            ("us-west-2", true),
-            ("eu-west-1", true),
-            ("ap-southeast-2", true),
-            ("sa-east-1", true),
-            ("cn-north-1", true),
-            ("us-gov-west-1", true),
-            ("zz-detector-0", false),
-            ("us-east-99", false),
-            ("", false),
-        ];
-        for (region, expected) in cases {
-            let actual = is_served_region(region);
-            assert_eq!(
-                actual, expected,
-                "case {region:?}: expected is_served_region == {expected}, got {actual}"
-            );
-        }
-    }
-}

@@ -129,22 +129,18 @@ pub struct ComAmazonawsGuarddutyGuarddutyapiserviceState {
     /// [`THREAT_ENTITY_SETS_PER_DETECTOR`]), so the whole map is finite whatever a
     /// caller sends.
     pub detectors: HashMap<String, Detector>,
-    /// `region` -> the `DetectorId` of the detector the account's GuardDuty
-    /// enablement settled that Region on: the one it was materialised with
-    /// ([`Self::ensure_account_detector`]) or the one a `CreateDetector` enabled it
-    /// with ([`Self::record_account_detector`]).
+    /// `region` -> the `DetectorId` of the detector a `CreateDetector` enabled that
+    /// Region's GuardDuty with ([`Self::record_account_detector`]).
     ///
-    /// An entry means the Region's enablement is SETTLED, not that the store still
-    /// holds that detector: the entry is never removed, so a detector the account
-    /// deleted is not materialised again and the Region holds none until a create
-    /// enables it anew. That is what makes a `DeleteDetector` observable by a later
-    /// read.
+    /// An entry means a detector was ENABLED in that Region, not that the store still
+    /// holds it: the entry is never removed, so the Region keeps the partition it
+    /// already occupied once the account deletes its detector again.
     ///
     /// BOUNDED at [`MAX_DETECTOR_REGIONS`] entries, by the one guard that bounds the
     /// detector store's partitions ([`Self::detector_regions_exhausted`]): that guard
     /// COUNTS the entries of this map beside the Regions holding a detector, and
     /// every write to either map is preceded by it — the create refuses past it
-    /// before it records anything, and so does the materialisation. The key is
+    /// before it records anything. The key is
     /// request-chosen (the Region of a credential scope), and an entry deliberately
     /// outlives the detector it names, so counting live detectors alone would let a
     /// create-then-delete cycle over invented Region strings add one entry per cycle
@@ -1010,9 +1006,8 @@ impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
         ids
     }
 
-    /// Would a detector created through `region`'s endpoint, or the account's own
-    /// detector materialised there, partition the detector store into one Region more
-    /// than it will hold ([`MAX_DETECTOR_REGIONS`])?
+    /// Would a detector created through `region`'s endpoint partition the detector
+    /// store into one Region more than it will hold ([`MAX_DETECTOR_REGIONS`])?
     ///
     /// "One detector per account per Region" bounds each PARTITION to a single
     /// detector, but the Region is read from the request's credential scope
@@ -1022,9 +1017,9 @@ impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
     /// the store already holds a detector for is never refused by it, so this bound
     /// is invisible to a caller using the Regions AWS runs.
     ///
-    /// The partitions counted are the Regions whose enablement is SETTLED
+    /// The partitions counted are the Regions a detector was ENABLED in
     /// ([`Self::account_detector_ids`]) together with the Regions holding a detector,
-    /// not the latter alone: a settled Region keeps its entry after its detector is
+    /// not the latter alone: such a Region keeps its entry after its detector is
     /// deleted, so counting only live detectors would let a create-then-delete cycle
     /// over invented Region strings add an entry per cycle for ever. Counting the
     /// settled Regions makes this one guard bound BOTH maps — every write to either

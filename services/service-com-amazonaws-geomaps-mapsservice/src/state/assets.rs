@@ -1862,9 +1862,8 @@ pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
 /// The `.pbf` bytes of one glyph range of one font stack.
 ///
 /// A range is handed back as an object of the asset bucket, and the media type
-/// it is delivered with is the one the catalog states for this document
-/// ([`crate::state::AssetDeliveryRecord::glyph_content_type`]): the protobuf
-/// these bytes encode.
+/// it is delivered with is the one that bucket holds its stored objects under
+/// ([`crate::state::AssetDeliveryRecord::content_type`]).
 pub fn glyph_range_bytes(font: &FontRecord, stack: &str, start: u32, end: u32) -> Vec<u8> {
     super::glyph_pbf::glyph_range(font, stack, start, end).encode_to_vec()
 }

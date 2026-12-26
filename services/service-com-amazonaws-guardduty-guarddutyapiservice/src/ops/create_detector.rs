@@ -258,9 +258,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         state.detectors.insert(id.clone(), detector);
         // This create is how the account enables GuardDuty in this Region, so the
-        // Region's enablement is settled on the detector it just minted: a later
-        // enumeration answers with exactly this one rather than materialising the
-        // ambient detector beside it ([`crate::state::record_account_detector`]).
+        // Region is recorded as one a detector was enabled in: it keeps the store
+        // partition it now occupies even after a delete
+        // ([`crate::state::record_account_detector`]).
         state.record_account_detector(&region, &id);
         if let Some(token) = token.as_deref() {
             // Recorded through the state helper, which keeps the idempotency store

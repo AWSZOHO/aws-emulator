@@ -679,12 +679,10 @@ fn created_id(case: &str, created: &Value) -> String {
 
 /// A refused create stores nothing of what it asked for.
 ///
-/// GuardDuty is enabled for the account, so the Region's endpoint serves the one
-/// detector the account has there whether or not this create was accepted; what a
-/// refused create must not have done is mint a second detector or leave its own
-/// feature list on that one. So the listing holds exactly one detector and that
-/// detector reports [`DEFAULT_PAIR`] — the pair a detector comes up with, which is
-/// never the pair a refused list named.
+/// A Region's endpoint serves a detector only once a `CreateDetector` enabled
+/// GuardDuty there, so a create this service refused leaves the Region holding no
+/// detector at all: neither a detector carrying the feature list it named, nor any
+/// other.
 async fn assert_no_detector(router: &Router, case: &str) {
     let (status, listed) = call(router, "GET", "/detector", None).await;
     let ids: Vec<String> = listed["detectorIds"]
@@ -696,18 +694,10 @@ async fn assert_no_detector(router: &Router, case: &str) {
         .collect();
     assert_eq!(
         (status, ids.len()),
-        (200, 1),
+        (200, 0),
         "case {case:?}: a refused create must mint no detector, got {listed:?}"
     );
-    let reported = detector_features(router, &ids[0]).await;
-    assert_pair(case, &reported, DEFAULT_PAIR);
 }
-
-/// The `(EKS_RUNTIME_MONITORING, RUNTIME_MONITORING)` statuses a detector comes up
-/// with: every optional feature is enabled by default "with an exception to
-/// RUNTIME_MONITORING" (`smithy_query(query="doc",shape="CreateDetector")`), which is
-/// the one of the pair that is opt-in.
-const DEFAULT_PAIR: (&str, &str) = (ENABLED, DISABLED);
 
 /// `UpdateDetector` carrying only a `Features` list.
 async fn update_detector(router: &Router, detector_id: &str, features: Value) -> (u16, Value) {

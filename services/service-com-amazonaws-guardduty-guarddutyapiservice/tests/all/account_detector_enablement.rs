@@ -1,42 +1,41 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The detector the account's GuardDuty enablement gives a Region.
+//! Where a Region's GuardDuty detector comes from: a caller's own `CreateDetector`,
+//! and nothing else.
 //!
-//! GuardDuty is enabled for the account this emulator serves, and a detector "is a
-//! resource that represents the GuardDuty service" of which "you can have only one
-//! detector per account per Region"
+//! A detector "is a resource that represents the GuardDuty service" of which "you can
+//! have only one detector per account per Region", and "you must create a detector in
+//! each Region where you enable the service"
 //! (`smithy_query(query="doc",shape="CreateDetector")`). The rules under test, each
 //! asserted over a SET of Regions rather than one call:
 //!
-//! 1. Before anything is created, a served Region's endpoint reports exactly one
-//!    detector id, and that id resolves to a real ENABLED detector with the
-//!    configuration a detector comes up with — a client discovers its detector the
-//!    documented way (list, then use the id reported) and gets state, not a token.
-//! 2. The listing is a REPORT: asked twice in a row it names the same detector, and
-//!    each Region's endpoint reports only its own.
-//! 3. The discovered id is the parent the detector-scoped resources are addressed
+//! 1. Before anything is created, a Region's endpoint reports NO detector — however
+//!    often it is read, and whichever Region it is: an account that has not enabled
+//!    GuardDuty there has no detector there, and a read does not give it one.
+//! 2. `CreateDetector` is what enables GuardDuty in a Region: afterwards that Region's
+//!    endpoint reports exactly the detector it minted, which resolves to a real ENABLED
+//!    detector with the configuration a detector comes up with, and each Region's
+//!    endpoint reports only its own.
+//! 3. The created id is the parent the detector-scoped resources are addressed
 //!    through: a resource created under it reads back through it.
-//! 4. One detector per account per Region: `CreateDetector` for a Region that holds
-//!    the account's detector is refused HTTP 400 under the `InvalidInputException`
-//!    class, and mints nothing.
+//! 4. One detector per account per Region: a second `CreateDetector` for a Region that
+//!    already holds one is refused HTTP 400 under the `InvalidInputException` class,
+//!    and mints nothing.
 //! 5. `DeleteDetector` is how an account disables GuardDuty in a Region: afterwards
 //!    the Region reports no detector, however often it is read, until a create
 //!    enables it again.
-//! 6. The Region a request is attributed to comes from its credential scope, which is
-//!    caller-controlled text: a value that names no Region Amazon Web Services runs
-//!    starts with no detector of the account's.
+//! 6. Malware Protection is a feature of that detector: a `StartMalwareScan`, which
+//!    names no `DetectorId` at all, runs under the detector the Region holds and is
+//!    refused outright where the Region holds none.
 //!
 //! Every request goes over the wire through `MultiServiceRouter::dispatch`.
 
 use serde_json::{json, Value};
 
-use crate::detector_lifecycle::{
-    call_in, error_code, listed_detector_ids, new_router, Router,
-};
+use crate::detector_lifecycle::{call_in, error_code, listed_detector_ids, new_router, Router};
 
 /// Regions Amazon Web Services runs, from several partitions, including the one the
-/// rest of this crate's suites call in. Each one's endpoint serves the account's own
-/// detector.
+/// rest of this crate's suites call in. None of them starts with a detector.
 const SERVED_REGIONS: [&str; 6] = [
     "us-east-1",
     "eu-west-1",
@@ -48,7 +47,8 @@ const SERVED_REGIONS: [&str; 6] = [
 
 /// Values a credential scope can carry that name no Region Amazon Web Services runs:
 /// an invented code, a well-formed code with a number no Region has, and one whose
-/// prefix no partition uses.
+/// prefix no partition uses. An endpoint signed for one of them starts with no
+/// detector just as a served Region does.
 const UNSERVED_REGIONS: [&str; 3] = ["zz-detector-nowhere", "us-east-99", "qq-south-1"];
 
 /// The publishing frequency a detector comes up with, read from the service state
@@ -67,6 +67,26 @@ async fn listed_in(router: &Router, region: &str) -> Vec<String> {
     listed_detector_ids(&body)
 }
 
+/// Enable GuardDuty in `region` and answer the `DetectorId` the create minted.
+async fn create_detector_in(router: &Router, region: &str) -> String {
+    let (status, created) = call_in(
+        router,
+        region,
+        "POST",
+        "/detector",
+        Some(json!({"enable": true})),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {region:?}: create-detector expected 200, got {status} {created:?}"
+    );
+    created["detectorId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {region:?}: expected a detectorId, got {created:?}"))
+        .to_string()
+}
+
 /// The one detector id `region`'s endpoint reports, failing the case if it reports
 /// any other number of them.
 async fn the_detector_in(router: &Router, region: &str) -> String {
@@ -74,7 +94,7 @@ async fn the_detector_in(router: &Router, region: &str) -> String {
     assert_eq!(
         ids.len(),
         1,
-        "case {region:?}: expected the account's one detector, got {ids:?}"
+        "case {region:?}: expected the Region's one detector, got {ids:?}"
     );
     ids[0].clone()
 }
@@ -92,16 +112,53 @@ async fn get_detector(router: &Router, region: &str, detector_id: &str) -> (u16,
 }
 
 // ---------------------------------------------------------------------------
-// Rules 1, 2 and 6.
+// Rules 1, 2 and 6's negative half.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_served_region_reports_the_accounts_one_detector_before_any_create() {
+async fn no_region_holds_a_detector_until_a_create_enables_guardduty_there() {
     let router = new_router();
 
-    let mut discovered: Vec<(&str, String)> = Vec::new();
+    // Rule 1: nothing is there to begin with, in every Region a request can be signed
+    // for, and reading twice does not materialise one.
+    for region in SERVED_REGIONS.iter().chain(UNSERVED_REGIONS.iter()) {
+        for read in ["the first read", "the second read"] {
+            let ids = listed_in(&router, region).await;
+            assert!(
+                ids.is_empty(),
+                "case {region:?} ({read}): expected no detector before any create, got {ids:?}"
+            );
+        }
+        // And nothing hangs off a detector that does not exist: Malware Protection is
+        // a feature of the Region's detector, so a start that names no detector at all
+        // is refused while the Region holds none.
+        let (status, refused) = call_in(
+            &router,
+            region,
+            "POST",
+            "/malware-scan/start",
+            Some(json!({
+                "resourceArn":
+                    format!("arn:aws:ec2:{region}:123456789012:instance/i-0abc123def4567890")
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {region:?}: a scan with no detector in the Region expected 400, got \
+             {status} {refused:?}"
+        );
+        assert!(
+            refused["scanId"].is_null(),
+            "case {region:?}: a refused start mints no scan, got {refused:?}"
+        );
+    }
+
+    // Rule 2: the create is what gives the Region its detector, and it resolves to a
+    // real one.
+    let mut created: Vec<(&str, String)> = Vec::new();
     for region in SERVED_REGIONS {
-        let detector_id = the_detector_in(&router, region).await;
+        let detector_id = create_detector_in(&router, region).await;
         assert_eq!(
             detector_id.len(),
             32,
@@ -111,18 +168,21 @@ async fn every_served_region_reports_the_accounts_one_detector_before_any_create
             detector_id.chars().all(|c| c.is_ascii_hexdigit()),
             "case {region:?}: expected a hex DetectorId, got {detector_id:?}"
         );
+        assert_eq!(
+            the_detector_in(&router, region).await,
+            detector_id,
+            "case {region:?}: expected the listing to report the created detector"
+        );
 
-        // The id resolves to a real detector: enabled, with the publishing frequency
-        // and the feature set a detector comes up with, owning nothing and nothing
-        // having changed it since it came into existence.
         let (status, got) = get_detector(&router, region, &detector_id).await;
         assert_eq!(
             status, 200,
             "case {region:?}: get-detector expected 200, got {status} {got:?}"
         );
         assert_eq!(
-            got["status"], json!("ENABLED"),
-            "case {region:?}: expected the account's detector to be enabled, got {got:?}"
+            got["status"],
+            json!("ENABLED"),
+            "case {region:?}: expected the created detector to be enabled, got {got:?}"
         );
         assert_eq!(
             got["findingPublishingFrequency"],
@@ -142,8 +202,8 @@ async fn every_served_region_reports_the_accounts_one_detector_before_any_create
         assert_eq!(
             got["updatedAt"].as_str().unwrap_or_default(),
             created_at,
-            "case {region:?}: nothing has changed the account's detector, so updatedAt \
-             must equal createdAt, got {got:?}"
+            "case {region:?}: nothing has changed the detector since it was created, so \
+             updatedAt must equal createdAt, got {got:?}"
         );
         assert!(
             got["features"]
@@ -152,26 +212,25 @@ async fn every_served_region_reports_the_accounts_one_detector_before_any_create
             "case {region:?}: expected the feature set a detector comes up with, got {got:?}"
         );
 
-        // Rule 2: the listing is a report. Read again, nothing moved.
+        // The listing is a REPORT: read again, nothing moved.
         let again = listed_in(&router, region).await;
         assert_eq!(
             again,
             vec![detector_id.clone()],
             "case {region:?}: two listings in a row must name the same detector, got {again:?}"
         );
-        discovered.push((region, detector_id));
+        created.push((region, detector_id));
     }
 
     // Rule 2, across Regions: each endpoint serves its own detector and no other's.
-    let ids: std::collections::BTreeSet<&String> =
-        discovered.iter().map(|(_, id)| id).collect();
+    let ids: std::collections::BTreeSet<&String> = created.iter().map(|(_, id)| id).collect();
     assert_eq!(
         ids.len(),
         SERVED_REGIONS.len(),
-        "each Region's detector is its own, got {discovered:?}"
+        "each Region's detector is its own, got {created:?}"
     );
-    for (region, detector_id) in &discovered {
-        for (other, _) in discovered.iter().filter(|(other, _)| other != region) {
+    for (region, detector_id) in &created {
+        for (other, _) in created.iter().filter(|(other, _)| other != region) {
             let (status, body) = get_detector(&router, other, detector_id).await;
             assert_eq!(
                 status, 400,
@@ -180,27 +239,14 @@ async fn every_served_region_reports_the_accounts_one_detector_before_any_create
             );
         }
     }
-
-    // Rule 6: a credential scope naming no Region Amazon Web Services runs holds no
-    // detector of the account's, however often it is read.
-    for region in UNSERVED_REGIONS {
-        for read in ["the first read", "the second read"] {
-            let ids = listed_in(&router, region).await;
-            assert!(
-                ids.is_empty(),
-                "case {region:?} ({read}): expected no detector outside the Regions AWS \
-                 runs, got {ids:?}"
-            );
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
-// Rule 3: the discovered id is what the detector's resources are addressed through.
+// Rule 3: the created id is what the detector's resources are addressed through.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn resources_are_created_under_the_discovered_detector_and_read_back_through_it() {
+async fn resources_are_created_under_the_created_detector_and_read_back_through_it() {
     let router = new_router();
 
     // Rows differ along the Region the resource is created through and the filter's
@@ -237,7 +283,7 @@ async fn resources_are_created_under_the_discovered_detector_and_read_back_throu
 
     for (region, filter_name, criteria, field, condition, expected) in rows {
         let case = format!("{filter_name} in {region}");
-        let detector_id = the_detector_in(&router, region).await;
+        let detector_id = create_detector_in(&router, region).await;
 
         let (status, created) = call_in(
             &router,
@@ -249,7 +295,7 @@ async fn resources_are_created_under_the_discovered_detector_and_read_back_throu
         .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: create-filter under the discovered detector expected 200, \
+            "case {case:?}: create-filter under the created detector expected 200, \
              got {status} {created:?}"
         );
         assert_eq!(
@@ -293,13 +339,12 @@ async fn resources_are_created_under_the_discovered_detector_and_read_back_throu
 }
 
 // ---------------------------------------------------------------------------
-// Rule 3, on the operation that resolves the account's detector without being given
-// its id: a scan runs under the detector the listing reports.
+// Rule 6: a scan runs under the detector the Region holds, without being given its id.
 // ---------------------------------------------------------------------------
 
 /// `StartMalwareScan` names no `DetectorId` (`smithy_query(operation="StartMalwareScan")`):
-/// Malware Protection is a feature of the account's detector, so a start resolves the
-/// same detector the listing reports and the scan it mints names exactly that id.
+/// Malware Protection is a feature of the Region's detector, so a start resolves the
+/// detector the listing reports and the scan it mints names exactly that id.
 #[tokio::test]
 async fn a_malware_scan_runs_under_the_detector_the_listing_reports() {
     let router = new_router();
@@ -319,6 +364,7 @@ async fn a_malware_scan_runs_under_the_detector_the_listing_reports() {
 
     for (region, resource_arn) in rows {
         let case = format!("{resource_arn} in {region}");
+        let detector_id = create_detector_in(&router, region).await;
         let (status, started) = call_in(
             &router,
             region,
@@ -329,7 +375,7 @@ async fn a_malware_scan_runs_under_the_detector_the_listing_reports() {
         .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: a start needs no create first, got {status} {started:?}"
+            "case {case:?}: a start needs no detector id of its own, got {status} {started:?}"
         );
         let scan_id = started["scanId"]
             .as_str()
@@ -350,8 +396,8 @@ async fn a_malware_scan_runs_under_the_detector_the_listing_reports() {
         );
         assert_eq!(
             read["detectorId"].as_str().unwrap_or_default(),
-            the_detector_in(&router, region).await,
-            "case {case:?}: expected the scan to name the detector the listing reports, \
+            detector_id,
+            "case {case:?}: expected the scan to name the detector the Region holds, \
              got {read:?}"
         );
     }
@@ -361,7 +407,7 @@ async fn a_malware_scan_runs_under_the_detector_the_listing_reports() {
 // Rule 4: one detector per account per Region.
 // ---------------------------------------------------------------------------
 #[tokio::test]
-async fn a_create_is_refused_once_the_region_holds_the_accounts_detector() {
+async fn a_create_is_refused_once_the_region_holds_a_detector() {
     let router = new_router();
 
     // Rows differ along the create body, so the refusal is asserted over a create
@@ -377,7 +423,7 @@ async fn a_create_is_refused_once_the_region_holds_the_accounts_detector() {
     ];
 
     for region in SERVED_REGIONS {
-        let detector_id = the_detector_in(&router, region).await;
+        let detector_id = create_detector_in(&router, region).await;
         for (label, body) in &bodies {
             let case = format!("{label} in {region}");
             let (status, refused) =
@@ -412,11 +458,11 @@ async fn a_create_is_refused_once_the_region_holds_the_accounts_detector() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn deleting_the_accounts_detector_leaves_the_region_without_one_until_a_create() {
+async fn deleting_the_regions_detector_leaves_it_without_one_until_a_create() {
     let router = new_router();
 
     for region in SERVED_REGIONS {
-        let detector_id = the_detector_in(&router, region).await;
+        let detector_id = create_detector_in(&router, region).await;
         let (status, body) = call_in(
             &router,
             region,
@@ -446,23 +492,7 @@ async fn deleting_the_accounts_detector_leaves_the_region_without_one_until_a_cr
         );
 
         // And a create enables GuardDuty there again, on a detector of its own.
-        let (status, created) = call_in(
-            &router,
-            region,
-            "POST",
-            "/detector",
-            Some(json!({"enable": true})),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {region:?}: create-detector after the delete expected 200, got {status} \
-             {created:?}"
-        );
-        let fresh = created["detectorId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {region:?}: expected a detectorId, got {created:?}"))
-            .to_string();
+        let fresh = create_detector_in(&router, region).await;
         assert_ne!(
             fresh, detector_id,
             "case {region:?}: expected a detector of its own, got the deleted id"

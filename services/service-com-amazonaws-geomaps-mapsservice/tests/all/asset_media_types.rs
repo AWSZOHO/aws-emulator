@@ -3,14 +3,16 @@
 //! The media type every map asset is served with.
 //!
 //! The rule these cases pin, over the whole set of addresses the two asset
-//! operations answer rather than over one recorded request: a response announces
-//! the media type of the DOCUMENT it hands back, read from this service's
-//! catalog.
+//! operations answer rather than over one recorded request: a response that
+//! hands back a STORED object of the asset bucket announces the media type that
+//! bucket holds the object under, and a response this service COMPUTES
+//! announces the media type of the document it built.
 //!
 //! * `GetGlyphs` serves a glyph range addressed by the modelled
 //!   `FontUnicodeRange` pattern (`^[0-9]+-[0-9]+\.pbf$`), for any font stack:
-//!   the body is a glyph protobuf and so is the media type it is announced
-//!   under;
+//!   the body is a glyph protobuf, and the range is a STORED object of the
+//!   asset bucket, so it is delivered under the one generic media type that
+//!   bucket holds its stored objects with;
 //! * `GetSprites` serves either of a sheet's two paired files, selected by the
 //!   modelled `FileName` pattern (`^sprites(@2x)?\.(png|json)$`): the `.png`
 //!   body carries the PNG signature and the `.json` body parses as JSON, and
@@ -38,18 +40,15 @@ use crate::map_assets::{assert_ok, header, Emulator};
 /// off the wire.
 const ASSET_MEDIA_TYPE: &str = "binary/octet-stream";
 
-/// The media type a glyph range is delivered under, as the recorded glyph
-/// responses spell it: the protobuf document the body is.
-const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
-
 /// Every address `GetGlyphs` answers for in these cases.
 ///
 /// Rows: a published stack, a second published stack with other metrics, a
 /// comma-separated fallback LIST, a stack the catalog does not publish at all,
 /// and a stack whose name needs escaping — each at a different 256-codepoint
 /// range, including the first and the last range of the Basic Multilingual
-/// Plane. The media type is the same in every row, which is the point: it is a
-/// function of the bucket the object lives in, not of the stack or the range.
+/// Plane. The media type is the same in every row, and the same as a sprite
+/// file's, which is the point: it is a function of the bucket the object lives
+/// in, not of the stack, the range or the document the body encodes.
 const GLYPH_CASES: &[&str] = &[
     "/v2/glyphs/Amazon%20Ember%20Regular/0-255.pbf",
     "/v2/glyphs/Amazon%20Ember%20Bold/256-511.pbf",
@@ -82,43 +81,36 @@ fn stored_media_type(emulator: &Emulator) -> String {
     media_type
 }
 
-/// The media type the catalog states for a glyph range.
-fn stored_glyph_media_type(emulator: &Emulator) -> String {
-    let catalog = emulator.catalog();
-    let media_type = catalog.lock().asset_delivery.glyph_content_type.clone();
-    media_type
-}
-
 #[tokio::test]
-async fn the_catalog_states_one_media_type_per_kind_of_stored_asset() {
+async fn the_catalog_states_one_media_type_for_every_stored_asset() {
     let emulator = Emulator::new();
     let stored = stored_media_type(&emulator);
     assert_eq!(
         stored, ASSET_MEDIA_TYPE,
-        "case \"catalog\": the asset bucket must store its paired sprite objects as \
+        "case \"catalog\": the asset bucket must store its objects as \
          {ASSET_MEDIA_TYPE}, got {stored:?}"
-    );
-    let glyphs = stored_glyph_media_type(&emulator);
-    assert_eq!(
-        glyphs, GLYPH_MEDIA_TYPE,
-        "case \"catalog\": a glyph range must be delivered as {GLYPH_MEDIA_TYPE}, got {glyphs:?}"
     );
 }
 
 #[tokio::test]
-async fn every_glyph_range_is_delivered_as_the_protobuf_it_is() {
+async fn every_glyph_range_is_delivered_as_an_object_of_the_asset_bucket() {
     let emulator = Emulator::new();
-    let stored = stored_glyph_media_type(&emulator);
+    let stored = stored_media_type(&emulator);
     for path in GLYPH_CASES {
         let response = emulator.get(path).await;
         assert_ok(path, &response);
         let actual = header(&response, "content-type");
         assert_eq!(
             actual, stored,
-            "case {path:?}: a glyph range is a protobuf document, expected {stored}, \
-             got {actual:?}"
+            "case {path:?}: a glyph range is an object of the asset bucket, expected \
+             {stored}, got {actual:?}"
         );
-        // The format the header announces is the format of the body.
+        assert_eq!(
+            actual, ASSET_MEDIA_TYPE,
+            "case {path:?}: a stored object is announced as {ASSET_MEDIA_TYPE}, got {actual:?}"
+        );
+        // The header announces how the bucket stores the object; the body is
+        // still the glyph protobuf a client decodes.
         let decoded = Glyphs::decode(response.body().as_ref())
             .unwrap_or_else(|error| panic!("case {path:?}: body must be a glyph range: {error}"));
         assert_eq!(

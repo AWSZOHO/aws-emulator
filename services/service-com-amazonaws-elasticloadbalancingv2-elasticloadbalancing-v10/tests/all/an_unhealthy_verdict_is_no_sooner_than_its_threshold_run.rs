@@ -292,12 +292,11 @@ async fn an_unhealthy_verdict_waits_out_the_run_of_checks_its_group_asks_for() {
         register_workload(&engine, row.case, &group, index);
 
         // The schedule the group stored, read before anything is waited for: the checks come at
-        // the span this emulator owes a transition of its own in, held down to the cadence this
-        // row asked for, and the first of them is owed one such spacing into the checking rather
-        // than at the instant it began (`state::health_check_interval` states why the cadence a
-        // read REPORTS is the ceiling of that spacing and not the spacing itself).
+        // the cadence this row asked for, and the first of them is owed one such spacing into the
+        // checking rather than at the instant it began (`state::health_check_interval` states what
+        // a group that asked for no cadence at all is checked at).
         let (began, first_due, spacing) = scheduled(&engine, row.case, &group);
-        let expected = row.spacing.min(elb::SETTLE_AFTER);
+        let expected = row.spacing;
         assert_eq!(
             spacing, expected,
             "case {:?}: expected the checks {expected:?} apart, got {spacing:?}",
@@ -315,7 +314,7 @@ async fn an_unhealthy_verdict_waits_out_the_run_of_checks_its_group_asks_for() {
 
     for (row, group) in &groups {
         let case = row.case;
-        let floor = row.spacing.min(elb::SETTLE_AFTER) * row.unhealthy_threshold;
+        let floor = row.spacing * row.unhealthy_threshold;
         let (began, _, spacing) = scheduled(&engine, case, group);
 
         // THE CONDITION: the verdict the run of failing checks decides. Polled for — the deadline
