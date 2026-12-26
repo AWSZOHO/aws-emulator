@@ -1287,9 +1287,11 @@ pub struct OpenIdConnectProviderRecord {
     ///
     /// This text is the provider's IDENTITY: the value the create registered
     /// ([`registered_open_id_connect_url`]), which the ARN keying this record is derived
-    /// from and which a second create collides with. It is also what a READ of the
-    /// provider reports, unchanged ([`OpenIdConnectProviderRecord::reported_url`]): the
-    /// issuer's own host, port and path, never those of the endpoint that served a call.
+    /// from, which a second create collides with and which the `oidc-provider` principal of a
+    /// trust policy names. A READ of the provider announces it at the address this emulator is
+    /// reached at where this host is one of AWS's own endpoints, because the reported member
+    /// is a locator a relying party dereferences
+    /// ([`OpenIdConnectProviderRecord::reported_url`]).
     pub url: String,
     /// "A list of client IDs (also known as audiences) that are associated with the
     /// specified IAM OIDC provider resource object"
