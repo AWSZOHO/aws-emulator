@@ -6,6 +6,51 @@ Issue-Finder-Service: com.amazonaws.rds#AmazonRDSv19
 Issue-Trace-Services: com.amazonaws.rds#AmazonRDSv19 com.amazonaws.s3#AmazonS3
 Issue-Commit: 1f655e1e5a26cc0813524d01ffb6242ecd3358d7
 
+## Fix record
+
+- Cause 1 of 1 — DECLINED: the reported behaviour is not this emulator's, measured again on the
+  code base this issue was picked up against. A `CreateStack` whose template declares an
+  `AWS::S3::Bucket`, an `AWS::IAM::Role` trusted by `export.rds.amazonaws.com` with the export's
+  inline S3 policy, an `AWS::KMS::Key` granting that role `kms:CreateGrant` / `kms:DescribeKey`
+  and an `AWS::RDS::DBInstance` (postgres, `db.t3.micro`, 20 GiB, `BackupRetentionPeriod` 0,
+  `PubliclyAccessible` false) reaches the terminal `CREATE_COMPLETE` and publishes
+  `ExportRoleArn`, `ExportKmsKeyArn`, `GoodBucketName` and `DbInstanceId`; Amazon RDS reports the
+  declared instance `available`; a manual snapshot of it leaves `creating` for `available`; and
+  `StartExportTask` is decided on the call — a destination the object store holds no bucket under
+  refused `InvalidS3BucketFault` (HTTP 400) with no task recorded, the stack's own bucket
+  accepted. Measured end to end: three deploys of that estate, their snapshots and their exports
+  run in 7.8 s of emulator work
+  (`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/rds_s3_export_estate_stack.rs`,
+  also over the Regions the estate can be deployed in and over the rollback a refused resource
+  earns), and the same deploy on the BINARY a client starts, polled by a client that never reads
+  the stack, settles inside one read of a 5 s interval
+  (`core/router/tests/all/cloudformation_rds_stack_settles_without_being_read.rs`, 13.0 s for both
+  of its tests including the process it starts). The stack's own terminal status is due 500 ms
+  after the walk that deploys it (`state::STATUS_TRANSITION_DELAY`), a DB instance's and a
+  snapshot's 300 ms after the call that starts them (`state::STATUS_TRANSITION_DELAY` in Amazon
+  RDS), and an export task's whole progression 500 ms
+  (`state::export_tasks::EXPORT_PROGRESSION_SPAN`) — so no step of this chain holds a caller for
+  more than one poll interval of its own. What exhausts the check's 60 s process budget is the
+  sum of the client's own poll sleeps over the three statuses AWS itself reports non-terminal on a
+  first read (`CREATE_IN_PROGRESS`, the snapshot's `creating`, the export's `STARTING`), the same
+  measurement already recorded in
+  `issues/things-that-now-work/20261222T223826Z-rds-s3-a-cloudformation-stack-carrying-an-rds.md`
+  and `issues/things-that-now-work/20261225T105916Z-rds-s3-cloudformation-stacks-carrying-rds-resources-never.md`.
+  Reporting any of them terminal on a caller's first read would announce an outcome before the
+  work it stands for was due.
+- The issue's account of the refusal's MESSAGE is a claim this emulator follows the recording
+  against: it quotes `InvalidS3BucketFault`'s Smithy documentation, while the recorded answer for
+  a destination that does not exist is "The S3 bucket &lt;name&gt; isn't valid. Either it isn't
+  located in the current AWS Region or it doesn't exist." (recorded in
+  `issues/things-that-now-work/20261125T121533Z-rds-s3-2-net-new-causes-startexporttask-refuses.md`),
+  which is the sentence the handler builds from the `S3BucketName` the request carried and the
+  sentence the suites above assert.
+- What this change adds is the one axis none of the existing suites covered, and the one the
+  issue's own second requirement is about — "a refused call must create no export task": the
+  `ExportTaskIdentifier` of a REFUSED `StartExportTask` is still free, so the corrected retry
+  under the SAME identifier is accepted and recorded, and only then is that identifier taken. See
+  `services/service-com-amazonaws-rds-amazonrdsv19/tests/all/export_identifier_free_after_a_refusal.rs`.
+
 # rds__s3: a CloudFormation stack holding an AWS::RDS::DBInstance plus its export role/bucket/KMS key never reaches a terminal status, so StartExportTask's InvalidS3BucketFault refusal for a missing bucket is never reached
 
 > _Note: this issue was identified against the code base at commit `1f655e1e5a26cc0813524d01ffb6242ecd3358d7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
