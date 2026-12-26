@@ -270,6 +270,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let resource_type = form.resource_type;
 
+        // A REGIONAL web ACL inspects the traffic of resources served in its own Region
+        // and partition, which its own ARN carries, so a `ResourceArn` naming another
+        // one names a resource this web ACL can never be put in front of — a reference
+        // the request cannot use, refused as the ARN it is rather than as a resource
+        // that may yet resolve. Judged from the two ARNs the request carries, before the
+        // owning service is asked for the resource at all, so no permanently wrong ARN
+        // is answered with the retry-me class
+        // (`crate::state::protected_resource_outside_web_acl_region`).
+        if crate::state::protected_resource_outside_web_acl_region(
+            &input.web_acl_arn,
+            &input.resource_arn,
+        ) {
+            crate::state::audit(
+                "AssociateWebACL",
+                "",
+                "",
+                "",
+                "WAFInvalidParameterException",
+            );
+            return Err(AssociateWebACLErrorModeled::WAFInvalidParameterException(
+                crate::state::invalid_arn_exception(&input.resource_arn),
+            )
+            .into());
+        }
+
         // A protected resource belongs to another service, so WAF asks THAT service
         // for it before it writes a binding against it
         // (`crate::service::protected_resources`) — a web ACL cannot be put in front

@@ -4230,7 +4230,9 @@ fn contains_word(value: &[u8], search: &[u8]) -> bool {
     if search.is_empty() || search.len() > value.len() {
         return false;
     }
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    // The one reading of which bytes form a word, shared with the save-time refusal of a
+    // `CONTAINS_WORD` search string (`crate::state::is_word_character`).
+    let is_word = crate::state::is_word_character;
     (0..=value.len() - search.len()).any(|start| {
         if &value[start..start + search.len()] != search {
             return false;

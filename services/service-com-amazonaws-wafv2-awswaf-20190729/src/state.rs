@@ -1000,10 +1000,23 @@ pub fn duplicate_filter_name_reason(name: &str, operation: &str) -> String {
     format!("Duplicate filter name '{name}' for {operation}.")
 }
 
+/// The monetization filter names that select on a MODE rather than on a field's value,
+/// and so take exactly one value.
+///
+/// A filter normally holds a set of values a transaction's own value for that field has
+/// to be among ([`monetization_filters_select`]), so listing several widens it. The
+/// currency mode is not such a field: it chooses WHICH ledger the query reads — "when no
+/// CurrencyMode filter is provided, results default to REAL" (every monetization
+/// operation's own documentation), so the real and the test ledgers are two bodies of
+/// records rather than two values of one — and a query reads one of them. So a filter
+/// naming several modes asks for a reading WAF has no answer for, and the query is
+/// refused rather than answered over some subset.
+pub const SINGLE_VALUE_FILTER_NAMES: &[&str] = &[FILTER_CURRENCY_MODE];
+
 /// Refuse a `Filters` list that names a filter this service does not have, or
 /// gives an enum-restricted filter a value outside its vocabulary, or gives the
-/// ARN-validated filter something that is not a web ACL ARN, or names one filter
-/// TWICE.
+/// ARN-validated filter something that is not a web ACL ARN, or gives a
+/// mode-selecting filter more than one value, or names one filter TWICE.
 ///
 /// A filter list is a set of conditions, one per field, that a transaction has to
 /// satisfy ([`monetization_filters_select`]), so a name written twice asks two
@@ -1013,7 +1026,10 @@ pub fn duplicate_filter_name_reason(name: &str, operation: &str) -> String {
 /// own `Reason` names ([`duplicate_filter_name_reason`]).
 ///
 /// The refusal is the modelled `WAFInvalidParameterException`: `Parameter` carries
-/// the value that was rejected, so a client reads which filter to correct.
+/// the value that was rejected, so a client reads which filter to correct — except for
+/// the cardinality refusal, which is about the list rather than about any value in it
+/// ([`single_value_filter_exception`]) and is taken LAST of a filter's own judgements,
+/// because a list WAF cannot read the values of is not a list it counts.
 pub fn validate_monetization_filters(
     filters: &[MonetizationFilter],
     operation: &str,
@@ -1063,6 +1079,9 @@ pub fn validate_monetization_filters(
             {
                 return Err(invalid_arn_exception(value));
             }
+        }
+        if SINGLE_VALUE_FILTER_NAMES.contains(&filter.name.as_str()) && filter.values.len() > 1 {
+            return Err(single_value_filter_exception(&filter.name, &filter.values));
         }
     }
     Ok(())
@@ -2673,6 +2692,14 @@ pub const NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA: &str = "NUM_TOKEN_DOMAINS_IN_API_K
 /// addresses or ranges per IP set. It bounds how large a single stored entry can
 /// be, beside the serve path's own 16 MiB request-body cap.
 pub const MAX_IP_SET_ADDRESSES: usize = 10_000;
+
+/// The token WAF names [`MAX_IP_SET_ADDRESSES`] by in its resource-limit sentence, as
+/// the recorded refusal of that quota carries it.
+///
+/// WAF names the quota a request hit rather than describing it, so a client reads WHICH
+/// limit to raise or split from the message ([`named_limit_exceeded_message`]) — the
+/// quota's own token is the only machine-readable part of the refusal.
+pub const NUM_IP_ADDRESS_IN_IPSET_QUOTA: &str = "NUM_IP_ADDRESS_IN_IPSET";
 
 /// The most versions one managed rule set offers at a time: this store's own bound,
 /// not a documented AWS limit.

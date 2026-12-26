@@ -139,8 +139,8 @@ async fn a_pools_own_refusal_reaches_the_caller_as_cognito_answered_it() {
             reason: no_policy_allows(ASSOCIATE),
         },
         RefusedCall {
-            case: "the attach in another Region, with no policy at all",
-            pool: pool_arn("eu-west-1", "eu-west-1_jKlMnOpQr"),
+            case: "the attach, with no policy at all",
+            pool: pool_arn("us-west-2", "us-west-2_jKlMnOpQr"),
             operation: "AssociateWebACL",
             policies: Vec::new(),
             action: ASSOCIATE,
@@ -148,7 +148,7 @@ async fn a_pools_own_refusal_reaches_the_caller_as_cognito_answered_it() {
         },
         RefusedCall {
             case: "the attach, denied explicitly beside a wildcard allow",
-            pool: pool_arn("ap-southeast-2", "ap-southeast-2_sTuVwXyZa"),
+            pool: pool_arn("us-west-2", "us-west-2_sTuVwXyZa"),
             operation: "AssociateWebACL",
             policies: vec![
                 allow(json!("*"), json!("*")),
@@ -157,7 +157,7 @@ async fn a_pools_own_refusal_reaches_the_caller_as_cognito_answered_it() {
                     "Statement": [{
                         "Effect": "Deny",
                         "Action": ASSOCIATE,
-                        "Resource": pool_arn("ap-southeast-2", "ap-southeast-2_sTuVwXyZa"),
+                        "Resource": pool_arn("us-west-2", "us-west-2_sTuVwXyZa"),
                     }],
                 })
                 .to_string(),
@@ -167,7 +167,7 @@ async fn a_pools_own_refusal_reaches_the_caller_as_cognito_answered_it() {
         },
         RefusedCall {
             case: "the detach, refused by IAM's default deny",
-            pool: pool_arn("us-east-1", "us-east-1_bCdEfGhIj"),
+            pool: pool_arn("us-west-2", "us-west-2_bCdEfGhIj"),
             operation: "DisassociateWebACL",
             policies: vec![waf_only.clone()],
             action: DISASSOCIATE,

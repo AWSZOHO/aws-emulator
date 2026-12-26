@@ -126,7 +126,7 @@ async fn attaching_to_a_user_pool_needs_the_pools_own_association_action() {
         ),
         (
             "a role holding the pool owner's actions account-wide",
-            pool_arn("us-east-1", "us-east-1_cDeFgHiJk"),
+            pool_arn("us-west-2", "us-west-2_cDeFgHiJk"),
             vec![allow(json!("cognito-idp:*"), json!("*"))],
             None,
         ),
@@ -294,7 +294,7 @@ async fn detaching_from_a_user_pool_needs_the_pools_own_removal_action() {
         ),
         (
             "only WAF's own actions",
-            pool_arn("eu-central-1", "eu-central-1_jKlMnOpQr"),
+            pool_arn("us-west-2", "us-west-2_jKlMnOpQr"),
             allow(json!("wafv2:*"), json!("*")),
             Some(no_policy_allows(DISASSOCIATE)),
         ),
