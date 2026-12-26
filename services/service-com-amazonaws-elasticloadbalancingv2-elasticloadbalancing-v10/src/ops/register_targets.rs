@@ -266,6 +266,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // And the ZONE a registration may name is bounded by the group's TARGET TYPE: "this
+        // parameter is not supported if the target type of the target group is `instance` or
+        // `alb`" (`TargetDescription$AvailabilityZone`), because such a target is already placed
+        // by the resource it names ([`crate::state::check_registered_availability_zone`]). A
+        // request that overrides it anyway is the request's to fix, so it is refused before
+        // anything is resolved or stored and nothing of it is registered.
+        for target in &input.targets {
+            crate::state::check_registered_availability_zone(
+                &target_type,
+                target.availability_zone.as_deref(),
+            )
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        }
+
         // Every target is resolved against the service that OWNS it before any of them
         // is stored, so a refusal registers nothing — and the zone an `ip` target takes
         // comes back from the subnet that holds it. The quota above has already bounded

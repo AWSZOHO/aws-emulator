@@ -1955,8 +1955,10 @@ impl ComAmazonawsEc2Amazonec2State {
                     record.view.status_message = None;
                     // "Indicates whether the destination is reachable from the source"
                     // (`$NetworkPathFound`), with the components the trace walked and the
-                    // explanation of a packet that stopped at one of them.
-                    record.view.network_path_found = Some(trace.network_path_found);
+                    // explanation of a packet that stopped at one of them — and nothing at all
+                    // for a trace that reached no verdict about either end
+                    // (`crate::state::reachability_trace`, which says which path that is).
+                    record.view.network_path_found = trace.network_path_found;
                     record.view.forward_path_components = Some(trace.forward_path_components);
                     record.view.explanations = Some(trace.explanations);
                 }

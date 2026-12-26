@@ -153,10 +153,11 @@ pub use condition_value_syntax::{
 pub mod target_health;
 
 pub use target_health::{
-    administrative_override, anomaly_detection, deregistration_delay, first_check_due_at,
-    health_check_interval, health_check_timeout, registered_availability_zone, IncludedBlocks,
-    SchedulerRegistration, ServedPorts, TargetProbe, ALL_AVAILABILITY_ZONES,
-    DEREGISTRATION_DELAY_ATTRIBUTE, INCLUDE_ALL, INCLUDE_ANOMALY_DETECTION,
+    administrative_override, anomaly_detection, check_registered_availability_zone,
+    deregistration_delay, first_check_due_at, health_check_interval, health_check_timeout,
+    registered_availability_zone, IncludedBlocks, SchedulerRegistration, ServedPorts, TargetProbe,
+    ALL_AVAILABILITY_ZONES, DEREGISTRATION_DELAY_ATTRIBUTE, INCLUDE_ALL,
+    INCLUDE_ANOMALY_DETECTION,
 };
 
 /// Whether the security groups of a target's own network interface let a health check of it
@@ -728,10 +729,11 @@ pub struct LoadBalancerRecord {
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
     /// What this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
-    /// balancer"), which is the ONE value a client is handed to reach it by: the `host:port`
-    /// this emulator SERVES it at, whatever its scheme, and the NAME Elastic Load Balancing's
-    /// own form gives it ([`Self::published_host`]) only for a load balancer this emulator could
-    /// open no socket at all for — [`load_balancer_endpoint`] states the reading in full.
+    /// balancer"), which is the ONE value a client is handed to reach it by: the NAME Elastic
+    /// Load Balancing's own form gives it ([`Self::published_host`]) for a load balancer every
+    /// client of which is inside the emulated network, and the `host:port` this emulator SERVES
+    /// it at for one reached from outside this process — [`load_balancer_endpoint`] states the
+    /// reading in full and [`mint_load_balancer`] is its one writer.
     pub dns_name: String,
     /// The host NAME Elastic Load Balancing's own form gives this load balancer for its family
     /// and scheme ([`load_balancer_dns_name`]).
@@ -1981,10 +1983,10 @@ pub const INTERNAL_SCHEME: &str = "internal";
 ///
 /// It is what decides WHICH addresses a load balancer's nodes answer at
 /// ([`published_names`]): the nodes of an internal load balancer carry their subnets' private
-/// addresses and those of an internet-facing one their public ones. It decides nothing about
-/// the value published as its `DNSName`, which is the address this emulator serves the load
-/// balancer at for either scheme ([`load_balancer_endpoint`], which states the reading in
-/// full).
+/// addresses and those of an internet-facing one their public ones. It also decides WHAT such a
+/// load balancer publishes as its `DNSName` — the name itself for one every client of which this
+/// emulator serves, and the address this emulator serves it at for one reached from outside this
+/// process ([`load_balancer_minting`], which states the reading in full).
 #[must_use]
 pub fn reached_only_from_inside(scheme: Option<&str>) -> bool {
     scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(INTERNAL_SCHEME))
