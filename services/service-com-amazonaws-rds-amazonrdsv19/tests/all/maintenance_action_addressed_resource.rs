@@ -3,17 +3,17 @@
 //! Which form a `ResourceIdentifier` takes, and which part of that form moves the answer
 //! `ApplyPendingMaintenanceAction` gives a value that resolves to nothing.
 //!
-//! RULE: a value that resolves to no resource of this endpoint is judged as a
-//! parameter VALUE, whatever it ADDRESSES: the Query API's `InvalidParameterValue` at HTTP 400 and
-//! the fixed text
-//! `Unknown resource: ` followed by that value, whole. So an ARN whose resource type is a DB
-//! instance's (`db`) reads as an ARN of any other type of this service, and another vendor's ARN
-//! and a value that is no ARN at all read as the value they are. Neither the Region, nor the
-//! account, nor the partition the ARN names moves the answer
-//! either, and the operation's modelled `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! RULE: a value that resolves to no resource of this endpoint is answered by what it ADDRESSES.
+//! An Amazon RDS resource ARN named a resource, so a store holding no such record answers the
+//! modelled `ResourceNotFoundFault` at HTTP 404 (`smithy_query(query="operation",
 //! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
-//! `ResourceNotFoundFault`, "The specified resource ID was not found") is the answer to no request
-//! of this operation.
+//! `ResourceNotFoundFault`, "The specified resource ID was not found") carrying
+//! `Resource not found: ` and the identifier the ARN spelled — so an ARN whose resource type is a
+//! DB instance's (`db`) reads as an ARN of any other type of this service, and neither the Region,
+//! nor the account, nor the partition the ARN names moves the answer. Another vendor's ARN and a
+//! value that is no ARN at all address no resource of this service, so each is the parameter VALUE
+//! it is: `InvalidParameterValue` at HTTP 400 with `Invalid resource name: ` followed by that
+//! value, whole.
 //!
 //! What the table varies is the FORM of the value: each row takes one absent resource identifier
 //! and asks for it under BOTH maintained resource types — and, for each, in several partitions,

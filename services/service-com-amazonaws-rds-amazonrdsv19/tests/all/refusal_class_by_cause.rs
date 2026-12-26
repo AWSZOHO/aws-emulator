@@ -16,10 +16,11 @@
 //!    `ValidationException`, which is no Amazon RDS error code at all.
 //! 2. A call refused because the resource its required identifier NAMES does not exist is
 //!    answered by the class that operation's own front door words for it:
-//!    `ApplyPendingMaintenanceAction` names the resource it ACTS ON by ARN and resolves it by
-//!    that ARN alone, so every value resolving to no resource of this endpoint stays a rule-1
-//!    refusal there — HTTP 400 `InvalidParameterValue` echoing the value the
-//!    member carried whole — an ARN of this service naming a resource it does not hold included.
+//!    `ApplyPendingMaintenanceAction` names the resource it ACTS ON by ARN, so an ARN of this
+//!    service naming a resource this endpoint does not hold is its modelled
+//!    `ResourceNotFoundFault` at HTTP 404 reporting the identifier the ARN carried, while a value
+//!    that is no such ARN — nothing a lookup can be made from — stays a rule-1 refusal there:
+//!    HTTP 400 `InvalidParameterValue` echoing the value the member carried whole.
 //! 3. A call refused for the addressed resource's own lifecycle state keeps the modelled
 //!    state fault, and its sentence is worded from the record: a status the resource will
 //!    LEAVE states the state the call needs, and one it cannot leave names that status and
@@ -565,9 +566,9 @@ async fn a_refusal_of_what_the_request_carries_is_a_query_api_parameter_error() 
             wording: Wording::Says("OptInType"),
         },
         // `ApplyPendingMaintenanceAction`'s `ResourceIdentifier` names the resource the call ACTS
-        // ON, and it resolves that resource by the ARN that member carries and by nothing else, so
-        // every value resolving to none of them earns the rule-1 refusal echoing the value whole —
-        // an ARN of this service naming a resource this endpoint does not hold included.
+        // ON: an ARN of this service addressed a resource, so one this endpoint does not hold is
+        // the rule-2 not-found fault naming that resource, while a value that is no such ARN
+        // addressed nothing and stays the rule-1 refusal echoing the value whole.
         Row {
             case: "ApplyPendingMaintenanceAction over an ARN of a resource never created",
             action: "ApplyPendingMaintenanceAction",
@@ -576,12 +577,9 @@ async fn a_refusal_of_what_the_request_carries_is_a_query_api_parameter_error() 
                 "ApplyAction" => "system-update",
                 "OptInType" => "immediate",
             ],
-            status: 400,
-            code: INVALID_PARAMETER_VALUE,
-            wording: Wording::Exact(format!(
-                "Unknown resource: {}",
-                instance_arn("emu-rcls-absent")
-            )),
+            status: 404,
+            code: "ResourceNotFoundFault",
+            wording: Wording::Exact("Resource not found: emu-rcls-absent".to_string()),
         },
         Row {
             case: "ApplyPendingMaintenanceAction over a value that is no ARN at all",
@@ -593,7 +591,7 @@ async fn a_refusal_of_what_the_request_carries_is_a_query_api_parameter_error() 
             ],
             status: 400,
             code: INVALID_PARAMETER_VALUE,
-            wording: Wording::Exact("Unknown resource: emu-rcls-live-inst".to_string()),
+            wording: Wording::Exact("Invalid resource name: emu-rcls-live-inst".to_string()),
         },
     ];
 

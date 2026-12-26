@@ -345,10 +345,10 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                 },
                 Call {
                     // The identifier is an ARN the CALLER composes for the resource the
-                    // action is applied to, and this front door resolves the resource by that
-                    // ARN alone — so a value naming no resource it holds is the parameter
-                    // value the caller has to correct, at HTTP 400 with
-                    // `InvalidParameterValue` echoing the value whole.
+                    // action is applied to: it parses as an Amazon RDS resource ARN, so the
+                    // resource it addressed is what is missing — the operation's modelled
+                    // `ResourceNotFoundFault` at HTTP 404, naming the identifier the ARN
+                    // carried.
                     // (What this row pins is that the answer came from RDS; the class
                     // and the wording are that front door's own, asserted in its crate's
                     // suites.)
@@ -363,12 +363,12 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                         ("ApplyAction", "system-update"),
                         ("OptInType", "immediate"),
                     ],
-                    expected_status: Some(400),
-                    expected_code: Some("InvalidParameterValue"),
+                    expected_status: Some(404),
+                    expected_code: Some("ResourceNotFoundFault"),
                     expected_body_contains: &[
                         "<ErrorResponse",
                         "<RequestId>",
-                        "Unknown resource: arn:aws:rds:us-east-1:000000000000:db:no-such-instance",
+                        "Resource not found: no-such-instance",
                     ],
                     expected_body_excludes: &[],
                 },

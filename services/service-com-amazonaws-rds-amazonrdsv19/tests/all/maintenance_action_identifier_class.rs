@@ -3,15 +3,17 @@
 //! Which error CLASS `ApplyPendingMaintenanceAction` answers an unresolvable
 //! `ResourceIdentifier` with, driven end to end over the awsQuery wire.
 //!
-//! RULE: an unresolvable `ResourceIdentifier` is judged as a PARAMETER VALUE, whatever the value
-//! ADDRESSES: HTTP 400 with the Query API's `InvalidParameterValue` and the
-//! fixed text `Unknown resource: ` followed by the value the member carried, WHOLE. So an ARN
-//! whose resource type is a DB instance's (`db`) reads exactly as one whose type is a DB cluster's,
-//! and another vendor's ARN and a value that is no ARN at all read as the value they are. The
-//! operation's modelled `ResourceNotFoundFault`
-//! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists that fault
-//! at httpError 404 with awsQueryError code `ResourceNotFoundFault`) is the answer to no request
-//! of this operation.
+//! RULE: a value that resolves to no resource of this endpoint is answered by what it ADDRESSES:
+//! an Amazon RDS resource ARN named a resource, so a store holding no such record answers the
+//! modelled `ResourceNotFoundFault` at HTTP 404 (`smithy_query(query="operation",
+//! operation="ApplyPendingMaintenanceAction")` lists that fault at httpError 404 with awsQueryError
+//! code `ResourceNotFoundFault`) carrying `Resource not found: ` and the identifier the ARN
+//! spelled — so an ARN whose resource type is a DB instance's (`db`) reads exactly as one whose
+//! type is a DB cluster's, and neither the Region, nor the account, nor the partition the ARN
+//! names moves the answer. Another vendor's ARN and a value that is no ARN at all address no
+//! resource of this service, so each is judged as the parameter VALUE it is: the Query API's
+//! `InvalidParameterValue` at HTTP 400 with `Invalid resource name: ` followed by that value,
+//! whole.
 //!
 //! The rows differ along what the rule generalises over: the ARN resource type (`db`, `cluster`
 //! and the types that carry no maintenance action), the partition, region and account the ARN
