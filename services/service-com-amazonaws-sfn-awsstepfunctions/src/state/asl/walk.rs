@@ -3113,11 +3113,7 @@ impl Interpreter<'_> {
                     // and one that ended without doing it makes the task fail with the
                     // same cause a polled job's failure carries.
                     let read = match call.job.filter(|_| ran_to_completion) {
-                        Some(job) => match job.outcome_of(
-                            &answer,
-                            call.parsed_output,
-                            me.tasks.logs_execution_data(me.state_machine_arn()),
-                        ) {
+                        Some(job) => match job.outcome_of(&answer, call.parsed_output) {
                             Some(Ok(report)) => Ok(
                                 super::super::integration::task_result_of(
                                     Some(job.starts),
