@@ -32,7 +32,11 @@
 //! the nodes the pods are scheduled onto are the ones
 //! `kubernetes_cluster_resources.rs` registers on a node group of the cluster. Every
 //! wait is for a CONDITION, re-read until it holds or a generous deadline passes;
-//! nothing here measures elapsed time.
+//! nothing here measures elapsed time. Every member a case asserts on is read in the
+//! same round of that wait as the condition it polls — the object's status beside the
+//! count its TARGET stands at — because each request drives the cluster's own
+//! controller another sync on, so a read taken after a condition has been waited for is
+//! a read of a cluster that has moved since.
 
 use std::time::{Duration, Instant};
 
@@ -51,7 +55,15 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 /// How often a polled condition is looked at again. Nothing inside the emulator
 /// sleeps for a due instant, so the condition is polled rather than waited for.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+///
+/// HALF the span the cluster's own controller moves on — its sync period, which is this
+/// service's completion span — so every status a sync writes is looked at at least once,
+/// and no oftener: a cluster decides nothing between two syncs, so a case that re-reads it
+/// twenty times inside one of them learns nothing from nineteen of those reads and asks the
+/// host for nineteen more connections, a TLS handshake each, to answer them. The condition
+/// is reached at the same instant either way, because what it waits for is the
+/// controller's own span rather than the case's reads.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// The namespace every object of this suite lives in.
 const NAMESPACE: &str = "default";
@@ -198,6 +210,47 @@ async fn read_autoscaler(config: &Kubeconfig, case: &str, name: &str) -> ApiAnsw
     .await
 }
 
+/// Poll the autoscaler `name` and the TARGET `target` it scales TOGETHER, until `holds`
+/// answers true of the pair, and answer both reads; fail naming `what` when the deadline
+/// passes first.
+///
+/// The pair is read inside ONE round of the loop because every request of this suite drives
+/// the cluster's own controller: a read taken AFTER a condition has been waited for is a
+/// read of a cluster that has taken further syncs since, so a case that waits for one
+/// member and then reads the other in a request of its own is asserting across two
+/// different instants of the cluster, and which two those are is decided by how fast the
+/// host served the case's reads. Waiting for the pair leaves every assertion on ONE settled
+/// snapshot.
+async fn autoscaler_and_target_until(
+    config: &Kubeconfig,
+    case: &str,
+    name: &str,
+    target: &str,
+    what: &str,
+    holds: impl Fn(&ApiAnswer, &ApiAnswer) -> bool,
+) -> (ApiAnswer, ApiAnswer) {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let read = read_autoscaler(config, case, name).await;
+        let stands_at = read_deployment(config, case, target).await;
+        if holds(&read, &stands_at) {
+            return (read, stands_at);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {what}; the last answers were {read:?} and {stands_at:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// The replica count the Deployment `read` states, as the predicate of a wait reads it off
+/// one answer — and `None` for an answer that carries no object at all, which is what a
+/// read the cluster did not serve reports.
+fn stated_replicas(read: &ApiAnswer) -> Option<&Value> {
+    (read.status == 200).then(|| &read.body["spec"]["replicas"])
+}
+
 /// Poll the autoscaler `name` until `holds` answers true, and answer the last read;
 /// fail naming `what` when the deadline passes first.
 async fn autoscaler_until(
@@ -238,16 +291,23 @@ fn condition(read: &ApiAnswer, condition: &str) -> Option<Value> {
         .cloned()
 }
 
-/// The replica count the Deployment `name` stands at, as a client reads it.
-async fn deployment_replicas(config: &Kubeconfig, case: &str, name: &str) -> Value {
-    let read = dial(
+/// Read one Deployment back, exactly as a client does — ANSWERED rather than asserted, so
+/// a wait that polls a condition over it is waiting for that condition rather than for the
+/// one answer a single request happened to get.
+async fn read_deployment(config: &Kubeconfig, case: &str, name: &str) -> ApiAnswer {
+    dial(
         config,
         case,
         "GET",
         &format!("{}/{name}", deployments_path()),
         None,
     )
-    .await;
+    .await
+}
+
+/// The replica count the Deployment `name` stands at, as a client reads it.
+async fn deployment_replicas(config: &Kubeconfig, case: &str, name: &str) -> Value {
+    let read = read_deployment(config, case, name).await;
     assert_eq!(
         read.status, 200,
         "case {case:?}: the target must be served, got {read:?}"
@@ -878,23 +938,29 @@ async fn an_autoscaler_holds_its_target_at_the_count_the_measurement_computes() 
             settles if settles == minimum && minimum > 1 => json!("TooFewReplicas"),
             _ => json!("DesiredWithinRange"),
         };
-        let settled = autoscaler_until(
+        // The count the TARGET stands at is read in the same round of the wait, so the
+        // count the object reports and the count written to the workload are asserted of
+        // ONE instant of the cluster rather than of two reads a further sync apart.
+        let (settled, stands_at) = autoscaler_and_target_until(
             &config,
             case,
             &name,
+            &target,
             &format!("the autoscaler to settle at {settles} replicas under {expected}"),
-            |read| {
+            |read, stands_at| {
                 read.body["status"]["desiredReplicas"] == json!(settles)
                     && read.body["status"]["currentReplicas"] == json!(settles)
                     && condition(read, "ScalingLimited")
                         .is_some_and(|limited| limited["reason"] == expected)
+                    && stated_replicas(stands_at) == Some(&json!(settles))
             },
         )
         .await;
         assert_eq!(
-            deployment_replicas(&config, case, &target).await,
+            stands_at.body["spec"]["replicas"],
             json!(settles),
-            "case {case:?}: the count is written to the target, got {settled:?}"
+            "case {case:?}: the count is written to the target, got {settled:?} and \
+             {stands_at:?}"
         );
         // BACKED by the pods: the replicas the count asks for are pods of the
         // namespace, not a number on the object.
@@ -964,13 +1030,20 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_doing_work()
             "case {case:?}: expected 201 Created, got {created:?}"
         );
 
-        // OUT, while the target's containers are doing the work the cluster observes.
+        // OUT, while the target's containers are doing the work the cluster observes. The
+        // count and the instant the scale was taken at are waited for TOGETHER, so what is
+        // asserted on is one answer of a settled controller rather than whichever answer
+        // the host's timing put the case's read on.
         let scaled_out = autoscaler_until(
             &config,
             case,
             &name,
-            "the autoscaler to scale the target out to its upper bound",
-            |read| read.body["status"]["currentReplicas"] == json!(4),
+            "the autoscaler to scale the target out to its upper bound and report the \
+             instant it took that scale at",
+            |read| {
+                read.body["status"]["currentReplicas"] == json!(4)
+                    && read.body["status"]["lastScaleTime"].is_string()
+            },
         )
         .await;
         assert!(
@@ -1000,17 +1073,20 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_doing_work()
 
         // AND BACK IN, to the lower bound: next to nothing is being done, so the algorithm
         // asks for fewer replicas than the object's own bound and that bound is what is
-        // left.
-        let scaled_in = autoscaler_until(
+        // left — and that bound is what the TARGET stands at, read in the same round of the
+        // wait as the object's own status, so both are asserted of one instant.
+        let (scaled_in, stands_at) = autoscaler_and_target_until(
             &config,
             case,
             &name,
+            &target,
             "the autoscaler to measure the stopped work and scale the target back in to \
              its lower bound",
-            |read| {
+            |read, stands_at| {
                 read.body["status"]["currentReplicas"] == json!(1)
                     && read.body["status"]["desiredReplicas"] == json!(1)
                     && measured_share(read).is_some_and(|share| share <= TARGETED_SHARE)
+                    && stated_replicas(stands_at) == Some(&json!(1))
             },
         )
         .await;
@@ -1035,9 +1111,10 @@ async fn an_autoscaler_scales_its_target_back_in_when_its_pods_stop_doing_work()
             );
         }
         assert_eq!(
-            deployment_replicas(&config, case, &target).await,
+            stands_at.body["spec"]["replicas"],
             json!(1),
-            "case {case:?}: the count is written back to the target, got {scaled_in:?}"
+            "case {case:?}: the count is written back to the target, got {scaled_in:?} and \
+             {stands_at:?}"
         );
     }
 }
@@ -1082,17 +1159,21 @@ async fn the_cpu_an_autoscaler_acts_on_is_the_work_its_target_was_observed_to_do
             created.status, 201,
             "case {case:?}: expected 201 Created, got {created:?}"
         );
-        let settled = autoscaler_until(
+        // The count the TARGET stands at is read in the same round of the wait, so what the
+        // controller reports and what it wrote are asserted of ONE instant.
+        let (settled, stands_at) = autoscaler_and_target_until(
             &config,
             case,
             &name,
+            &target,
             &format!("the autoscaler to settle at {settles} replicas"),
-            |read| {
+            |read, stands_at| {
                 read.body["status"]["currentReplicas"] == json!(settles)
                     && read.body["status"]["desiredReplicas"] == json!(settles)
                     && read.body["status"]["currentMetrics"][0]["resource"]["current"]
                         ["averageUtilization"]
                         .is_number()
+                    && stated_replicas(stands_at) == Some(&json!(settles))
             },
         )
         .await;
@@ -1108,10 +1189,10 @@ async fn the_cpu_an_autoscaler_acts_on_is_the_work_its_target_was_observed_to_do
             if under_load { "above" } else { "at or below" }
         );
         assert_eq!(
-            deployment_replicas(&config, case, &target).await,
+            stands_at.body["spec"]["replicas"],
             json!(settles),
             "case {case:?}: the count the measurement computes is written to the target, \
-             got {settled:?}"
+             got {settled:?} and {stands_at:?}"
         );
         let active = condition(&settled, "ScalingActive")
             .unwrap_or_else(|| panic!("case {case:?}: expected conditions, got {settled:?}"));
@@ -1168,18 +1249,20 @@ async fn the_work_a_target_is_measured_by_is_the_work_inside_the_reading_window(
             "case {case:?}: expected 201 Created, got {created:?}"
         );
         // The condition, re-read until it holds: the cluster has MEASURED work of this
-        // container — a share of its request above none — and the autoscaler has settled
-        // the target at the count that share computes.
-        let settled = autoscaler_until(
+        // container — a share of its request above none — the autoscaler has settled the
+        // target at the count that share computes, and the TARGET stands at that count,
+        // all read in one round of the wait.
+        let (settled, stands_at) = autoscaler_and_target_until(
             &config,
             case,
             &name,
+            &target,
             &format!(
                 "the cluster to measure work {} the share targeted and the autoscaler to \
                  settle at {settles} replicas",
                 if under_load { "above" } else { "under" }
             ),
-            |read| {
+            |read, stands_at| {
                 let measured = read.body["status"]["currentMetrics"][0]["resource"]["current"]
                     ["averageUtilization"]
                     .as_i64();
@@ -1188,6 +1271,7 @@ async fn the_work_a_target_is_measured_by_is_the_work_inside_the_reading_window(
                     && measured.is_some_and(|measured| {
                         measured > 0 && (measured > TARGETED_SHARE) == under_load
                     })
+                    && stated_replicas(stands_at) == Some(&json!(settles))
             },
         )
         .await;
@@ -1202,10 +1286,10 @@ async fn the_work_a_target_is_measured_by_is_the_work_inside_the_reading_window(
             if under_load { "above" } else { "at or under" }
         );
         assert_eq!(
-            deployment_replicas(&config, case, &target).await,
+            stands_at.body["spec"]["replicas"],
             json!(settles),
             "case {case:?}: the count the measurement computes is written to the target, \
-             got {settled:?}"
+             got {settled:?} and {stands_at:?}"
         );
     }
 }
@@ -1548,9 +1632,13 @@ async fn deployment_revision(config: &Kubeconfig, case: &str, name: &str) -> (Va
 }
 
 /// How many times the cluster is looked at again while checking that nothing of a settled
-/// autoscaler moves: enough reads, at [`POLL_INTERVAL`] apart, to carry several of the
-/// controller's own syncs, whose period is this service's own completion span.
+/// autoscaler moves, and how often: enough reads, at [`SETTLED_READ_INTERVAL`] apart, to
+/// carry several of the controller's own syncs, whose period is this service's own
+/// completion span. The interval is this case's own rather than [`POLL_INTERVAL`], because
+/// what is being checked is that nothing moves ACROSS those syncs rather than waiting for
+/// one of them to move something.
 const SYNCS_LOOKED_AT: usize = 60;
+const SETTLED_READ_INTERVAL: Duration = Duration::from_millis(25);
 
 /// RULE: `status.currentReplicas` is the count the controller READ OFF the target —
 /// "the actual number of observed instances of the scaled object"
@@ -1665,7 +1753,7 @@ async fn an_autoscalers_observed_count_is_the_replicas_its_target_runs() {
         let mut last = observed;
         for _ in 0..SYNCS_LOOKED_AT {
             last = read_autoscaler(&config, case, &name).await;
-            tokio::time::sleep(POLL_INTERVAL).await;
+            tokio::time::sleep(SETTLED_READ_INTERVAL).await;
         }
         assert_eq!(
             deployment_revision(&config, case, &target).await,
@@ -1767,13 +1855,18 @@ async fn an_autoscaler_reports_no_observed_count_until_a_sync_has_observed_its_t
 
         // Once a sync HAS observed the target, the observed count is the replicas it
         // really stands at — and the count the decision chose is that same bound,
-        // because an idle target measures nothing.
-        let observed = autoscaler_until(
+        // because an idle target measures nothing. The target's own count is read in the
+        // same round of the wait, so both are asserted of one instant of the cluster.
+        let (observed, stands_at) = autoscaler_and_target_until(
             &config,
             case,
             &name,
+            &target,
             &format!("the controller to observe the target standing at {replicas} replicas"),
-            |read| read.body["status"]["currentReplicas"] == json!(replicas),
+            |read, stands_at| {
+                read.body["status"]["currentReplicas"] == json!(replicas)
+                    && stated_replicas(stands_at) == Some(&json!(replicas))
+            },
         )
         .await;
         assert_eq!(
@@ -1783,9 +1876,10 @@ async fn an_autoscaler_reports_no_observed_count_until_a_sync_has_observed_its_t
              held at, got {observed:?}"
         );
         assert_eq!(
-            deployment_replicas(&config, case, &target).await,
+            stands_at.body["spec"]["replicas"],
             json!(replicas),
-            "case {case:?}: the observed count is the target's own, got {observed:?}"
+            "case {case:?}: the observed count is the target's own, got {observed:?} and \
+             {stands_at:?}"
         );
     }
 }
