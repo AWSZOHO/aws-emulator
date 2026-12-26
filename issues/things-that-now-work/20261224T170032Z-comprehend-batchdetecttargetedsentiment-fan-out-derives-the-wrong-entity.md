@@ -75,3 +75,43 @@ Model grounding (Smithy, com.amazonaws.comprehend#Comprehend_20171127): BatchDet
    c. $.ResultList[2].Entities[1].Mentions[0] — the DATE mention's span starts after its modifier, so Text is the bare noun instead of the full mention and BeginOffset is later than AWS's.
    d. $.ResultList[*].Entities[*].Mentions[*].MentionSentiment.Sentiment — mentions AWS labels POSITIVE and NEUTRAL come back NEGATIVE.
 5. No error is raised at any point; the divergence is entirely in the 200 response body.
+
+## Resolution
+
+Three of the four faults the cause bundles are fixed in the analyser the batch fans out
+over (`DetectTargetedSentiment::analyse`); the fourth is declined and recorded here so it
+stays visible.
+
+Fixed:
+
+- Merged groups. `ATTRIBUTE` is the modelled class of a property OF something rather than
+  a thing, and English writes such a property as a compound whose head names it and whose
+  nouns in front of it name what HAS it, so the compound identifies two entities: the
+  property and its bearer are each reported over their own characters, in their own
+  `Entities` element. A compound whose head names a thing stays one mention.
+- Under-extended spans. A mention is reported over the whole of what identifies the
+  entity, including the modifier this service's own entity recogniser read into the name,
+  so the span is the recognition's own rather than the capitalised run's.
+- Mention sentiment. A predicate built on a form of `be` and an attitude word states what
+  its subject FEELS, and what the feeling is about is the predicate's complement, so those
+  words no longer bear on the one holding the attitude; a predicate that evaluates its
+  subject still does. The parts of one attribute expression are described by the same
+  words, so neither cuts the other's span.
+
+Also checked and NOT changed: the report's claim that the `Entities` list must be emitted
+in an order other than ascending first-mention offset. The model states no sort key, and
+the recording's other two documents are in ascending first-mention order, so the document's
+own order is kept; the permutation the report sees in document 0 is the extra group.
+
+Declined: WHICH spans of a document are entity groups — the same part of the cluster the
+earlier resolved report
+`20261215T021913Z-comprehend-batchdetecttargetedsentiment-fan-out-returns-a-different-entity.md`
+declined, for the same reason. The recording's model places no entity on document 0's
+`the flight` and one on document 2's `the quarterly report`, and nothing in the model
+tells the two apart: both are a determiner and a common noun whose word no named
+`TargetedSentimentEntityType` member holds. The model constrains the shape, the offsets,
+the type set and the distribution and says nothing about which spans a document holds as
+entities; AWS decides it with a learned model this emulator has no weights for. The only
+change that reproduces document 0's count — suppressing a mention whose head no named
+class holds — contradicts the residual-class rule this crate implements and its suites
+pin, and would remove document 2's own group by it.
