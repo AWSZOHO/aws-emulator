@@ -170,6 +170,12 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
         "Adobe Analytics is a business intelligence solution for combining and analyzing data \
          from any digital point in the customer journey.",
     ),
+    ("ADYEN", "Connects to the Adyen payment platform."),
+    (
+        "AIRSHIP",
+        "Airship REST API (v3) connector for audience and messaging configuration objects: \
+         lists, segments, named users, schedules, and channels.",
+    ),
     (
         "ASANA",
         "Asana is a work management platform used by individuals and teams to track tasks and \
@@ -231,15 +237,37 @@ pub fn publishes_own_listing_entry(connection_type: &str) -> bool {
 pub const CONNECTION_TYPES_PUBLISHED_UNDER_ANOTHER_TYPE: &[(&str, &str)] =
     &[("BLACKBAUDRAISEREDGENXT", "BLACKBAUD")];
 
+/// Whether the catalog publishes `connection_type` by the PROTOCOL its connector speaks —
+/// filed under the protocol's own category token ([`CATEGORY_REST`](super::CATEGORY_REST)) —
+/// rather than under a vendor id of its own.
+///
+/// It is read off the type's own catalog row, because the categories a type is filed under are
+/// what the catalog publishes about it ([`ConnectionTypeEntry`](super::ConnectionTypeEntry)).
+/// Such a type publishes no vendor id and no page of this service's own documentation, and the
+/// catalog publishes a logo asset of its own for it ([`has_own_logo_asset`]).
+#[must_use]
+pub fn is_published_by_protocol(connection_type: &str) -> bool {
+    super::connection_type_entry(connection_type)
+        .is_some_and(|entry| entry.categories.contains(&super::CATEGORY_REST))
+}
+
 /// Whether the catalog publishes a logo asset OF ITS OWN for `connection_type`, as against
 /// the shared default one every other type resolves to
 /// ([`connection_type_logo_asset`](super::connection_type_logo_asset)).
+///
+/// A connector the catalog publishes by the protocol its connector speaks
+/// ([`is_published_by_protocol`]) carries an asset of its own: those connectors are published
+/// one per provider, each with the asset named for the type it belongs to. Every other type
+/// carries one only where the catalog is recorded as publishing it
+/// ([`CONNECTION_TYPES_WITH_THEIR_OWN_LOGO`]).
 #[must_use]
 pub fn has_own_logo_asset(connection_type: &str) -> bool {
     CONNECTION_TYPES_WITH_THEIR_OWN_LOGO.contains(&connection_type)
+        || is_published_by_protocol(connection_type)
 }
 
-/// The connection types the catalog publishes a logo asset of their own for.
+/// The connection types the catalog publishes a logo asset of their own for, BEYOND the
+/// connectors it files under the protocol token ([`has_own_logo_asset`]).
 ///
 /// RECORDED catalog data: which types have a logo of their own and which share the default
 /// one is published per type, so it is recorded here rather than assumed of every type.
@@ -252,6 +280,13 @@ pub fn has_own_logo_asset(connection_type: &str) -> bool {
 /// not cover is published under the shared default asset, which is the answer for a type that
 /// has no logo of its own; a row belongs here once a listing shows that type resolving to an
 /// asset of its own.
+///
+/// Which listing: the `glue-catalog-list-connection-types` one, the newer of the two recorded
+/// pages, is what the publication of a connector filed under the protocol token follows — it
+/// resolves such a connector to the asset named for the type, where the older
+/// `glue-connection-type-catalog` page resolves the same connectors to the shared default asset.
+/// The two pages disagree about this class of connector, so a reading of the older one alone is
+/// not a reason to publish one shared asset for all of them again.
 pub const CONNECTION_TYPES_WITH_THEIR_OWN_LOGO: &[&str] = &["AZURECOSMOS", "AZURESQL", "BIGQUERY"];
 
 /// One row per connection type the service serves, in the order the catalog declares them

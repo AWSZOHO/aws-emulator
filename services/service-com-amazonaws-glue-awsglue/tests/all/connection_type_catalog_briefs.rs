@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::types::CONNECTION_TYPE_VALUES;
 use service_com_amazonaws_glue_awsglue::state::{
-    is_published_rest_connector, publishes_own_listing_entry,
+    is_published_by_protocol, publishes_own_listing_entry,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -425,11 +425,10 @@ async fn every_served_type_is_published_under_the_same_rules() {
             .get("Vendor")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        // A connector the catalog publishes as a REST INTEGRATION is published by the
-        // PROTOCOL its connector speaks rather than under a vendor id of its own, so its brief
-        // publishes neither a vendor id nor an address in this service's documentation; every
-        // other type publishes both.
-        if is_published_rest_connector(connection_type) {
+        // A connector the catalog publishes by the PROTOCOL its connector speaks, rather than
+        // under a vendor id of its own, publishes neither a vendor id nor an address in this
+        // service's documentation; every other type publishes both.
+        if is_published_by_protocol(connection_type) {
             assert!(
                 brief.get("Vendor").is_none(),
                 "case {case}: a connector published by its protocol publishes no vendor id, got \
