@@ -24136,6 +24136,7 @@ dependencies = [
  "serde_json",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-route53-awsdnsv20130401",
+ "service-com-amazonaws-route53resolver-route53resolver",
  "service-common",
  "sha2 0.10.9",
  "smithy-model-embed",
