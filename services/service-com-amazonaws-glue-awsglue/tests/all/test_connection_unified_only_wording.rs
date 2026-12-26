@@ -14,7 +14,8 @@
 //! `ConnectionType` the call was asked to test nor the name a stored connection carries. The two
 //! request forms carry the service's own sentence for EACH: the inline definition names the
 //! operation the restriction is on, and a request that named a STORED connection states the
-//! restriction on "this operation" once that connection has been found.
+//! restriction on "this operation" once that connection has been found. The message is the only
+//! thing that tells the two forms apart on the wire, so neither form may read the other's.
 //!
 //! The rows below span what the rule generalises over: every legacy `ConnectionType` the
 //! model declares, the two forms a definition arrives in, the catalog named explicitly or left
@@ -28,10 +29,11 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
 
-/// AWS's own sentence for a connection kind this operation does not test, spelled out here
-/// rather than read from the service's own constant: what the rule requires is this exact text
-/// on the wire, so the expectation may not be the very value under test. It has no variable
-/// part — the sentence names the kind of connection the operation DOES serve.
+/// AWS's own sentence for an INLINE definition of a kind this operation does not test,
+/// spelled out here rather than read from the service's own constant: what the rule requires
+/// is this exact text on the wire, so the expectation may not be the very value under test. It
+/// has no variable part — the sentence names the operation and the kind of connection it DOES
+/// serve.
 const UNSUPPORTED_SENTENCE: &str = "TestConnection is only supported for the Unified Connections";
 
 /// AWS's own sentence for the same restriction met by a request that named a STORED connection,
@@ -203,6 +205,7 @@ async fn each_request_form_states_the_sentence_aws_words_for_it() {
     let router = emulator();
     given_connection(&router, "stored-mongodb", "MONGODB").await;
     given_connection(&router, "stored-jdbc", "JDBC").await;
+    given_connection(&router, "stored-network", "NETWORK").await;
 
     // The operation the restriction is a restriction on, as the model names it
     // (`smithy_query(query="operation",operation="TestConnection")`).
@@ -232,6 +235,18 @@ async fn each_request_form_states_the_sentence_aws_words_for_it() {
             UNSUPPORTED_SENTENCE,
         ),
         (
+            "an inline CUSTOM definition in the named catalog",
+            "CUSTOM",
+            json!({
+                "CatalogId": ACCOUNT_ID,
+                "TestConnectionInput": {
+                    "ConnectionType": "CUSTOM",
+                    "ConnectionProperties": jdbc_properties(),
+                },
+            }),
+            UNSUPPORTED_SENTENCE,
+        ),
+        (
             "a stored MONGODB connection",
             "MONGODB",
             json!({ "ConnectionName": "stored-mongodb" }),
@@ -243,16 +258,22 @@ async fn each_request_form_states_the_sentence_aws_words_for_it() {
             json!({ "ConnectionName": "stored-jdbc" }),
             BY_NAME_UNSUPPORTED_SENTENCE,
         ),
+        (
+            "a stored NETWORK connection in the named catalog",
+            "NETWORK",
+            json!({ "ConnectionName": "stored-network", "CatalogId": ACCOUNT_ID }),
+            BY_NAME_UNSUPPORTED_SENTENCE,
+        ),
     ];
     for (case, connection_type, body, expected) in rows {
         let actual = refusal_message(case, &router, &body).await;
-        assert!(
-            !actual.contains(connection_type),
-            "case {case}: the sentence carries nothing of the request, got {actual:?}"
-        );
         assert_eq!(
             actual, expected,
             "case {case}: expected {expected:?}, got {actual:?}"
+        );
+        assert!(
+            !actual.contains(connection_type),
+            "case {case}: the sentence carries nothing of the request, got {actual:?}"
         );
         assert!(
             actual.ends_with(" is only supported for the Unified Connections"),
@@ -267,16 +288,22 @@ async fn each_request_form_states_the_sentence_aws_words_for_it() {
     );
 
     // The service states each sentence in exactly one place, which is what the handler's two
-    // branches read.
+    // branches read, and the two places hold two DIFFERENT sentences, so correcting either can
+    // never overwrite the other.
     assert_eq!(
         messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS, UNSUPPORTED_SENTENCE,
-        "the crate's constant must carry AWS's sentence, got {:?}",
+        "the crate's inline-form constant must carry AWS's sentence, got {:?}",
         messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS
     );
     assert_eq!(
         messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS, BY_NAME_UNSUPPORTED_SENTENCE,
         "and the by-name form's own, got {:?}",
         messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS
+    );
+    assert_ne!(
+        messages::TEST_CONNECTION_ONLY_FOR_UNIFIED_CONNECTIONS,
+        messages::TEST_CONNECTION_BY_NAME_ONLY_FOR_UNIFIED_CONNECTIONS,
+        "the two request forms must not share one sentence"
     );
 }
 
@@ -304,6 +331,10 @@ async fn the_unsupported_type_sentence_differs_from_the_operations_other_refusal
         stored_restriction, BY_NAME_UNSUPPORTED_SENTENCE,
         "a request that named a stored connection earns that form's own sentence, got \
          {stored_restriction:?}"
+    );
+    assert_eq!(
+        inline_restriction, UNSUPPORTED_SENTENCE,
+        "case inline JDBC: expected {UNSUPPORTED_SENTENCE:?}, got {inline_restriction:?}"
     );
     assert_ne!(
         stored_restriction, inline_restriction,
@@ -355,7 +386,11 @@ async fn the_unsupported_type_sentence_differs_from_the_operations_other_refusal
         let other = error_message(&answer);
         assert_ne!(
             other, inline_restriction,
-            "case {case}: must not carry the unsupported-type sentence, got {answer}"
+            "case {case}: must not carry the inline form's unsupported-type sentence, got {answer}"
+        );
+        assert_ne!(
+            other, stored_restriction,
+            "case {case}: must not carry the stored form's unsupported-type sentence, got {answer}"
         );
         if let Some(expected_message) = expected_message {
             assert_eq!(

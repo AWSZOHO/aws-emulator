@@ -2238,10 +2238,9 @@ pub const CONNECTION_CANNOT_BE_RENAMED: &str = "Connection cannot be renamed";
 /// recorded `CreateDatabase` duplicate does for its own resource.
 pub const CONNECTION_ALREADY_EXISTS: &str = "Connection already exists.";
 
-/// `TestConnection` asked to test a connection whose `ConnectionType` is one of the LEGACY
-/// kinds ([`super::LEGACY_CONNECTION_TYPES`]) rather than a unified connection's — whether
-/// the type arrived on an INLINE `TestConnectionInput` or was read off the STORED connection
-/// a `ConnectionName` addresses.
+/// `TestConnection` asked to test an INLINE `TestConnectionInput` whose `ConnectionType` is
+/// one of the LEGACY kinds ([`super::LEGACY_CONNECTION_TYPES`]) rather than a unified
+/// connection's.
 ///
 /// RECORDED constant, and the whole message: the fixed text names the operation the
 /// restriction is a restriction on, as the API names it, and the KIND of connection it does
