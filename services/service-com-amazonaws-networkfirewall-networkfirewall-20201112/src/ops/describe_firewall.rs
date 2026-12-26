@@ -174,11 +174,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The firewall this call reports is resolved FIRST, so the hop is scoped to it: the
         // change being materialised is the one THIS reader was owed, and the peer asks it
         // costs are bounded by that firewall's own attachments rather than by how many
-        // firewalls the account holds.
+        // firewalls the account holds, and they all come out of the ONE budget this request
+        // has for waiting on the rest of this emulator
+        // (`crate::state::peer_answers::Budget`), so this read answers after that one bound
+        // however many attachments it had to ask about.
         let region = crate::state::request_region(ctx);
         let key = self.resolve_firewall(&input)?;
-        crate::state::firewall_endpoints::settle_placements(ctx, &*self.engine, &region, &key)
-            .await;
+        let peers = crate::state::peer_answers::Budget::new();
+        crate::state::firewall_endpoints::settle_placements(
+            ctx,
+            &peers,
+            &*self.engine,
+            &region,
+            &key,
+        )
+        .await;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DescribeFirewallErrorModeled::InternalServerError(InternalServerError {
