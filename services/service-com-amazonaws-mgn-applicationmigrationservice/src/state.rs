@@ -73,6 +73,12 @@ pub use network_migration_code_generation_segments::*;
 mod network_migration_mapper_segments;
 pub use network_migration_mapper_segments::*;
 
+/// The network-migration SOURCE EXPORT concern: the object a caller staged for one of a
+/// definition's source configurations, and the network construct a mapping run translates
+/// out of it. Re-exported like every other part of this state.
+mod network_migration_source_export;
+pub use network_migration_source_export::*;
+
 /// The TARGET NETWORK CIDR concern: the subnets the service provisions for a network
 /// migration definition's target network, and the space it provisions them from.
 /// Re-exported like every other part of this state.
