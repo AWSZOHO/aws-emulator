@@ -89,6 +89,22 @@ pub(crate) fn label(value: &str) -> String {
     utf8_percent_encode(value, UNRESERVED).to_string()
 }
 
+/// The text of the first `<name>…</name>` element of an XML answer, or `None` when the answer
+/// carries no such element.
+///
+/// A reader, not an XML parser, and only for documents this emulator itself produced:
+/// machine-generated element trees with no comments, no CDATA and no same-name nesting. Here,
+/// once, for the reason the encoder above is here: a suite that calls a service over its
+/// awsQuery wire — the one this crate's harness suites reach IAM over — has to read an element
+/// out of the answer, and a reader written again in each suite drifts from the one beside it.
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = body.find(&open)? + open.len();
+    let end = body[start..].find(&close)? + start;
+    Some(body[start..end].to_string())
+}
+
 /// The memory strategy every container this harness stands up holds, unless a suite asks for
 /// its own: a container created through `CreateMemory` with one strategy, which is what gives
 /// it somewhere for long-term content to go.
