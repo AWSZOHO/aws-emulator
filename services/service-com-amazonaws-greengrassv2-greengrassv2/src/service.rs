@@ -70,8 +70,11 @@
 //! `override_refusal` is taken for the refusals of the tagging route this service words
 //! itself — a `resourceArn` that is no ARN at all, and one that is an ARN of another vendor
 //! — which are [`tagging_resource_arn`]; every other boundary refusal keeps the AWS envelope
-//! the shared renderer states.
+//! the shared renderer states, with one value half restated inside it: a clause about a
+//! FLOATING-POINT member quotes the submitted value the way that type is written
+//! ([`float_values`]).
 
+mod float_values;
 mod submitted_collections;
 mod tagging_resource_arn;
 mod tagging_vendor;
@@ -428,6 +431,12 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
+        // A clause about a FLOATING-POINT member quotes the submitted value the way this
+        // service prints that type — always with a fractional part — rather than as the
+        // integer digits the framework's numeric rendering gives a whole `double`
+        // ([`float_values`]). Only the echoed value moves; every clause, member path and
+        // requirement below is still the one the framework stated.
+        let refusal = &float_values::restated(refusal);
         // The tagging route PARSES its `resourceArn` before it looks for any resource: a
         // value that is no ARN at all, and an ARN of another service, are each refused as a
         // bad request about that value rather than as a constraint the model states

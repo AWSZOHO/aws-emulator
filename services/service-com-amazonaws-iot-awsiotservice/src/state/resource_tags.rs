@@ -242,16 +242,24 @@ fn untaggable_resource_type_message(resource_type: &str) -> String {
     format!("Invalid resource type in ARN: {resource_type}")
 }
 
-/// The sentence a `resourceArn` that names no resource this service tags is refused with.
+/// The sentence a `resourceArn` the tag plane can read no IoT resource out of is refused
+/// with.
 ///
-/// AWS publishes the CLASS for this — `InvalidRequestException`, "The request is not
-/// valid" — and not the sentence it states it in, so the fixed text here is this
-/// emulator's rendering of that class: it names the MEMBER the value was bound at, the
-/// way this service already states a member whose value it could not read
-/// ([`super::invalid_cognito_identity_pool_id_message`]), and the only variable part is
-/// the value the request sent.
-fn untaggable_resource_message(resource_arn: &str) -> String {
-    format!("Invalid ResourceArn: {resource_arn}")
+/// What a caller has to change is the ARN itself — a value that is no ARN of this service's
+/// namespace addresses nothing this plane tags, whichever vendor's resource it names (a
+/// Greengrass deployment ARN, say) — so the refusal is about the ARN as a whole rather than
+/// about one part of it, and it is entirely FIXED TEXT: it echoes neither the value nor the
+/// member it was bound at, so a client learns that the ARN was not usable and nothing about
+/// what this account holds.
+///
+/// An ARN that IS of this namespace and names a resource TYPE carrying no tag set is a
+/// different refusal, which names that type ([`untaggable_resource_type_message`]).
+const UNREADABLE_RESOURCE_ARN_MESSAGE: &str = "Invalid arn in request";
+
+/// [`UNREADABLE_RESOURCE_ARN_MESSAGE`], reached through one function so every place that
+/// refuses such a value states the one sentence.
+fn untaggable_resource_message(_resource_arn: &str) -> String {
+    UNREADABLE_RESOURCE_ARN_MESSAGE.to_string()
 }
 
 /// The sentence a tag write whose `@required` collection arrived EMPTY is refused with.
