@@ -184,28 +184,28 @@ pub const EXPORTING_WAREHOUSE_ENVIRONMENTS: &[EnvironmentProfile] = &[
 /// What the engine running a federated query over an EXPORTING warehouse hands its connector:
 /// the location the warehouse exports a queried result set to — a bucket, or a path within one,
 /// which is why the form that value takes admits the prefixes under it as well — and, beside it,
-/// the spill every federated query is configured with.
+/// the spill every federated query is configured with
+/// ([`FEDERATED_QUERY_SPILL_PROPERTIES`], the same four descriptors).
 ///
 /// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the export
 /// location is the warehouse's to write and the query reads it, so a create that names none is
 /// served by the connector's own default rather than refused, which is what makes the property
-/// optional.
+/// optional. The catalog records the POSITION it presents each of these at, which is what a
+/// client renders this environment's own form in ([`PropertySpec::at_position`]).
 pub const EXPORTED_QUERY_SPILL_PROPERTIES: &[PropertySpec] = &[
-    PropertySpec::new(
-        "export_bucket",
-        "The Amazon S3 bucket the engine exports a queried result set to.",
-    )
-    .matching(S3_EXPORT_LOCATION_PATTERN, S3_EXPORT_LOCATION_VALIDATION),
-    PropertySpec::new(
-        "spill_prefix",
-        "The prefix within that bucket a query's spilled rows are written under.",
-    ),
-    PropertySpec::new(
-        "spill_kms_key_id",
-        "The KMS key the spilled rows are encrypted with.",
-    ),
-    SPILL_ENCRYPTION_SWITCH,
+    SPILL_KMS_KEY_ID.at_position(1),
+    SPILL_ENCRYPTION_SWITCH.at_position(2),
+    SPILL_BUCKET.at_position(3),
+    SPILL_PREFIX.at_position(4),
+    EXPORT_BUCKET.at_position(5),
 ];
+
+/// The location an EXPORTING warehouse writes a queried result set to; see
+/// [`EXPORTED_QUERY_SPILL_PROPERTIES`].
+const EXPORT_BUCKET: PropertySpec = PropertySpec::new("export_bucket", "Export bucket.")
+    .labelled("Export Bucket")
+    .documented()
+    .matching(S3_EXPORT_LOCATION_PATTERN, S3_EXPORT_LOCATION_VALIDATION);
 
 /// The compute environments of the analytics engine whose Spark connector WRITES through a
 /// staged bulk load: the script states what the load runs before and after it, whether the
@@ -268,10 +268,7 @@ pub const FEDERATED_QUERY_ENVIRONMENTS: &[EnvironmentProfile] =
 const FEDERATED_QUERY_SPILL_PROPERTIES: &[PropertySpec] = &[
     SPILL_BUCKET,
     SPILL_PREFIX,
-    PropertySpec::new(
-        "spill_kms_key_id",
-        "The KMS key the spilled rows are encrypted with.",
-    ),
+    SPILL_KMS_KEY_ID,
     SPILL_ENCRYPTION_SWITCH,
 ];
 
@@ -304,26 +301,58 @@ fn reported_properties(
 }
 
 /// The bucket a federated query spills to; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
-const SPILL_BUCKET: PropertySpec = PropertySpec::new(
-    "spill_bucket",
-    "The Amazon S3 bucket a federated query's spilled rows are written to.",
-)
-.required()
-.matching(S3_BUCKET_NAME_PATTERN, S3_BUCKET_NAME_VALIDATION);
+///
+/// Published under the label, the prose and the documentation page the catalog records for the
+/// value, as every descriptor of a federated query's spill is: these are the connector
+/// framework's own parameters, so one account of each of them serves every source queried that
+/// way.
+const SPILL_BUCKET: PropertySpec = PropertySpec::new("spill_bucket", "Spill bucket.")
+    .required()
+    .labelled("Spill Bucket")
+    .documented()
+    .matching(S3_BUCKET_NAME_PATTERN, S3_BUCKET_NAME_VALIDATION);
 
 /// Where within it they are written; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
-const SPILL_PREFIX: PropertySpec = PropertySpec::new(
-    "spill_prefix",
-    "The prefix within that bucket the spilled rows are written under.",
-);
+const SPILL_PREFIX: PropertySpec = PropertySpec::new("spill_prefix", "Spill prefix.")
+    .labelled("Spill Prefix")
+    .documented();
+
+/// The key they are encrypted with; see [`FEDERATED_QUERY_SPILL_PROPERTIES`]. The value is a
+/// KMS key, which is a FORM, so the descriptor publishes the pattern a client matches it
+/// against.
+const SPILL_KMS_KEY_ID: PropertySpec = PropertySpec::new("spill_kms_key_id", "KMS Key ID.")
+    .labelled("Spill KMS Key ID")
+    .documented()
+    .matching(KMS_KEY_PATTERN, REGULAR_EXPRESSION_VALIDATION);
 
 /// Whether they are written unencrypted; see [`FEDERATED_QUERY_SPILL_PROPERTIES`].
-const SPILL_ENCRYPTION_SWITCH: PropertySpec = PropertySpec::new(
-    "disable_spill_encryption",
-    "Whether the spilled rows are written unencrypted.",
-)
-.admitting(BOOLEAN_CHOICES)
-.defaulting_to("false");
+const SPILL_ENCRYPTION_SWITCH: PropertySpec =
+    PropertySpec::new("disable_spill_encryption", "Disable spill encryption.")
+        .labelled("Disable Spill Encryption")
+        .documented()
+        .admitting(SPILL_ENCRYPTION_CHOICES)
+        .defaulting_to("false");
+
+/// The two values the spill-encryption switch admits, each under the label a console renders
+/// it as and with the value as the catalog states it: machine-written metadata, which states
+/// the literal itself rather than a sentence about it.
+const SPILL_ENCRYPTION_CHOICES: &[PublishedValue] = &[
+    described_value("true", "true").named("True"),
+    described_value("false", "false").named("False"),
+];
+
+/// The form a KMS key is written in: the key's own identifier, an alias of it, or the ARN of
+/// either, which are the ways a key is named to the engine that encrypts the spill with it.
+const KMS_KEY_PATTERN: &str = concat!(
+    r"^(?:arn:(?:aws|aws-cn|aws-us-gov):kms:[a-z0-9-]+:\d{12}:",
+    r"(?:key\/[A-Za-z0-9-]+|alias\/[A-Za-z0-9\/_-]+)",
+    r"|alias\/[A-Za-z0-9\/_-]+",
+    r"|[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})$",
+);
+
+/// What a validation the catalog publishes as a PATTERN alone requires of the value: that it
+/// match the pattern, which is all such a check states about it.
+pub(super) const REGULAR_EXPRESSION_VALIDATION: &str = "Entry must match the regular expression.";
 
 /// The compute environments of the WIDE-COLUMN STORE a federated query reaches through a
 /// connector of this service's own: the connector is handed the bucket a query spills through,
@@ -345,10 +374,7 @@ pub const HBASE_ENVIRONMENTS: &[EnvironmentProfile] = &[
 const HBASE_CONNECTOR_PROPERTIES: &[PropertySpec] = &[
     SPILL_BUCKET,
     SPILL_PREFIX,
-    PropertySpec::new(
-        "spill_kms_key_id",
-        "The KMS key the spilled rows are encrypted with.",
-    ),
+    SPILL_KMS_KEY_ID,
     SPILL_ENCRYPTION_SWITCH,
     PropertySpec::new(
         "kerberos_auth_enabled",
@@ -391,7 +417,12 @@ const JDBC_DRIVER_KEYS: &[(&str, &str)] = &[
 ///
 /// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
 pub const FEDERATED_JDBC_ENVIRONMENTS: &[EnvironmentProfile] = &[
-    environment(COMPUTE_ENVIRONMENT_SPARK).addressing(JDBC_DRIVER_KEYS),
+    // The Spark runtime's driver connects by the URL alone, so the server, the port it listens
+    // on and the database within it travel in that one value: the port and the database are
+    // addressed under no key of this driver's, which is what the row records as excluded.
+    environment(COMPUTE_ENVIRONMENT_SPARK)
+        .addressing(JDBC_DRIVER_KEYS)
+        .excluding(&[PORT_PROPERTY, DATABASE_PROPERTY]),
     environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(JDBC_DRIVER_KEYS),
     environment(COMPUTE_ENVIRONMENT_ATHENA).properties(FEDERATED_QUERY_SPILL_PROPERTIES),
 ];
@@ -517,13 +548,14 @@ const SF_DRIVER_KEYS: &[(&str, &str)] = &[
 /// [`EXPORTING_WAREHOUSE_SF_ENVIRONMENTS`].
 const SF_DRIVER_OPTION_KEYS: &[(&str, &str)] = &[("TIMEZONE", "sfTimezone")];
 
-/// The form the catalog publishes for an EXPORT LOCATION: a bucket name, or a bucket name
-/// followed by the path within it the result set is exported under, written as the characters
-/// such a name and path are written with. See [`EXPORTED_QUERY_SPILL_PROPERTIES`].
-const S3_EXPORT_LOCATION_PATTERN: &str = r"^[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$";
+/// The form the catalog publishes for an EXPORT LOCATION: a bucket NAME, written as an Amazon
+/// S3 bucket name is, optionally followed by the path within it the result set is exported
+/// under. See [`EXPORTED_QUERY_SPILL_PROPERTIES`].
+const S3_EXPORT_LOCATION_PATTERN: &str =
+    r"^[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9](\/[a-zA-Z0-9._\-]+)*$";
 
-/// What that form requires of the value.
-const S3_EXPORT_LOCATION_VALIDATION: &str = "Entry must be in S3 bucket or prefix format";
+/// What that form requires of the value; see [`REGULAR_EXPRESSION_VALIDATION`].
+const S3_EXPORT_LOCATION_VALIDATION: &str = REGULAR_EXPRESSION_VALIDATION;
 
 /// The form the catalog publishes for a bucket name: the labels an Amazon S3 bucket name is
 /// written as, between three and sixty-three characters long. The published form is the

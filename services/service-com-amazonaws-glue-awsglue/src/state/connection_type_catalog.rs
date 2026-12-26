@@ -2367,7 +2367,9 @@ fn label_of(word: &str) -> String {
 /// The abbreviations this surface's property names are written with, which a label renders in
 /// the capitals the abbreviation is written in whether the name spells it in capitals
 /// (`SECRET_ARN`) or camel-cases it (`SecretArn`).
-const ABBREVIATIONS: &[&str] = &["URL", "URI", "ARN", "ID", "SSL", "API", "AWS", "IAM", "VPC"];
+const ABBREVIATIONS: &[&str] = &[
+    "URL", "URI", "ARN", "ID", "SSL", "SSO", "API", "AWS", "IAM", "VPC",
+];
 
 /// The same property, stated when the CONNECTION is created: the phase a property of the
 /// connection's own configuration is supplied at ([`PHASE_CONNECTION_CREATION`]).

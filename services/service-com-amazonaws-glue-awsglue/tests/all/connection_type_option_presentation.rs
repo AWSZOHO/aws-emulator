@@ -265,11 +265,11 @@ const LABEL_ROWS: &[LabelRow] = &[
     },
     LabelRow {
         case: "a snake-cased property spelling two abbreviations in lower case",
-        connection_type: "DYNAMODB",
+        connection_type: "HBASE",
         member: "AthenaConnectionProperties",
         authentication: false,
-        key: "spill_kms_key_id",
-        display_name: "Spill Kms Key Id",
+        key: "hbase_rpc_protection",
+        display_name: "Hbase Rpc Protection",
     },
 ];
 

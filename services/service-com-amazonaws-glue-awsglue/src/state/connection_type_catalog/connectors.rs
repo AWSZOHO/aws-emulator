@@ -858,8 +858,38 @@ const INSTANCE_URL: &str = "INSTANCE_URL";
 /// is capitalised.
 const BOOLEAN_LITERAL_PATTERN: &str = "^(?i)(true|false)$";
 
+/// What that form requires of the value, as the catalog words it: the value is one of the two
+/// literals and nothing else.
+const BOOLEAN_LITERAL_VALIDATION: &str = "Entry must be 'true' or 'false' value only";
+
+/// The form a COUNT is written in: a whole number of at least one, which is the form a
+/// descriptor the catalog records as taking a count publishes for its value.
+const WHOLE_NUMBER_PATTERN: &str = r"^[1-9]\d*$";
+
 /// What that form requires of the value.
-const BOOLEAN_LITERAL_VALIDATION: &str = "Entry must be true or false";
+const WHOLE_NUMBER_VALIDATION: &str = "Entry must be a whole number";
+
+/// The edge locations of the messaging platform's own network a connection may send its
+/// requests through, each under the location the provider names it by: RECORDED catalog data,
+/// as every connector row is ([`CONNECTOR_PROFILES`]).
+const TWILIO_EDGE_LOCATIONS: &[PublishedValue] = &[
+    value("ashburn").named("Ashburn"),
+    value("umatilla").named("Umatilla"),
+    value("dublin").named("Dublin"),
+    value("frankfurt").named("Frankfurt"),
+    value("sao-paulo").named("Sao Paulo"),
+    value("singapore").named("Singapore"),
+    value("sydney").named("Sydney"),
+    value("tokyo").named("Tokyo"),
+    value("roaming").named("Roaming"),
+];
+
+/// The form such an edge location is written in: the location's own name, in the lower-case
+/// words the provider writes it as.
+const EDGE_LOCATION_PATTERN: &str = r"^[a-z]+(-[a-z]+)*$";
+
+/// What that form requires of the value.
+const EDGE_LOCATION_VALIDATION: &str = "Entry must be in valid edge location format";
 
 /// The environments of a product a connection may be created against, where the product runs
 /// a separate one for the customer's own trials of it.
@@ -2017,6 +2047,11 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             .required()
             .credential(),
         ]),
+    // The ERP suite's OData services, reached on the application host that serves them: a
+    // connection names the host, the service path the entities are served under, the port the
+    // host listens on, the client of the SAP system the connection logs on to and the language
+    // it logs on with — each published under the label and the prose this connector's own
+    // catalog records, which names the product rather than describing a host in general.
     profile("SAPODATA")
         .properties(&[
             PropertySpec::new(
@@ -2024,71 +2059,82 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                 "The URL of the SAP application host this connection reads.",
             )
             .required()
+            .labelled("Application host URL")
             .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
-            PropertySpec::new(
-                "SERVICE_PATH",
-                "The path of the OData service the application host serves the entities under.",
-            )
-            .required(),
-            PropertySpec::new(
-                "PORT_NUMBER",
-                "The port the application host serves that service on.",
-            )
-            .required(),
-            PropertySpec::new(
-                "CLIENT_NUMBER",
-                "The client of the SAP system the connection logs on to.",
-            )
-            .required(),
-            PropertySpec::new(
-                "LOGON_LANGUAGE",
-                "The language the connection logs on with.",
-            ),
+            PropertySpec::new("SERVICE_PATH", "Enter the application service path.")
+                .required()
+                .labelled("Application service path"),
+            // Recorded: the application host's port and the client of the SAP system are
+            // published with the connector's own label and prose and with no value form, unlike
+            // the port of an engine this service reaches through a driver of its own
+            // ([`PORT_NUMBER_PATTERN`]) — what a descriptor publishes is what the catalog
+            // records for THAT connector.
+            PropertySpec::new("PORT_NUMBER", "Enter the port number.")
+                .required()
+                .labelled("Port number"),
+            PropertySpec::new("CLIENT_NUMBER", "Enter the client number.")
+                .required()
+                .labelled("Client number"),
+            // Recorded: the logon states the language it is made in, so a create of such a
+            // connection carries one.
+            PropertySpec::new("LOGON_LANGUAGE", "Enter the logon language.")
+                .required()
+                .labelled("Logon language"),
         ])
-        .options(&[PropertySpec::new(
-            "PAGE_SIZE",
-            "The number of records the service returns per page of a read.",
-        )
-        .scoped_to(&[DATA_OPERATION_READ])])
+        // The connector reads the pages its own default sizes where a job states none, and the
+        // value is written as a count. It is no part of one data operation: the connector pages
+        // whatever it is asked for, so the catalog records no operation scope for it.
+        .options(&[PropertySpec::new("PAGE_SIZE", "Enter the page size.")
+            .labelled("Page size")
+            .defaulting_to("5000")
+            .matching(WHOLE_NUMBER_PATTERN, WHOLE_NUMBER_VALIDATION)])
         .credentials(&[
-            PropertySpec::new(
-                "basicAuthUsername",
-                "The user the connection logs on to the SAP system as.",
-            )
-            .required()
-            .credential(),
-            PropertySpec::new(
-                "basicAuthPassword",
-                "The password of that user.",
-            )
-            .required()
-            .credential(),
-            PropertySpec::new(
-                "basicAuthDisableSSO",
-                "Whether the logon bypasses the system's single sign-on.",
-            )
-            .credential()
-            .matching(BOOLEAN_LITERAL_PATTERN, BOOLEAN_LITERAL_VALIDATION),
+            PropertySpec::new("basicAuthUsername", "Your SAP basic auth username.")
+                .required()
+                .credential(),
+            PropertySpec::new("basicAuthPassword", "Your SAP basic auth password.")
+                .required()
+                .credential(),
+            // Recorded: the logon states whether it bypasses the system's single sign-on, and
+            // the value is matched against the two literals, as the connector words it.
+            PropertySpec::new("basicAuthDisableSSO", "Your SAP basic auth disable SSO flag.")
+                .required()
+                .credential()
+                .matching(BOOLEAN_LITERAL_PATTERN, BOOLEAN_LITERAL_VALIDATION),
             PropertySpec::new(
                 "customAuthenticationType",
-                "Which of the connector's own authentication modes the logon uses.",
+                "Enter the custom authentication type.",
             )
             .required()
             .credential(),
         ]),
+    // The messaging platform reached with the account SID and the auth token the vendor issues,
+    // under the keys and the labels that vendor names them by, through one of the edge
+    // locations of its own network.
     profile("TWILIO")
-        .properties(&[PropertySpec::new(
-            "EDGE_LOCATION",
-            "The edge location of the Twilio network the requests are sent through.",
-        )])
+        .properties(&[
+            PropertySpec::new("EDGE_LOCATION", "Enter the edge location.")
+                .required()
+                .admitting(TWILIO_EDGE_LOCATIONS)
+                .matching(EDGE_LOCATION_PATTERN, EDGE_LOCATION_VALIDATION),
+        ])
+        .options(&[api_version("Select the Twilio API version.")
+            .required()
+            .admitting(&[value("v1"), value("2010-04-01")])
+            .defaulting_to("v1")
+            .scoped_to(&[DATA_OPERATION_READ])])
         .credentials(&[
-            PropertySpec::new("accountSID", "The SID of your Twilio account.")
+            PropertySpec::new("accountSID", "Enter a valid Twilio Account SID.")
                 .required()
-                .credential(),
-            PropertySpec::new("authToken", "The auth token of that account.")
+                .credential()
+                .labelled("Twilio Account SID"),
+            PropertySpec::new("authToken", "Enter a valid Twilio Auth Token.")
                 .required()
-                .credential(),
-        ]),
+                .credential()
+                .labelled("Twilio Auth Token"),
+        ])
+        // Recorded: a create of one of these names the secret its credentials are held in.
+        .requiring_the_stored_secret(),
     // The relational engines, each publishing the port its own server listens on unless a
     // create states another. The engines this service ships a FEDERATED-CATALOG connector for
     // beside the runtime driver publish their own create properties and their own
@@ -2161,6 +2207,9 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             .documented(),
         ])
         .in_environments(HBASE_ENVIRONMENTS),
+    // The warehouse whose Spark connector WRITES through a staged bulk load
+    // ([`STAGED_LOAD_ENVIRONMENTS`]): its own server listens on the port the catalog publishes,
+    // which a create may leave unset because the connector reaches it there.
     profile("TERADATA")
         .listening_on("1025")
         .in_environments(STAGED_LOAD_ENVIRONMENTS),

@@ -136,6 +136,7 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         excluded: &[],
         own_properties: &[
             "export_bucket",
+            "spill_bucket",
             "spill_prefix",
             "spill_kms_key_id",
             "disable_spill_encryption",
@@ -147,7 +148,9 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         environment: "SPARK",
         own_options: &[],
         renamed: &[("HOST", "JDBC_CONNECTION_URL"), ("ENFORCE_SSL", "JDBC_ENFORCE_SSL")],
-        excluded: &[],
+        // That driver connects by the URL alone, so the port and the database travel inside it
+        // and it takes neither under a key of its own.
+        excluded: &["PORT", "DATABASE"],
         own_properties: &["JDBC_CONNECTION_URL", "JDBC_ENFORCE_SSL"],
     },
     EnvironmentRow {
@@ -170,7 +173,7 @@ const ENVIRONMENT_ROWS: &[EnvironmentRow] = &[
         environment: "SPARK",
         own_options: &[],
         renamed: &[("HOST", "JDBC_CONNECTION_URL"), ("ENFORCE_SSL", "JDBC_ENFORCE_SSL")],
-        excluded: &[],
+        excluded: &["PORT", "DATABASE"],
         own_properties: &["JDBC_CONNECTION_URL", "JDBC_ENFORCE_SSL"],
     },
 ];
