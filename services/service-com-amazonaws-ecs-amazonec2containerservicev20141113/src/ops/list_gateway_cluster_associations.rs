@@ -4,10 +4,10 @@
 //! Implemented: the associations this service's state holds are reported, filtered as the
 //! request asks and paginated. A `gateway` filter naming a gateway this account resolves
 //! none of is refused, as it is everywhere else on this surface, rather than reported as a
-//! gateway holding no associations. A `status` filter names the SET of statuses to report: an
-//! entry outside `GatewayClusterAssociationStatus` names no status to report and puts nothing
-//! in that set, so it is served beside entries that do name one and refused only when the
-//! filter names no reportable status at all.
+//! gateway holding no associations. A `status` filter names the SET of statuses to report, and
+//! EVERY entry of it is held to `GatewayClusterAssociationStatus`: an entry outside that enum
+//! names no status an association is ever in, so the filter is refused rather than served as
+//! one this listing filtered by, wherever in the filter that entry sits.
 //!
 //! ## Shape of an operation
 //!

@@ -42,14 +42,14 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// The statuses each gateway listing publishes for its own filter, in the model's declaration
 /// order (`smithy_query(query="shape",shape="GatewayStatus,GatewayRouteStatus,\
 /// GatewayClusterAssociationStatus")`).
-const GATEWAY_STATUSES: [&str; 5] = [
+pub(crate) const GATEWAY_STATUSES: [&str; 5] = [
     "ACTIVE",
     "UPDATE_IN_PROGRESS",
     "UPDATE_COMPLETE",
     "UPDATE_FAILED",
     "DELETED",
 ];
-const GATEWAY_ROUTE_STATUSES: [&str; 7] = [
+pub(crate) const GATEWAY_ROUTE_STATUSES: [&str; 7] = [
     "ACTIVE",
     "CREATE_IN_PROGRESS",
     "CREATE_FAILED",
@@ -58,7 +58,7 @@ const GATEWAY_ROUTE_STATUSES: [&str; 7] = [
     "DELETE_IN_PROGRESS",
     "DELETE_FAILED",
 ];
-const ASSOCIATION_STATUSES: [&str; 3] = ["ACTIVE", "DISASSOCIATING", "INACTIVE"];
+pub(crate) const ASSOCIATION_STATUSES: [&str; 3] = ["ACTIVE", "DISASSOCIATING", "INACTIVE"];
 
 /// The statuses `ListTaskDefinitionFamilies` publishes, in the order that listing states them
 /// in (`smithy_query(query="shape",shape="TaskDefinitionFamilyStatus")`).
@@ -76,7 +76,7 @@ const CLUSTER: &str = "payments";
 /// One gateway of the account, associated with one cluster, so each listing has a resource of
 /// its own to select or leave out: one ACTIVE gateway and one ACTIVE association (no route is
 /// created, so the route listing reports none whatever the filter says).
-async fn gateway_environment(case: &str) -> MultiServiceRouter {
+pub(crate) async fn gateway_environment(case: &str) -> MultiServiceRouter {
     let router = service();
     create_cluster(&router, CLUSTER, case).await;
     ok(
@@ -102,13 +102,13 @@ async fn gateway_environment(case: &str) -> MultiServiceRouter {
 }
 
 /// A filter carrying `statuses`, as the listing takes one.
-fn filter(statuses: &[&str]) -> Value {
+pub(crate) fn filter(statuses: &[&str]) -> Value {
     json!({ "status": statuses })
 }
 
 /// How many resources `operation` reports for `request` — the listing's own member, which must
 /// be PRESENT whatever the filter selected.
-async fn selected(
+pub(crate) async fn selected(
     router: &MultiServiceRouter,
     operation: &str,
     member: &str,

@@ -141,9 +141,9 @@ pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 /// ([`gateway_status_filter_message`]) rather than reporting a filtered listing it never
 /// filtered by.
 ///
-/// Every listing of this surface holds its own filter to its own enum this way — RECORDED
-/// behaviour of the gateway, the gateway-route and the gateway-cluster association listings
-/// alike — so one surface cannot answer one condition two ways.
+/// Every listing of this surface holds its own filter to its own enum this way, entry by entry
+/// — the gateway, the gateway-route and the gateway-cluster association listings alike — so one
+/// surface cannot answer one condition two ways.
 pub fn gateway_status_filter_violation<'a>(
     requested: &'a [String],
     published: &[&str],
