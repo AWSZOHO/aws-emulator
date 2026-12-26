@@ -29,7 +29,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::context_wire::{connection_input, expected_connection_arn, mapping, Wire};
+use crate::context_wire::{connection_input, expected_connection_arn, mapping, Wire, SUCCESS};
 
 use service_com_amazonaws_context_context as context;
 
@@ -229,7 +229,7 @@ async fn a_connection_nothing_maps_is_deleted() {
                 "CreateConnection",
                 CREATE_CONNECTION_INPUT_SCHEMA,
                 &connection_input(connection_type),
-                201,
+                SUCCESS,
             )
             .await;
 
@@ -249,7 +249,7 @@ async fn a_connection_nothing_maps_is_deleted() {
                                 connection_mappings: Some(Vec::new()),
                                 ..Default::default()
                             },
-                            200,
+                            SUCCESS,
                         )
                         .await;
                 }
@@ -264,8 +264,7 @@ async fn a_connection_nothing_maps_is_deleted() {
                         )
                         .await;
                     assert_eq!(
-                        status,
-                        204,
+                        status, SUCCESS,
                         "case {case:?}: DeleteAgentContext must serve the setup, got {status}: \
                          {:?}",
                         String::from_utf8_lossy(&body)
@@ -332,7 +331,7 @@ async fn a_deleting_connection_disappears_once_its_cleanup_falls_due() {
             "CreateConnection",
             CREATE_CONNECTION_INPUT_SCHEMA,
             &connection_input(CONNECTIVITY_BACKED_TYPES[0]),
-            201,
+            SUCCESS,
         )
         .await;
 
@@ -407,8 +406,8 @@ enum Unmap {
     NeverMapped,
 }
 
-/// Require that `DeleteConnection` SERVES the request: its modelled success is 204
-/// with no body, so the status is the whole answer.
+/// Require that `DeleteConnection` SERVES the request: its output shape has no members,
+/// so the status and the empty document the protocol carries are the whole answer.
 async fn delete_connection(wire: &Wire, case: &str, identifier: &str, mode: Option<&str>) {
     let (status, body) = wire
         .call(
@@ -421,9 +420,8 @@ async fn delete_connection(wire: &Wire, case: &str, identifier: &str, mode: Opti
         )
         .await;
     assert_eq!(
-        status,
-        204,
-        "case {case:?}: expected DeleteConnection to answer 204, got {status}: {:?}",
+        status, SUCCESS,
+        "case {case:?}: expected DeleteConnection to answer {SUCCESS}, got {status}: {:?}",
         String::from_utf8_lossy(&body)
     );
 }
@@ -437,7 +435,7 @@ async fn read_connection(wire: &Wire, case: &str, identifier: &str) -> GetConnec
         &GetConnectionInput {
             connection_id: identifier.to_string(),
         },
-        200,
+        SUCCESS,
     )
     .await
 }
@@ -456,7 +454,7 @@ async fn create_agent_context(
             connection_mappings: connection_ids.iter().map(|id| mapping(id)).collect(),
             ..Default::default()
         },
-        201,
+        SUCCESS,
     )
     .await
 }

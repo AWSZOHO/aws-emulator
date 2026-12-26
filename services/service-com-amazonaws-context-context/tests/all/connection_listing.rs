@@ -162,7 +162,7 @@ async fn a_summary_reports_what_the_full_read_of_the_same_connection_reports() {
     let mut expected: Vec<(String, GetConnectionOutput)> = Vec::new();
     for (case, input) in &requests {
         let created: CreateConnectionOutput = wire
-            .served(case, "CreateConnection", CREATE_CONNECTION_INPUT_SCHEMA, input, 201)
+            .served(case, "CreateConnection", CREATE_CONNECTION_INPUT_SCHEMA, input, 200)
             .await;
         let read: GetConnectionOutput = wire
             .served(
@@ -296,7 +296,7 @@ async fn a_deleted_connection_leaves_the_listing_and_an_outstanding_cleanup_stil
             .await;
         assert_eq!(
             status,
-            204,
+            200,
             "case {id:?}: DeleteConnection must serve the setup, got {status}: {:?}",
             String::from_utf8_lossy(&body)
         );
@@ -376,7 +376,7 @@ async fn a_token_this_listing_did_not_mint_is_refused() {
                         connection_mappings: vec![crate::context_wire::mapping(&connection.id)],
                         ..Default::default()
                     },
-                    201,
+                    200,
                 )
                 .await;
         }
@@ -448,7 +448,7 @@ async fn create(
         "CreateConnection",
         CREATE_CONNECTION_INPUT_SCHEMA,
         &request(connection_type, index),
-        201,
+        200,
     )
     .await
 }

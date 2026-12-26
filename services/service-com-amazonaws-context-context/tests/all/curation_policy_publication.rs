@@ -96,7 +96,7 @@ async fn create(
         "CreateCurationPolicy",
         CREATE_CURATION_POLICY_INPUT_SCHEMA,
         input,
-        201,
+        200,
     )
     .await
 }
@@ -112,7 +112,7 @@ async fn publish(
         "CreateCurationPolicyVersion",
         CREATE_CURATION_POLICY_VERSION_INPUT_SCHEMA,
         input,
-        201,
+        200,
     )
     .await
 }

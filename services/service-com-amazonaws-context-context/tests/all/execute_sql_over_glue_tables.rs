@@ -222,7 +222,7 @@ async fn given_queryable_catalog(case: &str) -> (Wire, String, String) {
             "CreateConnection",
             context::ops::types::CREATE_CONNECTION_INPUT_SCHEMA,
             &glue_connection_input("sql-catalog"),
-            201,
+            200,
         )
         .await;
     assert_eq!(
@@ -239,7 +239,7 @@ async fn given_queryable_catalog(case: &str) -> (Wire, String, String) {
                 connection_mappings: vec![mapping(&connection.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     (wire, agent_context.id, connection.id)
@@ -611,7 +611,7 @@ async fn a_query_that_cannot_be_answered_is_refused() {
             "CreateConnection",
             context::ops::types::CREATE_CONNECTION_INPUT_SCHEMA,
             &glue_connection_input("other-catalog"),
-            201,
+            200,
         )
         .await;
     let unmapped: CreateAgentContextOutput = wire
@@ -624,7 +624,7 @@ async fn a_query_that_cannot_be_answered_is_refused() {
                 connection_mappings: vec![mapping(&other.id)],
                 ..Default::default()
             },
-            201,
+            200,
         )
         .await;
     let unmapped_id = unmapped.id;

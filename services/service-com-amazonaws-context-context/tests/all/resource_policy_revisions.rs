@@ -82,7 +82,7 @@ async fn agent_context(wire: &Wire, case: &str, name: &str) -> CreateAgentContex
             connection_mappings: vec![mapping(&connection.id)],
             ..Default::default()
         },
-        201,
+        200,
     )
     .await
 }
@@ -138,7 +138,7 @@ async fn delete_policy(
             resource_arn: resource_arn.to_string(),
             expected_revision_id: expected_revision_id.map(str::to_string),
         },
-        204,
+        200,
     )
     .await
 }

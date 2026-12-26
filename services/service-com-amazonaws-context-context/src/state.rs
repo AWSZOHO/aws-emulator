@@ -54,6 +54,20 @@ mod resource_policies;
 
 pub use resource_policies::*;
 
+/// The HTTP status every successful call of this service answers with.
+///
+/// This service speaks ONE protocol — `smithy_query(query="service_info")` reports
+/// `protocols: [rpcv2Cbor]` — and that is an RPC protocol: a call names its operation
+/// in the request (`POST /service/Context/operation/<Operation>`) and both documents
+/// travel in the body, so the `@http` trait's method, URI and `code:` describe a REST
+/// interface this wire never offers and bind nothing. A successful RPC call is
+/// therefore HTTP 200 carrying the operation's output shape, including an output shape
+/// with no members, which encodes as an empty CBOR map rather than as an absent body.
+/// Any other 2xx would promise a client something the protocol does not define — a 204
+/// is specified to carry no body at all — so no operation of this service takes its
+/// modelled `@http` code as its wire status, whatever that code says.
+pub const WIRE_SUCCESS_STATUS: u16 = 200;
+
 /// The region a resource is recorded in when the request carries no SigV4
 /// credential scope to read one from (an unsigned, in-process call).
 pub const DEFAULT_REGION: &str = "us-east-1";

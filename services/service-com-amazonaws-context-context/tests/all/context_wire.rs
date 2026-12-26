@@ -26,6 +26,16 @@ use context::ops::types::{
     LIST_AGENT_CONTEXTS_INPUT_SCHEMA, LIST_CONNECTIONS_INPUT_SCHEMA,
 };
 
+/// The HTTP status every SUCCESSFUL call of this service answers with.
+///
+/// The service speaks one protocol (`smithy_query(query="service_info")` reports
+/// `protocols: [rpcv2Cbor]`), an RPC protocol: the operation is named in the request
+/// path and both documents travel in the body, so an operation's `@http` method, URI
+/// and `code:` bind a REST interface this wire never offers and say nothing about its
+/// status. Every success is 200 with the output shape in the body — an output shape
+/// with no members included, which encodes as an empty CBOR map.
+pub const SUCCESS: u16 = 200;
+
 /// The region every call below is signed for, which the handlers record on the
 /// resources they create — so a read is expected to report it back.
 pub const REGION: &str = "us-west-2";
@@ -252,7 +262,7 @@ impl Wire {
             "CreateConnection",
             CREATE_CONNECTION_INPUT_SCHEMA,
             &glue_connection_input(name),
-            201,
+            SUCCESS,
         )
         .await
     }
