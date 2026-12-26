@@ -394,6 +394,13 @@ async fn minted_session(router: &MultiServiceRouter, challenge: &[(&str, String)
 async fn an_mfa_clause_in_a_trust_policy_decides_the_assume_for_every_caller() {
     let (router, engine) = emulator_with_iam();
     let user_arn = given_user(&engine);
+    // The account holds this user a device from the start, which is what decides how far a
+    // refusal of its long-term key reads: a request of that same key carrying the device's pass
+    // code is admitted (the rows below show it), so such a refusal rests on a decision about the
+    // request and closes with the pointer at that decision's authorization detail. The table for
+    // that line, the user holding NO device included, is
+    // `tests/all/multi_factor_gated_assume_refusal_detail_pointer.rs`.
+    given_enabled_device(&router, USER, "mfa-clause-enrolment").await;
 
     let bool_true = format!("{{\"Bool\":{{\"{MFA_KEY}\":\"true\"}}}}");
     let bool_false = format!("{{\"Bool\":{{\"{MFA_KEY}\":\"false\"}}}}");
@@ -518,10 +525,10 @@ async fn an_mfa_clause_in_a_trust_policy_decides_the_assume_for_every_caller() {
             // with the clause under test, so a refusal of one is a refusal the clause withheld
             // — and this service states what it refused and never why, so the message is that
             // sentence and nothing after it. The exception is the credential that answers NO
-            // value for the key: a clause over it can never hold for a long-term access key, so
-            // no grant about the action is in force for that credential at all and its refusal
-            // closes with the pointer at the decision's authorization detail, naming an id
-            // minted for that one request twice.
+            // value for the key, whose user the account holds a device for: the same key
+            // presenting that device's pass code is admitted, so what refused this request is a
+            // decision about it and the refusal closes with the pointer at that decision's
+            // authorization detail, naming an id minted for that one request twice.
             let head = format!(
                 "User: {user_arn} is not authorized to perform: sts:AssumeRole on resource: \
                  {role_arn}"

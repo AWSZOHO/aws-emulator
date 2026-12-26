@@ -710,18 +710,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(role) = role else {
             return Err(refused(ASSUME_ROLE_ACTION));
         };
-        // ... with ONE exception, which is where a trust-policy refusal has a DECISION worth
-        // reading rather than a document the caller can amend: the grant it could not find is
-        // beyond that caller's reach — narrowed by a `Condition` over the calling credential's
-        // MULTI-FACTOR claim while the request answers no value for that claim, or written in a
+        // ... with ONE exception, which is where a trust-policy refusal rests on a DECISION about
+        // this request rather than on a document or an enrolment the account has yet to put in
+        // place: the grant was narrowed by a `Condition` over the calling credential's
+        // MULTI-FACTOR claim while the request answers no value for that claim AND the account
+        // holds that principal a multi-factor device — so the same credential, carrying the
+        // device's one-time pass code, is admitted — or the grant would have to be written in a
         // trust document the account cannot write at all, which a role the identity service
-        // linked to a service carries. Neither is reachable by changing the request or a document
-        // of the account's own, so AWS hands that caller the pointer at the authorization detail
-        // of the decision instead of leaving it the sentence alone
+        // linked to a service carries. AWS hands that caller the pointer at the authorization
+        // detail of the decision instead of leaving it the sentence alone
         // (`crate::state::authorization_details`).
         let refused_by_the_trust_policy = |action: &str| -> Self::Error {
             let sentence = not_authorized_message(&caller.identity.arn, action, &input.role_arn);
             let points_at_its_detail = crate::state::authorization_details::points_at_its_detail(
+                iam.as_ref(),
+                &caller,
                 &role,
                 action,
                 &principals,
