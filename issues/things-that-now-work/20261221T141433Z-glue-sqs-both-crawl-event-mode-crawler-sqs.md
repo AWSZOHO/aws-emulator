@@ -28,3 +28,43 @@ Expected: StartCrawler on a CRAWL_EVENT_MODE crawler settles (GetCrawler Crawler
 
 ## Steps to Reproduce
 Create an SQS event queue (VisibilityTimeout 5, RedrivePolicy maxReceiveCount 1 onto a DLQ), an S3 bucket notifying s3:ObjectCreated:* to that queue, a Glue database and a role trusted by glue.amazonaws.com with the SQS/S3 actions, then CreateCrawler with Targets.S3Targets=[{Path:'s3://<bucket>/data/', EventQueueArn:<queue arn>, DlqEventQueueArn:<dlq arn>}] and RecrawlPolicy={RecrawlBehavior:'CRAWL_EVENT_MODE'}. Put an object, call StartCrawler and poll GetCrawler for State=='READY' and LastCrawl.Status; then send a non-S3-event body to the event queue, StartCrawler again and poll ApproximateNumberOfMessages on the event queue and ReceiveMessage on the DLQ.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as a per-run clock value rather than a defect: the flow the Steps to
+Reproduce describe is carried out, and the only thing that differs from the recording is how long a
+crawl takes.
+
+Driven against this checkout — both the API-created variant and the same estate deployed as one
+CloudFormation stack — the crawler leaves `READY` when the crawl starts and is back in `READY` with
+that crawl's `LastCrawl.Status` `SUCCEEDED` once the span the crawl recorded has passed, with no
+further call making it happen; the crawl receives and deletes every message waiting on its
+`EventQueueArn`, including a body no object change can be read out of, so the event queue reports
+nothing waiting and nothing in flight; the `DlqEventQueueArn` queue reports nothing and serves a long
+poll nothing; and the folder a change the bucket's own `NotificationConfiguration` published named is
+catalogued as a partition.
+
+What this change adds is the one axis nothing covered:
+`services/service-com-amazonaws-glue-awsglue/tests/all/crawler_event_mode_own_clock.rs` drives that
+flow on the crawl's OWN clock — every event-mode suite that predates it pulls the owed due instant
+into the past through the store, which cannot tell a crawl that comes to rest by itself from one that
+comes to rest only because a test wrote to the store — and takes the readable notifications from the
+object store's own publication rather than queueing them itself. The DEPLOYED variant of the same
+flow moved into this crate beside it, as
+`services/service-com-amazonaws-glue-awsglue/tests/all/cfn_deployed_event_mode_crawler_dead_letter_queue.rs`:
+it deploys the whole estate as one CloudFormation stack, over the `maxReceiveCount` its event queue's
+redrive policy states and the form of the body no change can be read out of, with every service the
+template reaches mounted beside Glue on one engine. The router suite it came from is retired to a
+docs-only file, because that crate's one integration-test target links every service crate and its
+compiled code has to stay inside the link budget.
+
+Why the two recorded checks still report `Check timed out after 60.0s`: the owed `RUNNING` -> `READY`
+span is the only wall clock the emulator contributes to the flow (the deployed stack reaches
+`CREATE_COMPLETE` in about half a second, the walk and the queue drain in tens of milliseconds, the
+bucket's publication in about fifty), and both checks spend the rest of the cap on their own polling.
+Reducing that span alone to a millisecond carries
+`glue__sqs.glue-crawler-sqs-dlq-receives-malformed-event-rejected` to a PASS — every assertion in it
+holds against this emulator — while a one-second span fails again, and whether Amazon SQS answers a
+long poll immediately or waits its `WaitTimeSeconds` changes neither unit. A crawl's duration is
+fixed by no AWS rule and by no modelled member (a real crawl takes minutes), so a span below a
+client's first poll would be less faithful than the one this emulator keeps, not more.
