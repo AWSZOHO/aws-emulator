@@ -7,12 +7,12 @@
 //!
 //! RULE: `updatedAt` is "The date and time, in JavaScript date format, when the pull through
 //! cache rule was last updated" (smithy_query shape=PullThroughCacheRule, member updatedAt),
-//! which is the instant the stored record last CHANGED: a rule nothing has passed to
-//! `UpdatePullThroughCacheRule` was last written when it was created, so every read of it
-//! reports the instant of its creation, and an update moves the member on while leaving
-//! `createdAt` where it was — which is what lets a client that cached a rule tell when its
-//! configuration last changed. `CreatePullThroughCacheRule`'s own output shape models no
-//! `updatedAt`, so the member is reported by the reads of a rule rather than by the create.
+//! so the member states that an update HAPPENED: a rule nothing has passed to
+//! `UpdatePullThroughCacheRule` reports no `updatedAt` at all — its only instant is the one
+//! it was created at — and an update sets it while leaving `createdAt` where it was, which
+//! is what lets a client tell a rule has been modified since it was created.
+//! `CreatePullThroughCacheRule`'s own output shape models no `updatedAt`, so the member is
+//! reported by the reads of an updated rule rather than by the create.
 
 use serde_json::{json, Value};
 
@@ -137,7 +137,7 @@ fn instant(case: &str, label: &str, rule: &Value, pointer: &str) -> f64 {
 }
 
 #[tokio::test]
-async fn a_rule_nothing_has_updated_was_last_written_when_it_was_created() {
+async fn a_rule_nothing_has_updated_reports_no_updated_at() {
     let (router, engine) = emulator_with_engine();
     for secret in [SECRET, OTHER_SECRET] {
         seed_credential_secret(&engine, secret, false);
@@ -161,8 +161,8 @@ async fn a_rule_nothing_has_updated_was_last_written_when_it_was_created() {
         );
 
         // The read-back of the same record: the rule was created, which is an instant it
-        // reports, and nothing has updated it since, so that is also when its record was
-        // last written.
+        // reports, and nothing has updated it since, so there is no update for `updatedAt`
+        // to state.
         let rule = described(&router, case.name, case.prefix).await;
         assert!(
             instant(case.name, "the described rule", &rule, "/createdAt") > 0.0,
@@ -171,9 +171,8 @@ async fn a_rule_nothing_has_updated_was_last_written_when_it_was_created() {
         );
         assert_eq!(
             at(&rule, "/updatedAt"),
-            at(&rule, "/createdAt"),
-            "case {:?}: a rule nothing has updated was last written when it was created, \
-             got {rule:?}",
+            Value::Null,
+            "case {:?}: a rule nothing has updated reports no updatedAt, got {rule:?}",
             case.name
         );
     }
@@ -196,9 +195,9 @@ async fn a_rule_nothing_has_updated_was_last_written_when_it_was_created() {
     for rule in rules {
         assert_eq!(
             at(rule, "/updatedAt"),
-            at(rule, "/createdAt"),
-            "the unqualified read reports a rule nothing has updated as last written when \
-             it was created, got {rule:?}"
+            Value::Null,
+            "the unqualified read reports no updatedAt for a rule nothing has updated, got \
+             {rule:?}"
         );
     }
 }
@@ -261,6 +260,14 @@ async fn an_update_is_what_sets_updated_at() {
         )
         .await;
         let created_at = instant(case, "the create", &created, "/createdAt");
+        // Before the update, the record states no update: the member appears because this
+        // row's update happens, not because the rule exists.
+        let before = described(&router, case, prefix).await;
+        assert_eq!(
+            at(&before, "/updatedAt"),
+            Value::Null,
+            "case {case:?}: before the update the rule reports no updatedAt, got {before:?}"
+        );
 
         let mut request = json!({"ecrRepositoryPrefix": prefix});
         for (member, value) in patch.as_object().into_iter().flatten() {
@@ -290,13 +297,12 @@ async fn an_update_is_what_sets_updated_at() {
             "case {case:?}: an update leaves createdAt where it was, got {rule:?}"
         );
 
-        // And only that rule: the one nobody updated is still reported as last written when
-        // it was created.
+        // And only that rule: the one nobody updated still reports no updatedAt.
         let untouched = described(&router, case, "untouched-cache").await;
         assert_eq!(
             at(&untouched, "/updatedAt"),
-            at(&untouched, "/createdAt"),
-            "case {case:?}: the update moved another rule's updatedAt, got {untouched:?}"
+            Value::Null,
+            "case {case:?}: the update set another rule's updatedAt, got {untouched:?}"
         );
     }
 }

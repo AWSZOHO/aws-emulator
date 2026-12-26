@@ -193,20 +193,14 @@ fn create_request(case: &Case<'_>) -> Value {
 
 /// Assert that `rule` — a create response or a described rule — reports what the row says.
 ///
-/// `reports_upstream_registry` is false only where the operation's own output shape models
-/// no `upstreamRegistry`; the create and the read of a rule both report the value the create
-/// was given.
-fn assert_rule(case: &Case<'_>, label: &str, rule: &Value, reports_upstream_registry: bool) {
+/// No answer about a rule carries `upstreamRegistry`, whatever the create was given: the
+/// upstream identity an answer carries is `upstreamRegistryUrl`.
+fn assert_rule(case: &Case<'_>, label: &str, rule: &Value) {
     let expectations = [
         ("/ecrRepositoryPrefix", json!(case.prefix)),
         ("/upstreamRegistryUrl", json!(case.upstream_registry_url)),
         ("/registryId", json!(REGISTRY_ID)),
-        (
-            "/upstreamRegistry",
-            case.upstream_registry
-                .filter(|_| reports_upstream_registry)
-                .map_or(Value::Null, |registry| json!(registry)),
-        ),
+        ("/upstreamRegistry", Value::Null),
         (
             "/upstreamRepositoryPrefix",
             case.upstream_repository_prefix
@@ -287,7 +281,7 @@ async fn a_created_rule_is_what_describe_reports() {
             &create_request(&case),
         )
         .await;
-        assert_rule(&case, "the create response", &created, true);
+        assert_rule(&case, "the create response", &created);
 
         // The round trip: the rule read back through the reporting operation, asked for
         // by the prefix the create was given.
@@ -306,7 +300,7 @@ async fn a_created_rule_is_what_describe_reports() {
             "case {:?}: exactly the one rule created for this prefix, got {rules:?}",
             case.name
         );
-        assert_rule(&case, "the described rule", &rules[0], true);
+        assert_rule(&case, "the described rule", &rules[0]);
         assert_eq!(
             at(&rules[0], "/createdAt"),
             at(&created, "/createdAt"),
@@ -314,15 +308,15 @@ async fn a_created_rule_is_what_describe_reports() {
             case.name,
             at(&rules[0], "/createdAt")
         );
-        // Nothing has updated the rule since it was created, so the instant its record last
-        // changed is the instant it was created: `updatedAt` is "the date and time ... when
+        // Nothing has updated the rule since it was created, so no update has happened for
+        // `updatedAt` to state: it is "the date and time, in JavaScript date format, when
         // the pull through cache rule was last updated" (smithy_query
-        // shape=PullThroughCacheRule, member updatedAt).
+        // shape=PullThroughCacheRule, member updatedAt), so the only instant a rule nothing
+        // has updated reports is the one it was created at.
         assert_eq!(
             at(&rules[0], "/updatedAt"),
-            at(&rules[0], "/createdAt"),
-            "case {:?}: a rule nothing has updated was last written when it was created, \
-             got {:?}",
+            Value::Null,
+            "case {:?}: a rule nothing has updated reports no updatedAt, got {:?}",
             case.name,
             at(&rules[0], "/updatedAt")
         );
@@ -488,8 +482,8 @@ async fn an_upstream_registry_the_url_does_not_name_is_refused() {
     assert_eq!(
         at(&created, "/upstreamRegistry"),
         Value::Null,
-        "the URL resolved to a supported registry, but the request named none, so the \
-         answer reports none, got {created:?}"
+        "the URL resolved to a supported registry, and no answer about a rule carries the \
+         member anyway, got {created:?}"
     );
 }
 
