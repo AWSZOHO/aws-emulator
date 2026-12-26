@@ -766,8 +766,8 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
         );
     }
 
-    // A list PAST that ceiling names the list rather than quoting it: the member path down to
-    // the entry, and the end of the bound the list broke.
+    // A list PAST that ceiling is quoted at the same member, in the same rendering: one bound,
+    // one clause, whichever end of it the list left.
     let past: Vec<Value> = (0..26)
         .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
         .collect();
@@ -778,11 +778,13 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
         json!({"RequestItems": {"RefusalTextBatched": past}}),
     )
     .await;
-    let expected = validation_envelope(&[
-        "Value at 'RequestItems.RefusalTextBatched.member' failed to satisfy constraint: Member \
-         must have length less than or equal to 25"
-            .to_string(),
-    ]);
+    let rendered: Vec<String> = (0..26).map(|at| rendered_put(&format!("k{at}"))).collect();
+    let quoted = format!("{{RefusalTextBatched=[{}]}}", rendered.join(", "));
+    let expected = validation_envelope(&[format!(
+        "Value '{quoted}' at 'requestItems' failed to satisfy constraint: Map value must \
+         satisfy constraint: [Member must have length less than or equal to 25, Member must \
+         have length greater than or equal to 1]"
+    )]);
     assert_eq!(
         stated, expected,
         "case \"a list past the bound\": expected {expected:?}, got {stated:?}"
