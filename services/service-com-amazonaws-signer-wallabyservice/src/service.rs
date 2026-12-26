@@ -795,11 +795,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     served: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The one engine every crate that mounts this service names, spelled once so the
+        // operation list below reads as it did when this constructor was generic.
+        type Eng = ::engine::InMemoryEngine;
         // This service is now answering on this engine, which is what makes its store
         // the records of a mounted service rather than one the engine default-created
         // on somebody's first touch of it. Recorded here, at the one constructor every
@@ -884,7 +887,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 }
 
-impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
+impl Service for EmulatedService<::engine::InMemoryEngine> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.

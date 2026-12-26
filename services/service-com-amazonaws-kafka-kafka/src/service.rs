@@ -196,7 +196,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     page_size_orders: Vec<(&'static str, Box<dyn ErasedOperation>)>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -208,7 +208,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// interfaces this service created for them, are this service's records, so whatever
     /// RESOLVES a query asked inside such a VPC reads them out of that register rather than
     /// holding a copy of them.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::vpc_broker_names::register_as_the_vpc_broker_names(&*engine);
         Self {
             body_member_endpoints: BODY_MEMBER_ENDPOINTS
@@ -218,7 +218,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                     engine: Arc::clone(&engine),
                 })
                 .collect(),
-            page_size_orders: page_size_orders::<Eng>(),
+            page_size_orders: page_size_orders::<::engine::InMemoryEngine>(),
             // Every modelled operation is served through this service's own
             // management-event recorder (see [`management_events`]), so each call it
             // serves is recorded in the account's event history.

@@ -84,7 +84,7 @@ fn emulator() -> MultiServiceRouter {
 fn emulator_without_stores() -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(ClusterDataPlane::new(Arc::new(NoStores)));
+    router.register_service(ClusterDataPlane::with_engine(Arc::new(NoStores)));
     router
 }
 

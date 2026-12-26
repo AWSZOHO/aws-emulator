@@ -1308,7 +1308,7 @@ fn mounted_on<Eng: Send + Sync + 'static>(engine: Eng) -> MultiServiceRouter {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_agentregistry_agentregistry::EmulatedService::new(
+        service_com_amazonaws_agentregistry_agentregistry::EmulatedService::with_engine(
             std::sync::Arc::new(engine),
         ),
     );

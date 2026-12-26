@@ -209,11 +209,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: RequestIdEnvelopeDefinition<AuditedDefinition<crate::ServiceDefinition<Eng>>>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // Every operation of the service is served through the audited table, each one
         // behind this service's authorization gate and its structured-refusal envelope
         // (see [`management_events::audited_table`]) — so the decision IAM takes, the

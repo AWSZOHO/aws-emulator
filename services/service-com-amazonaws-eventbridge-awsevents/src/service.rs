@@ -575,11 +575,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     quoting_submitted_values: OperationRoutingTable,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         // Every modelled operation but the publication, each constructed from this same
         // shared engine and served behind the audit recorder inside the refusal wrapper.
         let mut quoting_submitted_values = management_events::audited_table(&engine);
@@ -596,7 +596,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // wrapper.
         let data_events = Arc::new(EventBusDataEvents::new(Arc::clone(&engine)));
         quoting_submitted_values.add_operation(
-            <crate::ops::put_events::PutEvents<Eng> as Operation>::NAME,
+            <crate::ops::put_events::PutEvents<::engine::InMemoryEngine> as Operation>::NAME,
             ::std::boxed::Box::new(DeliveringDataEvents::new(
                 QuotingSubmittedValues::new(crate::ops::put_events::PutEvents::new(Arc::clone(
                     &engine,

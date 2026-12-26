@@ -287,18 +287,18 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     metadata_front_door: ServedTableOperation,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: PresignedDownloadRefusalDefinition::wrapping(
                 RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(Arc::clone(
                     &engine,
                 ))),
             ),
-            input_refusals: glue_input_validation_table::<Eng>(),
+            input_refusals: glue_input_validation_table::<::engine::InMemoryEngine>(),
             declared_patterns: ServedOperation::header(declared_patterns::DeclaredPatterns::new()),
             quoted_values: ServedOperation::header(quoted_values::QuotedValues::new()),
             request_id: ServedTableOperation::header(),

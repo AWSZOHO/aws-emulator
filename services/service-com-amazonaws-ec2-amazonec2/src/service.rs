@@ -257,7 +257,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     envelope: FinishedEnvelope<Eng>,
 }
 
-impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
+impl EmulatedService<::engine::InMemoryEngine> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
@@ -278,7 +278,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// component that carries a query asked inside a VPC belongs to another crate, so it reads
     /// which names an endpoint answers on and which interface addresses they stand for out of
     /// that register rather than holding a copy of them.
-    pub fn new(engine: Arc<Eng>) -> Self {
+    pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::register_as_a_due_metric_publisher(&*engine);
         crate::state::record_endpoint_packet_filters_of(&*engine);
         crate::state::register_as_the_vpc_endpoint_names(&*engine);
