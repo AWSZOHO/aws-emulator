@@ -51,10 +51,15 @@
 /// reads it.
 pub mod management_events;
 
-/// The idempotency token every call of this service that takes one MUST carry
-/// ([`idempotency_token`]): the handler that takes it refuses a request stating none, and the
-/// value a request does state decides replay.
+/// The idempotency token every call of this service that takes one MUST carry: the reading of
+/// whether a request states it, and the refusal a request stating none earns, live in
+/// [`stated_client_token`]; what a stated value decides lives in
+/// `crate::state::idempotency_token` ([`idempotency_token`] carries the member's whole story).
 pub mod idempotency_token;
+/// Whether a request STATES the idempotency token every call of this service that is idempotent
+/// on one requires, and the refusal a request stating none earns
+/// ([`stated_client_token`]).
+pub mod stated_client_token;
 mod request_input;
 mod unapplied_patterns;
 mod validation;
